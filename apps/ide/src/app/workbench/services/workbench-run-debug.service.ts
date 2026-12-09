@@ -183,6 +183,10 @@ export class WorkbenchRunDebugService {
 
   onServiceNotificationAction(notification: NotificationRecord): void {
     const commandId = notification.actionCommandId?.trim() ?? '';
+    if (commandId === 'release.openUpdateDialog') {
+      this.wb.updateDialogOpen.set(true);
+      return;
+    }
     if (commandId.startsWith('agent-session-review:')) {
       const sid = commandId.slice('agent-session-review:'.length);
       this.wb.ai.openAgentSessionsCenter();

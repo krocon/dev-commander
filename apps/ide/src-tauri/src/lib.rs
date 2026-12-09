@@ -22,6 +22,7 @@ mod lsp_commands;
 mod mcp_commands;
 mod menu;
 mod platform_wave4_commands;
+mod release_commands;
 mod session_commands;
 mod sql_docker_commands;
 mod trust;
@@ -35,14 +36,17 @@ pub mod ipc_dtos {
     pub use crate::editor_commands::BufferSummaryDto;
     pub use crate::indexer_arch_commands::{ArchRulesCheckResult, WorkspaceSsrMatch};
     pub use crate::platform_wave4_commands::WasmSecurityProbeResult;
+    pub use crate::release_commands::build_release_ipc_fixture;
 }
 
 pub fn run() {
     #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
     e2e_harness::seed_isolated_trust_from_env();
+    release_commands::install_crash_panic_hook();
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::BackendState::default())
         .manage(wave2_commands::IdeCliLaunchState::from_env())
         .setup(|app| {
@@ -687,6 +691,16 @@ pub fn run() {
             language_pack_commands::lsp_load_custom_servers,
             language_pack_commands::lsp_save_user_custom_servers,
             language_pack_commands::lsp_approve_project_server,
+            release_commands::release_get_settings,
+            release_commands::release_save_settings,
+            release_commands::updater_check,
+            release_commands::updater_verify_and_stage,
+            release_commands::updater_install_and_restart,
+            release_commands::crash_report_record_webview_error,
+            release_commands::crash_report_list,
+            release_commands::crash_report_preview,
+            release_commands::crash_report_export,
+            release_commands::crash_report_delete,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

@@ -37,6 +37,7 @@ import {
   SettingsToolsPageComponent,
   SettingsVcsPageComponent,
 } from './pages/settings-workspace-pages.component';
+import { SettingsReleasePageComponent } from '../release/settings-release-page.component';
 
 @Component({
   selector: 'dc-settings-dialog',
@@ -59,6 +60,7 @@ import {
     SettingsPythonLanguagePageComponent,
     SettingsJavaLanguagePageComponent,
     SettingsToolsPageComponent,
+    SettingsReleasePageComponent,
   ],
   template: `
     <dc-modal-dialog
@@ -321,6 +323,9 @@ import {
               }
               @case ('tools') {
                 <dc-settings-tools-page [searchQuery]="searchQuery()" />
+              }
+              @case ('updates-privacy') {
+                <dc-settings-release-page />
               }
             }
           </div>

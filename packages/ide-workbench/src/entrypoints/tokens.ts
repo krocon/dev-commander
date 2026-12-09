@@ -49,4 +49,6 @@ export * from '../architecture/architecture.models';
 export * from '../architecture/architecture-graph.service';
 export * from '../collab/collab.models';
 export * from '../collab/collab.service';
+export * from '../release/release.models';
+export type { ReleaseTrustService } from '../release/release-trust.service';
 export * from '../project-explorer/project-explorer.in-memory';

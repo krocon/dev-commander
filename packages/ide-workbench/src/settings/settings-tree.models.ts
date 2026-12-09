@@ -317,6 +317,25 @@ export const SETTINGS_TREE: readonly SettingsTreeNode[] = [
       'chatgpt',
     ],
   },
+  {
+    id: 'updates-privacy',
+    label: 'Updates & Privacy',
+    breadcrumb: ['Appearance & Behavior', 'Updates & Privacy'],
+    keywords: [
+      'update',
+      'updater',
+      'auto update',
+      'channel',
+      'stable',
+      'beta',
+      'policy',
+      'crash',
+      'crash report',
+      'privacy',
+      'telemetry',
+      'release notes',
+    ],
+  },
 ];
 
 export function flattenSettingsTree(

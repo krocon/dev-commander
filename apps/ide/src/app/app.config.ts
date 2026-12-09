@@ -23,6 +23,7 @@ import {
   MARKETPLACE_BACKEND_API,
   PRODUCTIVITY_BACKEND_API,
   PROFILER_BACKEND_API,
+  RELEASE_TRUST_BACKEND_API,
   REMOTE_K8S_BACKEND_API,
   SECURITY_CENTER_BACKEND_API,
   SETTINGS_PERSISTENCE,
@@ -375,6 +376,15 @@ export const appConfig: ApplicationConfig = {
       useFactory: () =>
         lazyDesktopBackend(() =>
           import('./core/backend/domains/collab-backend').then((m) => m.createCollabBackend()),
+        ),
+    },
+    {
+      provide: RELEASE_TRUST_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/release-backend').then((m) =>
+            m.createReleaseTrustBackend(),
+          ),
         ),
     },
   ],

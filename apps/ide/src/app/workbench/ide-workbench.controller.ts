@@ -1,4 +1,12 @@
-import { DestroyRef, ElementRef, Injectable, inject, signal } from '@angular/core';
+import {
+  DestroyRef,
+  ElementRef,
+  EnvironmentInjector,
+  Injectable,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import type { CompareViewMode } from '@dev-commander/file-compare';
 import { GIT_BACKEND_API } from '@dev-commander/git-browser/token';
 import type { QuickNavMode } from '@dev-commander/ide-workbench/search';
@@ -150,6 +158,7 @@ export class IdeWorkbenchController {
   readonly toastService = inject(ToastService);
   readonly backend = inject(IdeBackendApi);
   readonly destroyRef = inject(DestroyRef);
+  readonly envInjector = inject(EnvironmentInjector);
   readonly editorRef = signal<SuperEditorComponent | null>(null);
   readonly shellRef = signal<ShellConsoleHandle | null>(null);
   readonly gitBrowserRef = signal<GitBrowserHandle | null>(null);
@@ -165,6 +174,13 @@ export class IdeWorkbenchController {
   readonly lastRunMessage = signal<string>('Ready - Dev Commander Islands Workbench');
   readonly settingsOpen = signal<boolean>(false);
   readonly settingsInitialPage = signal<SettingsPageId>('appearance');
+  readonly updateDialogOpen = signal<boolean>(false);
+  readonly updateDirtyBufferSummaries = computed(() =>
+    this.computed.dirtyBuffers().map((b) => ({ id: b.id, label: b.path || b.title })),
+  );
+  readonly saveAllEditorBuffers = async (): Promise<void> => {
+    await this.editorRef()?.saveAllBuffers();
+  };
   readonly commandPaletteOpen = signal<boolean>(false);
   readonly generatorOpen = signal<boolean>(false);
   readonly inlineAiOpen = signal<boolean>(false);

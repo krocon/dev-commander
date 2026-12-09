@@ -596,6 +596,16 @@ export const IDE_IPC_COMMANDS = [
   'lsp_load_custom_servers',
   'lsp_save_user_custom_servers',
   'lsp_approve_project_server',
+  'release_get_settings',
+  'release_save_settings',
+  'updater_check',
+  'updater_verify_and_stage',
+  'updater_install_and_restart',
+  'crash_report_record_webview_error',
+  'crash_report_list',
+  'crash_report_preview',
+  'crash_report_export',
+  'crash_report_delete',
 ] as const;
 
 export type IdeIpcCommandName = (typeof IDE_IPC_COMMANDS)[number];
@@ -1833,6 +1843,32 @@ export interface CoverageSummaryRow {
   functionPct: number;
   uncoveredLines: number[];
   firstUncoveredLine?: number | null;
+}
+
+export interface CrashReportExportResult {
+  reportId: string;
+  exportPath: string;
+  byteLength: number;
+  scrubbedJson: string;
+}
+
+export interface CrashReportPreview {
+  summary: CrashReportSummary;
+  scrubbedJson: string;
+  scrubbedFields: string[];
+}
+
+export type CrashReportSource =
+  'rustPanic' | 'webViewError' | 'unhandledRejection' | 'backendError';
+
+export interface CrashReportSummary {
+  id: string;
+  createdAtMs: number;
+  source: CrashReportSource;
+  appVersion: string;
+  summary: string;
+  redactionCount: number;
+  exported: boolean;
 }
 
 export type CrdtOp =
@@ -4933,6 +4969,22 @@ export interface RegistryConfig {
   enabled: boolean;
 }
 
+export interface ReleaseSettings {
+  autoUpdateEnabled: boolean;
+  updateChannel: UpdateChannel;
+  crashReportingOptIn: boolean;
+  usageTelemetryOptIn: boolean;
+  crashReportEndpoint?: string | null;
+}
+
+export interface ReleaseStatusSnapshot {
+  currentVersion: string;
+  platformTarget: string;
+  activeEndpoint: string;
+  settings: ReleaseSettings;
+  policy: UpdaterPolicyStatus;
+}
+
 export interface RemotePresence {
   participantId: string;
   name: string;
@@ -5631,6 +5683,58 @@ export type TrustDecision = 'trusted' | 'restricted';
 
 export type TrustPromptState = 'trusted' | 'restricted' | 'undecided';
 
+export type UnsavedRestartMode =
+  'abortIfDirty' | 'hotExitSnapshot' | 'discardConfirmed' | 'savedAll';
+
+export type UpdateChannel = 'stable' | 'beta';
+
+export interface UpdateCheckOutcome {
+  status: UpdateCheckStatus;
+  currentVersion: string;
+  availableVersion?: string | null;
+  channel: UpdateChannel;
+  target: string;
+  releaseNotes: string;
+  pubDate?: string | null;
+  downloadUrl?: string | null;
+  signature?: string | null;
+  policy: UpdaterPolicyStatus;
+  message: string;
+}
+
+export type UpdateCheckStatus =
+  'available' | 'upToDate' | 'disabledByPolicy' | 'disabledBySetting' | 'error';
+
+export interface UpdateInstallOutcome {
+  installed: boolean;
+  restarted: boolean;
+  hotExitSavedCount: number;
+  version: string;
+  message: string;
+}
+
+export interface UpdateInstallRequest {
+  version: string;
+  unsavedMode: UnsavedRestartMode;
+}
+
+export interface UpdateStageResult {
+  version: string;
+  verified: boolean;
+  sha256: string;
+  byteLength: number;
+  hasUnsavedChanges: boolean;
+  message: string;
+}
+
+export type UpdaterPolicySource = 'environment' | 'policyFile';
+
+export interface UpdaterPolicyStatus {
+  disabled: boolean;
+  source?: UpdaterPolicySource | null;
+  reason?: string | null;
+}
+
 export interface UserRuleEntry {
   id: string;
   title: string;
@@ -5749,6 +5853,13 @@ export interface WasmSecurityProbeResult {
   fuelConsumed: number;
   fuelLimit: number;
   durationMs: number;
+}
+
+export interface WebViewCrashInput {
+  source: CrashReportSource;
+  message: string;
+  stack: string;
+  context: string;
 }
 
 export interface WorkbenchSession {

@@ -839,6 +839,12 @@ function main() {
         'allow-ai-git-review-branch-diff',
         'allow-ai-terminal-explain-and-fix',
         'allow-editor-spell-add-word',
+        'allow-release-save-settings',
+        'allow-updater-check',
+        'allow-updater-verify-and-stage',
+        'allow-updater-install-and-restart',
+        'allow-crash-report-export',
+        'allow-crash-report-delete',
       ];
       for (const forbidden of forbiddenInDetached) {
         if (detachedRaw.includes(`"${forbidden}"`)) {

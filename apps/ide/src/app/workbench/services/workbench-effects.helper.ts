@@ -547,4 +547,83 @@ export function registerWorkbenchEffects(wb: WorkbenchHost): void {
       }
     });
   });
+
+  // Global WebView error & unhandledrejection capture -> scrubbed local crash report + Error Log.
+  if (typeof window !== 'undefined') {
+    let destroyed = false;
+    const loadReleaseService = async () => {
+      const mod = await import('@dev-commander/ide-workbench/release-service');
+      return destroyed ? null : wb.envInjector.get(mod.ReleaseTrustService);
+    };
+
+    const onWindowError = (event: ErrorEvent): void => {
+      const msg = event.message || String(event.error ?? 'Unhandled WebView error');
+      const stack =
+        event.error instanceof Error && event.error.stack
+          ? event.error.stack
+          : `${event.filename || 'webview'}:${event.lineno || 0}:${event.colno || 0}`;
+      void loadReleaseService()
+        .then((svc) =>
+          svc?.recordWebViewError({
+            source: 'webViewError',
+            message: msg,
+            stack,
+            context: 'window.onerror',
+          }),
+        )
+        .catch(() => undefined);
+    };
+
+    const onUnhandledRejection = (event: PromiseRejectionEvent): void => {
+      const reason = event.reason;
+      const msg =
+        reason instanceof Error ? reason.message : String(reason ?? 'Unhandled rejection');
+      const stack = reason instanceof Error && reason.stack ? reason.stack : '';
+      void loadReleaseService()
+        .then((svc) =>
+          svc?.recordWebViewError({
+            source: 'unhandledRejection',
+            message: msg,
+            stack,
+            context: 'window.unhandledrejection',
+          }),
+        )
+        .catch(() => undefined);
+    };
+
+    window.addEventListener('error', onWindowError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+
+    // Non-blocking background update check on desktop startup (respects policy & autoUpdateEnabled).
+    const updateTimer = wb.backend.isDesktop
+      ? setTimeout(() => {
+          void loadReleaseService()
+            .then(async (svc) => {
+              if (!svc) return;
+              await svc.refreshStatus();
+              const outcome = await svc.checkForUpdates(false);
+              if (outcome.status === 'available' && outcome.availableVersion) {
+                wb.servicesStore.pushNotification({
+                  title: `Update Available: Dev Commander v${outcome.availableVersion}`,
+                  message: `Signed ${outcome.channel} update v${outcome.availableVersion} is ready to review.`,
+                  severity: 'info',
+                  source: 'Updater',
+                  actionLabel: 'View Release Notes',
+                  actionCommandId: 'release.openUpdateDialog',
+                });
+              }
+            })
+            .catch(() => undefined);
+        }, 1500)
+      : null;
+
+    wb.destroyRef.onDestroy(() => {
+      destroyed = true;
+      window.removeEventListener('error', onWindowError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+      if (updateTimer !== null) {
+        clearTimeout(updateTimer);
+      }
+    });
+  }
 }

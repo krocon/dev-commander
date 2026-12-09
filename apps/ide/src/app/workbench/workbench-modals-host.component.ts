@@ -12,6 +12,7 @@ import {
 } from '@dev-commander/ide-workbench/productivity';
 import { QuickNavComponent } from '@dev-commander/ide-workbench/search';
 import { SettingsDialogComponent } from '@dev-commander/ide-workbench/settings';
+import { UpdateReleaseDialogComponent } from '@dev-commander/ide-workbench/release';
 import {
   CopyPathDialogComponent,
   CreateGistDialogComponent,
@@ -41,6 +42,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     SettingsDialogComponent,
     SwitcherModalComponent,
     ToastHostComponent,
+    UpdateReleaseDialogComponent,
     WorkbenchActionModalsComponent,
     WorkspaceEditPreviewModalComponent,
     WorkspaceTrustPromptComponent,
@@ -95,6 +97,17 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           [initialPage]="wb.settingsInitialPage()"
           (applied)="wb.onSettingsApplied($event)"
           (closed)="wb.closeSettings()"
+        />
+      }
+    }
+
+    @if (wb.updateDialogOpen()) {
+      @defer (when wb.updateDialogOpen()) {
+        <dc-update-release-dialog
+          [open]="wb.updateDialogOpen()"
+          [dirtyBuffers]="wb.updateDirtyBufferSummaries()"
+          [saveAllBeforeRestart]="wb.saveAllEditorBuffers"
+          (closed)="wb.updateDialogOpen.set(false)"
         />
       }
     }

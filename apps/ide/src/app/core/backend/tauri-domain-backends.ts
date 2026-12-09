@@ -19,3 +19,4 @@ export * from './domains/web-profiler-backend';
 export * from './domains/marketplace-backend';
 export * from './domains/remote-k8s-backend';
 export * from './domains/collab-backend';
+export * from './domains/release-backend';

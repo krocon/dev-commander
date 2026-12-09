@@ -4,6 +4,14 @@
 import type {
   AcpAgentDescriptor,
   AcpEvent,
+  ReleaseStatusSnapshot,
+  UpdateCheckOutcome,
+  UpdateStageResult,
+  UpdateInstallRequest,
+  UpdateInstallOutcome,
+  CrashReportSummary,
+  CrashReportPreview,
+  CrashReportExportResult,
   AcpPromptTurnResult,
   AcpRegistrySettings,
   AcpSessionInfo,
@@ -300,6 +308,16 @@ export interface RustIpcContractFixtures {
     languagePackSuggestion: LanguagePackSuggestion;
     lspRegistryStatus: LspRegistryServerStatus;
     customServersSnapshot: CustomLspServersSnapshot;
+  };
+  releaseTrust: {
+    statusSnapshot: ReleaseStatusSnapshot;
+    checkOutcome: UpdateCheckOutcome;
+    stageResult: UpdateStageResult;
+    installRequest: UpdateInstallRequest;
+    installOutcome: UpdateInstallOutcome;
+    crashSummary: CrashReportSummary;
+    crashPreview: CrashReportPreview;
+    crashExport: CrashReportExportResult;
   };
   requests: {
     launchConfiguration: LaunchConfiguration;
@@ -2970,6 +2988,86 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       ],
       projectServers: [],
       workspaceTrusted: true,
+    },
+  },
+  releaseTrust: {
+    statusSnapshot: {
+      currentVersion: '1.0.0',
+      platformTarget: 'darwin-aarch64',
+      activeEndpoint:
+        'https://github.com/krocon/dev-commander/releases/latest/download/latest.json',
+      settings: {
+        autoUpdateEnabled: true,
+        updateChannel: 'stable',
+        crashReportingOptIn: false,
+        usageTelemetryOptIn: false,
+      },
+      policy: {
+        disabled: false,
+      },
+    },
+    checkOutcome: {
+      status: 'available',
+      currentVersion: '1.0.0',
+      availableVersion: '1.1.0',
+      channel: 'stable',
+      target: 'darwin-aarch64',
+      releaseNotes: '## [1.1.0]\n- Signed release',
+      pubDate: '2026-12-09T16:00:00Z',
+      downloadUrl:
+        'https://github.com/krocon/dev-commander/releases/download/v1.1.0/Dev.Commander_1.1.0_universal.app.tar.gz',
+      signature: 'dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3Q=',
+      policy: {
+        disabled: false,
+      },
+      message: 'Dev Commander 1.1.0 is available.',
+    },
+    stageResult: {
+      version: '1.1.0',
+      verified: true,
+      sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      byteLength: 1024,
+      hasUnsavedChanges: false,
+      message: 'Verified Minisign/Ed25519 signature for Dev Commander 1.1.0.',
+    },
+    installRequest: {
+      version: '1.1.0',
+      unsavedMode: 'hotExitSnapshot',
+    },
+    installOutcome: {
+      installed: true,
+      restarted: false,
+      hotExitSavedCount: 1,
+      version: '1.1.0',
+      message: 'Update installed.',
+    },
+    crashSummary: {
+      id: 'crash-1765296000000-1',
+      createdAtMs: 1765296000000,
+      source: 'webViewError',
+      appVersion: '1.0.0',
+      summary: 'TypeError at <WORKSPACE>/src/app.ts',
+      redactionCount: 2,
+      exported: false,
+    },
+    crashPreview: {
+      summary: {
+        id: 'crash-1765296000000-1',
+        createdAtMs: 1765296000000,
+        source: 'webViewError',
+        appVersion: '1.0.0',
+        summary: 'TypeError at <WORKSPACE>/src/app.ts',
+        redactionCount: 2,
+        exported: false,
+      },
+      scrubbedJson: '{"id":"crash-1765296000000-1"}',
+      scrubbedFields: ['Home directories (<HOME>)'],
+    },
+    crashExport: {
+      reportId: 'crash-1765296000000-1',
+      exportPath: '<HOME>/crash-exports/crash-1765296000000-1.json',
+      byteLength: 128,
+      scrubbedJson: '{"id":"crash-1765296000000-1"}',
     },
   },
   requests: {

@@ -20,7 +20,8 @@ export type SettingsPageId =
   | 'languages-frameworks'
   | 'languages-python'
   | 'languages-java'
-  | 'tools';
+  | 'tools'
+  | 'updates-privacy';
 
 export type ScreenReaderModePreference = 'auto' | 'on' | 'off';
 
