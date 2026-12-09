@@ -3,6 +3,7 @@ import {
   ApiProviderConfig,
   ContextBundle,
   DiscoveredModelsResult,
+  MemoryProposal,
   ThinkingConfig,
 } from '../ai/ai.models';
 
@@ -396,6 +397,7 @@ export type BackendAgentEvent =
       readonly reason: string;
     }
   | { readonly kind: 'changeSetProposed'; readonly changeSet: BackendAiChangeSet }
+  | { readonly kind: 'memoryProposed'; readonly proposal: MemoryProposal }
   | { readonly kind: 'checkpointCreated'; readonly checkpoint: BackendAgentCheckpoint }
   | { readonly kind: 'messageDelta'; readonly text: string }
   | { readonly kind: 'thinkingDelta'; readonly text: string }

@@ -4,3 +4,4 @@ export * from '../settings/settings-dialog.component';
 export * from '../settings/pages/settings-keymap-page.component';
 export * from '../settings/pages/settings-color-scheme-page.component';
 export * from '../settings/pages/settings-color-preview.helper';
+export * from '../settings/pages/settings-workspace-pages.component';

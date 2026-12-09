@@ -998,7 +998,11 @@ const QUICK_GOALS: readonly string[] = [
                 data-testid="agent-memory-btn"
                 (click)="toggleAgentContextDrawer('memory')"
               >
-                Memory ({{ aiAssistant.projectMemories().length }})
+                Memory ({{ aiAssistant.projectMemories().length }}
+                @if (aiAssistant.pendingMemoryProposals().length > 0) {
+                  + {{ aiAssistant.pendingMemoryProposals().length }} pending
+                }
+                )
               </button>
               @for (item of agent.agentContextItems(); track item.id) {
                 <span class="dc-ag-chip active" data-testid="agent-context-chip">
@@ -1031,7 +1035,12 @@ const QUICK_GOALS: readonly string[] = [
             </div>
 
             @if (inspectedAgentItem(); as inspected) {
-              <div class="dc-ag-card" role="region" aria-label="Agent context preview">
+              <div
+                class="dc-ag-card"
+                role="region"
+                aria-label="Agent context preview"
+                data-testid="agent-context-preview"
+              >
                 <div class="dc-ag-title-row">
                   <strong>{{ inspected.label }}</strong>
                   <span class="dc-ag-muted">
@@ -1048,7 +1057,42 @@ const QUICK_GOALS: readonly string[] = [
                     Close
                   </button>
                 </div>
+                @if (inspected.imageBase64 && inspected.mimeType) {
+                  <img
+                    class="dc-ag-img-preview"
+                    [src]="'data:' + inspected.mimeType + ';base64,' + inspected.imageBase64"
+                    [alt]="inspected.label"
+                    data-testid="agent-context-image-preview"
+                  />
+                }
                 <pre class="dc-ag-code">{{ inspected.content }}</pre>
+              </div>
+            }
+
+            @if (aiAssistant.pendingMemoryProposals().length > 0 && !agentContextDrawerOpen()) {
+              <div
+                class="dc-ag-card"
+                role="status"
+                aria-live="polite"
+                data-testid="agent-memory-proposal-banner"
+              >
+                <div class="dc-ag-title-row">
+                  <strong>
+                    Agent suggested {{ aiAssistant.pendingMemoryProposals().length }} project memory
+                    note(s)
+                  </strong>
+                  <button
+                    type="button"
+                    class="dc-ag-btn dc-ag-btn-accent"
+                    data-testid="agent-review-memory-proposals-btn"
+                    (click)="toggleAgentContextDrawer('memory')"
+                  >
+                    Review &amp; Confirm
+                  </button>
+                </div>
+                <span class="dc-ag-muted">
+                  Not written to .dc/memory/ until you explicitly confirm.
+                </span>
               </div>
             }
 
@@ -2152,6 +2196,15 @@ const QUICK_GOALS: readonly string[] = [
       overflow-x: auto;
     }
 
+    .dc-ag-img-preview {
+      max-width: 100%;
+      max-height: 160px;
+      object-fit: contain;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+    }
+
     .dc-ag-code-preview {
       flex: 1;
       min-height: 0;
@@ -2701,7 +2754,7 @@ export class AiAgentPanelComponent {
           ? this.activeFilePath() || undefined
           : request.target,
     };
-    const resolved = await this.aiAssistant.resolveAndAttachMention(enriched);
+    const resolved = await this.aiAssistant.resolveMentionOnly(enriched);
     if (resolved) {
       this.agent.attachAgentContextItem(resolved);
     }
@@ -2724,7 +2777,7 @@ export class AiAgentPanelComponent {
     }
     const payload = parseDragContextPayload(dt.getData(DC_CONTEXT_DRAG_MIME));
     if (payload) {
-      const item = await this.aiAssistant.attachDroppedContext(payload);
+      const item = await this.aiAssistant.resolveDroppedContextOnly(payload);
       if (item) {
         this.agent.attachAgentContextItem(item);
       }
@@ -2740,7 +2793,7 @@ export class AiAgentPanelComponent {
     }
     const plain = dt.getData('text/plain').trim();
     if (plain && !plain.includes('\n')) {
-      const item = await this.aiAssistant.resolveAndAttachMention({ kind: 'file', target: plain });
+      const item = await this.aiAssistant.resolveMentionOnly({ kind: 'file', target: plain });
       if (item) {
         this.agent.attachAgentContextItem(item);
       }
@@ -2771,7 +2824,7 @@ export class AiAgentPanelComponent {
         return;
       }
       void this.aiAssistant
-        .resolveAndAttachMention({
+        .resolveMentionOnly({
           kind: 'image',
           label: `@image:${file.name || 'pasted'}`,
           inlinePayload: dataUrl,

@@ -814,9 +814,21 @@ export class ProblemsPanelComponent implements OnInit {
     if (!event.dataTransfer) {
       return;
     }
-    const cleanPath = diagnostic.uri.replace(/^file:\/\//, '');
+    let cleanPath = diagnostic.uri.replace(/^file:\/\//, '');
+    try {
+      cleanPath = decodeURIComponent(cleanPath);
+    } catch {
+      // Keep raw path when URI contains malformed percent sequences.
+    }
+    // Strip leading slash on Windows drive paths like `/C:/foo`
+    if (/^\/[A-Za-z]:\//.test(cleanPath)) {
+      cleanPath = cleanPath.slice(1);
+    }
     event.dataTransfer.effectAllowed = 'copy';
-    event.dataTransfer.setData('text/plain', `${cleanPath}:${diagnostic.range.start.line}`);
+    event.dataTransfer.setData(
+      'text/plain',
+      `${cleanPath}:${diagnostic.range.start.line}: ${diagnostic.message}`,
+    );
     event.dataTransfer.setData(
       'application/x-dc-context',
       JSON.stringify({

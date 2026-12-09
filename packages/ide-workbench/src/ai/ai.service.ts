@@ -1409,10 +1409,9 @@ export class AiAssistantService {
     const epoch = ++this.credentialEpoch;
     const mcpEpoch = this.mcpServersEpoch;
     try {
-      const [providers, cliAgents, rulesBundle, mcpServers, claudeAuth] = await Promise.all([
+      const [providers, cliAgents, mcpServers, claudeAuth] = await Promise.all([
         this.backend.listProviders(),
         this.backend.detectCliAgents(),
-        this.backend.collectProjectRules(workspaceRoot).catch(() => ({ items: [], totalBytes: 0 })),
         this.backend.loadMcpServers(),
         this.backend.getClaudeAuthStatus
           ? this.backend.getClaudeAuthStatus().catch(() => null)
@@ -1446,7 +1445,10 @@ export class AiAssistantService {
       }
 
       this.cliAgentsSignal.set(cliAgents);
-      this.replaceProjectRulesContext(rulesBundle.items);
+      // Do NOT inject legacy root-only ProjectRules into chat contextItems; multi-format rules
+      // (root + nested AGENTS/CLAUDE/GEMINI, .cursor/rules/*, .github/instructions/*, user rules)
+      // are resolved authoritatively via `refreshActiveRules()` and Rust `resolve_effective_rules`.
+      this.replaceProjectRulesContext([]);
       if (mcpEpoch === this.mcpServersEpoch) {
         this.mcpServersSignal.set(mcpServers);
       }
@@ -1895,7 +1897,11 @@ export class AiAssistantService {
     return item;
   }
 
-  async resolveAndAttachMention(request: ResolveMentionRequest): Promise<ContextItem | null> {
+  /**
+   * Resolves a mention via Rust WITHOUT mutating the AI Chat context chip list.
+   * Used by the AI Agent panel so Agent attachments never leak into AI Chat.
+   */
+  async resolveMentionOnly(request: ResolveMentionRequest): Promise<ContextItem | null> {
     if (!this.backend.resolveMention) {
       this.errorMessageSignal.set('Mention resolver backend is unavailable.');
       return null;
@@ -1904,22 +1910,29 @@ export class AiAssistantService {
     this.errorMessageSignal.set(null);
     try {
       const ws = this.workspaceRootSignal().trim() || null;
-      const item = await this.backend.resolveMention(ws, request);
-      this.attachResolvedContextItem(item);
-      if (item.truncated && item.truncationNotice) {
-        this.statusMessageSignal.set(`${item.label}: ${item.truncationNotice}`);
-      } else {
-        this.statusMessageSignal.set(
-          `Attached ${item.label} (${formatContextTokens(item.tokenEstimate ?? estimateContextTokens(item.content))})`,
-        );
-      }
-      return item;
+      return await this.backend.resolveMention(ws, request);
     } catch (err) {
       this.errorMessageSignal.set(this.formatError(err));
       return null;
     } finally {
       this.mentionBusySignal.set(false);
     }
+  }
+
+  async resolveAndAttachMention(request: ResolveMentionRequest): Promise<ContextItem | null> {
+    const item = await this.resolveMentionOnly(request);
+    if (!item) {
+      return null;
+    }
+    this.attachResolvedContextItem(item);
+    if (item.truncated && item.truncationNotice) {
+      this.statusMessageSignal.set(`${item.label}: ${item.truncationNotice}`);
+    } else {
+      this.statusMessageSignal.set(
+        `Attached ${item.label} (${formatContextTokens(item.tokenEstimate ?? estimateContextTokens(item.content))})`,
+      );
+    }
+    return item;
   }
 
   async listMentionCandidates(
@@ -1938,33 +1951,52 @@ export class AiAssistantService {
     }
   }
 
-  async attachDroppedContext(payload: DcDragContextPayload): Promise<ContextItem | null> {
+  private dragPayloadToMentionRequest(payload: DcDragContextPayload): ResolveMentionRequest {
     switch (payload.kind) {
       case 'file':
-        return this.resolveAndAttachMention({
+        return {
           kind: 'file',
           target: payload.path,
           label: payload.label ?? null,
-        });
+        };
       case 'folder':
-        return this.resolveAndAttachMention({
+        return {
           kind: 'folder',
           target: payload.path,
           label: payload.label ?? null,
-        });
-      case 'problems':
-        return this.resolveAndAttachMention({
+        };
+      case 'problems': {
+        const detailLines: string[] = [];
+        if (payload.path) {
+          detailLines.push(
+            payload.line !== undefined ? `${payload.path}:${payload.line}` : payload.path,
+          );
+        }
+        if (payload.message) {
+          detailLines.push(payload.message);
+        }
+        return {
           kind: 'problems',
           target: payload.path ?? null,
           label: payload.label ?? null,
-        });
+          inlinePayload: detailLines.length > 0 ? detailLines.join(' - ') : null,
+        };
+      }
       case 'commit':
-        return this.resolveAndAttachMention({
+        return {
           kind: 'commit',
           target: payload.hash,
           label: payload.label ?? `@commit:${payload.hash.slice(0, 7)}`,
-        });
+        };
     }
+  }
+
+  async resolveDroppedContextOnly(payload: DcDragContextPayload): Promise<ContextItem | null> {
+    return this.resolveMentionOnly(this.dragPayloadToMentionRequest(payload));
+  }
+
+  async attachDroppedContext(payload: DcDragContextPayload): Promise<ContextItem | null> {
+    return this.resolveAndAttachMention(this.dragPayloadToMentionRequest(payload));
   }
 
   async refreshActiveRules(
@@ -2202,12 +2234,21 @@ export class AiAssistantService {
     }
   }
 
-  proposeProjectMemory(proposal: Omit<MemoryProposal, 'id'>): MemoryProposal {
+  proposeProjectMemory(
+    proposal: Omit<MemoryProposal, 'id'> & { readonly id?: string },
+  ): MemoryProposal {
     const entry: MemoryProposal = {
-      id: this.nextId('memprop'),
-      ...proposal,
+      id: proposal.id ?? this.nextId('memprop'),
+      suggestedSlug: proposal.suggestedSlug,
+      title: proposal.title,
+      content: proposal.content,
+      tags: proposal.tags,
+      rationale: proposal.rationale,
     };
-    this.pendingMemoryProposalsSignal.update((list) => [entry, ...list]);
+    this.pendingMemoryProposalsSignal.update((list) => [
+      entry,
+      ...list.filter((existing) => existing.id !== entry.id),
+    ]);
     return entry;
   }
 

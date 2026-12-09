@@ -1015,6 +1015,26 @@ export class CodeAnalysisService {
     try {
       if (!this.backend?.rebuildSemanticIndex || !root) {
         const cfg = this.embeddingConfig();
+        if (this.isDesktopBacked) {
+          const msg = !root
+            ? 'Open a workspace first to rebuild the semantic index.'
+            : 'Semantic index rebuild backend is unavailable.';
+          this.semanticError.set(msg);
+          const empty: SemanticIndexStatus = {
+            mode: 'fts5Only',
+            provider: cfg.provider,
+            model: cfg.model,
+            cloudConsent: cfg.cloudEmbeddingsConsent,
+            totalChunks: 0,
+            embeddedChunks: 0,
+            pendingChunks: 0,
+            vectorDimensions: 0,
+            exactScanLimit: 50_000,
+            reason: msg,
+          };
+          this.semanticStatus.set(empty);
+          return empty;
+        }
         const simulated: SemanticIndexStatus = {
           mode: 'fts5Only',
           provider: cfg.provider,

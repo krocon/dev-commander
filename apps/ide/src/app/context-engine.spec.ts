@@ -16,6 +16,18 @@ import {
   UserRuleEntry,
   serializeDragContextPayload,
 } from '@dev-commander/ide-workbench/ai';
+import {
+  AI_AGENT_BACKEND_API,
+  AiAgentBackendApi,
+  AiAgentService,
+} from '@dev-commander/ide-workbench/ai-agent';
+import {
+  CODE_ANALYSIS_BACKEND_API,
+  CodeAnalysisBackendApi,
+  CodeAnalysisPanelComponent,
+  CodeAnalysisService,
+} from '@dev-commander/ide-workbench/analysis';
+import { SettingsToolsPageComponent } from '@dev-commander/ide-workbench/settings';
 import { describe, expect, it, vi } from 'vitest';
 
 function createFakeContextBackend(overrides: Partial<AiBackendApi> = {}): AiBackendApi {
@@ -399,5 +411,311 @@ describe('Prompt 016: Context Engine UI (MentionPicker, Chips/Preview, Rules, Me
     );
     expect(ai.pendingMemoryProposals().length).toBe(0);
     expect(ai.projectMemories().some((m) => m.slug === 'deploy-policy')).toBe(true);
+  });
+
+  it('Audit #1 & #7: initialize() does not inject legacy ProjectRules into chat and resolveMentionOnly keeps Agent mentions isolated from Chat', async () => {
+    const backend = createFakeContextBackend({
+      collectProjectRules: vi.fn(async () => ({
+        items: [
+          {
+            id: 'legacy-agents',
+            kind: 'projectRules' as const,
+            label: 'AGENTS.md',
+            path: 'AGENTS.md',
+            content: 'LEGACY_ONLY',
+            byteLen: 11,
+            included: true,
+          },
+        ],
+        totalBytes: 11,
+      })),
+    });
+    await TestBed.configureTestingModule({
+      providers: [{ provide: AI_BACKEND_API, useValue: backend }],
+    }).compileComponents();
+
+    const ai = TestBed.inject(AiAssistantService);
+    await ai.initialize('/tmp/demo-ws');
+
+    // Legacy ProjectRules item MUST NOT sit in chat contextItems (prevents rule bypass)
+    expect(ai.contextItems().some((i) => i.kind === 'projectRules')).toBe(false);
+
+    // resolveMentionOnly / resolveDroppedContextOnly MUST NOT leak chips into chat contextItems
+    const item = await ai.resolveMentionOnly({ kind: 'file', target: 'src/math.ts' });
+    expect(item?.content).toContain('REAL_CONTENT_FOR_file_src/math.ts');
+    expect(ai.contextItems().length).toBe(0);
+
+    const probItem = await ai.resolveDroppedContextOnly({
+      kind: 'problems',
+      path: 'src/math.ts',
+      line: 14,
+      message: 'Type mismatch',
+    });
+    expect(probItem).not.toBeNull();
+    expect(ai.contextItems().length).toBe(0);
+    expect(backend.resolveMention).toHaveBeenCalledWith(
+      '/tmp/demo-ws',
+      expect.objectContaining({
+        kind: 'problems',
+        target: 'src/math.ts',
+        inlinePayload: 'src/math.ts:14 - Type mismatch',
+      }),
+    );
+  });
+
+  it('Audit #4: AiAgentService memoryProposed event queues proposal in AiAssistantService without auto-writing to disk', async () => {
+    const aiBackend = createFakeContextBackend();
+    const agentBackend = {
+      listProviders: vi.fn(async () => []),
+      runAgent: vi.fn(async (_req, onEvent) => {
+        onEvent({
+          kind: 'memoryProposed',
+          proposal: {
+            id: 'memprop-agent-1',
+            suggestedSlug: 'test-policy',
+            title: 'Test Policy',
+            content: 'Always add regression tests.',
+            tags: ['qa'],
+            rationale: 'Observed in AGENTS.md',
+          },
+        });
+        return {
+          sessionId: 'sess-1',
+          mode: 'execute',
+          planState: 'none',
+          plan: [],
+          events: [],
+          changeSet: null,
+          budget: { usedTokens: 10, maxTokens: 1000, excludedByIgnore: 0, redactedSecrets: 0 },
+          budgetStatus: {
+            usedTokens: 10,
+            maxTokens: 1000,
+            usedCostUsd: 0,
+            costKnown: true,
+            elapsedSecs: 1,
+            turns: 1,
+            contextTokensEstimate: 10,
+            contextWindow: 128000,
+            compactionsCount: 0,
+            cacheReadTokens: 0,
+          },
+          usage: { costKnown: true },
+          blockedTools: [],
+          cancelled: false,
+          assistantSummary: 'Proposed memory.',
+          transcript: [],
+          checkpoints: [],
+        };
+      }),
+    } as unknown as AiAgentBackendApi;
+
+    await TestBed.configureTestingModule({
+      providers: [
+        { provide: AI_BACKEND_API, useValue: aiBackend },
+        { provide: AI_AGENT_BACKEND_API, useValue: agentBackend },
+      ],
+    }).compileComponents();
+
+    const ai = TestBed.inject(AiAssistantService);
+    await ai.initialize('/tmp/demo-ws');
+    const agent = TestBed.inject(AiAgentService);
+    agent.setWorkspaceRoot('/tmp/demo-ws');
+
+    // Trigger handleBackendAgentEvent directly for deterministic unit proof
+    (
+      agent as unknown as {
+        handleBackendAgentEvent: (ev: unknown, ws: string) => void;
+      }
+    ).handleBackendAgentEvent(
+      {
+        kind: 'memoryProposed',
+        proposal: {
+          id: 'memprop-agent-1',
+          suggestedSlug: 'test-policy',
+          title: 'Test Policy',
+          content: 'Always add regression tests.',
+          tags: ['qa'],
+          rationale: 'Observed in AGENTS.md',
+        },
+      },
+      '/tmp/demo-ws',
+    );
+
+    expect(ai.pendingMemoryProposals().length).toBe(1);
+    expect(ai.pendingMemoryProposals()[0]?.suggestedSlug).toBe('test-policy');
+    expect(aiBackend.saveProjectMemory).not.toHaveBeenCalled();
+
+    // Explicit user confirmation persists to disk
+    await ai.confirmMemoryProposal('memprop-agent-1');
+    expect(aiBackend.saveProjectMemory).toHaveBeenCalledWith(
+      '/tmp/demo-ws',
+      expect.objectContaining({
+        slug: 'test-policy',
+        source: 'agent-confirmed',
+      }),
+    );
+  });
+
+  it('Audit #6, #9 & #12: CodeAnalysisPanel uses /v1/embeddings for OpenAI, wires Hybrid Search UI, and never fakes desktop rebuild without workspace', async () => {
+    const hybridResult = {
+      query: 'verify jwt',
+      mode: 'hybrid' as const,
+      model: 'nomic-embed-text',
+      hits: [
+        {
+          chunkId: 'src/auth.ts#1-5#0',
+          relPath: 'src/auth.ts',
+          symbolName: 'verifyJwt',
+          symbolKind: 'function',
+          startLine: 1,
+          endLine: 5,
+          language: 'typescript',
+          snippet: 'export function verifyJwt() {}',
+          score: 0.032,
+          ftsScore: 1.8,
+          vectorScore: 0.94,
+          graphBoost: 0.002,
+          matchReasons: ['FTS5 #1', 'Vector cosine 0.94'],
+        },
+      ],
+      elapsedMs: 6,
+      totalChunks: 10,
+      embeddedChunks: 10,
+      ignoredFiltered: 0,
+      notice: null,
+    };
+    const analysisBackend = {
+      getSemanticIndexStatus: vi.fn(async () => ({
+        mode: 'hybrid' as const,
+        provider: 'ollama' as const,
+        model: 'nomic-embed-text',
+        cloudConsent: false,
+        totalChunks: 10,
+        embeddedChunks: 10,
+        pendingChunks: 0,
+        vectorDimensions: 768,
+        exactScanLimit: 50_000,
+        reason: 'Hybrid active',
+      })),
+      loadEmbeddingConfig: vi.fn(async () => ({
+        provider: 'ollama' as const,
+        endpoint: 'http://127.0.0.1:11434',
+        model: 'nomic-embed-text',
+        cloudEmbeddingsConsent: false,
+        batchSize: 32,
+      })),
+      saveEmbeddingConfig: vi.fn(async (cfg) => cfg),
+      rebuildSemanticIndex: vi.fn(async () => ({
+        mode: 'hybrid' as const,
+        provider: 'ollama' as const,
+        model: 'nomic-embed-text',
+        cloudConsent: false,
+        totalChunks: 10,
+        embeddedChunks: 10,
+        pendingChunks: 0,
+        vectorDimensions: 768,
+        exactScanLimit: 50_000,
+        reason: 'Rebuilt',
+      })),
+      hybridSearch: vi.fn(async () => hybridResult),
+      startBackgroundIndex: vi.fn(async () => 'key'),
+      cancelBackgroundIndex: vi.fn(async () => true),
+      getIndexStats: vi.fn(async () => ({
+        indexedFiles: 5,
+        skippedFiles: 0,
+        removedFiles: 0,
+        totalSymbols: 10,
+        totalImports: 4,
+        totalCssVariables: 0,
+        elapsedMs: 2,
+        dbSizeBytes: 1024,
+      })),
+      getWorkspaceMetrics: vi.fn(async () => []),
+      getCodeClones: vi.fn(async () => []),
+      getDeadCode: vi.fn(async () => []),
+      invalidateCaches: vi.fn(async () => ({
+        indexedFiles: 0,
+        skippedFiles: 0,
+        removedFiles: 0,
+        totalSymbols: 0,
+        totalImports: 0,
+        totalCssVariables: 0,
+        elapsedMs: 1,
+        dbSizeBytes: 0,
+      })),
+    } as unknown as CodeAnalysisBackendApi;
+
+    await TestBed.configureTestingModule({
+      imports: [CodeAnalysisPanelComponent],
+      providers: [{ provide: CODE_ANALYSIS_BACKEND_API, useValue: analysisBackend }],
+    }).compileComponents();
+
+    const store = TestBed.inject(CodeAnalysisService);
+
+    // Audit #12: Desktop-backed rebuild with NO workspace root MUST NOT return fake totalChunks: 12
+    const emptyRebuild = await store.rebuildSemanticIndex('');
+    expect(emptyRebuild.totalChunks).toBe(0);
+    expect(emptyRebuild.reason).toContain('Open a workspace first');
+    expect(emptyRebuild.reason).not.toContain('Browser preview mode');
+
+    // Audit #6: OpenAI provider defaults to /v1/embeddings
+    const fixture = TestBed.createComponent(CodeAnalysisPanelComponent);
+    fixture.componentRef.setInput('initialTab', 'indexer');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    fixture.componentInstance.onEmbeddingProviderChange({
+      target: { value: 'openAi' },
+    } as unknown as Event);
+    expect(fixture.componentInstance.draftEmbeddingEndpoint()).toBe(
+      'https://api.openai.com/v1/embeddings',
+    );
+
+    // Audit #9: Interactive Hybrid Search UI executes runHybridSearch and renders ranked hit
+    store.workspaceRoot.set('/tmp/demo-ws');
+    fixture.componentInstance.hybridSearchQuery.set('verify jwt');
+    await fixture.componentInstance.onRunHybridSearch();
+    fixture.detectChanges();
+
+    const hitEl = fixture.nativeElement.querySelector(
+      '[data-testid="semantic-hybrid-hit"]',
+    ) as HTMLElement | null;
+    expect(hitEl).not.toBeNull();
+    expect(hitEl?.textContent).toContain('src/auth.ts:1-5');
+    expect(hitEl?.textContent).toContain('vec=0.940');
+  });
+
+  it('Audit #8: SettingsToolsPageComponent renders and saves User-Wide AI Rules', async () => {
+    const backend = createFakeContextBackend();
+    await TestBed.configureTestingModule({
+      imports: [SettingsToolsPageComponent],
+      providers: [{ provide: AI_BACKEND_API, useValue: backend }],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(SettingsToolsPageComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const section = fixture.nativeElement.querySelector(
+      '[data-testid="settings-user-rules-section"]',
+    ) as HTMLElement | null;
+    expect(section).not.toBeNull();
+    expect(section?.textContent).toContain('Strict Types');
+
+    fixture.componentInstance.newRuleTitle.set('Prefer Pure Rust');
+    fixture.componentInstance.newRuleGlobs.set('**/*.rs');
+    fixture.componentInstance.newRuleContent.set('No tauri dependency in crates/*.');
+    await fixture.componentInstance.addUserRule();
+    fixture.detectChanges();
+
+    expect(backend.saveUserRules).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          title: 'Prefer Pure Rust',
+          globs: ['**/*.rs'],
+        }),
+      ]),
+    );
   });
 });

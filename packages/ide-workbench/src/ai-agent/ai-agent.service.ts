@@ -5,8 +5,10 @@ import {
   ContextBundle,
   ContextItem,
   DiscoveredModelsResult,
+  MemoryProposal,
   ModelCatalogEntry,
 } from '../ai/ai.models';
+import { AiAssistantService } from '../ai/ai.service';
 import { AgentSessionHubEvent, PendingSessionApproval } from './agent-sessions.models';
 import { AgentSessionsService } from './agent-sessions.service';
 import {
@@ -484,6 +486,8 @@ export class AiAgentService {
   private readonly backend = inject(AI_AGENT_BACKEND_API, { optional: true }) ?? null;
   private readonly runtime = inject(DesktopRuntimeService);
   private readonly sessionsHub = inject(AgentSessionsService, { optional: true });
+  private readonly aiAssistant = inject(AiAssistantService, { optional: true });
+  readonly pendingMemoryProposals = signal<readonly MemoryProposal[]>([]);
   private seq = 200;
   private activeSessionId: string | null = null;
   private lastBackendChangeSet: BackendAiChangeSet | null = null;
@@ -2379,6 +2383,13 @@ export class AiAgentService {
         break;
       case 'changeSetProposed':
         this.ingestBackendChangeSet(ev.changeSet, workspaceRoot);
+        break;
+      case 'memoryProposed':
+        this.pendingMemoryProposals.update((list) => [
+          ev.proposal,
+          ...list.filter((item) => item.id !== ev.proposal.id),
+        ]);
+        this.aiAssistant?.proposeProjectMemory(ev.proposal);
         break;
       case 'checkpointCreated':
         this.checkpoints.update((list) => [

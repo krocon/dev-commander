@@ -534,6 +534,75 @@ export interface AnalysisExportEvent {
                     <span>Save Embedding Settings</span>
                   </button>
                 </div>
+
+                <!-- Interactive Semantic / Hybrid Search Test Bar (Prompt 016) -->
+                <div class="dc-an-hybrid-search" data-testid="semantic-hybrid-search-box">
+                  <label class="dc-an-stat-label" for="dc-an-hybrid-query">
+                    Test Semantic / Hybrid Search
+                  </label>
+                  <div class="dc-an-row">
+                    <input
+                      id="dc-an-hybrid-query"
+                      type="search"
+                      class="dc-an-input"
+                      data-testid="semantic-hybrid-query-input"
+                      placeholder="Query code chunks (FTS5 + vectors + import graph)..."
+                      [value]="hybridSearchQuery()"
+                      (input)="onHybridQueryInput($event)"
+                      (keydown.enter)="onRunHybridSearch()"
+                    />
+                    <button
+                      type="button"
+                      class="dc-an-btn dc-an-btn-accent"
+                      data-testid="semantic-hybrid-search-btn"
+                      [disabled]="!hybridSearchQuery().trim() || hybridSearchBusy()"
+                      (click)="onRunHybridSearch()"
+                    >
+                      <dc-icon name="search" [size]="12" />
+                      <span>{{ hybridSearchBusy() ? 'Searching...' : 'Search' }}</span>
+                    </button>
+                  </div>
+                  @if (store.lastHybridSearch(); as res) {
+                    <div class="dc-an-hybrid-results" data-testid="semantic-hybrid-results">
+                      <span class="dc-an-muted">
+                        Mode: <strong>{{ res.mode }}</strong> · {{ res.hits.length }} hit(s) in
+                        {{ res.elapsedMs }} ms
+                        @if (res.notice) {
+                          · {{ res.notice }}
+                        }
+                      </span>
+                      @for (hit of res.hits; track hit.chunkId) {
+                        <button
+                          type="button"
+                          class="dc-an-hybrid-hit"
+                          data-testid="semantic-hybrid-hit"
+                          (click)="
+                            openLocation.emit({ filePath: hit.relPath, line: hit.startLine })
+                          "
+                        >
+                          <span class="dc-an-mono">
+                            {{ hit.relPath }}:{{ hit.startLine }}-{{ hit.endLine }}
+                            @if (hit.symbolName) {
+                              ({{ hit.symbolName }})
+                            }
+                          </span>
+                          <span class="dc-an-muted">
+                            score={{ hit.score.toFixed(4) }}
+                            @if (hit.ftsScore !== null && hit.ftsScore !== undefined) {
+                              · fts={{ hit.ftsScore.toFixed(2) }}
+                            }
+                            @if (hit.vectorScore !== null && hit.vectorScore !== undefined) {
+                              · vec={{ hit.vectorScore.toFixed(3) }}
+                            }
+                            @if (hit.graphBoost > 0) {
+                              · graph=+{{ hit.graphBoost.toFixed(4) }}
+                            }
+                          </span>
+                        </button>
+                      }
+                    </div>
+                  }
+                </div>
               </div>
 
               <div class="dc-an-section">
@@ -951,6 +1020,40 @@ export interface AnalysisExportEvent {
       flex-direction: column;
       gap: 3px;
     }
+
+    .dc-an-hybrid-search {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 8px;
+      border-top: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-an-hybrid-results {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .dc-an-hybrid-hit {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      width: 100%;
+      padding: 5px 8px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .dc-an-hybrid-hit:hover {
+      background: var(--dc-bg-hover);
+      border-color: var(--dc-accent);
+    }
   `,
 })
 export class CodeAnalysisPanelComponent {
@@ -977,6 +1080,8 @@ export class CodeAnalysisPanelComponent {
   readonly draftEmbeddingEndpoint = signal<string>('http://127.0.0.1:11434');
   readonly draftEmbeddingModel = signal<string>('nomic-embed-text');
   readonly draftCloudConsent = signal<boolean>(false);
+  readonly hybridSearchQuery = signal<string>('');
+  readonly hybridSearchBusy = signal<boolean>(false);
 
   readonly selectedMetric = computed<CodeMetricRow | null>(() => {
     const list = this.store.filteredMetrics();
@@ -1178,7 +1283,7 @@ export class CodeAnalysisPanelComponent {
         this.draftEmbeddingModel.set('nomic-embed-text');
       }
     } else if (provider === 'openAi') {
-      this.draftEmbeddingEndpoint.set('https://api.openai.com/v1');
+      this.draftEmbeddingEndpoint.set('https://api.openai.com/v1/embeddings');
       this.draftEmbeddingModel.set('text-embedding-3-small');
     } else if (provider === 'gemini') {
       this.draftEmbeddingEndpoint.set('https://generativelanguage.googleapis.com/v1beta');
@@ -1219,6 +1324,23 @@ export class CodeAnalysisPanelComponent {
       );
     } catch (err) {
       this.exportNotice.set(`Rebuild failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  onHybridQueryInput(event: Event): void {
+    this.hybridSearchQuery.set((event.target as HTMLInputElement).value);
+  }
+
+  async onRunHybridSearch(): Promise<void> {
+    const q = this.hybridSearchQuery().trim();
+    if (!q) {
+      return;
+    }
+    this.hybridSearchBusy.set(true);
+    try {
+      await this.store.runHybridSearch(q, 10);
+    } finally {
+      this.hybridSearchBusy.set(false);
     }
   }
 

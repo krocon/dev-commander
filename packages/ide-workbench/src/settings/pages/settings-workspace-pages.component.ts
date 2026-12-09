@@ -1,5 +1,6 @@
-import { Component, computed, inject, input } from '@angular/core';
+import { Component, OnInit, computed, inject, input, signal } from '@angular/core';
 import { ThemeService } from '@dev-commander/ui-kit';
+import { UserRuleEntry } from '../../ai/ai.models';
 import { AiAssistantService } from '../../ai/ai.service';
 import {
   AiProviderKind,
@@ -650,17 +651,181 @@ export class SettingsLanguagesPageComponent {
             API keys for Anthropic, OpenAI, and Gemini can be saved securely in the OS Keychain
             directly from the AI Assistant panel.
           </p>
+
+          <!-- User-Wide AI Rules (persisted in app_config_dir()/user_rules.json, Prompt 016) -->
+          <div
+            class="dc-user-rules-box"
+            [class.dc-search-hit]="matches('user rules instructions agents cursor copilot prompt')"
+            data-testid="settings-user-rules-section"
+          >
+            <h3 class="dc-subsection-title">User-Wide AI Rules (All Projects)</h3>
+            <p class="dc-hint">
+              Applied uniformly across AI Chat, Agent, Inline-Edit, and Code Review alongside
+              project rule files (AGENTS.md, CLAUDE.md, GEMINI.md, .cursor/rules/*,
+              .github/instructions/*).
+            </p>
+            @for (rule of ai.userRules(); track rule.id) {
+              <div class="dc-row-inline" data-testid="settings-user-rule-item">
+                <label class="dc-checkbox-label">
+                  <input
+                    type="checkbox"
+                    [checked]="rule.enabled"
+                    (change)="toggleUserRule(rule.id)"
+                  />
+                  <strong>{{ rule.title }}</strong>
+                </label>
+                @if (rule.globs.length > 0) {
+                  <span class="dc-hint">globs: {{ rule.globs.join(', ') }}</span>
+                }
+                <button
+                  type="button"
+                  class="dc-btn"
+                  [attr.aria-label]="'Delete user rule ' + rule.title"
+                  (click)="deleteUserRule(rule.id)"
+                >
+                  Delete
+                </button>
+              </div>
+            }
+            @if (ai.userRules().length === 0) {
+              <p class="dc-hint">No user-wide AI rules configured yet.</p>
+            }
+            <div class="dc-user-rule-form">
+              <input
+                type="text"
+                class="dc-input"
+                placeholder="Rule title (e.g. Strict TypeScript)"
+                aria-label="New user AI rule title"
+                data-testid="settings-user-rule-title"
+                [value]="newRuleTitle()"
+                (input)="onNewRuleTitle($event)"
+              />
+              <input
+                type="text"
+                class="dc-input"
+                placeholder="Optional globs (comma-separated, e.g. **/*.ts, **/*.rs)"
+                aria-label="New user AI rule globs"
+                data-testid="settings-user-rule-globs"
+                [value]="newRuleGlobs()"
+                (input)="onNewRuleGlobs($event)"
+              />
+              <textarea
+                rows="3"
+                class="dc-input"
+                placeholder="Rule instruction text..."
+                aria-label="New user AI rule content"
+                data-testid="settings-user-rule-content"
+                [value]="newRuleContent()"
+                (input)="onNewRuleContent($event)"
+              ></textarea>
+              <button
+                type="button"
+                class="dc-btn"
+                data-testid="settings-user-rule-add"
+                [disabled]="!newRuleTitle().trim() || !newRuleContent().trim()"
+                (click)="addUserRule()"
+              >
+                Add User Rule
+              </button>
+            </div>
+          </div>
         }
       </div>
     </div>
   `,
-  styles: [SETTINGS_PAGE_STYLES],
+  styles: [
+    SETTINGS_PAGE_STYLES,
+    `
+      .dc-user-rules-box {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px solid var(--dc-border-subtle);
+      }
+      .dc-subsection-title {
+        margin: 0;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .dc-user-rule-form {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-width: 480px;
+      }
+    `,
+  ],
 })
-export class SettingsToolsPageComponent {
+export class SettingsToolsPageComponent implements OnInit {
   readonly searchQuery = input<string>('');
   readonly store = inject(SettingsStoreService);
   protected readonly ai = inject(AiAssistantService, { optional: true });
   readonly draft = this.store.draft;
+
+  readonly newRuleTitle = signal<string>('');
+  readonly newRuleGlobs = signal<string>('');
+  readonly newRuleContent = signal<string>('');
+
+  ngOnInit(): void {
+    void this.ai?.loadUserRules();
+  }
+
+  onNewRuleTitle(event: Event): void {
+    this.newRuleTitle.set((event.target as HTMLInputElement).value);
+  }
+
+  onNewRuleGlobs(event: Event): void {
+    this.newRuleGlobs.set((event.target as HTMLInputElement).value);
+  }
+
+  onNewRuleContent(event: Event): void {
+    this.newRuleContent.set((event.target as HTMLTextAreaElement).value);
+  }
+
+  async addUserRule(): Promise<void> {
+    if (!this.ai) {
+      return;
+    }
+    const title = this.newRuleTitle().trim();
+    const content = this.newRuleContent().trim();
+    if (!title || !content) {
+      return;
+    }
+    const globs = this.newRuleGlobs()
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    const next: UserRuleEntry = {
+      id: `user-rule-${Date.now()}`,
+      title,
+      content,
+      globs,
+      enabled: true,
+    };
+    await this.ai.saveUserRules([...this.ai.userRules(), next]);
+    this.newRuleTitle.set('');
+    this.newRuleGlobs.set('');
+    this.newRuleContent.set('');
+  }
+
+  async toggleUserRule(ruleId: string): Promise<void> {
+    if (!this.ai) {
+      return;
+    }
+    const updated = this.ai
+      .userRules()
+      .map((r) => (r.id === ruleId ? { ...r, enabled: !r.enabled } : r));
+    await this.ai.saveUserRules(updated);
+  }
+
+  async deleteUserRule(ruleId: string): Promise<void> {
+    if (!this.ai) {
+      return;
+    }
+    await this.ai.saveUserRules(this.ai.userRules().filter((r) => r.id !== ruleId));
+  }
 
   matches(keywords: string): boolean {
     return matchesSettingsSearch(this.searchQuery(), keywords);
