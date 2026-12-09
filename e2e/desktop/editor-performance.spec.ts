@@ -278,8 +278,8 @@ for (const l of typingLogs) {
     l.cmd === 'editor_list_buffers' ||
     l.cmd === 'editor_get_viewport_brackets' ||
     l.cmd === 'editor_get_text' ||
-    l.cmd === 'editor_get_minimap' ||
-    l.cmd === 'editor_get_folds' ||
+    l.cmd === 'editor_get_minimap_slice' ||
+    l.cmd === 'editor_get_buffer_folds' ||
     l.cmd === 'editor_get_frame'
   ) {
     editorIpcCount += 1;
@@ -414,7 +414,7 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
         {
           fileName: 'small-200.ts',
           expectedSnippet: 'Auto-generated TypeScript',
-          keystrokes: 25,
+          keystrokes: 40,
           scrollSteps: 8,
           horizontalScroll: false,
           saveAfterEdit: false,
@@ -428,7 +428,7 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
         {
           fileName: 'medium-20000.ts',
           expectedSnippet: 'Auto-generated TypeScript',
-          keystrokes: 25,
+          keystrokes: 40,
           scrollSteps: 8,
           horizontalScroll: false,
           saveAfterEdit: false,
@@ -442,7 +442,7 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
         {
           fileName: 'single-50mb.txt',
           expectedSnippet: '{"i":00000,"k":"0123456789abcdef"',
-          keystrokes: 20,
+          keystrokes: 40,
           scrollSteps: 8,
           horizontalScroll: true,
           saveAfterEdit: false,
@@ -456,7 +456,7 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
         {
           fileName: 'large-100mb.log',
           expectedSnippet: '2026-12-09T',
-          keystrokes: 20,
+          keystrokes: 40,
           scrollSteps: 8,
           horizontalScroll: false,
           saveAfterEdit: true,
@@ -470,21 +470,23 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
           JSON.stringify({ small, medium, large, singleLine }),
       );
 
-      // Budget gates (Documented in prompts/021-*.design.md):
+      // Budget gates (1:1 synchronized with prompts/021-*.design.md Section 2):
       // - Target on Release build: keydown -> DOM frame p95 < 16 ms normal, < 33 ms large.
       // - Desktop E2E runs against the unoptimized Rust debug binary (`opt-level = 0`) inside a
-      //   60 Hz WKWebView (16.67 ms VSync), so debug-build budgets account for VSync + unoptimized Rust:
-      //   - Pure Rust IPC roundtrip p95: < 28 ms normal (CI < 40 ms), < 38 ms large (CI < 55 ms)
-      //   - Full keydown -> DOM frame p95: < 36 ms normal (CI < 50 ms), < 48 ms large (CI < 70 ms)
+      //   60 Hz WKWebView (16.67 ms VSync):
+      //   - Pure Rust IPC roundtrip p95: < 24 ms normal (CI < 32 ms), < 38 ms large (CI < 48 ms)
+      //   - Full keydown -> DOM frame p95: < 28 ms normal (CI < 40 ms), < 48 ms large (CI < 60 ms)
       //   - Editor hot-path IPCs per keystroke: <= 1.0 (zero follow-up listBuffers/brackets/fullText IPCs)
+      //   - Zero editor_get_text calls on open or typing across all 4 scenarios
       const isCi = Boolean(process.env['CI']);
-      const smallDomP95BudgetMs = isCi ? 50 : 36;
-      const largeDomP95BudgetMs = isCi ? 70 : 48;
-      const smallIpcP95BudgetMs = isCi ? 40 : 28;
-      const largeIpcP95BudgetMs = isCi ? 55 : 38;
+      const smallDomP95BudgetMs = isCi ? 40 : 28;
+      const largeDomP95BudgetMs = isCi ? 60 : 48;
+      const smallIpcP95BudgetMs = isCi ? 32 : 24;
+      const largeIpcP95BudgetMs = isCi ? 48 : 38;
 
       // Assertions — Scenario 1 (200-line TS)
       expect(small.tier).toBe('standard');
+      expect(small.openFullTextCalls).toBe(0);
       expect(small.typingFullTextCalls).toBe(0);
       expect(small.editorIpcPerKeystroke).toBeLessThanOrEqual(1.0);
       expect(small.ipcP95Ms).toBeLessThan(smallIpcP95BudgetMs);
@@ -496,7 +498,7 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
       expect(medium.tier).toBe('elevated');
       expect(medium.openFullTextCalls).toBe(0);
       expect(medium.typingFullTextCalls).toBe(0);
-      expect(medium.editorIpcPerKeystroke).toBeLessThanOrEqual(1.05);
+      expect(medium.editorIpcPerKeystroke).toBeLessThanOrEqual(1.0);
       expect(medium.ipcP95Ms).toBeLessThan(largeIpcP95BudgetMs);
       expect(medium.p95Ms).toBeLessThan(largeDomP95BudgetMs);
       expect(medium.hasFolds).toBe(true);
@@ -511,13 +513,16 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
       expect(large.p95Ms).toBeLessThan(largeDomP95BudgetMs);
       expect(large.saveMs).toBeGreaterThan(0);
 
-      // Verify the 2 warm-up + 20 measured typed characters ('zyabcdefghijklmnopqrst') were persisted to disk!
+      // Verify the 2 warm-up + 40 measured typed characters were persisted to disk!
+      const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+      const expectedTyped =
+        'zy' + Array.from({ length: 40 }, (_, i) => chars[i % chars.length]).join('');
       const verifyFd = fs.openSync(largeLogPath, 'r');
       try {
-        const headBuf = Buffer.alloc(64);
-        fs.readSync(verifyFd, headBuf, 0, 64, 0);
+        const headBuf = Buffer.alloc(96);
+        fs.readSync(verifyFd, headBuf, 0, 96, 0);
         const headStr = headBuf.toString('utf8');
-        expect(headStr.startsWith('zyabcdefghijklmnopqrst2026-12-09')).toBe(true);
+        expect(headStr.startsWith(`${expectedTyped}2026-12-09`)).toBe(true);
       } finally {
         fs.closeSync(verifyFd);
       }

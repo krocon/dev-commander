@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { InMemoryEditorBackend, evaluateLargeFileProfileClient } from '@dev-commander/super-editor';
+import {
+  InMemoryEditorBackend,
+  MoveDirection,
+  MoveGranularity,
+  evaluateLargeFileProfileClient,
+} from '@dev-commander/super-editor';
 import rawConformanceSuite from '../../../../tests/conformance/editor-engine-conformance.json';
 
 interface ConformanceSuite {
@@ -34,6 +39,17 @@ interface ConformanceSuite {
     readonly steps: readonly (
       | { readonly op: 'setCaret'; readonly line: number; readonly column: number }
       | { readonly op: 'addCaret'; readonly line: number; readonly column: number }
+      | {
+          readonly op: 'setSelection';
+          readonly anchor: { readonly line: number; readonly column: number };
+          readonly head: { readonly line: number; readonly column: number };
+        }
+      | {
+          readonly op: 'moveCarets';
+          readonly direction: MoveDirection;
+          readonly granularity: MoveGranularity;
+          readonly extend?: boolean;
+        }
       | { readonly op: 'insertText'; readonly text: string }
       | { readonly op: 'insertWithAutoClose'; readonly text: string }
       | { readonly op: 'insertNewline' }
@@ -52,6 +68,8 @@ interface ConformanceSuite {
     readonly expect: {
       readonly text?: string;
       readonly caret?: { readonly line: number; readonly column: number };
+      readonly anchor?: { readonly line: number; readonly column: number };
+      readonly virtualCol?: number;
       readonly caretCount?: number;
       readonly dirty?: boolean;
       readonly totalLines?: number;
@@ -121,6 +139,17 @@ describe('Prompt 021 (Requirement E): Shared Rust <-> TS Editor Engine Conforman
           case 'addCaret':
             await backend.addCaret(buf.id, { line: step.line, column: step.column });
             break;
+          case 'setSelection':
+            await backend.setSelection(buf.id, step.anchor, step.head);
+            break;
+          case 'moveCarets':
+            await backend.moveCarets(
+              buf.id,
+              step.direction,
+              step.granularity,
+              step.extend ?? false,
+            );
+            break;
           case 'insertText':
             await backend.insertText(buf.id, step.text);
             break;
@@ -167,6 +196,12 @@ describe('Prompt 021 (Requirement E): Shared Rust <-> TS Editor Engine Conforman
       }
       if (c.expect.caret !== undefined) {
         expect(frame.caret).toEqual(c.expect.caret);
+      }
+      if (c.expect.anchor !== undefined) {
+        expect(frame.carets[0]?.anchor).toEqual(c.expect.anchor);
+      }
+      if (c.expect.virtualCol !== undefined) {
+        expect(frame.carets[0]?.virtualCol).toBe(c.expect.virtualCol);
       }
       if (c.expect.caretCount !== undefined) {
         expect(frame.carets.length).toBe(c.expect.caretCount);

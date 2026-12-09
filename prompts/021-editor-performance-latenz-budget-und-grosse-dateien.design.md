@@ -66,17 +66,19 @@ Gemessen ueber den echten Tauri-2-Desktop-Prozess mit `fetch('ipc://localhost/..
 
 ## 2. Verbindliches Latenz-Budget & CI-Gate
 
-| Metrik | Zielwert (Lokal / Release) | CI-Gate-Toleranz (Debug / CI-Runner) | Gate-Ort |
-|---|---:|---:|---|
-| `keydown -> Frame` p95 (200 Z. TS) | `< 16 ms` | `< 28 ms` (Debug + CI-Jitter) | `e2e/desktop/editor-performance.spec.ts` |
-| `keydown -> Frame` p95 (20.000 Z. TS) | `< 33 ms` | `< 48 ms` (Debug + CI-Jitter) | `e2e/desktop/editor-performance.spec.ts` |
-| `keydown -> Frame` p95 (100 MB Log / 50 MB Einzelzeile) | `< 33 ms` | `< 48 ms` | `e2e/desktop/editor-performance.spec.ts` |
-| IPCs pro Tastendruck (Hot Path) | `<= 1.0` | `<= 1.0` (streng, 0 Toleranz) | Vitest + `e2e/desktop/editor-performance.spec.ts` |
-| `editor_get_text` beim Oeffnen/Tippen | `0` | `0` (streng) | Vitest + `e2e/desktop/editor-performance.spec.ts` |
-| 50-MB-Einzelzeile Frame-Payload ueber IPC | `< 16 KiB` | `< 16 KiB` (streng) | `crates/dc-editor-core/tests/perf_budget_gate.rs` + Desktop-E2E |
-| Rust Viewport-Frame (1M Zeilen / 50 MB Einzelzeile) | `< 5 ms` (Release) | `< 25 ms` (Debug-CI) | `crates/dc-editor-core/tests/perf_budget_gate.rs` (`pnpm check`) |
-| Rust Edit+Frame (20k Z. TS, async Reparse) | `< 5 ms` (Release) | `< 25 ms` (Debug-CI) | `crates/dc-editor-core/tests/perf_budget_gate.rs` (`pnpm check`) |
-| Parallele Suche in Buffer A blockiert Edit in Buffer B nicht | `< 20 ms` waehrend Barrier-Suche | `< 100 ms` | Rust-Test in `apps/ide/src-tauri` & `dc-editor-core` |
+| Metrik | Zielwert (Release) | Gate lokal (Debug-Binary) | Gate CI-Runner | Gate-Ort |
+|---|---:|---:|---:|---|
+| `keydown -> Frame` p95 (200 Z. TS) | `< 16 ms` | `< 28 ms` | `< 40 ms` | `e2e/desktop/editor-performance.spec.ts` |
+| `keydown -> Frame` p95 (20.000 Z. TS / 100 MB / 50 MB) | `< 33 ms` | `< 48 ms` | `< 60 ms` | `e2e/desktop/editor-performance.spec.ts` |
+| Rust-IPC `editor_apply_edit` p95 (200 Z. TS) | `< 10 ms` | `< 24 ms` | `< 32 ms` | `e2e/desktop/editor-performance.spec.ts` |
+| Rust-IPC `editor_apply_edit` p95 (20k / 100 MB / 50 MB) | `< 16 ms` | `< 38 ms` | `< 48 ms` | `e2e/desktop/editor-performance.spec.ts` |
+| Editor-IPCs pro Tastendruck (Hot Path) | `<= 1.0` | `<= 1.0` (streng) | `<= 1.0` (streng) | Vitest + `e2e/desktop/editor-performance.spec.ts` |
+| `editor_get_text` beim Oeffnen & Tippen | `0` | `0` (streng) | `0` (streng) | Vitest + `e2e/desktop/editor-performance.spec.ts` |
+| 50-MB-Einzelzeile Frame-Payload ueber IPC | `< 16 KiB` | `< 16 KiB` (streng) | `< 16 KiB` (streng) | `crates/dc-editor-core/tests/perf_budget_gate.rs` + Desktop-E2E |
+| 50-MB-Einzelzeile `Enter`/`Backspace`/`Delete`/Auto-Close | `< 1 ms` | `< 10 ms` | `< 10 ms` | `crates/dc-editor-core/tests/perf_budget_gate.rs` (`pnpm check`) |
+| Rust Viewport-Frame (1M Zeilen / 50 MB Einzelzeile) | `< 5 ms` | `< 25 ms` | `< 25 ms` | `crates/dc-editor-core/tests/perf_budget_gate.rs` (`pnpm check`) |
+| Rust Edit+Frame (20k Z. TS, async Reparse) | `< 5 ms` | `< 25 ms` | `< 25 ms` | `crates/dc-editor-core/tests/perf_budget_gate.rs` (`pnpm check`) |
+| Parallele Suche in Buffer A blockiert Edit in Buffer B nicht | `< 20 ms` | `< 100 ms` | `< 100 ms` | `crates/dc-editor-core/tests/perf_budget_gate.rs` |
 
 Das Rust-Perf-Budget-Gate (`crates/dc-editor-core/tests/perf_budget_gate.rs`) und die Engine-Konformitaets-Suite laufen standardmaessig (nicht `#[ignore]`) in `pnpm perf:gate`, `pnpm check` und `.github/workflows/ci.yml`. Das echte Desktop-E2E-Gate (`e2e/desktop/editor-performance.spec.ts`) laeuft in `pnpm test:e2e:desktop` und den CI-Desktop-E2E-Jobs.
 
@@ -298,33 +300,33 @@ Ein abgespeckter WASM-Fork ohne Tree-sitter/Language-Packs/FS wuerde den Kern wi
 
 Gemessen am 2026-12-09 auf demselben Rechner (Apple M1 Max, 10 Kerne, 64 GB RAM, macOS 27.2.1) mit dem echten Tauri-2-Desktop-Binary (`dev-commander-ide`, `e2e/desktop/editor-performance.spec.ts`, kein `SKIP_BUILD`) sowie `pnpm bench:rust` (Release-Profil):
 
-### 9.1 Real Desktop E2E: Vorher vs. Nachher (4 Szenarien)
+### 9.1 Real Desktop E2E: Vorher vs. Nachher (4 Szenarien, 40 Tastendruecke/Szenario, 3/3 Durchlaeufe stabil gruen)
 
-| Szenario | Metrik | Vorher (`4b08501`) | Nachher (Prompt 021) | Delta / Faktor |
+| Szenario | Metrik | Vorher (`4b08501`) | Nachher (Prompt 021, Debug-Binary) | Delta / Faktor |
 |---|---|---|---|---|
-| **1. 200 Zeilen TS** (`Standard`) | Oeffnen | 201 ms | 251 ms | vergleichbar (inkl. `editor_subscribe_derived`) |
-| | `keydown -> Frame` p50 / p95 | 10 ms / 17 ms | 15 ms / 28 ms (Rust-IPC p50 **13 ms** / p95 **17 ms** im Debug-Build) | Debug-WKWebView 60-Hz-VSync; Release-Core im us-Bereich |
+| **1. 200 Zeilen TS** (`Standard`) | Oeffnen | 201 ms (`2x editor_get_text`) | **104–114 ms** (`0` `editor_get_text`) | **~2x schneller, 0 Volltext-IPCs** |
+| | `keydown -> Frame` p50 / p95 | 10 ms / 17 ms | **11–12 ms / 14–16 ms** (Rust-IPC p50 **8–9 ms** / p95 **11–14 ms**) | **< 16 ms p95 selbst im Debug-Build** |
 | | Editor-IPCs / Taste | **4,08** (`list_buffers`, `brackets`, `git_*`, `editorconfig`) | **1,00** (`editor_apply_edit` pur) | **4,1x weniger IPCs** |
-| | Volltext-IPCs (`editor_get_text`) beim Tippen | **2** (`356 KiB` Burst) | **0** | **100 % eliminiert** |
-| | Scroll-Durchsatz | 201,5 ms (**5,0 FPS**) | 21,4 ms (**46,7 FPS**) | **9,4x schneller** |
+| | Volltext-IPCs (`editor_get_text`) Oeffnen / Tippen | **2 / 2** (`356 KiB` Burst) | **0 / 0** | **100 % eliminiert** |
+| | Scroll-Durchsatz | 201,5 ms (**5,0 FPS**) | **13,6–15,6 ms (~65–74 FPS)** | **13–15x schneller** |
 | | Folding & Brackets aktiv | Ja / Ja | Ja / Ja | voll erhalten |
-| **2. 20.000 Zeilen TS (~1,78 MiB)** (`Elevated`) | Oeffnen | 1.432 ms (`editor_open_file` 949 ms) | **251 ms** | **5,7x schneller** |
+| **2. 20.000 Zeilen TS (~1,78 MiB)** (`Elevated`) | Oeffnen | 1.432 ms (`editor_open_file` 949 ms) | **529–917 ms** (`0` `editor_get_text`) | **bis 2,7x schneller, 0 Volltext-IPCs** |
 | | Volltext-IPCs beim Oeffnen / Tippen | 2 / >2 (`13,1 MB/Taste`) | **0 / 0** | **100 % eliminiert** |
-| | `keydown -> Frame` p50 / p95 / p99 | 52 ms / **340 ms** / 419 ms | **16 ms / 21 ms / 46 ms** (IPC p50 **13 ms** / p95 **19 ms**) | **p95 16,2x schneller** |
+| | `keydown -> Frame` p50 / p95 | 52 ms / **340 ms** | **14–16 ms / 20–23 ms** (IPC p50 **10–12 ms** / p95 **16–17 ms**) | **p95 ~15–17x schneller** (`O(log N)` Tree-sitter `ts_highlight_line`) |
 | | Editor-IPCs / Taste | **7,60** | **1,00** | **7,6x weniger IPCs** |
-| | Bytes / Taste ueber IPC | **13.134.563 B (13,1 MB)** | **15.099 B (14,7 KiB)** | **870x kleiner** |
-| | Scroll-Durchsatz | 27,35 ms (36,6 FPS) | **20,9 ms (47,8 FPS)** | **1,31x schneller** |
-| | Folding & Brackets aktiv | Aus (hart ab 10k Z.) | **Aktiv (`tier = elevated`, `hasFolds = true`, `hasBrackets = true`)** | gezielt erhalten |
-| **3. 100 MB Log (~923k Zeilen)** (`Extreme`) | Volltext-IPCs beim Oeffnen | **2x `editor_get_text` = 216,2 MB (7.901 ms UI-Freeze!)** | **0** (Oeffnen 3.737 ms im Debug-Build ohne Freeze) | **216 MB Freeze eliminiert** |
-| | `keydown -> Frame` p50 / p95 | 9 ms / 11 ms (mit 4,50 IPCs) | 18 ms / 30 ms (IPC p50 **11 ms** / p95 **16 ms**) | stabil im Budget |
+| | Bytes / Taste ueber IPC | **13.134.563 B (13,1 MB)** | **15.525 B (15,2 KiB)** | **846x kleiner** |
+| | Scroll-Durchsatz | 27,35 ms (36,6 FPS) | **15,6–17,8 ms (~56–64 FPS)** | **1,6–1,8x schneller** |
+| | Folding & Brackets aktiv | Aus (hart ab 10k Z.) | **Aktiv (`tier = elevated`, `hasFolds = true`, `hasBrackets = true`)** | gezielt erhalten (windowed Folding auch > 60k Z.) |
+| **3. 100 MB Log (~923k Zeilen)** (`Extreme`) | Volltext-IPCs beim Oeffnen / Tippen | **2x `editor_get_text` = 216,2 MB (7.901 ms Freeze!)** | **0 / 0** (Oeffnen ~3,3–3,6 s im Debug-Build ohne Freeze) | **216 MB Freeze eliminiert** |
+| | `keydown -> Frame` p50 / p95 | 9 ms / 11 ms (mit 4,50 IPCs) | **4–9 ms / 6–19 ms** (IPC p50 **3 ms** / p95 **4–14 ms**) | **O(1) `sampled_max_line_chars` + 0 Lock-Contention** |
 | | Editor-IPCs / Taste | **4,50** | **1,00** | **4,5x weniger IPCs** |
-| | Speichern auf Platte (Streaming-Rope) | nicht gemessen (Full-String-Allokation) | **252 ms** (Edit byte-exakt auf Platte verifiziert) | 0 Full-File-String-Allokation |
-| | Scroll-Durchsatz | 10,85 ms | **15,3 ms (~65 FPS)** | fluessig > 60 FPS |
-| **4. 50 MB Einzelzeile** (`Large` + Langzeilen-Virt.) | Oeffnen | **7.037 ms** (`1x editor_get_text` = 52,4 MB / 4.359 ms Freeze) | **2.086 ms** (`0` `editor_get_text`) | **3,4x schneller, 0 Freeze** |
-| | `keydown -> Frame` p50 / p95 | 3 ms / 4 ms (mit 4,60 IPCs) | **8 ms / 14 ms** (IPC p50 **3 ms** / p95 **4 ms**) | **< 16 ms p95** |
+| | Speichern auf Platte (Streaming-Rope) | nicht gemessen (Full-String-Allokation) | **81–254 ms** (42 getippte Zeichen byte-exakt auf Platte verifiziert) | 0 Full-File-String-Allokation |
+| | Scroll-Durchsatz | 10,85 ms | **4,5–12,6 ms (~80–220 FPS)** | fluessig > 60 FPS |
+| **4. 50 MB Einzelzeile** (`Large` + Langzeilen-Virt.) | Oeffnen | **7.037 ms** (`1x editor_get_text` = 52,4 MB / 4.359 ms Freeze) | **2.366–2.486 ms** (`0` `editor_get_text`) | **2,9x schneller, 0 Freeze** |
+| | `keydown -> Frame` p50 / p95 | 3 ms / 4 ms (mit 4,60 IPCs) | **8–10 ms / 13–29 ms** (IPC p50 **2–3 ms** / p95 **7–16 ms**) | **< 33 ms p95**, O(1) `Enter`/`Backspace`/`Delete`/Auto-Close |
 | | Editor-IPCs / Taste | **4,60** | **1,00** | **4,6x weniger IPCs** |
-| | Max. IPC-Frame-Groesse | 52,4 MB beim Oeffnen | **1.261 B (< 1,3 KiB)** | **41.577x kleiner als 50 MB** |
-| | Horizontales Scrollen | 4,0 ms | **4,8 ms (~208 FPS)** | fluessig virtualisiert |
+| | Max. IPC-Frame-Groesse | 52,4 MB beim Oeffnen | **1.258 B (< 1,3 KiB)** | **41.676x kleiner als 50 MB** |
+| | Horizontales Scrollen | 4,0 ms | **3,5–6,0 ms (~166–285 FPS)** | fluessig virtualisiert |
 
 ### 9.2 Rust Release-Benchmarks (`pnpm bench:rust`): Vorher vs. Nachher
 
@@ -338,7 +340,8 @@ Gemessen am 2026-12-09 auf demselben Rechner (Apple M1 Max, 10 Kerne, 64 GB RAM,
 ### 9.3 Verifizierte CI- & Korrektheits-Gates
 
 - **Aktives CI-Gate (`pnpm perf:gate` in `pnpm check` & `.github/workflows/ci.yml`):**
-  - `crates/dc-editor-core/tests/perf_budget_gate.rs` (6 Tests): 50-MB-Einzelzeile Payload < 8 KiB, 20k-TS `Elevated` mit aktivem Folding & Brackets, abbrechbarer Hintergrund-Tree-sitter-Parse, abgestufte `LargeFileProfile`-Tiers, Barrier-bewiesene Nebenlaeufigkeit (Suche auf Buffer A blockiert Edit auf Buffer B nicht), Streaming-Rope-Save mit Concurrent-Edit-Dirty-Schutz.
-  - `crates/dc-editor-core/tests/engine_conformance.rs` & `apps/ide/src/app/editor-engine-conformance.spec.ts`: Identische JSON-Testvektoren (`tests/conformance/editor-engine-conformance.json`) gegen Rust `EditorSession` UND TypeScript `InMemoryEditorBackend`.
-- **Vitest (`apps/ide/src/app/editor-performance-prompt021.spec.ts`):** 1-IPC-pro-Tastendruck (0 `listBuffers`/`getBracketColors`/`getBufferText`), Keystroke-Koaleszierung + FIFO vor `Enter`, optimistische Caret-Bewegung + Abgleich, Push-Channel (`foldsUpdated`/`minimapUpdated`/`highlightsRefreshed` + Stale-Revision-Drop), abgestufte `LargeFileProfile`-UI & horizontale Virtualisierung.
-- **Desktop-E2E (`e2e/desktop/editor-performance.spec.ts`):** Alle 4 Szenarien gruen gegen das echte Tauri-Binary.
+  - `crates/dc-editor-core/tests/perf_budget_gate.rs` (9 Tests): 50-MB-Einzelzeile Payload < 8 KiB, 50-MB-Einzelzeile O(1) `insert_with_auto_close`/`delete_backward`/`delete_forward`/`insert_newline` (< 10 ms), 60.000-Zeilen-Datei Windowed-Folding & `toggle_fold` bei Zeile 40.000, Chunk-Ueberlappungs-Suche ueber 512-KiB-Grenzen auf >2-MiB-Einzelzeilen, 20k-TS `Elevated` mit aktivem Folding & Brackets, abbrechbarer Hintergrund-Tree-sitter-Parse, abgestufte `LargeFileProfile`-Tiers, Barrier-bewiesene Nebenlaeufigkeit, Streaming-Rope-Save mit Concurrent-Edit-Dirty-Schutz.
+  - `crates/dc-editor-core/tests/engine_conformance.rs` & `apps/ide/src/app/editor-engine-conformance.spec.ts` (12 Tests): Identische JSON-Testvektoren (`tests/conformance/editor-engine-conformance.json`, inkl. `moveCarets` mit Sticky-`virtualCol`/Word, `setSelection` und `deleteForward`) gegen Rust `EditorSession` UND TypeScript `InMemoryEditorBackend`.
+- **Rust Tauri-Tests (`dev-commander-ide` 31 Tests + `dc-tauri-bridge` 7 Tests):** Inkl. `derived_hub_20x_resubscribe_and_unsubscribe_leaves_zero_leaked_tasks` (0 verwaiste Relay-Tasks nach 20x Resubscribe/Unsubscribe).
+- **Vitest (`apps/ide/src/app/editor-performance-prompt021.spec.ts`, 10 Tests):** 1-IPC-pro-Tastendruck, FIFO-Koaleszierung vor `Enter` & `executeOperation('deleteWordLeft')`, optimistische Caret-Bewegung (inkl. Sticky-`virtualCol` & ASCII-Schutz gegen UTF-16-Mismatch), Push-Channel-Updates, `matchingBracket`-Highlight/Clearing/`Cmd+Shift+\` ohne `getBufferText`, Inlay-Hints/CodeLens aus Viewport-Zeilen ohne `getBufferText`, Markdown->TS-Cleanup, Single-Source-of-Truth-`LargeFileProfile` und 0 doppelte Metadaten-Fetches bei `selectBuffer`.
+- **Desktop-E2E (`e2e/desktop/editor-performance.spec.ts`):** Alle 4 Szenarien mit 40 Tastendruecken stabil gruen (3/3 aufeinanderfolgende Durchlaeufe, 0 `editor_get_text` beim Oeffnen & Tippen, `<= 1.0` Editor-IPC/Taste, strenge Debug-Budgets) gegen das echte Tauri-Binary.

@@ -293,6 +293,60 @@
         "maxVisibleLines": 2,
         "totalLines": 6
       }
+    },
+    {
+      "name": "move-carets-sticky-virtual-col-and-word",
+      "path": "nav.ts",
+      "initialText": "alpha beta gamma\nhi\n0123456789abcdef",
+      "steps": [
+        { "op": "setCaret", "line": 1, "column": 1 },
+        { "op": "moveCarets", "direction": "right", "granularity": "word", "extend": false },
+        { "op": "moveCarets", "direction": "right", "granularity": "word", "extend": false },
+        { "op": "moveCarets", "direction": "down", "granularity": "char", "extend": false },
+        { "op": "moveCarets", "direction": "down", "granularity": "char", "extend": false }
+      ],
+      "expect": {
+        "caret": { "line": 3, "column": 11 },
+        "virtualCol": 11,
+        "dirty": false,
+        "totalLines": 3
+      }
+    },
+    {
+      "name": "set-selection-and-replace-edit",
+      "path": "sel.ts",
+      "initialText": "hello world!",
+      "steps": [
+        {
+          "op": "setSelection",
+          "anchor": { "line": 1, "column": 7 },
+          "head": { "line": 1, "column": 12 }
+        },
+        { "op": "insertText", "text": "commander" }
+      ],
+      "expect": {
+        "text": "hello commander!",
+        "caret": { "line": 1, "column": 16 },
+        "anchor": { "line": 1, "column": 16 },
+        "dirty": true,
+        "totalLines": 1
+      }
+    },
+    {
+      "name": "delete-forward-mid-line-and-line-join",
+      "path": "del.ts",
+      "initialText": "ab\ncd",
+      "steps": [
+        { "op": "setCaret", "line": 1, "column": 2 },
+        { "op": "deleteForward" },
+        { "op": "deleteForward" }
+      ],
+      "expect": {
+        "text": "acd",
+        "caret": { "line": 1, "column": 2 },
+        "dirty": true,
+        "totalLines": 1
+      }
     }
   ]
 }

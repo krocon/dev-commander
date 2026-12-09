@@ -8,7 +8,8 @@
 use std::path::PathBuf;
 
 use dc_editor_core::{
-    Document, EditorPosition, EditorSession, LargeFileTier, evaluate_large_file_profile,
+    Document, EditorPosition, EditorSession, LargeFileTier, MoveDirection, MoveGranularity,
+    evaluate_large_file_profile,
 };
 use serde::Deserialize;
 
@@ -73,6 +74,16 @@ enum SessionStep {
         line: usize,
         column: usize,
     },
+    SetSelection {
+        anchor: PosSpec,
+        head: PosSpec,
+    },
+    MoveCarets {
+        direction: MoveDirection,
+        granularity: MoveGranularity,
+        #[serde(default)]
+        extend: bool,
+    },
     InsertText {
         text: String,
     },
@@ -118,6 +129,8 @@ struct BracketPairSpec {
 struct SessionExpect {
     text: Option<String>,
     caret: Option<PosSpec>,
+    anchor: Option<PosSpec>,
+    virtual_col: Option<usize>,
     caret_count: Option<usize>,
     dirty: Option<bool>,
     total_lines: Option<usize>,
@@ -255,6 +268,19 @@ fn conformance_editor_session_cases() {
                 SessionStep::AddCaret { line, column } => {
                     session.add_caret(EditorPosition::new(*line, *column));
                 }
+                SessionStep::SetSelection { anchor, head } => {
+                    session.set_selection(
+                        EditorPosition::new(anchor.line, anchor.column),
+                        EditorPosition::new(head.line, head.column),
+                    );
+                }
+                SessionStep::MoveCarets {
+                    direction,
+                    granularity,
+                    extend,
+                } => {
+                    session.move_carets(*direction, *granularity, *extend);
+                }
                 SessionStep::InsertText { text } => {
                     session.insert_text(text);
                 }
@@ -306,6 +332,22 @@ fn conformance_editor_session_cases() {
                 frame.caret,
                 EditorPosition::new(c.line, c.column),
                 "case {} caret mismatch",
+                case.name
+            );
+        }
+        if let Some(ref a) = exp.anchor {
+            assert_eq!(
+                frame.carets[0].anchor,
+                EditorPosition::new(a.line, a.column),
+                "case {} anchor mismatch",
+                case.name
+            );
+        }
+        if let Some(vcol) = exp.virtual_col {
+            assert_eq!(
+                frame.carets[0].virtual_col,
+                Some(vcol),
+                "case {} virtualCol mismatch",
                 case.name
             );
         }
