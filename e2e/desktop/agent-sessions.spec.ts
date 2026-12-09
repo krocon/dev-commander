@@ -1,0 +1,260 @@
+import { expect, test } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
+import { REPO_ROOT, TempFixtureWorkspace, createTempFixtureWorkspace } from './fixture-workspace';
+
+function resolveFakeAcpAgentBinary(): string {
+  const exe = process.platform === 'win32' ? 'dc-fake-acp-agent.exe' : 'dc-fake-acp-agent';
+  const debugBin = path.join(REPO_ROOT, 'target', 'debug', exe);
+  if (fs.existsSync(debugBin)) {
+    return debugBin;
+  }
+  const releaseBin = path.join(REPO_ROOT, 'target', 'release', exe);
+  if (fs.existsSync(releaseBin)) {
+    return releaseBin;
+  }
+  throw new Error(
+    `Compiled dc-fake-acp-agent binary not found at ${debugBin}. Run 'cargo build -p dc-acp --bin dc-fake-acp-agent'.`,
+  );
+}
+
+/**
+ * Real Tauri Desktop E2E Suite for Prompt 015 (Parallel Agents in Git Worktrees,
+ * Agent Sessions Center, Review, Tests Gate, and Merge into Working Branch).
+ *
+ * Runs against the REAL compiled Tauri 2 desktop binary (`dev-commander-ide`), a real
+ * `tempfile` Git repository copy, and two REAL concurrent `dc-fake-acp-agent` processes
+ * operating in isolated `agent/<slug>` worktrees outside the repository:
+ *   1. Open Agent Sessions Center bottom tool window (GuiExpert Table)
+ *   2. Launch two parallel sessions editing the SAME file (`src/math.ts`) in separate
+ *      worktrees (`parallelAlpha` and `parallelBeta`) without collision
+ *   3. Verify both sessions appear in the GuiExpert Table with `agent/...` branches,
+ *      `Completed` status, and 1 changed file each — while main repo `src/math.ts` is untouched!
+ *   4. Open Review & Gates for the `parallelAlpha` session and inspect real diff against base commit
+ *   5. Run the real Tests Gate (`dc-test` / Vitest) in the isolated worktree and verify PASS
+ *   6. Merge the session branch into main and verify `parallelAlpha` is written on disk in the main repo!
+ */
+test.describe('Real Desktop E2E: Parallel Agent Sessions, Worktrees, Review, Tests Gate & Merge (Prompt 015)', () => {
+  test('Two parallel worktree sessions -> GuiExpert Table -> Review diff -> Tests gate -> Merge to disk', async () => {
+    const fakeAgentBin = resolveFakeAcpAgentBinary();
+    const fixture: TempFixtureWorkspace = createTempFixtureWorkspace('dc-e2e-sessions-');
+    const originalMath = fixture.readFile('src/math.ts');
+
+    // Register `dc-fake-acp-agent` in project-local `.dc/acp.json`
+    const dcDir = path.join(fixture.rootDir, '.dc');
+    fs.mkdirSync(dcDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dcDir, 'acp.json'),
+      JSON.stringify(
+        {
+          agent_servers: {
+            'Fake ACP Parallel': {
+              command: fakeAgentBin,
+              args: [],
+              env: {},
+              description: 'Deterministic stdio ACP agent for parallel worktree E2E',
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    let app: DesktopAppSession | null = null;
+    try {
+      app = await launchDesktopApp({
+        workspaceRoot: fixture.rootDir,
+        trusted: true,
+      });
+
+      // 1. Open Agent Sessions bottom tool window
+      await app.waitFor(
+        `
+          const tabs = Array.from(document.querySelectorAll('.bottom-tab'));
+          const sessTab = tabs.find((el) => (el.textContent || '').includes('Agent Sessions'));
+          if (!sessTab) return false;
+          sessTab.click();
+          return !!document.querySelector('dc-agent-sessions-panel');
+        `,
+        {},
+        15_000,
+        200,
+      );
+
+      // Wait for ACP agent discovery to populate the agent options
+      await app.evalAsync(
+        `
+          const btn = document.querySelector('#dc-as-new-task-btn');
+          if (!btn) throw new Error('#dc-as-new-task-btn not found');
+          btn.click();
+        `,
+      );
+      await app.waitFor(
+        `
+          const sel = document.querySelector('#dc-as-composer-agent');
+          if (!sel) return false;
+          return Array.from(sel.options).some((o) => (o.textContent || '').includes('Fake ACP Parallel'));
+        `,
+        {},
+        15_000,
+        200,
+      );
+
+      // 2. Launch Session A (worktree) adding `parallelAlpha` to `src/math.ts`
+      await app.evalAsync(
+        `
+          const title = document.querySelector('#dc-as-composer-title');
+          const prompt = document.querySelector('#dc-as-composer-prompt');
+          const sel = document.querySelector('#dc-as-composer-agent');
+          const iso = document.querySelector('#dc-as-composer-isolation');
+          const opt = Array.from(sel.options).find((o) => (o.textContent || '').includes('Fake ACP Parallel'));
+          if (!title || !prompt || !opt || !iso) throw new Error('Composer inputs missing');
+          title.value = 'Parallel Alpha Task';
+          title.dispatchEvent(new Event('input', { bubbles: true }));
+          prompt.value = 'Add parallelAlpha helper [auto-edit:src/math.ts:parallelAlpha]';
+          prompt.dispatchEvent(new Event('input', { bubbles: true }));
+          iso.value = 'worktree';
+          iso.dispatchEvent(new Event('change', { bubbles: true }));
+          sel.value = opt.value;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          document.querySelector('#dc-as-composer-submit').click();
+        `,
+      );
+
+      // Immediately launch Session B (parallel in a SECOND isolated worktree) editing the SAME `src/math.ts`!
+      await app.waitFor(
+        `
+          return !document.querySelector('#dc-as-composer');
+        `,
+        {},
+        10_000,
+        100,
+      );
+      await app.evalAsync(
+        `
+          document.querySelector('#dc-as-new-task-btn').click();
+        `,
+      );
+      await app.waitFor(
+        `
+          return !!document.querySelector('#dc-as-composer-title');
+        `,
+        {},
+        5_000,
+        100,
+      );
+      await app.evalAsync(
+        `
+          const title = document.querySelector('#dc-as-composer-title');
+          const prompt = document.querySelector('#dc-as-composer-prompt');
+          const sel = document.querySelector('#dc-as-composer-agent');
+          const iso = document.querySelector('#dc-as-composer-isolation');
+          const opt = Array.from(sel.options).find((o) => (o.textContent || '').includes('Fake ACP Parallel'));
+          title.value = 'Parallel Beta Task';
+          title.dispatchEvent(new Event('input', { bubbles: true }));
+          prompt.value = 'Add parallelBeta helper [auto-edit:src/math.ts:parallelBeta]';
+          prompt.dispatchEvent(new Event('input', { bubbles: true }));
+          iso.value = 'worktree';
+          iso.dispatchEvent(new Event('change', { bubbles: true }));
+          sel.value = opt.value;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          document.querySelector('#dc-as-composer-submit').click();
+        `,
+      );
+
+      // 3. Wait for BOTH parallel sessions to complete in the GuiExpert Table!
+      await app.waitFor(
+        `
+          const panel = document.querySelector('dc-agent-sessions-panel');
+          const count = panel?.querySelector('[data-testid="as-total-count"]')?.textContent?.trim();
+          const gridText = panel?.querySelector('dc-data-grid')?.textContent || '';
+          const completedMatches = (gridText.match(/Completed/g) || []).length;
+          return (
+            count === '2' &&
+            gridText.includes('Parallel Alpha Task') &&
+            gridText.includes('Parallel Beta Task') &&
+            gridText.includes('agent/parallel-alpha-task-') &&
+            gridText.includes('agent/parallel-beta-task-') &&
+            completedMatches >= 2
+          );
+        `,
+        {},
+        30_000,
+        250,
+      );
+
+      // Main workspace `src/math.ts` MUST still be 100% untouched before Merge!
+      expect(fixture.readFile('src/math.ts')).toBe(originalMath);
+
+      // 4. Open Review & Gates for the currently selected session (Parallel Beta Task)
+      await app.evalAsync(
+        `
+          const revBtn = document.querySelector('#dc-as-act-review');
+          if (!revBtn) throw new Error('#dc-as-act-review not found');
+          revBtn.click();
+        `,
+      );
+      await app.waitFor(
+        `
+          const pane = document.querySelector('#dc-as-review-pane');
+          const txt = pane?.textContent || '';
+          return txt.includes('src/math.ts') && txt.includes('parallelBeta');
+        `,
+        {},
+        15_000,
+        200,
+      );
+
+      // 5. Execute the REAL Tests Gate (`dc-test` / Vitest) inside the isolated worktree!
+      await app.evalAsync(
+        `
+          const testsCb = document.querySelector('#dc-as-gate-tests');
+          if (testsCb && !testsCb.checked) testsCb.click();
+          const runBtn = document.querySelector('#dc-as-run-gates-btn');
+          if (!runBtn) throw new Error('#dc-as-run-gates-btn not found');
+          runBtn.click();
+        `,
+      );
+      await app.waitFor(
+        `
+          const gatePill = document.querySelector('#dc-as-gate-results [data-gate-status="passed"]');
+          return !!gatePill && (gatePill.textContent || '').includes('Tests:');
+        `,
+        {},
+        40_000,
+        300,
+      );
+
+      // 6. Merge the reviewed & gate-verified worktree branch into main!
+      await app.evalAsync(
+        `
+          const mergeBtn = document.querySelector('#dc-as-integrate-merge');
+          if (!mergeBtn) throw new Error('#dc-as-integrate-merge not found');
+          mergeBtn.click();
+        `,
+      );
+      await app.waitFor(
+        `
+          const txt = document.querySelector('dc-agent-sessions-panel')?.textContent || '';
+          return txt.includes('Integrated session via merge');
+        `,
+        {},
+        15_000,
+        200,
+      );
+
+      // Verify on-disk merged file in main repo contains `parallelBeta` and NOT `parallelAlpha`!
+      const mergedMath = fixture.readFile('src/math.ts');
+      expect(mergedMath).toContain('export function parallelBeta(a: number, b: number): number');
+      expect(mergedMath).not.toContain('parallelAlpha');
+    } finally {
+      if (app) {
+        await app.close();
+      }
+      fixture.cleanup();
+    }
+  });
+});

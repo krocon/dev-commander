@@ -70,7 +70,7 @@ Schnellster sichtbarer Gewinn: `011` (behebt den Claude-Code-Routing-Bug) und `0
 | 012 | `done/012-agent-loop-v2.md` | Protokolltreuer gestreamter Loop, String-Ersatz-Edits, IDE-Tools (Diagnostics, Tests, Git), Plan-Modus, persistente Sitzungen/Checkpoints, Subagenten | P0 | 009, 011 | L | Erledigt |
 | 013 | `done/013-acp-host-fuer-externe-agenten.md` | `crates/dc-acp`: Claude Code, Codex, Gemini CLI u. a. nativ im Agent-Panel, Registry, Diffs in die Review-Queue | P0 | 009, 011 | L | Erledigt |
 | 014 | `done/014-ide-mcp-server-und-mcp-client-upgrade.md` | Erreichbarer IDE-MCP-Server (Editor, LSP, Tests, Git, Debug) + MCP-Client mit OAuth, aktueller Protokollversion, Resources/Prompts | P0 | 009 | M-L | Erledigt |
-| 015 | `015-parallele-agenten-worktrees-und-agent-sessions.md` | Mehrere Agenten parallel in Git-Worktrees, Sessions-Zentrale, Review mit Tests-Gate, Merge/PR | P1 | 012, 013 | L | Offen |
+| 015 | `015-parallele-agenten-worktrees-und-agent-sessions.md` | Mehrere Agenten parallel in Git-Worktrees, Sessions-Zentrale, Review mit Tests-Gate, Merge/PR | P1 | 012, 013 | L | In Abnahme |
 | 016 | `016-kontext-engine-mentions-regeln-semantischer-index-memory.md` | Echte @-Mentions, verschachtelte Regeldateien, Embeddings + Hybrid-Suche, persistenter Chat, Projekt-Memory | P1 | 011, 012 | L | Offen |
 | 017 | `017-next-edit-inline-edit-und-ki-git-workflows.md` | Next-Edit-Vorhersage, gestreamtes Inline-Diff, echte KI-Commit-Message/PR-Text/Review, Terminal-Hilfe | P1 | 011, 016 | L | Offen |
 | 018 | `done/018-lsp-korrektheit-und-vollstaendige-verdrahtung.md` | UTF-16-Positionen in Rust, inkrementeller Sync ohne Volltext-IPC, mehrere Server pro Datei, Multi-Root, Semantic Tokens, Pull-Diagnostics | P0 | - | L | Erledigt |
