@@ -281,5 +281,242 @@ describe('Prompt 021: Editor Performance, 1-IPC Edit Path, Coalescing, Optimisti
     expect(comp.effectiveWordWrap()).toBe(false);
     expect(comp.frameRequestCols()).toBeLessThan(500);
     expect(comp.primaryMaxFirstCol()).toBeGreaterThan(50_000_000);
+
+    // Medium 11: Dismissing the large-file banner hides the banner without forging Rust's LargeFileProfile
+    comp.largeFileMode.set(true);
+    comp.reenableLargeFileFeatures();
+    expect(comp.largeFileMode()).toBe(false);
+    expect(comp.largeFileProfile().tier).toBe('large');
+    expect(comp.wordWrapDisabledByProfile()).toBe(true);
+  });
+
+  it('computes Inlay Hints & CodeLens from viewport lines without getBufferText and clears activeBufferFullText on Markdown -> TS switch', async () => {
+    const backend = new InMemoryEditorBackend();
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [{ provide: EDITOR_BACKEND_API, useValue: backend }],
+    });
+
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    fixture.componentRef.setInput('initialBuffers', [
+      {
+        title: 'README.md',
+        path: '/workspace/README.md',
+        language: 'markdown',
+        text: '# Secret Markdown Header\nBody paragraph\n',
+      },
+      {
+        title: 'service.ts',
+        path: '/workspace/service.ts',
+        language: 'typeScript',
+        text: 'export function computeTotal(a: number, b: number) {\n  const total = 42;\n  return total + a + b;\n}\ncomputeTotal(1, 2);\n',
+      },
+    ]);
+    fixture.detectChanges();
+    await fixture.componentInstance.ready;
+    await flushMicrotasks(8);
+
+    const comp = fixture.componentInstance;
+    expect(comp.activeBufferFullText()).toContain('Secret Markdown Header');
+
+    const fullTextSpy = vi.spyOn(backend, 'getBufferText');
+    const tsBuf = comp.buffers().find((b) => b.title === 'service.ts')!;
+    await comp.selectBuffer(tsBuf.id);
+    await flushMicrotasks(8);
+
+    // Zero getBufferText calls for TS buffer & stale Markdown full text is cleared
+    expect(fullTextSpy).not.toHaveBeenCalled();
+    expect(comp.activeBufferFullText()).toBe('');
+    // CodeLens & Inlay Hints still populate from primaryFrame().lines without full-text IPC
+    expect(comp.activeCodeLenses().length).toBeGreaterThan(0);
+    expect(comp.activeInlayHints().length).toBeGreaterThan(0);
+  });
+
+  it('keeps strict FIFO ordering between coalesced keystrokes and executeOperation(deleteWordLeft)', async () => {
+    const backend = new InMemoryEditorBackend();
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [{ provide: EDITOR_BACKEND_API, useValue: backend }],
+    });
+
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    fixture.componentRef.setInput('initialBuffers', [
+      { title: 'fifo.ts', path: '/workspace/fifo.ts', text: 'prefix ' },
+    ]);
+    fixture.detectChanges();
+    await fixture.componentInstance.ready;
+    await flushMicrotasks();
+
+    const comp = fixture.componentInstance;
+    const bufId = comp.activeBufferId()!;
+    await backend.setCaret(bufId, { line: 1, column: 8 });
+    await comp.selectBuffer(bufId);
+    await flushMicrotasks();
+
+    const textarea = fixture.nativeElement.querySelector(
+      'textarea.se-ime-capture',
+    ) as HTMLTextAreaElement;
+
+    // Buffer 'abc' in pendingCoalescedInput, then immediately invoke executeOperation('deleteWordLeft')
+    for (const ch of ['a', 'b', 'c']) {
+      textarea.value = ch;
+      textarea.dispatchEvent(new Event('input'));
+    }
+    const opPromise = comp.executeOperation('deleteWordLeft');
+    await opPromise;
+    await flushMicrotasks(10);
+
+    // 'abc' must be inserted BEFORE deleteWordLeft runs -> leaves 'prefix ', NOT 'abc'
+    expect(await backend.getBufferText(bufId)).toBe('prefix ');
+  });
+
+  it('highlights matchingBracket, clears it when moving away, and jumps via Cmd+Shift+\\ without getBufferText', async () => {
+    const backend = new InMemoryEditorBackend();
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [{ provide: EDITOR_BACKEND_API, useValue: backend }],
+    });
+
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    fixture.componentRef.setInput('initialBuffers', [
+      { title: 'brackets.ts', path: '/workspace/brackets.ts', text: 'foo(bar) baz' },
+    ]);
+    fixture.detectChanges();
+    await fixture.componentInstance.ready;
+    await flushMicrotasks();
+
+    const comp = fixture.componentInstance;
+    const bufId = comp.activeBufferId()!;
+    const fullTextSpy = vi.spyOn(backend, 'getBufferText');
+
+    // Move caret right onto '(' (col 4)
+    const onOpen = await backend.setCaret(bufId, { line: 1, column: 4 });
+    comp.primaryFrame.set(onOpen);
+    comp.primaryMatchingBracket.set(onOpen.matchingBracket ?? null);
+    expect(comp.primaryMatchingBracket()).toEqual({
+      open: { line: 1, column: 4 },
+      close: { line: 1, column: 8 },
+    });
+
+    // Rendered segments include .se-bracket-match on both '(' and ')'
+    const matchSegments = comp
+      .primaryLines()[0]!
+      .segments.filter((seg) => seg.decoClass.includes('se-bracket-match'));
+    expect(matchSegments.map((s) => s.text)).toEqual(['(', ')']);
+
+    // Trigger Cmd+Shift+\ -> jumps to closing ')' with ZERO getBufferText IPCs!
+    const textarea = fixture.nativeElement.querySelector(
+      'textarea.se-ime-capture',
+    ) as HTMLTextAreaElement;
+    textarea.dispatchEvent(
+      new KeyboardEvent('keydown', { key: '\\', metaKey: true, shiftKey: true, cancelable: true }),
+    );
+    await flushMicrotasks(10);
+    expect(fullTextSpy).not.toHaveBeenCalled();
+    expect(comp.primaryFrame()?.caret).toEqual({ line: 1, column: 8 });
+
+    // Move away onto 'baz' (col 11) -> matchingBracket clears to null immediately!
+    const offBracket = await backend.setCaret(bufId, { line: 1, column: 11 });
+    expect(offBracket.matchingBracket ?? null).toBeNull();
+    // Simulate frame application via keyboard ArrowRight from col 10 -> col 11
+    await backend.setCaret(bufId, { line: 1, column: 10 });
+    const f10 = await backend.getViewportFrame(bufId, 1, 20);
+    comp.primaryFrame.set(f10);
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true }));
+    await flushMicrotasks(10);
+    expect(comp.primaryMatchingBracket()).toBeNull();
+  });
+
+  it('preserves virtualCol during optimistic vertical movement and skips optimistic jump on Emoji/non-ASCII lines', async () => {
+    const backend = new InMemoryEditorBackend();
+    const pendingResolvers: (() => void)[] = [];
+    const origMove = backend.moveCarets.bind(backend);
+    vi.spyOn(backend, 'moveCarets').mockImplementation(
+      (id, dir, gran, extend, viewId) =>
+        new Promise<ViewportFrame>((resolve) => {
+          void origMove(id, dir, gran, extend, viewId).then((f) => {
+            pendingResolvers.push(() => resolve(f));
+          });
+        }),
+    );
+
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [{ provide: EDITOR_BACKEND_API, useValue: backend }],
+    });
+
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    fixture.componentRef.setInput('initialBuffers', [
+      {
+        title: 'vcol.ts',
+        path: '/workspace/vcol.ts',
+        text: 'abcdefghij\nxy\n0123456789\n😀😀hello',
+      },
+    ]);
+    fixture.detectChanges();
+    await fixture.componentInstance.ready;
+    await flushMicrotasks();
+
+    const comp = fixture.componentInstance;
+    const bufId = comp.activeBufferId()!;
+    const fStart = await backend.setCaret(bufId, { line: 1, column: 8 });
+    comp.primaryFrame.set(fStart);
+
+    const textarea = fixture.nativeElement.querySelector(
+      'textarea.se-ime-capture',
+    ) as HTMLTextAreaElement;
+
+    // ArrowDown onto short line 'xy' -> clamps column to 3 but preserves virtualCol=8
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }));
+    expect(comp.primaryFrame()?.caret).toEqual({ line: 2, column: 3 });
+    expect(comp.primaryFrame()?.carets[0]?.virtualCol).toBe(8);
+
+    // Second ArrowDown onto long line '0123456789' -> restores sticky column 8!
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }));
+    expect(comp.primaryFrame()?.caret).toEqual({ line: 3, column: 8 });
+    expect(comp.primaryFrame()?.carets[0]?.virtualCol).toBe(8);
+
+    // ArrowDown onto non-ASCII Emoji line -> skips optimistic jump (stays at line 3 until Rust replies)
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }));
+    expect(comp.primaryFrame()?.caret).toEqual({ line: 3, column: 8 });
+
+    // Drain all 3 sequential queued moveCarets promises so backend settles cleanly
+    for (let step = 0; step < 3; step += 1) {
+      await flushMicrotasks(8);
+      pendingResolvers.shift()?.();
+    }
+    await flushMicrotasks(8);
+    expect(comp.primaryFrame()?.caret.line).toBe(4);
+  });
+
+  it('does not double-fetch minimap or folds on selectBuffer when subscribeDerivedEvents is available', async () => {
+    const backend = new InMemoryEditorBackend();
+    const minimapSpy = vi.spyOn(backend, 'getMinimapSlice');
+    const foldsSpy = vi.spyOn(backend, 'getBufferFolds');
+
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [{ provide: EDITOR_BACKEND_API, useValue: backend }],
+    });
+
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    fixture.componentRef.setInput('initialBuffers', [
+      { title: 'a.ts', path: '/workspace/a.ts', text: 'function a() {\n  return 1;\n}\n' },
+      { title: 'b.ts', path: '/workspace/b.ts', text: 'function b() {\n  return 2;\n}\n' },
+    ]);
+    fixture.detectChanges();
+    await fixture.componentInstance.ready;
+    await flushMicrotasks(8);
+
+    minimapSpy.mockClear();
+    foldsSpy.mockClear();
+
+    const bBuf = fixture.componentInstance.buffers().find((b) => b.title === 'b.ts')!;
+    await fixture.componentInstance.selectBuffer(bBuf.id);
+    await flushMicrotasks(8);
+
+    // Derived subscription already delivers folds/minimap -> 0 redundant polling IPCs
+    expect(minimapSpy).not.toHaveBeenCalled();
+    expect(foldsSpy).not.toHaveBeenCalled();
   });
 });

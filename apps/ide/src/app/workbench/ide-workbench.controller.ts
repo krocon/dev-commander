@@ -3566,7 +3566,10 @@ export class IdeWorkbenchController {
         editor.buffers().find((b) => b.id === editor.activeBufferId()) ??
         null;
       const isImage = isRasterImagePath(path);
-      const skipFullText = isImage || Boolean(activeBuf?.largeFileProfile?.disableFullTextSync);
+      const skipFullText =
+        isImage ||
+        Boolean(activeBuf?.largeFileProfile?.disableFullTextSync) ||
+        this.backend.isDesktop;
       let text = '';
       if (!skipFullText) {
         if (activeBuf && this.pendingActiveBufferTextFetch?.bufferId === activeBuf.id) {
@@ -4886,7 +4889,7 @@ export class IdeWorkbenchController {
         });
         return;
       }
-      if (buffer.largeFileProfile?.disableFullTextSync) {
+      if (buffer.largeFileProfile?.disableFullTextSync || this.backend.isDesktop) {
         this.pendingActiveBufferTextFetch = null;
         this.activeBufferText.set('');
         this.recordEditorRecentLocation(buffer, this.activeEditorFrame(), buffer.dirty, {
@@ -6059,13 +6062,22 @@ export class IdeWorkbenchController {
 
   private extractWordAtCaret(): string {
     const frame = this.activeEditorFrame();
-    const fullText = this.activeBufferText();
-    if (!frame || !fullText) {
+    if (!frame) {
       return '';
     }
-    const lines = fullText.split('\n');
-    const lineText = lines[Math.max(0, frame.caret.line - 1)] ?? '';
-    const col = Math.max(0, Math.min(lineText.length, frame.caret.column - 1));
+    const fullText = this.activeBufferText();
+    let lineText: string;
+    let col = Math.max(0, frame.caret.column - 1);
+    if (fullText) {
+      const lines = fullText.split('\n');
+      lineText = lines[Math.max(0, frame.caret.line - 1)] ?? '';
+      col = Math.min(lineText.length, col);
+    } else {
+      const frameLine = frame.lines.find((l) => l.lineNumber === frame.caret.line);
+      if (!frameLine) return '';
+      lineText = frameLine.text;
+      col = Math.max(0, Math.min(lineText.length, frame.caret.column - 1 - frame.firstCol));
+    }
     const isWord = (ch: string) => /[A-Za-z0-9_$]/.test(ch);
     let start = col;
     let end = col;

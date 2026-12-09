@@ -7,6 +7,7 @@ import {
   FrameDecoration,
   HighlightSpan,
   LineEnding,
+  MatchingBracketPair,
   TokenKind,
   ViewportFrame,
 } from './editor-backend.api';
@@ -277,6 +278,7 @@ export interface BuildRenderedOptions {
   readonly lineNumberMode: LineNumberMode;
   readonly bracketColorization: boolean;
   readonly bracketSpans?: readonly BracketColorSpan[] | null;
+  readonly matchingBracket?: MatchingBracketPair | null;
   readonly foldRanges: readonly FoldRange[];
   readonly collapsedStarts: ReadonlySet<number>;
   readonly gitHunks: readonly EditorGitHunk[];
@@ -640,6 +642,11 @@ export function buildRenderedLines(
       overlaysByLine.set(ln, list);
     }
   };
+  if (opts.matchingBracket) {
+    const { open, close } = opts.matchingBracket;
+    pushRangeOverlay(open.line, open.column, open.line, open.column + 1, 'se-bracket-match');
+    pushRangeOverlay(close.line, close.column, close.line, close.column + 1, 'se-bracket-match');
+  }
   for (const hl of opts.documentHighlights ?? []) {
     const cls =
       hl.kind === 'write'

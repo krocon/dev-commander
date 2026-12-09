@@ -78,12 +78,6 @@ export type EditorDerivedEvent =
       readonly documentRevision: number;
       readonly firstLine: number;
       readonly spans: readonly (readonly HighlightSpan[])[];
-    }
-  | {
-      readonly kind: 'diagnosticsUpdated';
-      readonly bufferId: string;
-      readonly documentRevision: number;
-      readonly count: number;
     };
 
 export const ELEVATED_FILE_MAX_BYTES = 1024 * 1024;
@@ -2255,20 +2249,19 @@ export class InMemoryEditorBackend implements EditorBackendApi {
           }
           return { line: pos.line, column: col0 + 1 };
         }
-        const wordTarget = isWord(chars[col0] ?? '');
-        const spaceTarget = isSpace(chars[col0] ?? '');
-        while (
-          col0 < chars.length &&
-          (spaceTarget
-            ? isSpace(chars[col0] ?? '')
-            : !isSpace(chars[col0] ?? '') && isWord(chars[col0] ?? '') === wordTarget)
-        ) {
+        while (col0 < chars.length && isSpace(chars[col0] ?? '')) {
           col0 += 1;
         }
-        if (!spaceTarget) {
-          while (col0 < chars.length && isSpace(chars[col0] ?? '')) {
-            col0 += 1;
-          }
+        if (col0 >= chars.length) {
+          return { line: pos.line, column: col0 + 1 };
+        }
+        const wordTarget = isWord(chars[col0] ?? '');
+        while (
+          col0 < chars.length &&
+          !isSpace(chars[col0] ?? '') &&
+          isWord(chars[col0] ?? '') === wordTarget
+        ) {
+          col0 += 1;
         }
         return { line: pos.line, column: col0 + 1 };
       };
