@@ -10,6 +10,7 @@ import {
   normalizeGitHubAssetFilename,
 } from './generate-updater-manifest.mjs';
 import { generateCycloneDxSbom } from './generate-sbom.mjs';
+import { validateUpdaterPubkeyPair } from './check-updater-pubkey.mjs';
 
 test('extractReleaseNotesForVersion extracts ONLY the requested version from CHANGELOG.md', () => {
   const sampleChangelog = [
@@ -159,4 +160,35 @@ test('generate-updater-manifest CLI fails closed (exit != 0) when platformCount 
   } finally {
     fs.rmSync(emptyDir, { recursive: true, force: true });
   }
+});
+
+test('check-updater-pubkey CLI fails closed against the repository placeholder key EFCDAB8967452301', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const scriptPath = path.resolve(import.meta.dirname, 'check-updater-pubkey.mjs');
+  const res = spawnSync(process.execPath, [scriptPath, repoRoot], { encoding: 'utf8' });
+  assert.notEqual(
+    res.status,
+    0,
+    'check-updater-pubkey.mjs MUST fail closed (exit != 0) when the placeholder key is still present',
+  );
+  assert.match(res.stderr, /EFCDAB8967452301|placeholder/i);
+});
+
+test('validateUpdaterPubkeyPair accepts a genuine non-placeholder Ed25519 Minisign key and rejects mismatches', () => {
+  // Construct a valid 42-byte Ed25519 Minisign public key box with a real non-placeholder key ID.
+  const keyBox = Buffer.alloc(42);
+  keyBox[0] = 0x45; // 'E'
+  keyBox[1] = 0x64; // 'd'
+  Buffer.from('1122334455667788', 'hex').copy(keyBox, 2); // keyId little-endian -> 8877665544332211
+  Buffer.alloc(32, 0x42).copy(keyBox, 10);
+  const rawMinisign = `untrusted comment: minisign public key 8877665544332211\n${keyBox.toString('base64')}\n`;
+  const tauriEncoded = Buffer.from(rawMinisign, 'utf8').toString('base64');
+
+  const parsed = validateUpdaterPubkeyPair(tauriEncoded, tauriEncoded);
+  assert.equal(parsed.keyIdHex, '8877665544332211');
+
+  assert.throws(
+    () => validateUpdaterPubkeyPair(tauriEncoded, 'different-key'),
+    /mismatch/i,
+  );
 });

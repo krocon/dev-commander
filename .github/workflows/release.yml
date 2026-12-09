@@ -75,12 +75,10 @@ jobs:
             exit 1
           fi
 
-          # Fail-closed placeholder pubkey guard on tagged releases: refuse to ship placeholder key EFCDAB8967452301.
-          PLACEHOLDER_TOKEN="RUZDREFCODk2NzQ1MjMwMQ"
-          if grep -Fq "$PLACEHOLDER_TOKEN" apps/ide/src-tauri/tauri.conf.json || grep -Fq "$PLACEHOLDER_TOKEN" crates/dc-core/src/updater.rs; then
-            echo "::error::Refusing to publish release tag ${GITHUB_REF_NAME} with placeholder updater public key (EFCDAB8967452301). Replace plugins.updater.pubkey and DEFAULT_UPDATER_PUBKEY with the owner's production public key first."
-            exit 1
-          fi
+          # Fail-closed updater public key guard on tagged releases: verifies both
+          # apps/ide/src-tauri/tauri.conf.json and crates/dc-core/src/updater.rs carry
+          # an identical, valid, non-placeholder production Minisign public key.
+          node scripts/check-updater-pubkey.mjs
 
           # Fail-closed gate for tagged releases: macOS Developer-ID signing, notarization,
           # and Tauri Auto-Updater signing key are mandatory. Windows Authenticode remains
@@ -207,16 +205,20 @@ jobs:
           BUNDLE_ROOT="target/${{ matrix.target }}/release/bundle"
           mkdir -p release-artifacts
 
-          # Materialize App Store Connect .p8 API key into a secure temporary file when configured.
+          # Materialize App Store Connect .p8 API key into a secure temporary directory when configured
+          # (uses BSD-macOS-safe mktemp -d without a filename suffix).
+          TMP_KEY_DIR=""
           APPLE_P8_TMP=""
           cleanup_p8() {
-            if [ -n "$APPLE_P8_TMP" ] && [ -f "$APPLE_P8_TMP" ]; then
-              rm -f "$APPLE_P8_TMP"
+            if [ -n "$TMP_KEY_DIR" ] && [ -d "$TMP_KEY_DIR" ]; then
+              rm -rf "$TMP_KEY_DIR"
             fi
           }
           trap cleanup_p8 EXIT
           if [ -n "${APPLE_API_KEY_P8:-}" ]; then
-            APPLE_P8_TMP="$(mktemp "${RUNNER_TEMP:-/tmp}/AuthKey.XXXXXX.p8")"
+            TMP_KEY_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/apple-key.XXXXXX")"
+            APPLE_P8_TMP="$TMP_KEY_DIR/AuthKey.p8"
+            touch "$APPLE_P8_TMP"
             chmod 600 "$APPLE_P8_TMP"
             if printf '%s' "$APPLE_API_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
               printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_P8_TMP"
@@ -300,15 +302,18 @@ jobs:
             exit 0
           fi
 
+          TMP_KEY_DIR=""
           APPLE_P8_TMP=""
           cleanup_notary_p8() {
-            if [ -n "$APPLE_P8_TMP" ] && [ -f "$APPLE_P8_TMP" ]; then
-              rm -f "$APPLE_P8_TMP"
+            if [ -n "$TMP_KEY_DIR" ] && [ -d "$TMP_KEY_DIR" ]; then
+              rm -rf "$TMP_KEY_DIR"
             fi
           }
           trap cleanup_notary_p8 EXIT
           if [ -n "${APPLE_API_KEY_P8:-}" ]; then
-            APPLE_P8_TMP="$(mktemp "${RUNNER_TEMP:-/tmp}/NotaryKey.XXXXXX.p8")"
+            TMP_KEY_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/apple-notary-key.XXXXXX")"
+            APPLE_P8_TMP="$TMP_KEY_DIR/AuthKey.p8"
+            touch "$APPLE_P8_TMP"
             chmod 600 "$APPLE_P8_TMP"
             if printf '%s' "$APPLE_API_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
               printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_P8_TMP"

@@ -694,6 +694,7 @@ pub async fn submit_scrubbed_crash_report(
 
     let host = endpoint_url.host_str().unwrap_or("");
     let port = endpoint_url.port_or_known_default().unwrap_or(443);
+    let mut pinned_addrs: Vec<std::net::SocketAddr> = Vec::new();
     if !allow_loopback_http {
         if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
             if !is_public_routable_ip(ip) {
@@ -702,6 +703,7 @@ pub async fn submit_scrubbed_crash_report(
                     format!("Refusing crash report submission to non-public IP '{ip}'"),
                 ));
             }
+            pinned_addrs.push(std::net::SocketAddr::new(ip, port));
         } else {
             let addrs = tokio::net::lookup_host((host, port)).await.map_err(|err| {
                 DcError::new(
@@ -709,9 +711,7 @@ pub async fn submit_scrubbed_crash_report(
                     format!("Failed to resolve crash report endpoint host '{host}': {err}"),
                 )
             })?;
-            let mut saw_any = false;
             for sock in addrs {
-                saw_any = true;
                 if !is_public_routable_ip(sock.ip()) {
                     return Err(DcError::new(
                         DcErrorCode::PermissionDenied,
@@ -721,8 +721,9 @@ pub async fn submit_scrubbed_crash_report(
                         ),
                     ));
                 }
+                pinned_addrs.push(sock);
             }
-            if !saw_any {
+            if pinned_addrs.is_empty() {
                 return Err(DcError::new(
                     DcErrorCode::IoError,
                     format!("Crash report endpoint host '{host}' resolved to no addresses"),
@@ -739,18 +740,21 @@ pub async fn submit_scrubbed_crash_report(
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
 
-    let client = reqwest::Client::builder()
+    let mut client_builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(format!("DevCommander/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|err| {
-            DcError::new(
-                DcErrorCode::Internal,
-                format!("Failed to initialize crash submission HTTP client: {err}"),
-            )
-        })?;
+        .user_agent(format!("DevCommander/{}", env!("CARGO_PKG_VERSION")));
+    if !pinned_addrs.is_empty() {
+        // Pin validated public SocketAddrs to prevent DNS-rebinding TOCTOU between lookup and connect.
+        client_builder = client_builder.resolve_to_addrs(host, &pinned_addrs);
+    }
+    let client = client_builder.build().map_err(|err| {
+        DcError::new(
+            DcErrorCode::Internal,
+            format!("Failed to initialize crash submission HTTP client: {err}"),
+        )
+    })?;
 
     let response = client
         .post(endpoint_url.clone())
