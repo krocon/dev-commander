@@ -1695,4 +1695,87 @@ mod tests {
         .expect("index_hybrid_search must succeed locally in Restricted Mode");
         assert_eq!(hybrid_untrusted.mode, dc_index::SemanticIndexMode::Fts5Only);
     }
+
+    #[tokio::test]
+    async fn prompt019_language_pack_and_lsp_registry_dangerous_commands_blocked_in_restricted_mode()
+     {
+        let cfg = TempDir::new().expect("temp trust dir");
+        let _guard = TestTrustDirGuard::new(cfg.path());
+        let untrusted = TempDir::new().expect("untrusted workspace");
+        let untrusted_str = untrusted.path().to_string_lossy().into_owned();
+        let app = tauri::test::mock_app();
+        app.manage(crate::commands::BackendState::default());
+        let state = app.state::<crate::commands::BackendState>();
+        state.set_active_workspace_root(Some(untrusted.path().to_path_buf()));
+
+        let err = crate::language_pack_commands::language_pack_set_enabled(
+            "go".to_owned(),
+            false,
+            Some(untrusted_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("language_pack_set_enabled must fail in Restricted Mode");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+        let err = crate::language_pack_commands::language_pack_install_extension(
+            untrusted_str.clone(),
+            true,
+            Some(untrusted_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("language_pack_install_extension must fail in Restricted Mode");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+        let err = crate::language_pack_commands::language_pack_uninstall_extension(
+            "demo".to_owned(),
+            Some(untrusted_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("language_pack_uninstall_extension must fail in Restricted Mode");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+        let ch = tauri::ipc::Channel::<dc_lsp::LspInstallProgress>::new(|_| Ok(()));
+        let err = crate::language_pack_commands::lsp_install_server(
+            "gopls".to_owned(),
+            Some(untrusted_str.clone()),
+            true,
+            ch,
+            state.clone(),
+        )
+        .await
+        .expect_err("lsp_install_server must fail in Restricted Mode");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+        let err = crate::language_pack_commands::lsp_uninstall_server(
+            "gopls".to_owned(),
+            Some(untrusted_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("lsp_uninstall_server must fail in Restricted Mode");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+        let err = crate::language_pack_commands::lsp_save_user_custom_servers(
+            Vec::new(),
+            Some(untrusted_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("lsp_save_user_custom_servers must fail in Restricted Mode");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+        let err = crate::language_pack_commands::lsp_approve_project_server(
+            untrusted_str,
+            "proj-go".to_owned(),
+            "a".repeat(64),
+            true,
+            true,
+        )
+        .await
+        .expect_err("lsp_approve_project_server must fail in Restricted Mode");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+    }
 }

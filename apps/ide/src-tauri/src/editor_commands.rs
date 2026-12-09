@@ -73,7 +73,32 @@ pub(crate) fn lsp_language_id_for(lang: LanguageId, path: Option<&Path>) -> &'st
         LanguageId::Toml => "toml",
         LanguageId::Yaml => "yaml",
         LanguageId::Http => "http",
+        LanguageId::Go => "go",
+        LanguageId::C => "c",
+        LanguageId::Cpp => "cpp",
+        LanguageId::CSharp => "csharp",
+        LanguageId::Php => "php",
+        LanguageId::Ruby => "ruby",
+        LanguageId::Kotlin => "kotlin",
+        LanguageId::Swift => "swift",
+        LanguageId::Bash => "bash",
+        LanguageId::Vue => "vue",
+        LanguageId::GraphQl => "graphql",
+        LanguageId::Lua => "lua",
+        LanguageId::Zig => "zig",
+        LanguageId::Hcl => "hcl",
+        LanguageId::Protobuf => "protobuf",
         LanguageId::PlainText => "plaintext",
+    }
+}
+
+/// Reloads language packs on all currently open editor sessions (called when a language pack is
+/// installed, enabled, disabled, or uninstalled via `dc-ext`).
+pub(crate) fn reload_all_open_buffer_language_packs(state: &BackendState) {
+    if let Ok(mut guard) = state.editors.lock() {
+        for session in guard.values_mut() {
+            session.reload_language_pack();
+        }
     }
 }
 

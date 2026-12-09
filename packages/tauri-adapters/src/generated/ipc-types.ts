@@ -578,6 +578,17 @@ export const IDE_IPC_COMMANDS = [
   'ai_memory_list',
   'ai_memory_save',
   'ai_memory_delete',
+  'language_pack_list',
+  'language_pack_suggest_for_path',
+  'language_pack_set_enabled',
+  'language_pack_install_extension',
+  'language_pack_uninstall_extension',
+  'lsp_registry_list',
+  'lsp_install_server',
+  'lsp_uninstall_server',
+  'lsp_load_custom_servers',
+  'lsp_save_user_custom_servers',
+  'lsp_approve_project_server',
 ] as const;
 
 export type IdeIpcCommandName = (typeof IDE_IPC_COMMANDS)[number];
@@ -1906,6 +1917,26 @@ export interface CssPropertyEntry {
   variableRef?: string | null;
 }
 
+export interface CustomLspServerSpec {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  languages: string[];
+  fileExtensions: string[];
+  rootMarkers: string[];
+  initializationOptions: JsonValue;
+  env: Record<string, string>;
+  enabled: boolean;
+}
+
+export interface CustomLspServersSnapshot {
+  userServers: CustomLspServerSpec[];
+  projectServers: ProjectLspServerEntry[];
+  projectConfigPath?: string | null;
+  workspaceTrusted: boolean;
+}
+
 export interface CycleGroup {
   id: string;
   nodes: string[];
@@ -2180,6 +2211,7 @@ export type DetectedLinkKind = 'file' | 'url';
 
 export interface DetectedServer {
   kind: LspServerKind;
+  serverId?: string | null;
   name: string;
   command: string;
   args: string[];
@@ -2664,6 +2696,8 @@ export interface GitStatusSummary {
   files: WorkingTreeFile[];
   hasConflicts: boolean;
 }
+
+export type GrammarRuntimeKind = 'native' | 'wasm';
 
 export interface GraphEdge {
   fromLane: number;
@@ -3229,6 +3263,23 @@ export interface InstalledExtension {
   valid: boolean;
 }
 
+export interface InstalledLanguagePackResult {
+  packId: string;
+  version: string;
+  sha256: string;
+  installDir: string;
+  status: LanguagePackStatus;
+}
+
+export interface InstalledLspServerLock {
+  serverId: string;
+  version: string;
+  sha256: string;
+  installedAtEpochSecs: number;
+  installDir: string;
+  entrypoint: string;
+}
+
 export interface InstalledPackageLock {
   id: string;
   version: string;
@@ -3384,6 +3435,28 @@ export interface LanguageContribution {
   grammarFormat?: string | null;
 }
 
+export interface LanguageEditorConfig {
+  lineComment?: string | null;
+  blockComment?: [string, string] | null;
+  brackets: [string, string][];
+  autoClosingPairs: [string, string][];
+  tabSize: number;
+  useTabs: boolean;
+}
+
+export interface LanguageFileAssociations {
+  extensions: string[];
+  filenames: string[];
+  shebangs: string[];
+}
+
+export interface LanguageGrammarSpec {
+  kind: GrammarRuntimeKind;
+  symbolName: string;
+  wasmPath?: string | null;
+  sha256?: string | null;
+}
+
 export type LanguageId =
   | 'plainText'
   | 'javaScript'
@@ -3401,7 +3474,67 @@ export type LanguageId =
   | 'toml'
   | 'yaml'
   | 'http'
-  | 'svelte';
+  | 'svelte'
+  | 'go'
+  | 'c'
+  | 'cpp'
+  | 'cSharp'
+  | 'php'
+  | 'ruby'
+  | 'kotlin'
+  | 'swift'
+  | 'bash'
+  | 'vue'
+  | 'graphQl'
+  | 'lua'
+  | 'zig'
+  | 'hcl'
+  | 'protobuf';
+
+export interface LanguagePackManifest {
+  id: string;
+  name: string;
+  version: string;
+  license: string;
+  upstream: string;
+  fileAssociations: LanguageFileAssociations;
+  grammar: LanguageGrammarSpec;
+  queries: LanguageQueryPaths;
+  editorConfig: LanguageEditorConfig;
+  lspServerIds: string[];
+  source: LanguagePackSource;
+  enabled: boolean;
+}
+
+export type LanguagePackSource = 'builtInNative' | 'builtInWasm' | 'extension';
+
+export interface LanguagePackStatus {
+  manifest: LanguagePackManifest;
+  loaded: boolean;
+  hasHighlightsQuery: boolean;
+  hasFoldsQuery: boolean;
+  hasOutlineQuery: boolean;
+  installDir?: string | null;
+}
+
+export interface LanguagePackSuggestion {
+  filePath: string;
+  extension?: string | null;
+  activePackId?: string | null;
+  disabledPackId?: string | null;
+  suggestedPackName?: string | null;
+  canInstallViaExtensions: boolean;
+  message: string;
+}
+
+export interface LanguageQueryPaths {
+  highlights?: string | null;
+  folds?: string | null;
+  indents?: string | null;
+  injections?: string | null;
+  outline?: string | null;
+  textobjects?: string | null;
+}
 
 export interface LanguageServerContribution {
   id: string;
@@ -3489,6 +3622,8 @@ export interface LogEntry {
 }
 
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug';
+
+export type LspArchiveKind = 'tarGz' | 'zip' | 'binary';
 
 export interface LspCallHierarchyCall {
   item: LspCallHierarchyItem;
@@ -3627,6 +3762,29 @@ export interface LspInlayHint {
   paddingRight: boolean;
 }
 
+export interface LspInstallProgress {
+  serverId: string;
+  stage: LspInstallStage;
+  bytesDownloaded: number;
+  totalBytes?: number | null;
+  message: string;
+}
+
+export interface LspInstallResult {
+  serverId: string;
+  version: string;
+  sha256: string;
+  installDir: string;
+  entrypoint: string;
+  status: LspRegistryServerStatus;
+}
+
+export type LspInstallStage =
+  'downloading' | 'verifying' | 'extracting' | 'installing' | 'completed' | 'failed';
+
+export type LspInstallStrategy =
+  'npm' | 'githubRelease' | 'goInstall' | 'cargo' | 'pip' | 'uv' | 'dotnetTool' | 'gem' | 'system';
+
 export interface LspLinkedEditingRanges {
   ranges: LspRange[];
   wordPattern?: string | null;
@@ -3675,6 +3833,60 @@ export interface LspPullDiagnosticsResult {
 export interface LspRange {
   start: LspPosition;
   end: LspPosition;
+}
+
+export interface LspRegistryArtifact {
+  url: string;
+  sha256: string;
+  archiveKind: LspArchiveKind;
+  entrypointRelPath: string;
+}
+
+export interface LspRegistryEntry {
+  id: string;
+  displayName: string;
+  serverKind: LspServerKind;
+  languages: string[];
+  fileExtensions: string[];
+  rootMarkers: string[];
+  binaryNames: string[];
+  args: string[];
+  initializationOptions: JsonValue;
+  version: string;
+  license: string;
+  homepage: string;
+  description: string;
+  installStrategy: LspInstallStrategy;
+  packageSpec?: string | null;
+  requiresRuntime?: string | null;
+  supportsAutoInstall: boolean;
+  installHint: string;
+  artifacts: Record<string, LspRegistryArtifact>;
+}
+
+export interface LspRegistryServerStatus {
+  id: string;
+  displayName: string;
+  serverKind: LspServerKind;
+  languages: string[];
+  fileExtensions: string[];
+  rootMarkers: string[];
+  version: string;
+  installedVersion?: string | null;
+  updateAvailable: boolean;
+  license: string;
+  homepage: string;
+  description: string;
+  installStrategy: LspInstallStrategy;
+  installed: boolean;
+  managedByIde: boolean;
+  supportsAutoInstall: boolean;
+  matchesActiveFile: boolean;
+  requiresRuntime?: string | null;
+  runtimeAvailable: boolean;
+  source?: ServerDiscoverySource | null;
+  resolvedCommand?: string | null;
+  installHint: string;
 }
 
 export type LspResourceOperation =
@@ -3742,13 +3954,32 @@ export type LspServerKind =
   | 'svelte'
   | 'sql'
   | 'python'
-  | 'pythonRuff';
+  | 'pythonRuff'
+  | 'go'
+  | 'clangd'
+  | 'cSharp'
+  | 'php'
+  | 'ruby'
+  | 'kotlin'
+  | 'swift'
+  | 'bash'
+  | 'yaml'
+  | 'toml'
+  | 'dockerfile'
+  | 'lua'
+  | 'zig'
+  | 'terraform'
+  | 'graphQl'
+  | 'protobuf'
+  | 'custom';
 
 export type LspServerState = 'stopped' | 'starting' | 'indexing' | 'ready' | 'error';
 
 export interface LspServerStatus {
   kind: LspServerKind;
+  serverId?: string | null;
   name: string;
+  version?: string | null;
   state: LspServerState;
   binaryPath?: string | null;
   workspaceRoot?: string | null;
@@ -4485,6 +4716,13 @@ export interface ProfileStoreState {
   projectProfiles: Record<string, string>;
 }
 
+export interface ProjectLspServerEntry {
+  spec: CustomLspServerSpec;
+  specHash: string;
+  approved: boolean;
+  blockedByRestrictedMode: boolean;
+}
+
 export interface ProjectMcpServerEntry {
   config: McpServerConfig;
   sourceFile: string;
@@ -4823,7 +5061,14 @@ export type SemanticTokenType =
   | 'unknown';
 
 export type ServerDiscoverySource =
-  'workspaceNodeModules' | 'workspaceVenv' | 'systemPath' | 'rustup' | 'javaEnv';
+  | 'ideManaged'
+  | 'customConfig'
+  | 'workspaceNodeModules'
+  | 'workspaceVenv'
+  | 'systemPath'
+  | 'rustup'
+  | 'goBin'
+  | 'javaEnv';
 
 export interface SessionApprovalOption {
   optionId: string;
@@ -5270,6 +5515,7 @@ export interface ViewportFrame {
   documentRevision: number;
   readOnly: boolean;
   language: LanguageId;
+  languagePackId?: string | null;
   indentStyle: IndentStyle;
   /**
    * Primary caret head position (kept for direct status bar & backwards compatibility).

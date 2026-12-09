@@ -292,7 +292,15 @@ import {
   LiveAgentRunResult,
   LiveTestingPlan,
   LocalFimModelInfo,
+  CustomLspServerSpec,
+  CustomLspServersSnapshot,
+  InstalledLanguagePackResult,
+  LanguagePackStatus,
+  LanguagePackSuggestion,
   LspBackendApi,
+  LspInstallProgress,
+  LspInstallResult,
+  LspRegistryServerStatus,
   NextEditRequest,
   NextEditResponse,
   StreamInlineEditRequest,
@@ -1440,6 +1448,112 @@ export class TauriLspBackend implements LspBackendApi {
 
   async requestJavaClassfileContents(uri: string): Promise<string | null> {
     return invokeCommand<string | null>('lsp_java_classfile_contents', { uri });
+  }
+
+  async listLanguagePacks(): Promise<readonly LanguagePackStatus[]> {
+    return invokeCommand<LanguagePackStatus[]>('language_pack_list');
+  }
+
+  async suggestLanguagePackForPath(path: string): Promise<LanguagePackSuggestion> {
+    return invokeCommand<LanguagePackSuggestion>('language_pack_suggest_for_path', { path });
+  }
+
+  async setLanguagePackEnabled(
+    packId: string,
+    enabled: boolean,
+    workspaceRoot?: string,
+  ): Promise<LanguagePackStatus> {
+    return invokeCommand<LanguagePackStatus>('language_pack_set_enabled', {
+      packId,
+      enabled,
+      workspaceRoot: workspaceRoot?.trim() || this.workspaceRoot || null,
+    });
+  }
+
+  async installLanguagePackExtension(
+    sourcePath: string,
+    confirmed: boolean,
+    workspaceRoot?: string,
+  ): Promise<InstalledLanguagePackResult> {
+    return invokeCommand<InstalledLanguagePackResult>('language_pack_install_extension', {
+      sourcePath,
+      confirmed,
+      workspaceRoot: workspaceRoot?.trim() || this.workspaceRoot || null,
+    });
+  }
+
+  async uninstallLanguagePackExtension(packId: string, workspaceRoot?: string): Promise<void> {
+    await invokeCommand<void>('language_pack_uninstall_extension', {
+      packId,
+      workspaceRoot: workspaceRoot?.trim() || this.workspaceRoot || null,
+    });
+  }
+
+  async listLspRegistry(
+    workspaceRoot?: string,
+    activeFilePath?: string | null,
+  ): Promise<readonly LspRegistryServerStatus[]> {
+    const root = workspaceRoot?.trim() || this.workspaceRoot || null;
+    return invokeCommand<LspRegistryServerStatus[]>('lsp_registry_list', {
+      workspaceRoot: root,
+      activeFilePath: activeFilePath?.trim() || null,
+    });
+  }
+
+  async installLspServer(
+    serverId: string,
+    confirmed: boolean,
+    onProgress: (progress: LspInstallProgress) => void,
+    workspaceRoot?: string,
+  ): Promise<LspInstallResult> {
+    const onProgressChannel = createIpcChannel<LspInstallProgress>((progress) => {
+      onProgress(progress);
+    });
+    return invokeCommand<LspInstallResult>('lsp_install_server', {
+      serverId,
+      workspaceRoot: workspaceRoot?.trim() || this.workspaceRoot || null,
+      confirmed,
+      onProgress: onProgressChannel,
+    });
+  }
+
+  async uninstallLspServer(serverId: string, workspaceRoot?: string): Promise<void> {
+    await invokeCommand<void>('lsp_uninstall_server', {
+      serverId,
+      workspaceRoot: workspaceRoot?.trim() || this.workspaceRoot || null,
+    });
+  }
+
+  async loadCustomLspServers(workspaceRoot?: string): Promise<CustomLspServersSnapshot> {
+    return invokeCommand<CustomLspServersSnapshot>('lsp_load_custom_servers', {
+      workspaceRoot: workspaceRoot?.trim() || this.workspaceRoot || null,
+    });
+  }
+
+  async saveUserCustomLspServers(
+    servers: readonly CustomLspServerSpec[],
+    workspaceRoot?: string,
+  ): Promise<readonly CustomLspServerSpec[]> {
+    return invokeCommand<CustomLspServerSpec[]>('lsp_save_user_custom_servers', {
+      servers: [...servers],
+      workspaceRoot: workspaceRoot?.trim() || this.workspaceRoot || null,
+    });
+  }
+
+  async approveProjectLspServer(
+    workspaceRoot: string,
+    serverId: string,
+    specHash: string,
+    approved: boolean,
+    confirmed: boolean,
+  ): Promise<CustomLspServersSnapshot> {
+    return invokeCommand<CustomLspServersSnapshot>('lsp_approve_project_server', {
+      workspaceRoot,
+      serverId,
+      specHash,
+      approved,
+      confirmed,
+    });
   }
 }
 

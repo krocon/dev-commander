@@ -27,9 +27,75 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | `wasmi` | MIT / Apache-2.0 | Pure-Rust WebAssembly interpreter with deterministic fuel metering and memory limits for `crates/dc-ext` sandboxed extensions |
 | `zip` (`zip-rs`) | MIT | Pure-Rust `.vsix` / `.zip` archive extraction for Open VSX marketplace packages in `crates/dc-ext` |
 | `ts-rs` | MIT | Compile-time Rust-to-TypeScript IPC DTO type generation for verified frontend/backend contracts |
-| `flate2` & `tar` | MIT / Apache-2.0 | Pure-Rust gzip (`zlib-rs`) and tar archive extraction for verified debug adapter installs in `crates/dc-debug` |
+| `flate2` & `tar` | MIT / Apache-2.0 | Pure-Rust gzip (`zlib-rs`) and tar archive extraction for verified debug adapter, language pack, and LSP server installs in `crates/dc-debug`, `crates/dc-editor-core`, and `crates/dc-lsp` |
+| `wasmtime` (`wasmtime-c-api-impl`, via `tree-sitter/wasm`) | Apache-2.0 WITH LLVM-exception | Sandboxed WebAssembly JIT runtime powering dynamic Tree-sitter `.wasm` language pack loading in `crates/dc-editor-core` |
+| `tree-sitter-wasm` (`Crysthamus/tree-sitter-wasm@2.0.4`) | MIT | Reproducible SLSA L3 / Cosign prebuilt Tree-sitter `.wasm` grammars and base `.scm` queries bundled in `crates/dc-editor-core/data/language-packs/` |
 | `typescript-language-server` | Apache-2.0 | Live TypeScript/JavaScript Language Server used in desktop E2E verification (`e2e/desktop/`) |
 | `agent-client-protocol` & `agent-client-protocol-schema` | Apache-2.0 | Official Rust SDK and protocol v1 wire schema for the Agent Client Protocol (ACP) host in `crates/dc-acp` |
+
+## Bundled Tree-sitter WASM Language Packs (19 Languages)
+
+The following 19 upstream Tree-sitter grammars and queries are bundled as gzip-compressed, SHA-256-verified `.wasm` language packs under `crates/dc-editor-core/data/language-packs/` (reproducibly synced via `scripts/sync-language-packs.mjs` from `tree-sitter-wasm@2.0.4`, MIT):
+
+| Language Pack | Upstream Grammar | License | Upstream Repository |
+|---|---|---|---|
+| Go (`go`) | `tree-sitter-go` | MIT | `https://github.com/tree-sitter/tree-sitter-go` |
+| C (`c`) | `tree-sitter-c` | MIT | `https://github.com/tree-sitter/tree-sitter-c` |
+| C++ (`cpp`) | `tree-sitter-cpp` | MIT | `https://github.com/tree-sitter/tree-sitter-cpp` |
+| C# (`csharp`) | `tree-sitter-c-sharp` | MIT | `https://github.com/tree-sitter/tree-sitter-c-sharp` |
+| PHP (`php`) | `tree-sitter-php` | MIT | `https://github.com/tree-sitter/tree-sitter-php` |
+| Ruby (`ruby`) | `tree-sitter-ruby` | MIT | `https://github.com/tree-sitter/tree-sitter-ruby` |
+| Kotlin (`kotlin`) | `tree-sitter-kotlin` | MIT | `https://github.com/fwcd/tree-sitter-kotlin` |
+| Swift (`swift`) | `tree-sitter-swift` | MIT | `https://github.com/alex-pinkus/tree-sitter-swift` |
+| Bash / Shell (`bash`) | `tree-sitter-bash` | MIT | `https://github.com/tree-sitter/tree-sitter-bash` |
+| YAML (`yaml`) | `tree-sitter-yaml` | MIT | `https://github.com/tree-sitter-grammars/tree-sitter-yaml` |
+| TOML (`toml`) | `tree-sitter-toml` | MIT | `https://github.com/tree-sitter-grammars/tree-sitter-toml` |
+| Dockerfile (`dockerfile`) | `tree-sitter-dockerfile` | MIT | `https://github.com/camdencheek/tree-sitter-dockerfile` |
+| Vue (`vue`) | `tree-sitter-vue` | MIT | `https://github.com/tree-sitter-grammars/tree-sitter-vue` |
+| Svelte (`svelte`) | `tree-sitter-svelte` | MIT | `https://github.com/tree-sitter-grammars/tree-sitter-svelte` |
+| GraphQL (`graphql`) | `tree-sitter-graphql` | MIT | `https://github.com/bkegley/tree-sitter-graphql` |
+| Lua (`lua`) | `tree-sitter-lua` | MIT | `https://github.com/tree-sitter-grammars/tree-sitter-lua` |
+| Zig (`zig`) | `tree-sitter-zig` | MIT | `https://github.com/tree-sitter-grammars/tree-sitter-zig` |
+| Terraform / HCL (`hcl`) | `tree-sitter-hcl` | Apache-2.0 | `https://github.com/MichaHoffmann/tree-sitter-hcl` |
+| Protobuf (`protobuf`) | `tree-sitter-proto` | MIT | `https://github.com/treywood/tree-sitter-proto` |
+
+## Optional User-Installed Language Servers (LSP Registry)
+
+Dev Commander does **not** bundle proprietary language servers. Users may explicitly confirm and install the following pinned open-source language servers into their isolated local IDE configuration directory (`crates/dc-lsp/data/lsp-registry.json`, SHA-256-verified for release archive downloads):
+
+| Server ID | Version (Pinned) | Verified Upstream License | Upstream Homepage |
+|---|---|---|---|
+| `gopls` | `0.18.1` | BSD-3-Clause | `https://pkg.go.dev/golang.org/x/tools/gopls` |
+| `clangd` | `19.1.2` | Apache-2.0 WITH LLVM-exception | `https://clangd.llvm.org/` |
+| `csharp-ls` | `0.16.0` | MIT | `https://github.com/razzmatazz/csharp-language-server` |
+| `intelephense` | `1.14.4` | MIT | `https://intelephense.com/` |
+| `ruby-lsp` | `0.23.16` | MIT | `https://shopify.github.io/ruby-lsp/` |
+| `kotlin-lsp` | `1.3.13` | MIT | `https://github.com/fwcd/kotlin-language-server` |
+| `sourcekit-lsp` | `system` | Apache-2.0 | `https://github.com/swiftlang/sourcekit-lsp` |
+| `bash-language-server` | `5.4.3` | MIT | `https://github.com/bash-lsp/bash-language-server` |
+| `yaml-language-server` | `1.17.0` | MIT | `https://github.com/redhat-developer/yaml-language-server` |
+| `taplo` | `0.9.3` | MIT | `https://taplo.tamasfe.dev/` |
+| `dockerfile-language-server` | `0.14.0` | MIT | `https://github.com/rcjsuen/dockerfile-language-server` |
+| `lua-language-server` | `3.13.6` | MIT | `https://luals.github.io/` |
+| `zls` | `0.14.0` | MIT | `https://github.com/zigtools/zls` |
+| `terraform-ls` | `0.36.4` | MPL-2.0 | `https://github.com/hashicorp/terraform-ls` |
+| `vue-language-server` | `2.2.8` | MIT | `https://github.com/vuejs/language-tools` |
+| `eslint` | `4.10.0` | MIT | `https://github.com/hrsh7th/vscode-langservers-extracted` |
+| `vtsls` | `0.2.9` | MIT | `https://github.com/yioneko/vtsls` |
+| `typescript-language-server` | `4.3.4` | Apache-2.0 | `https://github.com/typescript-language-server/typescript-language-server` |
+| `rust-analyzer` | `2025-03-03` | MIT OR Apache-2.0 | `https://rust-analyzer.github.io/` |
+| `basedpyright` | `1.28.2` | MIT | `https://docs.basedpyright.com/` |
+| `ruff` | `0.11.0` | MIT | `https://docs.astral.sh/ruff/` |
+| `jdtls` | `1.45.0` | EPL-2.0 | `https://github.com/eclipse-jdtls/eclipse.jdt.ls` |
+| `vscode-html-language-server` | `4.10.0` | MIT | `https://github.com/hrsh7th/vscode-langservers-extracted` |
+| `vscode-css-language-server` | `4.10.0` | MIT | `https://github.com/hrsh7th/vscode-langservers-extracted` |
+| `vscode-json-language-server` | `4.10.0` | MIT | `https://github.com/hrsh7th/vscode-langservers-extracted` |
+| `svelte-language-server` | `0.17.16` | MIT | `https://github.com/sveltejs/language-tools` |
+| `tailwindcss-language-server` | `0.14.14` | MIT | `https://github.com/tailwindlabs/tailwindcss-intellisense` |
+| `angular-language-server` | `19.2.0` | MIT | `https://angular.dev/tools/language-service` |
+| `sql-language-server` | `1.7.1` | MIT | `https://github.com/joe-re/sql-language-server` |
+| `graphql-language-service-cli` | `3.5.0` | MIT | `https://github.com/graphql/graphiql` |
+| `protols` | `0.12.7` | MIT | `https://github.com/coder3101/protols` |
 
 ## Optional User-Installed Debug Adapters (Adapter Registry)
 

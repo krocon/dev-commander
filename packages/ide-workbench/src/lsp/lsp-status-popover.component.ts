@@ -1,6 +1,6 @@
-import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
-import { LspServerKind, LspServerStatus } from './lsp.models';
+import { LspRegistryServerStatus, LspServerKind, LspServerStatus } from './lsp.models';
 import { LspService } from './lsp.service';
 
 interface LspPopoverRow {
@@ -146,8 +146,8 @@ const CORE_LSP_ROWS: readonly {
             <div class="lsp-pop-restricted-text">
               <dc-icon name="shield-alert" [size]="13" tone="warning" />
               <span>
-                Restricted Mode: workspace-local binaries (.venv, node_modules) and Maven/Gradle
-                imports are blocked.
+                Restricted Mode: workspace-local binaries (.venv, node_modules), LSP auto-install,
+                project .dc/lsp.json servers, and Maven/Gradle imports are blocked.
               </span>
             </div>
             <button
@@ -160,6 +160,132 @@ const CORE_LSP_ROWS: readonly {
           </div>
         }
 
+        @if (pendingInstallServer(); as target) {
+          <div
+            class="lsp-pop-confirm"
+            role="alertdialog"
+            aria-label="Confirm LSP server install"
+            data-testid="lsp-install-confirm"
+          >
+            <div class="lsp-pop-confirm-text">
+              <strong>
+                {{ target.updateAvailable ? 'Update' : 'Install' }} {{ target.displayName }} (v{{
+                  target.version
+                }})?
+              </strong>
+              <span>
+                Installs isolated into the IDE config directory (strategy:
+                {{ target.installStrategy }}, license: {{ target.license }}). Global PATH is never
+                modified.
+              </span>
+            </div>
+            <div class="lsp-pop-confirm-actions">
+              <button
+                type="button"
+                class="lsp-pop-btn lsp-pop-btn-primary"
+                data-testid="lsp-install-confirm-btn"
+                [disabled]="restrictedMode() || lsp.installingServerId() !== null"
+                (click)="confirmInstall(target)"
+              >
+                Confirm Install
+              </button>
+              <button
+                type="button"
+                class="lsp-pop-btn"
+                data-testid="lsp-install-cancel-btn"
+                (click)="pendingInstallServer.set(null)"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        }
+
+        @if (lsp.installProgress(); as prog) {
+          @if (lsp.installingServerId()) {
+            <div class="lsp-pop-progress" role="status" aria-live="polite">
+              <span>Installing {{ prog.serverId }} ({{ prog.stage }}): {{ prog.message }}</span>
+            </div>
+          }
+        }
+
+        @if (lsp.installError(); as err) {
+          <div class="lsp-pop-error" role="alert">{{ err }}</div>
+        }
+
+        @if (activeFileRegistryServers().length > 0) {
+          <div class="lsp-pop-section-label">Current File</div>
+          <div
+            class="lsp-pop-list lsp-pop-active-list"
+            role="list"
+            aria-label="Language servers for active file"
+          >
+            @for (srv of activeFileRegistryServers(); track srv.id) {
+              <div class="lsp-pop-row" role="listitem" [attr.data-lsp-registry-id]="srv.id">
+                <div class="lsp-pop-row-main">
+                  <div class="lsp-pop-row-top">
+                    <span class="lsp-pop-name">{{ srv.displayName }}</span>
+                    <span class="lsp-pop-badge" [attr.data-tone]="srv.installed ? 'ready' : 'warn'">
+                      {{
+                        srv.installed
+                          ? srv.managedByIde
+                            ? 'IDE-Managed'
+                            : 'Installed'
+                          : 'Not Installed'
+                      }}
+                    </span>
+                    <span class="lsp-pop-badge" data-tone="muted">
+                      v{{ srv.installedVersion ?? srv.version }}
+                    </span>
+                    @if (srv.updateAvailable) {
+                      <span class="lsp-pop-badge" data-tone="busy">
+                        Update v{{ srv.version }}
+                      </span>
+                    }
+                  </div>
+                  <div class="lsp-pop-meta">
+                    {{ srv.resolvedCommand ?? srv.description }}
+                  </div>
+                </div>
+                <div class="lsp-pop-row-actions">
+                  @if ((!srv.installed || srv.updateAvailable) && srv.supportsAutoInstall) {
+                    <button
+                      type="button"
+                      class="lsp-pop-btn lsp-pop-btn-primary"
+                      [attr.data-testid]="'lsp-install-offer-' + srv.id"
+                      [disabled]="restrictedMode() || lsp.installingServerId() !== null"
+                      [title]="
+                        restrictedMode()
+                          ? 'Disabled in Restricted Mode'
+                          : 'Install into isolated IDE directory'
+                      "
+                      (click)="requestInstall(srv)"
+                    >
+                      {{ srv.updateAvailable ? 'Update' : 'Install ' + srv.id }}
+                    </button>
+                  } @else if (srv.installed) {
+                    <button
+                      type="button"
+                      class="lsp-pop-btn"
+                      (click)="restartServer(srv.serverKind)"
+                    >
+                      Restart
+                    </button>
+                  }
+                  <button
+                    type="button"
+                    class="lsp-pop-btn"
+                    (click)="showLogsRequested.emit(srv.serverKind)"
+                  >
+                    Logs
+                  </button>
+                </div>
+              </div>
+            }
+          </div>
+          <div class="lsp-pop-section-label">Configured Servers</div>
+        }
+
         <div class="lsp-pop-list" role="list" aria-label="Configured language servers">
           @for (row of rows(); track row.key) {
             <div class="lsp-pop-row" role="listitem">
@@ -169,6 +295,9 @@ const CORE_LSP_ROWS: readonly {
                   <span class="lsp-pop-badge" [attr.data-tone]="row.badgeTone">
                     {{ row.badgeLabel }}
                   </span>
+                  @if (row.status?.version; as ver) {
+                    <span class="lsp-pop-badge" data-tone="muted">v{{ ver }}</span>
+                  }
                   @if (row.status?.positionEncoding; as encoding) {
                     <span class="lsp-pop-badge" data-tone="muted">{{ encoding }}</span>
                   }
@@ -287,6 +416,50 @@ const CORE_LSP_ROWS: readonly {
         display: inline-flex;
         align-items: center;
         gap: 6px;
+      }
+      .lsp-pop-section-label {
+        padding: 6px 12px 2px;
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--dc-text-muted);
+      }
+      .lsp-pop-confirm {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px 12px;
+        background: color-mix(in oklab, var(--dc-accent) 12%, var(--dc-bg-surface));
+        border-bottom: 1px solid var(--dc-border-subtle);
+        font-size: 11px;
+      }
+      .lsp-pop-confirm-text {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .lsp-pop-confirm-actions {
+        display: inline-flex;
+        gap: 6px;
+      }
+      .lsp-pop-progress {
+        padding: 6px 12px;
+        font-size: 11px;
+        color: var(--dc-accent);
+        background: var(--dc-bg-surface);
+        border-bottom: 1px solid var(--dc-border-subtle);
+      }
+      .lsp-pop-error {
+        padding: 6px 12px;
+        font-size: 11px;
+        color: var(--dc-danger);
+        background: color-mix(in oklab, var(--dc-danger) 10%, var(--dc-bg-surface));
+        border-bottom: 1px solid var(--dc-border-subtle);
+      }
+      .lsp-pop-active-list {
+        flex-shrink: 0;
+        max-height: 150px;
       }
       .lsp-pop-list {
         overflow-y: auto;
@@ -407,10 +580,11 @@ const CORE_LSP_ROWS: readonly {
   ],
 })
 export class LspStatusPopoverComponent {
-  private readonly lsp = inject(LspService);
+  readonly lsp = inject(LspService);
 
   readonly open = input(false);
   readonly restrictedMode = input(false);
+  readonly activeFilePath = input<string | null>(null);
 
   readonly closed = output<void>();
   readonly showLogsRequested = output<LspServerKind>();
@@ -418,6 +592,35 @@ export class LspStatusPopoverComponent {
   readonly openSettingsRequested = output<'editor-code-completion'>();
 
   readonly copiedKind = signal<LspServerKind | null>(null);
+  readonly pendingInstallServer = signal<LspRegistryServerStatus | null>(null);
+  readonly activeFileRegistryServers = computed(() => this.lsp.activeFileRegistryServers());
+
+  constructor() {
+    effect(() => {
+      const isOpen = this.open();
+      const filePath = this.activeFilePath();
+      if (isOpen) {
+        void this.lsp.refreshRegistry(filePath);
+      } else {
+        this.pendingInstallServer.set(null);
+      }
+    });
+  }
+
+  requestInstall(server: LspRegistryServerStatus): void {
+    if (this.restrictedMode()) {
+      return;
+    }
+    this.pendingInstallServer.set(server);
+  }
+
+  async confirmInstall(server: LspRegistryServerStatus): Promise<void> {
+    if (this.restrictedMode()) {
+      return;
+    }
+    this.pendingInstallServer.set(null);
+    await this.lsp.installRegistryServer(server.id, true, this.activeFilePath());
+  }
 
   readonly rows = computed<readonly LspPopoverRow[]>(() => {
     const statuses = this.lsp.servers();

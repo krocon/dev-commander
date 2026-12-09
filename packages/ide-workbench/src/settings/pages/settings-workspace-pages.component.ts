@@ -2,6 +2,9 @@ import { Component, OnInit, computed, inject, input, signal } from '@angular/cor
 import { ThemeService } from '@dev-commander/ui-kit';
 import { UserRuleEntry } from '../../ai/ai.models';
 import { AiAssistantService } from '../../ai/ai.service';
+import { CustomLspServerSpec, LspRegistryServerStatus } from '../../lsp/lsp.models';
+import { LspService } from '../../lsp/lsp.service';
+import { SecurityCenterService } from '../../security/security-center.service';
 import {
   AiProviderKind,
   DefaultShellKind,
@@ -477,14 +480,465 @@ export class SettingsBuildPageComponent {
           </select>
         </div>
       </div>
+
+      <div
+        class="dc-section"
+        [class.dc-search-hit]="matches('language packs wasm grammar tree-sitter extensions')"
+      >
+        <h2 class="dc-section-title">Tree-sitter Language Packs &amp; Extensions</h2>
+        <p class="dc-help">
+          Bundled Native &amp; WASM grammars plus declarative extension packs installed via
+          <code>dc-ext</code> (no VS Code runtime required).
+        </p>
+        <div class="dc-row-inline">
+          <input
+            type="search"
+            class="dc-input"
+            aria-label="Filter language packs"
+            placeholder="Filter language packs (e.g. go, yaml, rust)..."
+            [value]="packFilter()"
+            (input)="onPackFilterInput($event)"
+          />
+          <button type="button" class="dc-btn-subtle" (click)="refreshAll()">Refresh</button>
+        </div>
+        <div class="dc-row-inline">
+          <input
+            type="text"
+            class="dc-input"
+            aria-label="Install language pack from directory or zip path"
+            placeholder="Path to declarative language pack folder or .zip..."
+            [value]="packInstallPath()"
+            (input)="onPackInstallPathInput($event)"
+          />
+          <button
+            type="button"
+            class="dc-btn-primary"
+            [disabled]="restrictedMode() || !packInstallPath().trim()"
+            (click)="confirmInstallPack.set(true)"
+          >
+            Install Pack...
+          </button>
+        </div>
+        @if (confirmInstallPack()) {
+          <div
+            class="dc-inline-confirm"
+            role="alertdialog"
+            aria-label="Confirm language pack installation"
+          >
+            <span
+              >Install declarative language pack from <code>{{ packInstallPath() }}</code>?</span
+            >
+            <button type="button" class="dc-btn-primary" (click)="installLanguagePack()">
+              Confirm Install
+            </button>
+            <button type="button" class="dc-btn-subtle" (click)="confirmInstallPack.set(false)">
+              Cancel
+            </button>
+          </div>
+        }
+        <div class="dc-compact-list" role="list" aria-label="Installed language packs">
+          @for (pack of filteredPacks(); track pack.manifest.id) {
+            <div class="dc-compact-row" role="listitem">
+              <div class="dc-compact-main">
+                <strong>{{ pack.manifest.name }}</strong>
+                <span class="dc-pill-meta">{{ pack.manifest.grammar.kind }}</span>
+                <span class="dc-pill-meta">{{ pack.manifest.license }}</span>
+                <span class="dc-compact-sub">
+                  {{ pack.manifest.fileAssociations.extensions.join(', ') }}
+                </span>
+              </div>
+              <div class="dc-compact-actions">
+                <button
+                  type="button"
+                  class="dc-btn-subtle"
+                  [disabled]="restrictedMode()"
+                  (click)="togglePack(pack.manifest.id, !pack.manifest.enabled)"
+                >
+                  {{ pack.manifest.enabled ? 'Disable' : 'Enable' }}
+                </button>
+                @if (pack.manifest.source === 'extension') {
+                  <button
+                    type="button"
+                    class="dc-btn-subtle"
+                    [disabled]="restrictedMode()"
+                    (click)="uninstallPack(pack.manifest.id)"
+                  >
+                    Uninstall
+                  </button>
+                }
+              </div>
+            </div>
+          }
+        </div>
+      </div>
+
+      <div
+        class="dc-section"
+        [class.dc-search-hit]="matches('lsp registry auto install gopls clangd taplo')"
+      >
+        <h2 class="dc-section-title">LSP Server Registry (Isolated Auto-Install)</h2>
+        <p class="dc-help">
+          Version-pinned language servers installed strictly into the IDE config directory after
+          explicit confirmation. Blocked in Restricted Mode.
+        </p>
+        <div class="dc-row-inline">
+          <input
+            type="search"
+            class="dc-input"
+            aria-label="Filter LSP registry"
+            placeholder="Filter LSP servers (e.g. gopls, clangd, yaml, eslint)..."
+            [value]="lspFilter()"
+            (input)="onLspFilterInput($event)"
+          />
+        </div>
+        @if (pendingRegistryInstall(); as target) {
+          <div class="dc-inline-confirm" role="alertdialog" aria-label="Confirm LSP server install">
+            <span>
+              Install <strong>{{ target.displayName }}</strong> v{{ target.version }} ({{
+                target.installStrategy
+              }}, {{ target.license }}) into IDE directory?
+            </span>
+            <button
+              type="button"
+              class="dc-btn-primary"
+              [disabled]="restrictedMode() || lsp.installingServerId() !== null"
+              (click)="confirmRegistryInstall(target)"
+            >
+              Confirm Install
+            </button>
+            <button type="button" class="dc-btn-subtle" (click)="pendingRegistryInstall.set(null)">
+              Cancel
+            </button>
+          </div>
+        }
+        <div class="dc-compact-list" role="list" aria-label="LSP server registry">
+          @for (srv of filteredRegistry(); track srv.id) {
+            <div class="dc-compact-row" role="listitem">
+              <div class="dc-compact-main">
+                <strong>{{ srv.displayName }}</strong>
+                <span class="dc-pill-meta">v{{ srv.installedVersion ?? srv.version }}</span>
+                <span class="dc-pill-meta">{{
+                  srv.installed ? 'Installed' : 'Not Installed'
+                }}</span>
+                @if (srv.updateAvailable) {
+                  <span class="dc-pill-meta">Update v{{ srv.version }}</span>
+                }
+                <span class="dc-compact-sub"
+                  >{{ srv.languages.join(', ') }} · {{ srv.license }}</span
+                >
+              </div>
+              <div class="dc-compact-actions">
+                @if ((!srv.installed || srv.updateAvailable) && srv.supportsAutoInstall) {
+                  <button
+                    type="button"
+                    class="dc-btn-primary"
+                    [disabled]="restrictedMode() || lsp.installingServerId() !== null"
+                    (click)="pendingRegistryInstall.set(srv)"
+                  >
+                    {{ srv.updateAvailable ? 'Update' : 'Install' }}
+                  </button>
+                }
+                @if (srv.managedByIde) {
+                  <button
+                    type="button"
+                    class="dc-btn-subtle"
+                    [disabled]="restrictedMode()"
+                    (click)="lsp.uninstallRegistryServer(srv.id)"
+                  >
+                    Uninstall
+                  </button>
+                }
+              </div>
+            </div>
+          }
+        </div>
+      </div>
+
+      <div
+        class="dc-section"
+        [class.dc-search-hit]="matches('custom lsp servers lsp.json project')"
+      >
+        <h2 class="dc-section-title">Custom LSP Servers (User &amp; Project .dc/lsp.json)</h2>
+        <div class="dc-row-inline">
+          <input
+            type="text"
+            class="dc-input"
+            aria-label="Custom server ID"
+            placeholder="id (e.g. my-lsp)"
+            [value]="newServerId()"
+            (input)="newServerId.set(readInput($event))"
+          />
+          <input
+            type="text"
+            class="dc-input"
+            aria-label="Custom server command"
+            placeholder="command (e.g. /usr/local/bin/my-lsp)"
+            [value]="newServerCmd()"
+            (input)="newServerCmd.set(readInput($event))"
+          />
+          <input
+            type="text"
+            class="dc-input"
+            aria-label="Custom server languages"
+            placeholder="languages (comma-separated, e.g. go,rust)"
+            [value]="newServerLangs()"
+            (input)="newServerLangs.set(readInput($event))"
+          />
+          <button
+            type="button"
+            class="dc-btn-primary"
+            [disabled]="restrictedMode() || !newServerId().trim() || !newServerCmd().trim()"
+            (click)="addCustomUserServer()"
+          >
+            Add
+          </button>
+        </div>
+        <div class="dc-compact-list" role="list" aria-label="User custom LSP servers">
+          @for (srv of lsp.customServers().userServers; track srv.id) {
+            <div class="dc-compact-row" role="listitem">
+              <div class="dc-compact-main">
+                <strong>{{ srv.name }}</strong>
+                <span class="dc-compact-sub"
+                  >{{ srv.command }} ({{ srv.languages.join(', ') }})</span
+                >
+              </div>
+              <button
+                type="button"
+                class="dc-btn-subtle"
+                [disabled]="restrictedMode()"
+                (click)="removeCustomUserServer(srv.id)"
+              >
+                Remove
+              </button>
+            </div>
+          }
+        </div>
+        @if (lsp.customServers().projectServers.length > 0) {
+          <h3 class="dc-subsection-title">Project .dc/lsp.json Servers</h3>
+          <div class="dc-compact-list" role="list" aria-label="Project custom LSP servers">
+            @for (entry of lsp.customServers().projectServers; track entry.spec.id) {
+              <div class="dc-compact-row" role="listitem">
+                <div class="dc-compact-main">
+                  <strong>{{ entry.spec.name }}</strong>
+                  <span class="dc-pill-meta">
+                    {{
+                      entry.blockedByRestrictedMode
+                        ? 'Blocked (Restricted Mode)'
+                        : entry.approved
+                          ? 'Approved'
+                          : 'Unapproved'
+                    }}
+                  </span>
+                  <span class="dc-compact-sub">
+                    {{ entry.spec.command }} · hash {{ entry.specHash.slice(0, 12) }}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="dc-btn-subtle"
+                  [disabled]="restrictedMode()"
+                  (click)="
+                    lsp.approveProjectServer(entry.spec.id, entry.specHash, !entry.approved, true)
+                  "
+                >
+                  {{ entry.approved ? 'Revoke' : 'Approve' }}
+                </button>
+              </div>
+            }
+          </div>
+        }
+      </div>
     </div>
   `,
-  styles: [SETTINGS_PAGE_STYLES],
+  styles: [
+    SETTINGS_PAGE_STYLES,
+    `
+      .dc-compact-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 220px;
+        overflow-y: auto;
+        margin-top: 6px;
+      }
+      .dc-compact-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 8px;
+        border: 1px solid var(--dc-border-subtle);
+        border-radius: var(--dc-radius-sm);
+        background: var(--dc-bg-surface);
+        font-size: 12px;
+      }
+      .dc-compact-main {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+      .dc-compact-sub {
+        color: var(--dc-text-muted);
+        font-family: var(--dc-font-mono);
+        font-size: 11px;
+      }
+      .dc-pill-meta {
+        font-size: 10px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        border: 1px solid var(--dc-border);
+        color: var(--dc-text-muted);
+      }
+      .dc-compact-actions {
+        display: inline-flex;
+        gap: 4px;
+        flex-shrink: 0;
+      }
+      .dc-inline-confirm {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        margin-top: 6px;
+        border: 1px solid var(--dc-accent);
+        border-radius: var(--dc-radius-sm);
+        background: color-mix(in oklab, var(--dc-accent) 10%, var(--dc-bg-surface));
+        font-size: 12px;
+      }
+      .dc-subsection-title {
+        margin: 10px 0 4px;
+        font-size: 12px;
+        font-weight: 600;
+      }
+    `,
+  ],
 })
-export class SettingsLanguagesPageComponent {
+export class SettingsLanguagesPageComponent implements OnInit {
   readonly searchQuery = input<string>('');
   readonly store = inject(SettingsStoreService);
+  readonly lsp = inject(LspService);
+  private readonly security = inject(SecurityCenterService);
   readonly draft = this.store.draft;
+  readonly restrictedMode = this.security.restrictedMode;
+
+  readonly packFilter = signal('');
+  readonly lspFilter = signal('');
+  readonly packInstallPath = signal('');
+  readonly confirmInstallPack = signal(false);
+  readonly pendingRegistryInstall = signal<LspRegistryServerStatus | null>(null);
+  readonly newServerId = signal('');
+  readonly newServerCmd = signal('');
+  readonly newServerLangs = signal('');
+
+  readonly filteredPacks = computed(() => {
+    const q = this.packFilter().trim().toLowerCase();
+    const list = this.lsp.languagePacks();
+    if (!q) return list;
+    return list.filter(
+      (p) =>
+        p.manifest.id.toLowerCase().includes(q) ||
+        p.manifest.name.toLowerCase().includes(q) ||
+        p.manifest.fileAssociations.extensions.some((e) => e.toLowerCase().includes(q)),
+    );
+  });
+
+  readonly filteredRegistry = computed(() => {
+    const q = this.lspFilter().trim().toLowerCase();
+    const list = this.lsp.registryServers();
+    if (!q) return list;
+    return list.filter(
+      (s) =>
+        s.id.toLowerCase().includes(q) ||
+        s.displayName.toLowerCase().includes(q) ||
+        s.languages.some((l) => l.toLowerCase().includes(q)),
+    );
+  });
+
+  ngOnInit(): void {
+    void this.refreshAll();
+  }
+
+  async refreshAll(): Promise<void> {
+    await Promise.all([
+      this.lsp.refreshLanguagePacks(),
+      this.lsp.refreshRegistry(),
+      this.lsp.refreshCustomServers(),
+    ]);
+  }
+
+  readInput(event: Event): string {
+    return (event.target as HTMLInputElement).value;
+  }
+
+  onPackFilterInput(event: Event): void {
+    this.packFilter.set((event.target as HTMLInputElement).value);
+  }
+
+  onLspFilterInput(event: Event): void {
+    this.lspFilter.set((event.target as HTMLInputElement).value);
+  }
+
+  onPackInstallPathInput(event: Event): void {
+    this.packInstallPath.set((event.target as HTMLInputElement).value);
+  }
+
+  async togglePack(packId: string, enabled: boolean): Promise<void> {
+    await this.lsp.setLanguagePackEnabled(packId, enabled);
+  }
+
+  async installLanguagePack(): Promise<void> {
+    const path = this.packInstallPath().trim();
+    this.confirmInstallPack.set(false);
+    if (!path) return;
+    await this.lsp.installLanguagePackExtension(path, true);
+    this.packInstallPath.set('');
+  }
+
+  async uninstallPack(packId: string): Promise<void> {
+    await this.lsp.uninstallLanguagePackExtension(packId);
+  }
+
+  async confirmRegistryInstall(server: LspRegistryServerStatus): Promise<void> {
+    this.pendingRegistryInstall.set(null);
+    await this.lsp.installRegistryServer(server.id, true);
+  }
+
+  async addCustomUserServer(): Promise<void> {
+    const id = this.newServerId().trim();
+    const command = this.newServerCmd().trim();
+    const languages = this.newServerLangs()
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!id || !command || languages.length === 0) return;
+    const next: CustomLspServerSpec[] = [
+      ...this.lsp.customServers().userServers.filter((s) => s.id !== id),
+      {
+        id,
+        name: id,
+        command,
+        args: [],
+        languages,
+        fileExtensions: [],
+        rootMarkers: [],
+        initializationOptions: {},
+        env: {},
+        enabled: true,
+      },
+    ];
+    await this.lsp.saveUserCustomServers(next);
+    this.newServerId.set('');
+    this.newServerCmd.set('');
+    this.newServerLangs.set('');
+  }
+
+  async removeCustomUserServer(serverId: string): Promise<void> {
+    const next = this.lsp.customServers().userServers.filter((s) => s.id !== serverId);
+    await this.lsp.saveUserCustomServers(next);
+  }
 
   matches(keywords: string): boolean {
     return matchesSettingsSearch(this.searchQuery(), keywords);

@@ -34,6 +34,7 @@ import type {
   CreateAgentSessionRequest,
   CreateGistRequest,
   CreateGistResult,
+  CustomLspServersSnapshot,
   DaemonStatus,
   DeadCodeIssue,
   DebugAdapterRegistryStatus,
@@ -78,10 +79,13 @@ import type {
   K8sWorkloadInfo,
   KeymapConfig,
   KubeConfigSummary,
+  LanguagePackStatus,
+  LanguagePackSuggestion,
   LaunchConfiguration,
   ListeningPortInfo,
   LogEntry,
   LspDiagnostic,
+  LspRegistryServerStatus,
   LspServerStatus,
   ManagedSessionSummary,
   MarketplaceListing,
@@ -280,6 +284,12 @@ export interface RustIpcContractFixtures {
     mergeSuggestion: GitMergeSuggestionResult;
     branchReview: GitBranchReviewResult;
     terminalFix: TerminalErrorFixResult;
+  };
+  languagePacksLsp: {
+    languagePackStatus: LanguagePackStatus;
+    languagePackSuggestion: LanguagePackSuggestion;
+    lspRegistryStatus: LspRegistryServerStatus;
+    customServersSnapshot: CustomLspServersSnapshot;
   };
   requests: {
     launchConfiguration: LaunchConfiguration;
@@ -600,7 +610,9 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
   lsp: {
     status: {
       kind: 'rustAnalyzer',
+      serverId: 'rust-analyzer',
       name: 'rust-analyzer',
+      version: '0.3.2300',
       state: 'ready',
       binaryPath: '/usr/local/bin/rust-analyzer',
       workspaceRoot: '/workspace',
@@ -2573,6 +2585,105 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       redactedSecrets: 0,
       providerLabel: 'Anthropic Claude',
       model: 'claude-sonnet-5-5',
+    },
+  },
+  languagePacksLsp: {
+    languagePackStatus: {
+      manifest: {
+        id: 'go',
+        name: 'Go',
+        version: '2.0.4',
+        license: 'MIT',
+        upstream: 'https://github.com/tree-sitter/tree-sitter-go',
+        fileAssociations: {
+          extensions: ['go'],
+          filenames: ['go.mod'],
+          shebangs: [],
+        },
+        grammar: {
+          kind: 'wasm',
+          symbolName: 'go',
+          wasmPath: 'tree-sitter-go.wasm.gz',
+          sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        },
+        queries: {
+          highlights: 'highlights.scm',
+          folds: 'folds.scm',
+          indents: 'indents.scm',
+          injections: 'injections.scm',
+          outline: 'outline.scm',
+        },
+        editorConfig: {
+          lineComment: '//',
+          blockComment: ['/*', '*/'],
+          brackets: [
+            ['{', '}'],
+            ['[', ']'],
+            ['(', ')'],
+          ],
+          autoClosingPairs: [
+            ['{', '}'],
+            ['[', ']'],
+            ['(', ')'],
+            ['"', '"'],
+          ],
+          tabSize: 4,
+          useTabs: false,
+        },
+        lspServerIds: ['gopls'],
+        source: 'builtInWasm',
+        enabled: true,
+      },
+      loaded: true,
+      hasHighlightsQuery: true,
+      hasFoldsQuery: true,
+      hasOutlineQuery: true,
+    },
+    languagePackSuggestion: {
+      filePath: '/workspace/main.ex',
+      extension: 'ex',
+      suggestedPackName: 'Elixir',
+      canInstallViaExtensions: true,
+      message: "No language pack is installed for '.ex' (Elixir).",
+    },
+    lspRegistryStatus: {
+      id: 'gopls',
+      displayName: 'gopls (Go Language Server)',
+      serverKind: 'go',
+      languages: ['go'],
+      fileExtensions: ['go'],
+      rootMarkers: ['go.mod'],
+      version: '0.18.1',
+      updateAvailable: false,
+      license: 'BSD-3-Clause',
+      homepage: 'https://pkg.go.dev/golang.org/x/tools/gopls',
+      description: 'Official Go language server.',
+      installStrategy: 'goInstall',
+      installed: false,
+      managedByIde: false,
+      supportsAutoInstall: true,
+      matchesActiveFile: true,
+      requiresRuntime: 'go',
+      runtimeAvailable: true,
+      installHint: 'go install golang.org/x/tools/gopls@v0.18.1',
+    },
+    customServersSnapshot: {
+      userServers: [
+        {
+          id: 'custom-go',
+          name: 'Custom Go Server',
+          command: '/usr/local/bin/gopls',
+          args: ['serve'],
+          languages: ['go'],
+          fileExtensions: ['go'],
+          rootMarkers: ['go.mod'],
+          initializationOptions: {},
+          env: {},
+          enabled: true,
+        },
+      ],
+      projectServers: [],
+      workspaceTrusted: true,
     },
   },
   requests: {

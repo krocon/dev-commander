@@ -102,6 +102,90 @@
               </div>
             }
 
+            @if (
+              !wb.showWelcomeScreen() &&
+                wb.activeEditorWorkspacePanel() === null &&
+                wb.lspInstallOfferForActiveFile();
+              as missingLsp
+            ) {
+              <div
+                class="dc-editor-info-banner"
+                role="status"
+                data-testid="dc-lsp-install-offer-banner"
+                [attr.data-lsp-server-id]="missingLsp.id"
+              >
+                <span class="dc-editor-info-banner-text">
+                  <dc-icon name="terminal" [size]="13" tone="accent" />
+                  <span>
+                    Language server <strong>{{ missingLsp.displayName }}</strong> (v{{
+                      missingLsp.version
+                    }}) is not installed.
+                  </span>
+                </span>
+                <span class="dc-editor-info-banner-actions">
+                  <button
+                    type="button"
+                    class="dc-banner-btn dc-banner-btn-primary"
+                    [attr.data-testid]="'dc-banner-install-' + missingLsp.id"
+                    (click)="wb.openLspPopoverForInstall()"
+                  >
+                    Install {{ missingLsp.id }}...
+                  </button>
+                  <button
+                    type="button"
+                    class="dc-banner-btn"
+                    (click)="wb.dismissLspInstallOffer(missingLsp.id)"
+                  >
+                    Dismiss
+                  </button>
+                </span>
+              </div>
+            }
+
+            @if (
+              !wb.showWelcomeScreen() &&
+                wb.activeEditorWorkspacePanel() === null &&
+                wb.lspService.activeFileSuggestion();
+              as packHint
+            ) {
+              <div
+                class="dc-editor-info-banner"
+                role="status"
+                data-testid="dc-language-pack-suggestion-banner"
+              >
+                <span class="dc-editor-info-banner-text">
+                  <dc-icon name="puzzle" [size]="13" tone="accent" />
+                  <span>{{ packHint.message }}</span>
+                </span>
+                <span class="dc-editor-info-banner-actions">
+                  @if (packHint.disabledPackId; as disabledId) {
+                    <button
+                      type="button"
+                      class="dc-banner-btn dc-banner-btn-primary"
+                      (click)="wb.enableSuggestedLanguagePack(disabledId)"
+                    >
+                      Enable {{ packHint.suggestedPackName ?? disabledId }}
+                    </button>
+                  } @else {
+                    <button
+                      type="button"
+                      class="dc-banner-btn dc-banner-btn-primary"
+                      (click)="wb.openLanguagePackSettings()"
+                    >
+                      Install Language Pack...
+                    </button>
+                  }
+                  <button
+                    type="button"
+                    class="dc-banner-btn"
+                    (click)="wb.lspService.dismissLanguagePackSuggestion()"
+                  >
+                    Dismiss
+                  </button>
+                </span>
+              </div>
+            }
+
             <dc-super-editor
               [hidden]="wb.showWelcomeScreen() || wb.activeEditorWorkspacePanel() !== null"
               [showStatusBar]="false"

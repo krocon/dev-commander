@@ -370,8 +370,32 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_ext::MarketplaceSearchResult>();
     c.register::<dc_ext::InstalledPackageLock>();
     c.register::<dc_ext::InstalledVsixResult>();
+    c.register::<dc_ext::InstalledLanguagePackResult>();
     c.register::<dc_ext::SandboxHostState>();
     c.register::<WasmSecurityProbeResult>();
+
+    // 13b. Language Packs & LSP Registry / Custom Servers (Prompt 019)
+    c.register::<dc_editor_core::GrammarRuntimeKind>();
+    c.register::<dc_editor_core::LanguagePackSource>();
+    c.register::<dc_editor_core::LanguageFileAssociations>();
+    c.register::<dc_editor_core::LanguageGrammarSpec>();
+    c.register::<dc_editor_core::LanguageQueryPaths>();
+    c.register::<dc_editor_core::LanguageEditorConfig>();
+    c.register::<dc_editor_core::LanguagePackManifest>();
+    c.register::<dc_editor_core::LanguagePackStatus>();
+    c.register::<dc_editor_core::LanguagePackSuggestion>();
+    c.register::<dc_lsp::LspArchiveKind>();
+    c.register::<dc_lsp::LspInstallStrategy>();
+    c.register::<dc_lsp::LspRegistryArtifact>();
+    c.register::<dc_lsp::LspRegistryEntry>();
+    c.register::<dc_lsp::InstalledLspServerLock>();
+    c.register::<dc_lsp::LspRegistryServerStatus>();
+    c.register::<dc_lsp::LspInstallStage>();
+    c.register::<dc_lsp::LspInstallProgress>();
+    c.register::<dc_lsp::LspInstallResult>();
+    c.register::<dc_lsp::CustomLspServerSpec>();
+    c.register::<dc_lsp::ProjectLspServerEntry>();
+    c.register::<dc_lsp::CustomLspServersSnapshot>();
 
     // 14. Security Center & Diagnostics
     c.register::<dc_core::WorkspaceTrustState>();
@@ -712,7 +736,9 @@ fn build_contract_fixtures() -> Result<Value, String> {
     // 10. LSP
     let lsp_status = dc_lsp::LspServerStatus {
         kind: dc_lsp::LspServerKind::RustAnalyzer,
+        server_id: Some("rust-analyzer".to_string()),
         name: "rust-analyzer".to_string(),
+        version: Some("0.3.2300".to_string()),
         state: dc_lsp::LspServerState::Ready,
         binary_path: Some("/usr/local/bin/rust-analyzer".to_string()),
         workspace_root: Some("/workspace".to_string()),
@@ -2389,6 +2415,95 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "branchReview": ser(&p17_branch_review)?,
             "terminalFix": ser(&p17_terminal_fix)?,
         },
+        "languagePacksLsp": {
+            "languagePackStatus": ser(&dc_editor_core::LanguagePackStatus {
+                manifest: dc_editor_core::LanguagePackManifest {
+                    id: "go".to_string(),
+                    name: "Go".to_string(),
+                    version: "2.0.4".to_string(),
+                    license: "MIT".to_string(),
+                    upstream: "https://github.com/tree-sitter/tree-sitter-go".to_string(),
+                    file_associations: dc_editor_core::LanguageFileAssociations {
+                        extensions: vec!["go".to_string()],
+                        filenames: vec!["go.mod".to_string()],
+                        shebangs: Vec::new(),
+                    },
+                    grammar: dc_editor_core::LanguageGrammarSpec {
+                        kind: dc_editor_core::GrammarRuntimeKind::Wasm,
+                        symbol_name: "go".to_string(),
+                        wasm_path: Some("tree-sitter-go.wasm.gz".to_string()),
+                        sha256: Some("a".repeat(64)),
+                    },
+                    queries: dc_editor_core::LanguageQueryPaths {
+                        highlights: Some("highlights.scm".to_string()),
+                        folds: Some("folds.scm".to_string()),
+                        indents: Some("indents.scm".to_string()),
+                        injections: Some("injections.scm".to_string()),
+                        outline: Some("outline.scm".to_string()),
+                        textobjects: None,
+                    },
+                    editor_config: dc_editor_core::LanguageEditorConfig::default(),
+                    lsp_server_ids: vec!["gopls".to_string()],
+                    source: dc_editor_core::LanguagePackSource::BuiltInWasm,
+                    enabled: true,
+                },
+                loaded: true,
+                has_highlights_query: true,
+                has_folds_query: true,
+                has_outline_query: true,
+                install_dir: None,
+            })?,
+            "languagePackSuggestion": ser(&dc_editor_core::LanguagePackSuggestion {
+                file_path: "/workspace/main.ex".to_string(),
+                extension: Some("ex".to_string()),
+                active_pack_id: None,
+                disabled_pack_id: None,
+                suggested_pack_name: Some("Elixir".to_string()),
+                can_install_via_extensions: true,
+                message: "No language pack is installed for '.ex' (Elixir).".to_string(),
+            })?,
+            "lspRegistryStatus": ser(&dc_lsp::LspRegistryServerStatus {
+                id: "gopls".to_string(),
+                display_name: "gopls (Go Language Server)".to_string(),
+                server_kind: dc_lsp::LspServerKind::Go,
+                languages: vec!["go".to_string()],
+                file_extensions: vec!["go".to_string()],
+                root_markers: vec!["go.mod".to_string()],
+                version: "0.18.1".to_string(),
+                installed_version: None,
+                update_available: false,
+                license: "BSD-3-Clause".to_string(),
+                homepage: "https://pkg.go.dev/golang.org/x/tools/gopls".to_string(),
+                description: "Official Go language server.".to_string(),
+                install_strategy: dc_lsp::LspInstallStrategy::GoInstall,
+                installed: false,
+                managed_by_ide: false,
+                supports_auto_install: true,
+                matches_active_file: true,
+                requires_runtime: Some("go".to_string()),
+                runtime_available: true,
+                source: None,
+                resolved_command: None,
+                install_hint: "go install golang.org/x/tools/gopls@v0.18.1".to_string(),
+            })?,
+            "customServersSnapshot": ser(&dc_lsp::CustomLspServersSnapshot {
+                user_servers: vec![dc_lsp::CustomLspServerSpec {
+                    id: "custom-go".to_string(),
+                    name: "Custom Go Server".to_string(),
+                    command: "/usr/local/bin/gopls".to_string(),
+                    args: vec!["serve".to_string()],
+                    languages: vec!["go".to_string()],
+                    file_extensions: vec!["go".to_string()],
+                    root_markers: vec!["go.mod".to_string()],
+                    initialization_options: json!({}),
+                    env: std::collections::BTreeMap::new(),
+                    enabled: true,
+                }],
+                project_servers: Vec::new(),
+                project_config_path: None,
+                workspace_trusted: true,
+            })?,
+        },
         "requests": {
             "launchConfiguration": ser(&req_launch_config)?,
             "breakpoint": ser(&debug_breakpoint)?,
@@ -2489,6 +2604,7 @@ fn run() -> Result<(), String> {
                CreateAgentSessionRequest,\n\
                CreateGistRequest,\n\
                CreateGistResult,\n\
+               CustomLspServersSnapshot,\n\
                DaemonStatus,\n\
                DeadCodeIssue,\n\
                DebugAdapterRegistryStatus,\n\
@@ -2533,10 +2649,13 @@ fn run() -> Result<(), String> {
                K8sWorkloadInfo,\n\
                KeymapConfig,\n\
                KubeConfigSummary,\n\
+               LanguagePackStatus,\n\
+               LanguagePackSuggestion,\n\
                LaunchConfiguration,\n\
                ListeningPortInfo,\n\
                LogEntry,\n\
                LspDiagnostic,\n\
+               LspRegistryServerStatus,\n\
                LspServerStatus,\n\
                ManagedSessionSummary,\n\
                MarketplaceListing,\n\
@@ -2726,6 +2845,12 @@ fn run() -> Result<(), String> {
                  mergeSuggestion: GitMergeSuggestionResult;\n\
                  branchReview: GitBranchReviewResult;\n\
                  terminalFix: TerminalErrorFixResult;\n\
+               }};\n\
+               languagePacksLsp: {{\n\
+                 languagePackStatus: LanguagePackStatus;\n\
+                 languagePackSuggestion: LanguagePackSuggestion;\n\
+                 lspRegistryStatus: LspRegistryServerStatus;\n\
+                 customServersSnapshot: CustomLspServersSnapshot;\n\
                }};\n\
                requests: {{\n\
                  launchConfiguration: LaunchConfiguration;\n\

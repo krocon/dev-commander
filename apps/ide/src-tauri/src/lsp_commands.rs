@@ -21,8 +21,8 @@ use dc_lsp::{
     LspServerCapabilitiesSummary, LspServerKind, LspServerState, LspServerStatus, LspSignatureHelp,
     LspSymbolInformation, LspTextEdit, LspTypeHierarchyResult, LspWorkspaceDiagnosticsResult,
     LspWorkspaceEdit, LspWorkspaceEditPreview, PositionEncoding, PythonEnvDiscoveryResult,
-    clean_java_workspace_cache, detect_java_environment, detect_language_servers_for_trust,
-    detect_python_environment, file_uri_to_path, preview_workspace_edit,
+    clean_java_workspace_cache, detect_java_environment, detect_python_environment,
+    file_uri_to_path, preview_workspace_edit,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,6 +50,23 @@ fn infer_language_for_uri(uri: &str, editor_lang: Option<&'static str>) -> Strin
             "vue" => "vue",
             "svelte" => "svelte",
             "sql" | "ddl" | "dml" => "sql",
+            "go" => "go",
+            "c" | "h" => "c",
+            "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
+            "cs" | "csx" => "csharp",
+            "php" | "phtml" => "php",
+            "rb" | "rake" | "gemspec" => "ruby",
+            "kt" | "kts" => "kotlin",
+            "swift" => "swift",
+            "sh" | "bash" | "zsh" => "bash",
+            "yaml" | "yml" => "yaml",
+            "toml" => "toml",
+            "dockerfile" | "containerfile" => "dockerfile",
+            "graphql" | "gql" => "graphql",
+            "lua" => "lua",
+            "zig" | "zon" => "zig",
+            "tf" | "tfvars" | "hcl" => "hcl",
+            "proto" => "protobuf",
             _ => "plaintext",
         }
         .to_owned();
@@ -71,7 +88,12 @@ pub async fn lsp_list_statuses(
             .unwrap_or(".");
         let root_path = Path::new(root_str);
         let trusted = is_workspace_trusted(root_path);
-        let detected = detect_language_servers_for_trust(root_path, trusted);
+        let servers_dir = crate::commands::app_config_dir().join("lsp-servers");
+        let detected = dc_lsp::detect_language_servers_for_trust_with_dir(
+            root_path,
+            trusted,
+            Some(&servers_dir),
+        );
 
         let mut merged = Vec::new();
         let core_kinds = [
@@ -89,6 +111,22 @@ pub async fn lsp_list_statuses(
             LspServerKind::Tailwind,
             LspServerKind::Svelte,
             LspServerKind::Sql,
+            LspServerKind::Go,
+            LspServerKind::Clangd,
+            LspServerKind::CSharp,
+            LspServerKind::Php,
+            LspServerKind::Ruby,
+            LspServerKind::Kotlin,
+            LspServerKind::Swift,
+            LspServerKind::Bash,
+            LspServerKind::Yaml,
+            LspServerKind::Toml,
+            LspServerKind::Dockerfile,
+            LspServerKind::Lua,
+            LspServerKind::Zig,
+            LspServerKind::Terraform,
+            LspServerKind::GraphQl,
+            LspServerKind::Protobuf,
         ];
 
         for kind in core_kinds {
@@ -101,7 +139,9 @@ pub async fn lsp_list_statuses(
             } else if let Some(found) = detected.iter().find(|d| d.kind == kind) {
                 merged.push(LspServerStatus {
                     kind,
+                    server_id: found.server_id.clone(),
                     name: found.name.clone(),
+                    version: None,
                     state: LspServerState::Stopped,
                     binary_path: Some(found.command.to_string_lossy().into_owned()),
                     workspace_root: Some(root_str.to_owned()),
@@ -116,7 +156,9 @@ pub async fn lsp_list_statuses(
             ) {
                 merged.push(LspServerStatus {
                     kind,
+                    server_id: None,
                     name: kind.display_name().to_owned(),
+                    version: None,
                     state: LspServerState::Stopped,
                     binary_path: None,
                     workspace_root: Some(root_str.to_owned()),

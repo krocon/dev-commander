@@ -105,6 +105,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           </button>
         }
         <button
+          id="dc-lsp-status-pill"
           type="button"
           class="status-pill"
           [class.status-pill-active]="
@@ -123,6 +124,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         <dc-lsp-status-popover
           [open]="wb.lspStatusPopoverOpen()"
           [restrictedMode]="wb.securityService.restrictedMode()"
+          [activeFilePath]="wb.activeFileDisplayPath()"
           (closed)="wb.lspStatusPopoverOpen.set(false)"
           (showLogsRequested)="wb.onLspPopoverShowLogs($event)"
           (trustFolderRequested)="wb.onLspPopoverTrustFolder()"

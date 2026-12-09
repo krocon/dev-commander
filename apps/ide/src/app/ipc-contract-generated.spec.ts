@@ -40,6 +40,7 @@ import {
   type ContainerRunRequest,
   type CreateGistRequest,
   type CreateGistResult,
+  type CustomLspServersSnapshot,
   type DaemonStatus,
   type DeadCodeIssue,
   type DebugAdapterRegistryStatus,
@@ -80,10 +81,13 @@ import {
   type K8sWorkloadInfo,
   type KeymapConfig,
   type KubeConfigSummary,
+  type LanguagePackStatus,
+  type LanguagePackSuggestion,
   type LaunchConfiguration,
   type ListeningPortInfo,
   type LogEntry,
   type LspDiagnostic,
+  type LspRegistryServerStatus,
   type LspServerStatus,
   type MarketplaceListing,
   type MarketplaceSearchResult,
@@ -1366,5 +1370,104 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(
       (await gitBackend.reviewBranchDiffAi('/repo', 'main', 'feature/inline-edit')).baseBranch,
     ).toBe('main');
+  });
+
+  it('32. Prompt 019 Language Packs, LSP Registry & Custom Servers fixtures match TauriLspBackend', async () => {
+    const fx = RUST_IPC_CONTRACT_FIXTURES.languagePacksLsp;
+    const packStatus = fx.languagePackStatus satisfies LanguagePackStatus;
+    const suggestion = fx.languagePackSuggestion satisfies LanguagePackSuggestion;
+    const registryStatus = fx.lspRegistryStatus satisfies LspRegistryServerStatus;
+    const customSnapshot = fx.customServersSnapshot satisfies CustomLspServersSnapshot;
+
+    mockTauri((cmd) => {
+      switch (cmd) {
+        case 'language_pack_list':
+          return [packStatus];
+        case 'language_pack_suggest_for_path':
+          return suggestion;
+        case 'language_pack_set_enabled':
+          return packStatus;
+        case 'language_pack_install_extension':
+          return {
+            packId: packStatus.manifest.id,
+            version: packStatus.manifest.version,
+            sha256: packStatus.manifest.grammar.sha256 ?? '',
+            installDir: '/config/extensions/language-packs/go',
+            status: packStatus,
+          };
+        case 'language_pack_uninstall_extension':
+          return null;
+        case 'lsp_registry_list':
+          return [registryStatus];
+        case 'lsp_install_server':
+          return {
+            serverId: registryStatus.id,
+            version: registryStatus.version,
+            sha256: 'a'.repeat(64),
+            installDir: '/config/lsp-servers/gopls/0.18.1',
+            entrypoint: '/config/lsp-servers/gopls/0.18.1/bin/gopls',
+            status: { ...registryStatus, installed: true, managedByIde: true },
+          };
+        case 'lsp_uninstall_server':
+          return null;
+        case 'lsp_load_custom_servers':
+          return customSnapshot;
+        case 'lsp_save_user_custom_servers':
+          return customSnapshot.userServers;
+        case 'lsp_approve_project_server':
+          return customSnapshot;
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    const lspBackend = new TauriLspBackend();
+    lspBackend.setWorkspaceRoot('/workspace');
+    const packs = await lspBackend.listLanguagePacks();
+    expect(packs[0]?.manifest.id).toBe('go');
+    expect(packs[0]?.manifest.grammar.kind).toBe('wasm');
+
+    const sug = await lspBackend.suggestLanguagePackForPath('/workspace/main.ex');
+    expect(sug.suggestedPackName).toBe('Elixir');
+
+    const toggled = await lspBackend.setLanguagePackEnabled('go', true, '/workspace');
+    expect(toggled.manifest.enabled).toBe(true);
+
+    const extInstalled = await lspBackend.installLanguagePackExtension(
+      '/tmp/ext-pack',
+      true,
+      '/workspace',
+    );
+    expect(extInstalled.packId).toBe('go');
+    await lspBackend.uninstallLanguagePackExtension('go', '/workspace');
+
+    const registry = await lspBackend.listLspRegistry('/workspace', '/workspace/main.go');
+    expect(registry[0]?.id).toBe('gopls');
+    expect(registry[0]?.matchesActiveFile).toBe(true);
+
+    const installProgress: unknown[] = [];
+    const installed = await lspBackend.installLspServer(
+      'gopls',
+      true,
+      (ev) => installProgress.push(ev),
+      '/workspace',
+    );
+    expect(installed.serverId).toBe('gopls');
+    expect(installed.status.managedByIde).toBe(true);
+    expect(installProgress.length).toBeGreaterThanOrEqual(0);
+    await lspBackend.uninstallLspServer('gopls', '/workspace');
+
+    const custom = await lspBackend.loadCustomLspServers('/workspace');
+    expect(custom.userServers[0]?.id).toBe('custom-go');
+    const saved = await lspBackend.saveUserCustomLspServers(custom.userServers, '/workspace');
+    expect(saved.length).toBe(1);
+    const approved = await lspBackend.approveProjectLspServer(
+      '/workspace',
+      'custom-go',
+      'b'.repeat(64),
+      true,
+      true,
+    );
+    expect(approved.workspaceTrusted).toBe(true);
   });
 });

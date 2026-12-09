@@ -1327,3 +1327,57 @@
 :root[data-dc-view-mode='presentation'] .center-column {
   grid-template-rows: minmax(0, 1fr);
 }
+
+.dc-editor-info-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 12px;
+  font-size: 11.5px;
+  color: var(--dc-text);
+  background: color-mix(in oklab, var(--dc-accent) 10%, var(--dc-bg-surface));
+  border-bottom: 1px solid var(--dc-border-subtle);
+  flex-shrink: 0;
+}
+
+.dc-editor-info-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dc-editor-info-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.dc-banner-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--dc-radius-sm);
+  border: 1px solid var(--dc-border);
+  background: var(--dc-bg-elevated);
+  color: var(--dc-text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dc-banner-btn:hover {
+  background: var(--dc-bg-hover);
+}
+
+.dc-banner-btn-primary {
+  background: var(--dc-accent);
+  border-color: var(--dc-accent);
+  color: var(--dc-accent-fg);
+  font-weight: 600;
+}
+
+.dc-banner-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}

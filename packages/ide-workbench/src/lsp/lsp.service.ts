@@ -1,9 +1,14 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import {
+  CustomLspServerSpec,
+  CustomLspServersSnapshot,
   DiagnosticSeverity,
   InspectionHealth,
+  InstalledLanguagePackResult,
   JavaEnvironmentInfo,
   LSP_BACKEND_API,
+  LanguagePackStatus,
+  LanguagePackSuggestion,
   LspBackendApi,
   LspCallHierarchyResult,
   LspCodeAction,
@@ -25,6 +30,8 @@ import {
   LspHippieCompletionResult,
   LspHover,
   LspInlayHint,
+  LspInstallProgress,
+  LspInstallResult,
   LspLinkedEditingRanges,
   LspLiveTemplateEntry,
   LspLocation,
@@ -35,6 +42,7 @@ import {
   LspProgressStatus,
   LspPullDiagnosticsResult,
   LspRange,
+  LspRegistryServerStatus,
   LspResourceOperationPreview,
   LspScoredCompletion,
   LspSelectionRange,
@@ -754,6 +762,128 @@ export class BrowserLspBackendFake implements LspBackendApi {
     const key = diagnosticKey(target);
     this.diagnostics = this.diagnostics.filter((d) => diagnosticKey(d) !== key);
   }
+
+  async listLanguagePacks(): Promise<readonly LanguagePackStatus[]> {
+    return [];
+  }
+
+  async suggestLanguagePackForPath(path: string): Promise<LanguagePackSuggestion> {
+    const ext = path.split('.').pop()?.toLowerCase() ?? null;
+    return {
+      filePath: path,
+      extension: ext,
+      activePackId: null,
+      disabledPackId: null,
+      suggestedPackName: null,
+      canInstallViaExtensions: true,
+      message: `Browser preview: install a declarative language pack in desktop mode for '${path}'.`,
+    };
+  }
+
+  async setLanguagePackEnabled(packId: string, enabled: boolean): Promise<LanguagePackStatus> {
+    return {
+      manifest: {
+        id: packId,
+        name: packId,
+        version: '0.0.0',
+        license: 'MIT',
+        upstream: '',
+        fileAssociations: { extensions: [], filenames: [], shebangs: [] },
+        grammar: { kind: 'wasm', symbolName: packId },
+        queries: {},
+        editorConfig: { brackets: [], autoClosingPairs: [], tabSize: 4, useTabs: false },
+        lspServerIds: [],
+        source: 'builtInWasm',
+        enabled,
+      },
+      loaded: false,
+      hasHighlightsQuery: true,
+      hasFoldsQuery: true,
+      hasOutlineQuery: true,
+    };
+  }
+
+  async installLanguagePackExtension(
+    _sourcePath: string,
+    confirmed: boolean,
+  ): Promise<InstalledLanguagePackResult> {
+    if (!confirmed) {
+      throw new Error('Installing a language pack requires explicit user confirmation.');
+    }
+    throw new Error('Language pack extension installation requires the desktop runtime.');
+  }
+
+  async uninstallLanguagePackExtension(): Promise<void> {
+    return;
+  }
+
+  async listLspRegistry(
+    _workspaceRoot?: string,
+    activeFilePath?: string | null,
+  ): Promise<readonly LspRegistryServerStatus[]> {
+    const isGo = Boolean(activeFilePath?.toLowerCase().endsWith('.go'));
+    return [
+      {
+        id: 'gopls',
+        displayName: 'gopls (Go Language Server)',
+        serverKind: 'go',
+        languages: ['go'],
+        fileExtensions: ['go'],
+        rootMarkers: ['go.work', 'go.mod'],
+        version: '0.18.1',
+        installedVersion: null,
+        updateAvailable: false,
+        license: 'BSD-3-Clause',
+        homepage: 'https://pkg.go.dev/golang.org/x/tools/gopls',
+        description: 'Official Go language server by the Go team.',
+        installStrategy: 'goInstall',
+        installed: false,
+        managedByIde: false,
+        supportsAutoInstall: true,
+        matchesActiveFile: isGo,
+        requiresRuntime: 'go',
+        runtimeAvailable: true,
+        source: null,
+        resolvedCommand: null,
+        installHint: 'go install golang.org/x/tools/gopls@v0.18.1',
+      },
+    ];
+  }
+
+  async installLspServer(serverId: string, confirmed: boolean): Promise<LspInstallResult> {
+    if (!confirmed) {
+      throw new Error(`Installing '${serverId}' requires explicit user confirmation.`);
+    }
+    throw new Error('LSP server installation requires the desktop runtime.');
+  }
+
+  async uninstallLspServer(): Promise<void> {
+    return;
+  }
+
+  async loadCustomLspServers(): Promise<CustomLspServersSnapshot> {
+    return {
+      userServers: [],
+      projectServers: [],
+      projectConfigPath: null,
+      workspaceTrusted: false,
+    };
+  }
+
+  async saveUserCustomLspServers(
+    servers: readonly CustomLspServerSpec[],
+  ): Promise<readonly CustomLspServerSpec[]> {
+    return [...servers];
+  }
+
+  async approveProjectLspServer(): Promise<CustomLspServersSnapshot> {
+    return {
+      userServers: [],
+      projectServers: [],
+      projectConfigPath: null,
+      workspaceTrusted: false,
+    };
+  }
 }
 
 function serverInstanceKey(status: {
@@ -795,6 +925,18 @@ export class LspService {
     {},
   );
   private readonly javaEnvironmentSignal = signal<JavaEnvironmentInfo | null>(null);
+  private readonly registryServersSignal = signal<readonly LspRegistryServerStatus[]>([]);
+  private readonly languagePacksSignal = signal<readonly LanguagePackStatus[]>([]);
+  private readonly customServersSignal = signal<CustomLspServersSnapshot>({
+    userServers: [],
+    projectServers: [],
+    projectConfigPath: null,
+    workspaceTrusted: false,
+  });
+  private readonly activeFileSuggestionSignal = signal<LanguagePackSuggestion | null>(null);
+  private readonly installingServerIdSignal = signal<string | null>(null);
+  private readonly installProgressSignal = signal<LspInstallProgress | null>(null);
+  private readonly installErrorSignal = signal<string | null>(null);
   private readonly pendingApplyEditSignal = signal<PendingApplyEditRequest | null>(null);
   private readonly pendingApplyEditQueue: PendingApplyEditRequest[] = [];
   private readonly activeProgressTokens = new Map<LspServerKind, Map<string, LspProgressStatus>>();
@@ -813,6 +955,24 @@ export class LspService {
   readonly pythonEnvironment = this.pythonEnvironmentSignal.asReadonly();
   readonly statusMessage = this.statusMessageSignal.asReadonly();
   readonly errorMessage = this.errorMessageSignal.asReadonly();
+  readonly registryServers = this.registryServersSignal.asReadonly();
+  readonly languagePacks = this.languagePacksSignal.asReadonly();
+  readonly customServers = this.customServersSignal.asReadonly();
+  readonly activeFileSuggestion = this.activeFileSuggestionSignal.asReadonly();
+  readonly installingServerId = this.installingServerIdSignal.asReadonly();
+  readonly installProgress = this.installProgressSignal.asReadonly();
+  readonly installError = this.installErrorSignal.asReadonly();
+
+  readonly activeFileRegistryServers = computed(() =>
+    this.registryServersSignal().filter((s) => s.matchesActiveFile),
+  );
+
+  readonly missingActiveFileInstallableServer = computed(
+    () =>
+      this.registryServersSignal().find(
+        (s) => s.matchesActiveFile && !s.installed && s.supportsAutoInstall,
+      ) ?? null,
+  );
   readonly serverLogs = this.logsSignal.asReadonly();
   readonly workspaceRoot = this.workspaceRootSignal.asReadonly();
   readonly workspaceRevision = this.workspaceRevisionSignal.asReadonly();
@@ -1932,6 +2092,234 @@ export class LspService {
       return null;
     }
   }
+
+  async refreshRegistry(
+    activeFilePath?: string | null,
+  ): Promise<readonly LspRegistryServerStatus[]> {
+    if (!this.backend.listLspRegistry) {
+      return [];
+    }
+    const root = this.workspaceRootSignal() || '.';
+    try {
+      const list = await this.backend.listLspRegistry(root, activeFilePath ?? null);
+      this.registryServersSignal.set(list);
+      return list;
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+      return [];
+    }
+  }
+
+  async installRegistryServer(
+    serverId: string,
+    confirmed: boolean,
+    activeFilePath?: string | null,
+  ): Promise<LspInstallResult | null> {
+    if (!confirmed) {
+      this.installErrorSignal.set(
+        `Explicit user confirmation is required before installing '${serverId}'.`,
+      );
+      return null;
+    }
+    if (!this.backend.installLspServer) {
+      return null;
+    }
+    const root = this.workspaceRootSignal() || '.';
+    this.installingServerIdSignal.set(serverId);
+    this.installErrorSignal.set(null);
+    this.installProgressSignal.set({
+      serverId,
+      stage: 'downloading',
+      bytesDownloaded: 0,
+      totalBytes: null,
+      message: `Starting isolated install of ${serverId}...`,
+    });
+    try {
+      const res = await this.backend.installLspServer(
+        serverId,
+        true,
+        (progress) => this.installProgressSignal.set(progress),
+        root,
+      );
+      this.statusMessageSignal.set(`Installed ${res.serverId} v${res.version} into IDE directory.`);
+      await this.refreshRegistry(activeFilePath);
+      await this.refresh();
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.installErrorSignal.set(msg);
+      this.errorMessageSignal.set(msg);
+      return null;
+    } finally {
+      this.installingServerIdSignal.set(null);
+    }
+  }
+
+  async uninstallRegistryServer(
+    serverId: string,
+    activeFilePath?: string | null,
+  ): Promise<boolean> {
+    if (!this.backend.uninstallLspServer) {
+      return false;
+    }
+    const root = this.workspaceRootSignal() || '.';
+    try {
+      await this.backend.uninstallLspServer(serverId, root);
+      this.statusMessageSignal.set(`Uninstalled IDE-managed LSP server '${serverId}'.`);
+      await this.refreshRegistry(activeFilePath);
+      await this.refresh();
+      return true;
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
+  async refreshLanguagePacks(): Promise<readonly LanguagePackStatus[]> {
+    if (!this.backend.listLanguagePacks) {
+      return [];
+    }
+    try {
+      const packs = await this.backend.listLanguagePacks();
+      this.languagePacksSignal.set(packs);
+      return packs;
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+      return [];
+    }
+  }
+
+  async checkLanguagePackSuggestion(
+    filePath: string | null,
+  ): Promise<LanguagePackSuggestion | null> {
+    if (!filePath || !this.backend.suggestLanguagePackForPath) {
+      this.activeFileSuggestionSignal.set(null);
+      return null;
+    }
+    try {
+      const suggestion = await this.backend.suggestLanguagePackForPath(filePath);
+      this.activeFileSuggestionSignal.set(suggestion.activePackId ? null : suggestion);
+      return suggestion;
+    } catch {
+      this.activeFileSuggestionSignal.set(null);
+      return null;
+    }
+  }
+
+  dismissLanguagePackSuggestion(): void {
+    this.activeFileSuggestionSignal.set(null);
+  }
+
+  async setLanguagePackEnabled(
+    packId: string,
+    enabled: boolean,
+  ): Promise<LanguagePackStatus | null> {
+    if (!this.backend.setLanguagePackEnabled) {
+      return null;
+    }
+    const root = this.workspaceRootSignal() || '.';
+    try {
+      const updated = await this.backend.setLanguagePackEnabled(packId, enabled, root);
+      await this.refreshLanguagePacks();
+      return updated;
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  }
+
+  async installLanguagePackExtension(
+    sourcePath: string,
+    confirmed: boolean,
+  ): Promise<InstalledLanguagePackResult | null> {
+    if (!this.backend.installLanguagePackExtension) {
+      return null;
+    }
+    const root = this.workspaceRootSignal() || '.';
+    try {
+      const res = await this.backend.installLanguagePackExtension(sourcePath, confirmed, root);
+      this.statusMessageSignal.set(`Installed language pack '${res.packId}' v${res.version}.`);
+      await this.refreshLanguagePacks();
+      return res;
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  }
+
+  async uninstallLanguagePackExtension(packId: string): Promise<boolean> {
+    if (!this.backend.uninstallLanguagePackExtension) {
+      return false;
+    }
+    const root = this.workspaceRootSignal() || '.';
+    try {
+      await this.backend.uninstallLanguagePackExtension(packId, root);
+      this.statusMessageSignal.set(`Uninstalled extension language pack '${packId}'.`);
+      await this.refreshLanguagePacks();
+      return true;
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
+  async refreshCustomServers(): Promise<CustomLspServersSnapshot> {
+    if (!this.backend.loadCustomLspServers) {
+      return this.customServersSignal();
+    }
+    const root = this.workspaceRootSignal() || undefined;
+    try {
+      const snap = await this.backend.loadCustomLspServers(root);
+      this.customServersSignal.set(snap);
+      return snap;
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+      return this.customServersSignal();
+    }
+  }
+
+  async saveUserCustomServers(
+    servers: readonly CustomLspServerSpec[],
+  ): Promise<readonly CustomLspServerSpec[] | null> {
+    if (!this.backend.saveUserCustomLspServers) {
+      return null;
+    }
+    const root = this.workspaceRootSignal() || '.';
+    try {
+      const saved = await this.backend.saveUserCustomLspServers(servers, root);
+      await this.refreshCustomServers();
+      return saved;
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  }
+
+  async approveProjectServer(
+    serverId: string,
+    specHash: string,
+    approved: boolean,
+    confirmed: boolean,
+  ): Promise<CustomLspServersSnapshot | null> {
+    if (!this.backend.approveProjectLspServer) {
+      return null;
+    }
+    const root = this.workspaceRootSignal() || '.';
+    try {
+      const snap = await this.backend.approveProjectLspServer(
+        root,
+        serverId,
+        specHash,
+        approved,
+        confirmed,
+      );
+      this.customServersSignal.set(snap);
+      return snap;
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  }
 }
 
 export function shortLspLabel(kind: LspServerKind): string {
@@ -1964,5 +2352,39 @@ export function shortLspLabel(kind: LspServerKind): string {
       return 'Python';
     case 'pythonRuff':
       return 'Ruff';
+    case 'go':
+      return 'Go';
+    case 'clangd':
+      return 'C/C++';
+    case 'cSharp':
+      return 'C#';
+    case 'php':
+      return 'PHP';
+    case 'ruby':
+      return 'Ruby';
+    case 'kotlin':
+      return 'Kotlin';
+    case 'swift':
+      return 'Swift';
+    case 'bash':
+      return 'Bash';
+    case 'yaml':
+      return 'YAML';
+    case 'toml':
+      return 'TOML';
+    case 'dockerfile':
+      return 'Docker';
+    case 'lua':
+      return 'Lua';
+    case 'zig':
+      return 'Zig';
+    case 'terraform':
+      return 'HCL';
+    case 'graphQl':
+      return 'GraphQL';
+    case 'protobuf':
+      return 'Proto';
+    case 'custom':
+      return 'Custom';
   }
 }

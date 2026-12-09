@@ -17,6 +17,7 @@ mod e2e_harness;
 mod editor_commands;
 mod git_commands;
 mod indexer_arch_commands;
+mod language_pack_commands;
 mod lsp_commands;
 mod mcp_commands;
 mod menu;
@@ -53,6 +54,9 @@ pub fn run() {
             e2e_harness::start_loopback_server(app.handle().clone())?;
             let menu_ms = boot_start.elapsed().as_secs_f64() * 1000.0;
             let state = app.state::<commands::BackendState>();
+            let app_cfg_dir = commands::app_config_dir();
+            state.lsp.set_config_dir(app_cfg_dir.clone());
+            let _ = dc_ext::sync_language_packs_into_registry(&app_cfg_dir);
             // Start the local Streamable HTTP IDE MCP Server in read-only mode on 127.0.0.1:0.
             let ide_mcp_mgr = std::sync::Arc::clone(&state.ide_mcp_server);
             let ide_mcp_host =
@@ -665,6 +669,17 @@ pub fn run() {
             context_commands::ai_memory_list,
             context_commands::ai_memory_save,
             context_commands::ai_memory_delete,
+            language_pack_commands::language_pack_list,
+            language_pack_commands::language_pack_suggest_for_path,
+            language_pack_commands::language_pack_set_enabled,
+            language_pack_commands::language_pack_install_extension,
+            language_pack_commands::language_pack_uninstall_extension,
+            language_pack_commands::lsp_registry_list,
+            language_pack_commands::lsp_install_server,
+            language_pack_commands::lsp_uninstall_server,
+            language_pack_commands::lsp_load_custom_servers,
+            language_pack_commands::lsp_save_user_custom_servers,
+            language_pack_commands::lsp_approve_project_server,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

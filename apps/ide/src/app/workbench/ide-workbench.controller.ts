@@ -444,6 +444,21 @@ const LANGUAGE_DISPLAY_LABELS: Readonly<Record<LanguageId, string>> = {
   http: 'HTTP',
   shell: 'Shell',
   svelte: 'Svelte',
+  go: 'Go',
+  c: 'C',
+  cpp: 'C++',
+  cSharp: 'C#',
+  php: 'PHP',
+  ruby: 'Ruby',
+  kotlin: 'Kotlin',
+  swift: 'Swift',
+  bash: 'Bash',
+  vue: 'Vue',
+  graphQl: 'GraphQL',
+  lua: 'Lua',
+  zig: 'Zig',
+  hcl: 'Terraform / HCL',
+  protobuf: 'Protobuf',
 };
 
 /** Extracts a readable message from a rejected backend call (`DcError` DTO, `Error`, or string). */
@@ -1338,6 +1353,16 @@ export class IdeWorkbenchController {
       const editor = this.editorRef();
       if (editor) {
         this.resolveEditorMounted(editor);
+      }
+    });
+
+    effect(() => {
+      const activePath = this.activeFileDisplayPath();
+      if (activePath && !this.showWelcomeScreen()) {
+        void this.lspService.refreshRegistry(activePath);
+        void this.lspService.checkLanguagePackSuggestion(activePath);
+      } else {
+        this.lspService.dismissLanguagePackSuggestion();
       }
     });
 
@@ -4895,12 +4920,46 @@ export class IdeWorkbenchController {
     void this.openFileInEditor(parsed.path, parsed.line, parsed.column);
   }
 
+  readonly dismissedLspOfferIds = signal<ReadonlySet<string>>(new Set());
+
+  readonly lspInstallOfferForActiveFile = computed(() => {
+    const srv = this.lspService.missingActiveFileInstallableServer();
+    if (!srv) {
+      return null;
+    }
+    return this.dismissedLspOfferIds().has(srv.id) ? null : srv;
+  });
+
+  dismissLspInstallOffer(serverId: string): void {
+    this.dismissedLspOfferIds.update((prev) => {
+      const next = new Set(prev);
+      next.add(serverId);
+      return next;
+    });
+  }
+
+  openLspPopoverForInstall(): void {
+    this.mcpStatusPopoverOpen.set(false);
+    this.lspStatusPopoverOpen.set(true);
+    void this.lspService.refreshRegistry(this.activeFileDisplayPath());
+  }
+
+  async enableSuggestedLanguagePack(packId: string): Promise<void> {
+    await this.lspService.setLanguagePackEnabled(packId, true);
+    await this.lspService.checkLanguagePackSuggestion(this.activeFileDisplayPath());
+  }
+
+  openLanguagePackSettings(): void {
+    this.openSettings('languages-frameworks');
+  }
+
   onLspStatusPillClick(): void {
     this.mcpStatusPopoverOpen.set(false);
     const nextOpen = !this.lspStatusPopoverOpen();
     this.lspStatusPopoverOpen.set(nextOpen);
     if (nextOpen) {
       void this.lspService.refresh();
+      void this.lspService.refreshRegistry(this.activeFileDisplayPath());
       const wsRoot = this.lspService.workspaceRoot();
       if (wsRoot) {
         void this.lspService.detectPythonEnvironment(

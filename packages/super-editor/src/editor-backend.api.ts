@@ -63,7 +63,22 @@ export type LanguageId =
   | 'yaml'
   | 'http'
   | 'shell'
-  | 'svelte';
+  | 'svelte'
+  | 'go'
+  | 'c'
+  | 'cpp'
+  | 'cSharp'
+  | 'php'
+  | 'ruby'
+  | 'kotlin'
+  | 'swift'
+  | 'bash'
+  | 'vue'
+  | 'graphQl'
+  | 'lua'
+  | 'zig'
+  | 'hcl'
+  | 'protobuf';
 
 export type TokenKind =
   | 'keyword'
@@ -152,6 +167,7 @@ export interface ViewportFrame {
   documentRevision?: number;
   readOnly?: boolean;
   language: LanguageId;
+  languagePackId?: string | null;
   indentStyle: IndentStyle;
   caret: EditorPosition;
   carets: Caret[];
