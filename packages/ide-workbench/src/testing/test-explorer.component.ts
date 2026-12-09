@@ -384,7 +384,10 @@ const TEST_EXPLORER_TABS: readonly { readonly id: TestExplorerTabId; readonly la
                         >
                           <dc-icon name="play" [size]="11" tone="success" />
                         </button>
-                        @if (row.node.kind === 'test' || row.node.kind === 'suite') {
+                        @if (
+                          (row.node.kind === 'test' || row.node.kind === 'suite') &&
+                          runner.runnerSupportsDebug(row.node.framework, row.node.runnerId)
+                        ) {
                           <button
                             type="button"
                             class="dc-micro-btn"

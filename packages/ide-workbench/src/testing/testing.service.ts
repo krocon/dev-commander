@@ -29,6 +29,7 @@ import {
   formatTestDuration,
   formatTestFrameworkLabel,
   formatUncoveredLinesSummary,
+  frameworkSupportsDebug,
   frameworkSupportsWatch,
   matchTestCaseResult,
   normalizeTestNode,
@@ -43,6 +44,7 @@ export {
   formatTestDuration,
   formatTestFrameworkLabel,
   formatUncoveredLinesSummary,
+  frameworkSupportsDebug,
   frameworkSupportsWatch,
   normalizeTestNode,
   normalizeTestPath,
@@ -1132,6 +1134,10 @@ export class TestRunnerService {
     frameworkSupportsWatch(this.activeFramework(), this.registeredRunners()),
   );
 
+  runnerSupportsDebug(framework: TestFramework, runnerId?: string | null): boolean {
+    return frameworkSupportsDebug(framework, this.registeredRunners(), runnerId);
+  }
+
   async initialize(workspaceRoot?: string): Promise<void> {
     const normalized = workspaceRoot?.trim() || undefined;
     if (this.initialized && normalized === this.lastWorkspaceRoot) {
@@ -1244,6 +1250,7 @@ export class TestRunnerService {
     return this.executeRun({
       scope,
       framework: node.framework,
+      runnerId: node.runnerId ?? null,
       testIds: targetTests.map((t) => t.id),
       targetFiles: node.filePath ? [node.filePath] : [],
       testNamePattern: deriveNodeRunPattern(node),
@@ -1257,6 +1264,9 @@ export class TestRunnerService {
     testId?: string,
     framework?: TestFramework | null,
   ): Promise<TestRunSummary | null> {
+    if (this.roots().length === 0 && this.lastWorkspaceRoot) {
+      await this.discover(this.lastWorkspaceRoot);
+    }
     if (testId) {
       const existing = this.findNodeById(this.roots(), testId);
       if (existing) {
@@ -1280,6 +1290,9 @@ export class TestRunnerService {
   }
 
   async planAffectedForFiles(changedFiles: readonly string[]): Promise<LiveTestingPlan> {
+    if (this.roots().length === 0 && this.lastWorkspaceRoot) {
+      await this.discover(this.lastWorkspaceRoot);
+    }
     return this.api.planAffectedTests(changedFiles, this.lastWorkspaceRoot, this.roots());
   }
 
@@ -1325,6 +1338,7 @@ export class TestRunnerService {
           if (plan.affectedTestIds.length > 0 || plan.fullRerunRequired) {
             void this.executeRun({
               scope: plan.fullRerunRequired ? 'all' : 'affected',
+              framework: plan.frameworks[0] ?? this.activeFramework(),
               testIds: plan.affectedTestIds,
               targetFiles: plan.affectedFiles,
               collectCoverage: true,
@@ -1357,12 +1371,14 @@ export class TestRunnerService {
       if (plan.affectedTestIds.length === 0 && !plan.fullRerunRequired) {
         return null;
       }
+      const targetFw = plan.frameworks[0] ?? this.activeFramework();
       return await this.executeRun({
         scope: plan.fullRerunRequired ? 'all' : 'affected',
+        framework: targetFw,
         testIds: plan.affectedTestIds,
         targetFiles: plan.affectedFiles,
         collectCoverage: true,
-        watch: true,
+        watch: frameworkSupportsWatch(targetFw, this.registeredRunners()),
       });
     } finally {
       this.liveTestingStatus.set(this.liveTestingEnabled() ? 'watching' : 'idle');
@@ -1469,6 +1485,7 @@ export class TestRunnerService {
   private async executeRun(opts: {
     readonly scope: TestRunRequest['scope'];
     readonly framework?: TestFramework | null;
+    readonly runnerId?: string | null;
     readonly testIds?: readonly string[];
     readonly targetFiles?: readonly string[];
     readonly testNamePattern?: string | null;
@@ -1501,6 +1518,7 @@ export class TestRunnerService {
         runId,
         workspaceRoot,
         framework: resolvedFramework,
+        runnerId: opts.runnerId ?? null,
         scope: opts.scope,
         targetFiles: opts.targetFiles ?? [],
         testNamePattern: opts.testNamePattern ?? null,

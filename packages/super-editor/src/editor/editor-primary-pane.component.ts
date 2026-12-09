@@ -193,16 +193,18 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
                         [spin]="line.testMarker?.status === 'running'"
                       />
                     </button>
-                    <button
-                      type="button"
-                      class="se-run-btn"
-                      data-testid="editor-gutter-debug-test"
-                      [attr.aria-label]="'Debug test ' + testName"
-                      [title]="'Debug test: ' + testName"
-                      (click)="debugGutterTest($event, line, testName)"
-                    >
-                      <dc-icon name="debug" [size]="12" tone="accent" />
-                    </button>
+                    @if (canDebugGutterTest(line.testMarker)) {
+                      <button
+                        type="button"
+                        class="se-run-btn"
+                        data-testid="editor-gutter-debug-test"
+                        [attr.aria-label]="'Debug test ' + testName"
+                        [title]="'Debug test: ' + testName"
+                        (click)="debugGutterTest($event, line, testName)"
+                      >
+                        <dc-icon name="debug" [size]="12" tone="accent" />
+                      </button>
+                    }
                   }
                   @if (
                     se.activeNextEditProposal()?.targetBufferId === se.activeBufferId() &&
@@ -589,6 +591,14 @@ export class EditorPrimaryPaneComponent {
       line.testMarker?.testId,
       line.testMarker?.framework,
     );
+  }
+
+  canDebugGutterTest(marker: { readonly supportsDebug?: boolean } | null): boolean {
+    if (marker) {
+      return marker.supportsDebug !== false;
+    }
+    const filePath = this.se.activeBuffer()?.path ?? '';
+    return !/\.(?:cs|fs|php)$/i.test(filePath);
   }
 
   debugGutterTest(

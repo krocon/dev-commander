@@ -19,6 +19,32 @@ export const BUILTIN_WATCH_FRAMEWORKS: ReadonlySet<TestFramework> = new Set([
   'dotnet',
 ]);
 
+export const BUILTIN_NON_DEBUG_FRAMEWORKS: ReadonlySet<TestFramework> = new Set([
+  'dotnet',
+  'phpunit',
+]);
+
+export function frameworkSupportsDebug(
+  framework: TestFramework | null | undefined,
+  runners: readonly TestRunnerDescriptor[],
+  runnerId?: string | null,
+): boolean {
+  if (runnerId) {
+    const byId = runners.find((r) => r.id === runnerId);
+    if (byId) {
+      return byId.supportsDebug;
+    }
+  }
+  if (!framework) {
+    return false;
+  }
+  const desc = runners.find((r) => r.id === framework || r.framework === framework);
+  if (desc) {
+    return desc.supportsDebug;
+  }
+  return !BUILTIN_NON_DEBUG_FRAMEWORKS.has(framework);
+}
+
 export function formatTestFrameworkLabel(framework: TestFramework): string {
   switch (framework) {
     case 'vitest':

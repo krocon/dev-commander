@@ -70,11 +70,11 @@ export function formatSessionHunkCode(oldText: string, newText: string): string 
 }
 
 export function formatGateTestFailurePreview(gate: GateCheckResult): string | null {
-  const report = gate.testReport;
-  if (!report || report.failures.length === 0) {
+  const failures = gate.testReport?.failures ?? [];
+  if (failures.length === 0) {
     return null;
   }
-  return report.failures
+  return failures
     .slice(0, 3)
     .map((f) => {
       const loc = f.filePath ? ` (${f.filePath}${f.line ? `:${f.line}` : ''})` : '';

@@ -493,6 +493,10 @@ export class WorkbenchComputedService {
           testName: node.label,
           fullName: node.fullName,
           framework: node.framework,
+          supportsDebug: this.wb.testRunnerService.runnerSupportsDebug(
+            node.framework,
+            node.runnerId,
+          ),
           status: node.status,
         });
       }

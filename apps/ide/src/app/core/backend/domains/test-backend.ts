@@ -89,6 +89,7 @@ export class TauriTestBackend implements TestBackendApi {
       runId: request.runId,
       workspaceRoot: request.workspaceRoot,
       framework: request.framework ?? 'vitest',
+      runnerId: request.runnerId ?? null,
       scope: request.scope,
       targetFiles: request.targetFiles ? [...request.targetFiles] : [],
       testNamePattern: request.testNamePattern ?? null,

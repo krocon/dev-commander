@@ -155,6 +155,10 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
       if (this.pendingWorkspaceRoot) void svc.bindWorkspace(this.pendingWorkspaceRoot);
       this.agentSessionsRef.set(svc);
     });
+    this.registry.onRegister<TestRunnerService>('testRunner', (svc) => {
+      if (this.pendingWorkspaceRoot) svc.setWorkspaceRoot(this.pendingWorkspaceRoot);
+      this.testRunnerRef.set(svc);
+    });
   }
 
   getWorkspaceRoot(): string {
@@ -238,6 +242,9 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
       'testRunner',
       this.testRunnerRef,
       async () => (await import('@dev-commander/ide-workbench/testing-service')).TestRunnerService,
+      (svc) => {
+        if (this.pendingWorkspaceRoot) svc.setWorkspaceRoot(this.pendingWorkspaceRoot);
+      },
     );
 
   loadHttpClient = (): Promise<HttpClientService> =>

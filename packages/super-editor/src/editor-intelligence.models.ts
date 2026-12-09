@@ -367,6 +367,7 @@ export interface EditorTestGutterMarker {
   readonly testName: string;
   readonly fullName: string;
   readonly framework?: string;
+  readonly supportsDebug?: boolean;
   readonly status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'error';
 }
 

@@ -119,6 +119,7 @@ export interface TestNode {
   readonly fullName: string;
   readonly kind: TestNodeKind;
   readonly framework: TestFramework;
+  readonly runnerId?: string | null;
   readonly filePath?: string | null;
   /** 1-based line number. */
   readonly line?: number | null;
@@ -133,6 +134,7 @@ export interface TestNode {
 
 export interface DetectedTestFramework {
   readonly framework: TestFramework;
+  readonly runnerId?: string | null;
   readonly configPath: string;
   readonly rootDir: string;
 }
@@ -152,6 +154,7 @@ export interface TestRunRequest {
   readonly runId: string;
   readonly workspaceRoot: string;
   readonly framework?: TestFramework | null;
+  readonly runnerId?: string | null;
   readonly scope: TestRunScope;
   readonly targetFiles?: readonly string[];
   readonly testNamePattern?: string | null;

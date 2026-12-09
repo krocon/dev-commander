@@ -506,6 +506,14 @@ export function createToolDomainFacades(
     liveTestingEnabled: computed(() => refs.testRunner()?.liveTestingEnabled() ?? false),
     gutterCoverageForFile: (path: string) => refs.testRunner()?.gutterCoverageForFile(path) ?? [],
     testNodesForFile: (path: string) => refs.testRunner()?.testNodesForFile(path) ?? [],
+    runnerSupportsDebug: (
+      framework: Parameters<
+        NonNullable<ReturnType<typeof refs.testRunner>>['runnerSupportsDebug']
+      >[0],
+      runnerId?: string | null,
+    ) =>
+      refs.testRunner()?.runnerSupportsDebug(framework, runnerId) ??
+      (framework !== 'dotnet' && framework !== 'phpunit'),
     setWorkspaceRoot: (root?: string): void => {
       if (root !== undefined) host.setWorkspaceRoot(root);
       host.getLoaded('testRunner', refs.testRunner)?.setWorkspaceRoot(root);
