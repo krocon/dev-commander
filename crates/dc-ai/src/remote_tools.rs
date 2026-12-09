@@ -114,6 +114,24 @@ pub(crate) async fn execute_command_or_remote(
     }
 }
 
+pub(crate) async fn prepare_legacy_propose_edit_or_remote(
+    tool_host: Option<&dyn AgentToolHost>,
+    engine: &AgentSessionEngine,
+    args: &Value,
+) -> Result<(AiFilePatch, String, String), String> {
+    let empty_patches = BTreeMap::new();
+    if let Some(host) = tool_host
+        && let Some(fut) = host.execute_remote_tool("propose_edit", args, &empty_patches)
+    {
+        let res = fut.await?;
+        let staged = res.staged_edit.ok_or_else(|| {
+            "Remote propose_edit did not return a prepared staged edit patch".to_string()
+        })?;
+        return Ok((staged.patch, staged.diff_preview, staged.summary_msg));
+    }
+    prepare_legacy_propose_edit(engine, args)
+}
+
 pub(crate) fn prepare_legacy_propose_edit(
     engine: &AgentSessionEngine,
     args: &Value,

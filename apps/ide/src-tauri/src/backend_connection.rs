@@ -180,6 +180,7 @@ impl ActiveRemoteSession {
 pub struct BackendConnectionManager {
     remote_active: AtomicBool,
     session: RwLock<Option<Arc<ActiveRemoteSession>>>,
+    editor_mirror: Arc<crate::remote_editor_mirror::RemoteEditorMirror>,
     lifecycle_tx: broadcast::Sender<RemoteLifecycleEvent>,
 }
 
@@ -195,8 +196,13 @@ impl BackendConnectionManager {
         Self {
             remote_active: AtomicBool::new(false),
             session: RwLock::new(None),
+            editor_mirror: Arc::new(crate::remote_editor_mirror::RemoteEditorMirror::new()),
             lifecycle_tx,
         }
+    }
+
+    pub fn editor_mirror(&self) -> Arc<crate::remote_editor_mirror::RemoteEditorMirror> {
+        Arc::clone(&self.editor_mirror)
     }
 
     /// Lock-free hot-path check used by high-frequency commands (such as keystroke editor frames).
@@ -705,7 +711,13 @@ impl BackendConnectionManager {
             .map(|s| s.path.clone().unwrap_or_else(|| s.buffer_id.clone()))
             .collect();
         let restored_buffers = match client.rehydrate_dirty_buffers(&snapshots).await {
-            Ok(n) => n,
+            Ok(n) => {
+                self.editor_mirror.clear_all();
+                for snap in &snapshots {
+                    self.editor_mirror.seed_from_dirty_snapshot(snap);
+                }
+                n
+            }
             Err(err) => {
                 client.shutdown().await;
                 if let Ok(mut m) = sess.meta.write() {
@@ -776,6 +788,7 @@ impl BackendConnectionManager {
     /// and returns the backend to `Local` mode.
     pub async fn disconnect_remote(&self) -> RemoteConnectionStatusDto {
         self.remote_active.store(false, Ordering::Release);
+        self.editor_mirror.clear_all();
         let prev = self.session.write().ok().and_then(|mut g| g.take());
         if let Some(sess) = prev {
             sess.cancel_background_tasks();

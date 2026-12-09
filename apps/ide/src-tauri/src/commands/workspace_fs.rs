@@ -2,6 +2,14 @@ use super::*;
 
 #[tauri::command]
 pub async fn load_workspace_state(backend: State<'_, BackendState>) -> DcResult<WorkspaceState> {
+    if backend.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &backend,
+            "workspace.load_state",
+            serde_json::json!({}),
+        )
+        .await;
+    }
     let dir = app_config_dir();
     let ws = tokio::task::spawn_blocking(move || dc_core::load_workspace_state(&dir))
         .await
@@ -16,6 +24,14 @@ pub async fn open_project(
     attach: Option<bool>,
     backend: State<'_, BackendState>,
 ) -> DcResult<WorkspaceState> {
+    if backend.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &backend,
+            "workspace.open_project",
+            serde_json::json!({ "rootPath": root_path, "attach": attach.unwrap_or(false) }),
+        )
+        .await;
+    }
     let dir = app_config_dir();
     let path = PathBuf::from(root_path);
     let attach_mode = attach.unwrap_or(false);
@@ -555,6 +571,16 @@ pub async fn copy_fs_entry(
     to: String,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        let _: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "fs.copy_entry",
+            serde_json::json!({ "from": from, "to": to }),
+        )
+        .await?;
+        return Ok(());
+    }
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
     let lsp_dst = dst.clone();
@@ -579,6 +605,16 @@ pub async fn move_fs_entry(
     to: String,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        let _: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "fs.move_entry",
+            serde_json::json!({ "from": from, "to": to }),
+        )
+        .await?;
+        return Ok(());
+    }
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
     let lsp_src = src.clone();

@@ -5,8 +5,9 @@
 
 use crate::state::RemoteServerState;
 use dc_core::{
-    DcError, DcErrorCode, DcResult, DirectoryMark, WorkspaceSearchOptions, atomic_write_bytes,
-    create_directory, create_file, delete_entry, list_workspace_files, read_directory_tree_node,
+    DcError, DcErrorCode, DcResult, DirectoryMark, WorkspaceSearchOptions, WorkspaceState,
+    atomic_write_bytes, attach_project, copy_entry, create_directory, create_file, delete_entry,
+    list_workspace_files, move_entry, open_project as core_open_project, read_directory_tree_node,
     read_text_preview, rename_entry, replace_in_files, resolve_confined_path, search_workspace,
 };
 use dc_remote::{REMOTE_PROTOCOL_VERSION, RemoteDirEntry};
@@ -52,12 +53,16 @@ pub async fn dispatch_fs_search(
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(Some(json!({ "ok": true })))
         }
+        "workspace.load_state" => Ok(Some(handle_workspace_load_state(state).await?)),
+        "workspace.open_project" => Ok(Some(handle_workspace_open_project(state, params).await?)),
         "fs.read_directory_tree" => Ok(Some(handle_read_directory_tree(state, params).await?)),
         "fs.read_text_file" => Ok(Some(handle_read_text_file(state, params).await?)),
         "fs.read_text_file_safe" => Ok(Some(handle_read_text_file_safe(state, params).await?)),
         "fs.write_text_file" => Ok(Some(handle_write_text_file(state, params).await?)),
         "fs.create_entry" => Ok(Some(handle_create_entry(state, params).await?)),
         "fs.rename_entry" => Ok(Some(handle_rename_entry(state, params).await?)),
+        "fs.copy_entry" => Ok(Some(handle_copy_entry(state, params).await?)),
+        "fs.move_entry" => Ok(Some(handle_move_entry(state, params).await?)),
         "fs.delete_entry" => Ok(Some(handle_delete_entry(state, params).await?)),
         "fs.list_workspace_files" => Ok(Some(handle_list_workspace_files(state, params).await?)),
         "search.workspace" => Ok(Some(handle_search_workspace(state, params).await?)),
@@ -278,6 +283,94 @@ async fn handle_rename_entry(state: &Arc<RemoteServerState>, params: Value) -> D
         let src = st.resolve_confined(&from)?;
         let dst = st.resolve_confined(&to)?;
         rename_entry(&src, &dst)
+    })
+    .await
+    .map_err(join_err)??;
+    Ok(json!({ "ok": true }))
+}
+
+async fn handle_workspace_load_state(state: &Arc<RemoteServerState>) -> DcResult<Value> {
+    let st = Arc::clone(state);
+    let ws = tokio::task::spawn_blocking(move || -> DcResult<WorkspaceState> {
+        let mut guard = st.workspace_state.lock().map_err(|_| {
+            DcError::new(
+                DcErrorCode::Internal,
+                "Remote workspace state lock poisoned",
+            )
+        })?;
+        if guard.open_projects.is_empty() {
+            let root = st.workspace_root();
+            let _ = core_open_project(&mut guard, &root);
+        }
+        Ok(guard.clone())
+    })
+    .await
+    .map_err(join_err)??;
+    serde_json::to_value(ws).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
+}
+
+async fn handle_workspace_open_project(
+    state: &Arc<RemoteServerState>,
+    params: Value,
+) -> DcResult<Value> {
+    let raw_path = params
+        .get("rootPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let attach = params
+        .get("attach")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let st = Arc::clone(state);
+    let ws = tokio::task::spawn_blocking(move || -> DcResult<WorkspaceState> {
+        let target = match raw_path {
+            Some(ref p) => st.resolve_confined(p)?,
+            None => st.workspace_root(),
+        };
+        let mut guard = st.workspace_state.lock().map_err(|_| {
+            DcError::new(
+                DcErrorCode::Internal,
+                "Remote workspace state lock poisoned",
+            )
+        })?;
+        if attach {
+            attach_project(&mut guard, &target)?;
+        } else {
+            core_open_project(&mut guard, &target)?;
+        }
+        Ok(guard.clone())
+    })
+    .await
+    .map_err(join_err)??;
+    serde_json::to_value(ws).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
+}
+
+async fn handle_copy_entry(state: &Arc<RemoteServerState>, params: Value) -> DcResult<Value> {
+    state.require_trusted("fs.copy_entry")?;
+    let from = required_str(&params, "from")?;
+    let to = required_str(&params, "to")?;
+    let st = Arc::clone(state);
+    tokio::task::spawn_blocking(move || {
+        let src = st.resolve_confined(&from)?;
+        let dst = st.resolve_confined(&to)?;
+        copy_entry(&src, &dst)
+    })
+    .await
+    .map_err(join_err)??;
+    Ok(json!({ "ok": true }))
+}
+
+async fn handle_move_entry(state: &Arc<RemoteServerState>, params: Value) -> DcResult<Value> {
+    state.require_trusted("fs.move_entry")?;
+    let from = required_str(&params, "from")?;
+    let to = required_str(&params, "to")?;
+    let st = Arc::clone(state);
+    tokio::task::spawn_blocking(move || {
+        let src = st.resolve_confined(&from)?;
+        let dst = st.resolve_confined(&to)?;
+        move_entry(&src, &dst)
     })
     .await
     .map_err(join_err)??;

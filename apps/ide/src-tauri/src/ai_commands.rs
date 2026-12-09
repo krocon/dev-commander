@@ -269,6 +269,16 @@ impl AgentToolHost for IdeAgentToolHost {
         column: u32,
         include_declaration: bool,
     ) -> HostFuture<'a, Result<String, String>> {
+        if self.connection.is_remote() {
+            return Box::pin(crate::remote_dev_routing::remote_agent_find_references(
+                Arc::clone(&self.connection),
+                workspace_root.to_path_buf(),
+                rel_path.to_string(),
+                line,
+                column,
+                include_declaration,
+            ));
+        }
         Box::pin(async move {
             let confined = resolve_confined_path(workspace_root, Path::new(rel_path))
                 .map_err(|e| e.message)?;
@@ -316,6 +326,15 @@ impl AgentToolHost for IdeAgentToolHost {
         line: u32,
         column: u32,
     ) -> HostFuture<'a, Result<String, String>> {
+        if self.connection.is_remote() {
+            return Box::pin(crate::remote_dev_routing::remote_agent_go_to_definition(
+                Arc::clone(&self.connection),
+                workspace_root.to_path_buf(),
+                rel_path.to_string(),
+                line,
+                column,
+            ));
+        }
         Box::pin(async move {
             let confined = resolve_confined_path(workspace_root, Path::new(rel_path))
                 .map_err(|e| e.message)?;
@@ -362,6 +381,15 @@ impl AgentToolHost for IdeAgentToolHost {
         column: u32,
         new_name: &'a str,
     ) -> HostFuture<'a, Result<Vec<HostFileEdit>, String>> {
+        if self.connection.is_remote() {
+            return Box::pin(crate::remote_dev_routing::remote_agent_rename_symbol(
+                Arc::clone(&self.connection),
+                rel_path.to_string(),
+                line,
+                column,
+                new_name.to_string(),
+            ));
+        }
         Box::pin(async move {
             let confined = resolve_confined_path(workspace_root, Path::new(rel_path))
                 .map_err(|e| e.message)?;
@@ -443,6 +471,14 @@ impl AgentToolHost for IdeAgentToolHost {
             changed_files: args.changed_files.to_vec(),
             failed_only: args.failed_only,
         };
+        if self.connection.is_remote() {
+            let conn = Arc::clone(&self.connection);
+            let ws_owned = workspace_root.to_path_buf();
+            return Box::pin(async move {
+                crate::remote_dev_routing::remote_agent_run_tests(conn, ws_owned, owned, cancel)
+                    .await
+            });
+        }
         Box::pin(async move {
             crate::test_runner_helpers::execute_agent_run_tests(
                 workspace_root,
@@ -457,6 +493,12 @@ impl AgentToolHost for IdeAgentToolHost {
         &'a self,
         workspace_root: &'a Path,
     ) -> HostFuture<'a, Result<String, String>> {
+        if self.connection.is_remote() {
+            return Box::pin(crate::remote_dev_routing::remote_agent_git_status(
+                Arc::clone(&self.connection),
+                workspace_root.to_path_buf(),
+            ));
+        }
         Box::pin(async move {
             let ws = workspace_root.to_path_buf();
             tokio::task::spawn_blocking(move || {
@@ -489,6 +531,14 @@ impl AgentToolHost for IdeAgentToolHost {
         rel_path: Option<&'a str>,
         staged: bool,
     ) -> HostFuture<'a, Result<String, String>> {
+        if self.connection.is_remote() {
+            return Box::pin(crate::remote_dev_routing::remote_agent_git_diff(
+                Arc::clone(&self.connection),
+                workspace_root.to_path_buf(),
+                rel_path.map(String::from),
+                staged,
+            ));
+        }
         Box::pin(async move {
             let ws = workspace_root.to_path_buf();
             let confined_rel = if let Some(rp) = rel_path.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1433,6 +1483,17 @@ pub async fn ai_agent_apply_changeset(
     message_id: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<AgentCheckpoint> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_dev_routing::remote_agent_apply_changeset(
+            &state,
+            change_set,
+            checkpoint_label,
+            session_id,
+            message_id,
+        )
+        .await;
+    }
     require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
     let ws_path = PathBuf::from(&workspace_root);
     let dir = app_config_dir();
@@ -1512,6 +1573,11 @@ pub async fn ai_agent_restore_checkpoint(
     checkpoint_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<usize> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_dev_routing::remote_agent_restore_checkpoint(&state, &checkpoint_id)
+            .await;
+    }
     require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
     let ws_path = PathBuf::from(&workspace_root);
     let dir = app_config_dir();
@@ -1602,6 +1668,15 @@ pub async fn ai_agent_rollback_to_checkpoint(
     session_id: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<AgentRollbackResult> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_dev_routing::remote_agent_rollback_to_checkpoint(
+            &state,
+            &checkpoint_id,
+            session_id.as_deref(),
+        )
+        .await;
+    }
     require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
     let ws_path = PathBuf::from(&workspace_root);
     let dir = app_config_dir();

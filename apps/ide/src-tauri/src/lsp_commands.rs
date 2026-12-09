@@ -18,9 +18,9 @@ use dc_lsp::{
     LspDiagnostic, LspDocumentHighlight, LspDocumentLink, LspDocumentSymbol, LspEvent,
     LspFoldingRange, LspHover, LspInlayHint, LspLinkedEditingRanges, LspLocation, LspPosition,
     LspPrepareRenameResult, LspPullDiagnosticsResult, LspRange, LspSelectionRange,
-    LspServerCapabilitiesSummary, LspServerKind, LspServerState, LspServerStatus, LspSignatureHelp,
+    LspServerCapabilitiesSummary, LspServerKind, LspServerStatus, LspSignatureHelp,
     LspSymbolInformation, LspTextEdit, LspTypeHierarchyResult, LspWorkspaceDiagnosticsResult,
-    LspWorkspaceEdit, LspWorkspaceEditPreview, PositionEncoding, PythonEnvDiscoveryResult,
+    LspWorkspaceEdit, LspWorkspaceEditPreview, PythonEnvDiscoveryResult,
     clean_java_workspace_cache, detect_java_environment, detect_python_environment,
     preview_workspace_edit,
 };
@@ -36,97 +36,20 @@ pub async fn lsp_list_statuses(
     workspace_root: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspServerStatus>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.list_statuses",
+            serde_json::json!({}),
+        )
+        .await;
+    }
     let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
-        let running = lsp.statuses();
-        let root_str = workspace_root
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(".");
-        let root_path = Path::new(root_str);
-        let trusted = is_workspace_trusted(root_path);
-        let servers_dir = crate::commands::app_config_dir().join("lsp-servers");
-        let detected = dc_lsp::detect_language_servers_for_trust_with_dir(
-            root_path,
-            trusted,
-            Some(&servers_dir),
-        );
-
-        let mut merged = Vec::new();
-        let core_kinds = [
-            LspServerKind::TypeScript,
-            LspServerKind::Eslint,
-            LspServerKind::RustAnalyzer,
-            LspServerKind::Python,
-            LspServerKind::PythonRuff,
-            LspServerKind::Java,
-            LspServerKind::Angular,
-            LspServerKind::Vue,
-            LspServerKind::Html,
-            LspServerKind::Css,
-            LspServerKind::Json,
-            LspServerKind::Tailwind,
-            LspServerKind::Svelte,
-            LspServerKind::Sql,
-            LspServerKind::Go,
-            LspServerKind::Clangd,
-            LspServerKind::CSharp,
-            LspServerKind::Php,
-            LspServerKind::Ruby,
-            LspServerKind::Kotlin,
-            LspServerKind::Swift,
-            LspServerKind::Bash,
-            LspServerKind::Yaml,
-            LspServerKind::Toml,
-            LspServerKind::Dockerfile,
-            LspServerKind::Lua,
-            LspServerKind::Zig,
-            LspServerKind::Terraform,
-            LspServerKind::GraphQl,
-            LspServerKind::Protobuf,
-        ];
-
-        for kind in core_kinds {
-            let matching_running: Vec<&LspServerStatus> =
-                running.iter().filter(|s| s.kind == kind).collect();
-            if !matching_running.is_empty() {
-                for active in matching_running {
-                    merged.push(active.clone());
-                }
-            } else if let Some(found) = detected.iter().find(|d| d.kind == kind) {
-                merged.push(LspServerStatus {
-                    kind,
-                    server_id: found.server_id.clone(),
-                    name: found.name.clone(),
-                    version: None,
-                    state: LspServerState::Stopped,
-                    binary_path: Some(found.command.to_string_lossy().into_owned()),
-                    workspace_root: Some(root_str.to_owned()),
-                    position_encoding: PositionEncoding::Utf16,
-                    progress: None,
-                    message: Some("Detected (click to start)".to_owned()),
-                    restart_count: 0,
-                });
-            } else if matches!(
-                kind,
-                LspServerKind::TypeScript | LspServerKind::RustAnalyzer | LspServerKind::Python
-            ) {
-                merged.push(LspServerStatus {
-                    kind,
-                    server_id: None,
-                    name: kind.display_name().to_owned(),
-                    version: None,
-                    state: LspServerState::Stopped,
-                    binary_path: None,
-                    workspace_root: Some(root_str.to_owned()),
-                    position_encoding: PositionEncoding::Utf16,
-                    progress: None,
-                    message: Some(format!("Not found - install: {}", kind.install_hint())),
-                    restart_count: 0,
-                });
-            }
-        }
-        Ok(merged)
+        Ok(crate::remote_dev_routing::build_local_lsp_statuses(
+            &lsp,
+            workspace_root.as_deref(),
+        ))
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -175,6 +98,15 @@ pub async fn lsp_restart_server(
     kind: LspServerKind,
     state: State<'_, BackendState>,
 ) -> DcResult<LspServerStatus> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.restart_server",
+            serde_json::json!({ "kind": kind }),
+        )
+        .await;
+    }
     require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
     let root_path = PathBuf::from(&workspace_root);
     state
@@ -188,6 +120,9 @@ pub async fn lsp_subscribe_events(
     on_event: Channel<LspEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    if state.connection.is_remote() {
+        return crate::remote_dev_routing::remote_lsp_subscribe_events(&state, on_event).await;
+    }
     let mut rx = state.lsp.subscribe();
     tokio::spawn(async move {
         loop {
@@ -433,6 +368,14 @@ pub async fn lsp_prepare_rename(
     position: LspPosition,
     state: State<'_, BackendState>,
 ) -> DcResult<Option<LspPrepareRenameResult>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.prepare_rename",
+            serde_json::json!({ "uri": uri, "position": position }),
+        )
+        .await;
+    }
     let lang = ensure_uri_synced_from_editors(&state, &uri);
     state.lsp.prepare_rename(&uri, lang, position).await
 }
@@ -444,6 +387,15 @@ pub async fn lsp_rename(
     new_name: String,
     state: State<'_, BackendState>,
 ) -> DcResult<Option<LspWorkspaceEdit>> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.rename",
+            serde_json::json!({ "uri": uri, "position": position, "newName": new_name }),
+        )
+        .await;
+    }
     let lang = ensure_uri_synced_from_editors(&state, &uri);
     state.lsp.rename(&uri, lang, position, &new_name).await
 }
@@ -455,6 +407,14 @@ pub async fn lsp_code_action(
     diagnostics: Vec<LspDiagnostic>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspCodeAction>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.code_action",
+            serde_json::json!({ "uri": uri, "range": range, "diagnostics": diagnostics }),
+        )
+        .await;
+    }
     let lang = ensure_uri_synced_from_editors(&state, &uri);
     state
         .lsp
@@ -479,6 +439,10 @@ pub async fn lsp_formatting(
     insert_spaces: bool,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspTextEdit>> {
+    if state.connection.is_remote() {
+        let lang = infer_language_for_uri(&uri, None);
+        return crate::remote_routing::remote_call(&state, "lsp.format", serde_json::json!({ "uri": uri, "tabSize": tab_size, "insertSpaces": insert_spaces, "languageId": lang })).await;
+    }
     let editor_lang = ensure_uri_synced_from_editors(&state, &uri);
     let lang = infer_language_for_uri(&uri, editor_lang);
     state
@@ -512,6 +476,14 @@ pub async fn lsp_document_symbol(
     uri: String,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspDocumentSymbol>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.document_symbols",
+            serde_json::json!({ "uri": uri }),
+        )
+        .await;
+    }
     let lang = ensure_uri_synced_from_editors(&state, &uri);
     state.lsp.document_symbols(&uri, lang).await
 }
@@ -681,6 +653,15 @@ pub async fn lsp_preview_workspace_edit(
     label: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<LspWorkspaceEditPreview> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.preview_workspace_edit",
+            serde_json::json!({ "edit": edit, "label": label }),
+        )
+        .await;
+    }
     require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
     let root_path = PathBuf::from(&workspace_root);
     let ropes = state.lsp.ropes();
@@ -700,6 +681,15 @@ pub async fn lsp_apply_workspace_edit(
     edit: LspWorkspaceEdit,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<String>> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.apply_workspace_edit",
+            serde_json::json!({ "edit": edit }),
+        )
+        .await;
+    }
     require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
     let root_path = PathBuf::from(&workspace_root);
     let editors = Arc::clone(&state.editors);

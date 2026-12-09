@@ -1436,31 +1436,32 @@ where
                         }
                     }
                 }
-                "propose_edit" => {
-                    match crate::remote_tools::prepare_legacy_propose_edit(
-                        ctx.engine,
-                        &call_req.arguments,
-                    ) {
-                        Ok((patch, diff_preview, summary_msg)) => {
-                            prepared_edit_patches = Some((vec![patch], summary_msg));
-                            Some(diff_preview)
-                        }
-                        Err(err_msg) => {
-                            emit_ev(AgentEvent::ToolCallBlocked {
-                                call_id: call_req.id.clone(),
-                                tool: tool_kind,
-                                reason: err_msg.clone(),
-                            });
-                            tool_result_blocks.push(ChatContentBlock::ToolResult {
-                                tool_use_id: call_req.id.clone(),
-                                tool_name: Some(call_req.name.clone()),
-                                content: err_msg,
-                                is_error: true,
-                            });
-                            continue;
-                        }
+                "propose_edit" => match crate::remote_tools::prepare_legacy_propose_edit_or_remote(
+                    ctx.tool_host,
+                    ctx.engine,
+                    &call_req.arguments,
+                )
+                .await
+                {
+                    Ok((patch, diff_preview, summary_msg)) => {
+                        prepared_edit_patches = Some((vec![patch], summary_msg));
+                        Some(diff_preview)
                     }
-                }
+                    Err(err_msg) => {
+                        emit_ev(AgentEvent::ToolCallBlocked {
+                            call_id: call_req.id.clone(),
+                            tool: tool_kind,
+                            reason: err_msg.clone(),
+                        });
+                        tool_result_blocks.push(ChatContentBlock::ToolResult {
+                            tool_use_id: call_req.id.clone(),
+                            tool_name: Some(call_req.name.clone()),
+                            content: err_msg,
+                            is_error: true,
+                        });
+                        continue;
+                    }
+                },
                 "rename_symbol" => {
                     let parsed = parse_line_col_args(&call_req.arguments);
                     let new_name = call_req

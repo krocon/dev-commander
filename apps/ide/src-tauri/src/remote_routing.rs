@@ -14,7 +14,7 @@ use dc_ai::remote_tools::RemoteToolOutput;
 use dc_ai::{AiFilePatch, CancellationHandle};
 use dc_core::{DcError, DcErrorCode, DcResult, WorkspaceSearchHit, WorkspaceSearchOptions};
 use dc_editor_core::{LanguageId, ViewportFrame};
-use dc_remote::{RemoteDirtyBufferSnapshot, RemoteWorkspaceClient, SshTunnelManager};
+use dc_remote::{RemoteWorkspaceClient, SshTunnelManager};
 use dc_shell::{ShellOutputChunk, ShellSessionInfo, SpawnShellRequest};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -143,112 +143,37 @@ pub(crate) async fn remote_workspace_search_conn(
     Ok(total_hits)
 }
 
-/// Syncs a remote buffer's dirty snapshot into the local [`DirtyBufferJournal`] so any unexpected
-/// disconnect preserves 100% of unsaved edits for lossless re-hydration on reconnect.
-pub(crate) async fn sync_remote_dirty_journal(
-    state: &BackendState,
-    buffer_id: &str,
-    frame: &ViewportFrame,
-) {
-    if !frame.dirty {
-        state.connection.clear_dirty_buffer(buffer_id);
-        return;
-    }
-    let Ok(client) = state.connection.active_client().await else {
-        return;
-    };
-    let Ok(content) = client
-        .request::<String>("editor.get_text", json!({ "bufferId": buffer_id }))
-        .await
-    else {
-        return;
-    };
-    let summaries = client
-        .request::<Vec<BufferSummaryDto>>("editor.list_buffers", json!({}))
-        .await
-        .unwrap_or_default();
-    let meta = summaries.into_iter().find(|s| s.id == buffer_id);
-    let path = meta.as_ref().and_then(|m| m.path.clone());
-    let language = meta
-        .as_ref()
-        .map(|m| format!("{:?}", m.language).to_ascii_lowercase())
-        .unwrap_or_else(|| "plaintext".to_string());
-    state
-        .connection
-        .record_dirty_buffer(RemoteDirtyBufferSnapshot {
-            buffer_id: buffer_id.to_string(),
-            path,
-            content,
-            language,
-            caret_line: frame.caret.line.max(1),
-            caret_col: frame.caret.column.max(1),
-            revision: frame.document_revision,
-        });
-}
-
-/// Routes `editor_apply_edit` to `dc-server` and records dirty snapshot locally for reconnect safety.
+/// Routes `editor_apply_edit` to `dc-server` in strictly 1 RTT using the local editor mirror
+/// for lossless dirty-buffer journaling (0 `editor.get_text` / 0 `editor.list_buffers` calls).
 pub(crate) async fn remote_editor_apply_edit(
     state: &BackendState,
     buffer_id: &str,
     edit: &EditorEditRequest,
     window: Option<&FrameWindowArgs>,
 ) -> DcResult<ViewportFrame> {
-    let frame: ViewportFrame = remote_call(
-        state,
-        "editor.apply_edit",
-        json!({
-            "bufferId": buffer_id,
-            "edit": edit,
-            "window": window,
-        }),
-    )
-    .await?;
-    sync_remote_dirty_journal(state, buffer_id, &frame).await;
-    Ok(frame)
+    crate::remote_editor_mirror::remote_editor_apply_edit_1rtt(state, buffer_id, edit, window).await
 }
 
-/// Routes `editor_undo` / `editor_redo` to `dc-server` and keeps the dirty journal up to date.
+/// Routes `editor_undo` / `editor_redo` to `dc-server` in strictly 1 RTT using the local mirror.
 pub(crate) async fn remote_editor_undo_redo(
     state: &BackendState,
     buffer_id: &str,
     is_undo: bool,
     window: Option<&FrameWindowArgs>,
 ) -> DcResult<ViewportFrame> {
-    let method = if is_undo {
-        "editor.undo"
-    } else {
-        "editor.redo"
-    };
-    let frame: ViewportFrame = remote_call(
-        state,
-        method,
-        json!({
-            "bufferId": buffer_id,
-            "window": window,
-        }),
-    )
-    .await?;
-    sync_remote_dirty_journal(state, buffer_id, &frame).await;
-    Ok(frame)
+    crate::remote_editor_mirror::remote_editor_undo_redo_1rtt(state, buffer_id, is_undo, window)
+        .await
 }
 
-/// Routes `editor_save_file` to `dc-server` and clears the buffer from the local dirty journal.
+/// Routes `editor_save_file` to `dc-server`, clears the buffer from the local dirty journal,
+/// and marks the local mirror clean.
 pub(crate) async fn remote_editor_save_file(
     state: &BackendState,
     buffer_id: &str,
     target_path: Option<&str>,
 ) -> DcResult<BufferSummaryDto> {
-    let summary: BufferSummaryDto = remote_call(
-        state,
-        "editor.save_file",
-        json!({
-            "bufferId": buffer_id,
-            "targetPath": target_path,
-        }),
-    )
-    .await?;
-    state.connection.clear_dirty_buffer(buffer_id);
-    Ok(summary)
+    crate::remote_editor_mirror::remote_editor_save_file_mirrored(state, buffer_id, target_path)
+        .await
 }
 
 /// Spawns a PTY session on `dc-server` and relays streamed `ShellOutputChunk`s into Tauri `Channel`.

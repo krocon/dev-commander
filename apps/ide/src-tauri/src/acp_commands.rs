@@ -391,19 +391,18 @@ pub async fn acp_respond_permission(
     cancelled: bool,
     state: State<'_, BackendState>,
 ) -> DcResult<bool> {
-    let decision = if cancelled {
-        AcpPermissionDecision::Cancelled
-    } else if let Some(id) = option_id
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-    {
-        let session_ws = session_workspace_root(&session_id, &state).await;
-        require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
-        AcpPermissionDecision::Selected { option_id: id }
-    } else {
-        AcpPermissionDecision::Cancelled
-    };
     if state.connection.is_remote() {
+        let decision = if cancelled {
+            AcpPermissionDecision::Cancelled
+        } else if let Some(id) = option_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            crate::remote_routing::require_trusted_remote_session(&state).await?;
+            AcpPermissionDecision::Selected { option_id: id }
+        } else {
+            AcpPermissionDecision::Cancelled
+        };
         let resolved: bool = crate::remote_routing::remote_call(
             &state,
             "acp.respond_permission",
@@ -419,6 +418,18 @@ pub async fn acp_respond_permission(
         }
         return Ok(resolved);
     }
+    let decision = if cancelled {
+        AcpPermissionDecision::Cancelled
+    } else if let Some(id) = option_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        let session_ws = session_workspace_root(&session_id, &state).await;
+        require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
+        AcpPermissionDecision::Selected { option_id: id }
+    } else {
+        AcpPermissionDecision::Cancelled
+    };
     let resolved = state
         .acp_manager
         .respond_permission(&session_id, &request_id, decision)
@@ -516,6 +527,11 @@ pub async fn acp_restart_session(
     on_event: Channel<AcpEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<AcpSessionInfo> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_dev_routing::remote_acp_restart_session(&state, session_id, on_event)
+            .await;
+    }
     let session_ws = session_workspace_root(&session_id, &state).await;
     require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     let host: Arc<dyn AcpHost> =

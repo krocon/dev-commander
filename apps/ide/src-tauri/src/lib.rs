@@ -25,6 +25,8 @@ mod menu;
 mod platform_wave4_commands;
 mod release_commands;
 mod remote_commands;
+mod remote_dev_routing;
+mod remote_editor_mirror;
 mod remote_routing;
 #[cfg(test)]
 mod remote_trust_tests;

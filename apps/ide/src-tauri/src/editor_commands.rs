@@ -12,9 +12,9 @@ use dc_core::{
 };
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, CompletionCandidate, CompletionCaseSensitivity, Decoration,
-    DecorationKind, Document, DocumentMutationEvent, EditorDerivedEvent, EditorPosition,
-    EditorSession, EditorSessionStore, EnclosingBlockRange, EncodingKind, ExpectedTypeHint,
-    FoldRange, HippieCompletionResult, IndentStyle, LanguageId, LargeFileProfile, LineEnding,
+    DecorationKind, Document, EditorDerivedEvent, EditorPosition, EditorSession,
+    EditorSessionStore, EnclosingBlockRange, EncodingKind, ExpectedTypeHint, FoldRange,
+    HippieCompletionResult, IndentStyle, LanguageId, LargeFileProfile, LineEnding,
     LiveTemplateEntry, MoveDirection, MoveGranularity, ParsedSnippet, PathCompletionItem,
     RecentEditEntry, ScoredCompletion, SearchMatch, SearchOptions, SnippetContext, SpellIssue,
     StatementCompletionEdit, StickyLine, SymbolNode, ViewportFrame, VimKeyInput, VimKeyResponse,
@@ -26,9 +26,8 @@ use dc_editor_core::{
     save_user_live_templates, search_rope,
 };
 use dc_lsp::{
-    FileChangeType, LspAppliedWorkspaceEdit, LspFileEvent, LspIncrementalChange, LspOrchestrator,
-    LspSyncMutation, LspWorkspaceEdit, ValidatedEditStep, apply_editor_text_edits,
-    file_uri_to_path, path_to_file_uri, validate_workspace_edit_steps,
+    FileChangeType, LspAppliedWorkspaceEdit, LspFileEvent, LspOrchestrator, LspWorkspaceEdit,
+    ValidatedEditStep, apply_editor_text_edits, path_to_file_uri, validate_workspace_edit_steps,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -375,83 +374,10 @@ pub(crate) fn reload_all_open_buffer_language_packs(editors: &Arc<EditorSessionS
     });
 }
 
-fn convert_editor_mutations(events: Vec<DocumentMutationEvent>) -> Vec<LspSyncMutation> {
-    events
-        .into_iter()
-        .map(|ev| match ev {
-            DocumentMutationEvent::Incremental { changes } => LspSyncMutation::Incremental(
-                changes
-                    .into_iter()
-                    .map(|r| LspIncrementalChange {
-                        start_line: r.start_line,
-                        start_col: r.start_col,
-                        end_line: r.end_line,
-                        end_col: r.end_col,
-                        start_utf8_col: r.start_utf8_col,
-                        end_utf8_col: r.end_utf8_col,
-                        start_utf16_col: r.start_utf16_col,
-                        end_utf16_col: r.end_utf16_col,
-                        new_text: r.new_text,
-                    })
-                    .collect(),
-            ),
-            DocumentMutationEvent::FullReset => LspSyncMutation::FullReset,
-        })
-        .collect()
-}
-
-pub(crate) fn sync_session_open_to_lsp(session: &mut EditorSession, lsp: &LspOrchestrator) {
-    if session.large_file_profile().disable_lsp_sync {
-        let _ = session.drain_pending_changes();
-        return;
-    }
-    let Some(path) = session.document().path().map(Path::to_path_buf) else {
-        return;
-    };
-    let _ = session.drain_pending_changes();
-    let uri = path_to_file_uri(&path);
-    let lang = lsp_language_id_for(session.language(), Some(&path));
-    let _ = lsp.sync_open_document(&uri, lang, session.document().rope().clone());
-}
-
-pub(crate) fn sync_session_mutations_to_lsp(session: &mut EditorSession, lsp: &LspOrchestrator) {
-    if session.large_file_profile().disable_lsp_sync {
-        let _ = session.drain_pending_changes();
-        return;
-    }
-    let Some(path) = session.document().path().map(Path::to_path_buf) else {
-        return;
-    };
-    let mutations = convert_editor_mutations(session.drain_pending_changes());
-    if mutations.is_empty() {
-        return;
-    }
-    let uri = path_to_file_uri(&path);
-    let lang = lsp_language_id_for(session.language(), Some(&path));
-    let _ = lsp.sync_document_mutations(&uri, lang, session.document().rope().clone(), &mutations);
-}
-
-pub(crate) fn sync_session_save_to_lsp(session: &mut EditorSession, lsp: &LspOrchestrator) {
-    if session.large_file_profile().disable_lsp_sync {
-        let _ = session.drain_pending_changes();
-        return;
-    }
-    sync_session_mutations_to_lsp(session, lsp);
-    let Some(path) = session.document().path().map(Path::to_path_buf) else {
-        return;
-    };
-    let uri = path_to_file_uri(&path);
-    let lang = lsp_language_id_for(session.language(), Some(&path));
-    let text = session.text();
-    lsp.sync_save_document(&uri, Some(lang), Some(&text));
-}
-
-pub(crate) fn sync_session_close_to_lsp(path: Option<&Path>, lsp: &LspOrchestrator) {
-    if let Some(p) = path {
-        let uri = path_to_file_uri(p);
-        lsp.sync_close_document(&uri);
-    }
-}
+pub(crate) use crate::remote_editor_mirror::{
+    ensure_uri_synced_from_editors, sync_session_close_to_lsp, sync_session_mutations_to_lsp,
+    sync_session_open_to_lsp, sync_session_save_to_lsp,
+};
 
 fn paths_match(a: &Path, b: &Path) -> bool {
     if a == b {
@@ -461,44 +387,6 @@ fn paths_match(a: &Path, b: &Path) -> bool {
         return ca == cb;
     }
     false
-}
-
-/// Flushes any pending Rope mutations from an open `EditorSession` matching `uri` directly into
-/// `state.lsp` and guarantees every applicable running server has `didOpen` before a query executes.
-pub(crate) fn ensure_uri_synced_from_editors(
-    state: &BackendState,
-    uri: &str,
-) -> Option<&'static str> {
-    let target_path = file_uri_to_path(uri);
-    let mut detected_lang: Option<&'static str> = None;
-
-    if let Some(ref target) = target_path {
-        for (_, handle) in state.editors.snapshot_handles() {
-            if let Ok(mut session) = handle.lock()
-                && session
-                    .document()
-                    .path()
-                    .is_some_and(|p| paths_match(p, target))
-            {
-                let lang = lsp_language_id_for(session.language(), Some(target));
-                detected_lang = Some(lang);
-                if !session.large_file_profile().disable_lsp_sync {
-                    sync_session_mutations_to_lsp(&mut session, &state.lsp);
-                    if state.lsp.ropes().get_open(uri).is_none() {
-                        let _ = state.lsp.sync_open_document(
-                            uri,
-                            lang,
-                            session.document().rope().clone(),
-                        );
-                    }
-                }
-                break;
-            }
-        }
-    }
-
-    state.lsp.ensure_document_synced(uri, detected_lang);
-    detected_lang
 }
 
 pub(crate) use crate::remote_routing::{
@@ -821,7 +709,7 @@ pub struct BufferSummaryDto {
 }
 
 /// Copy/Cut selection payload matching frontend `SelectionCopyPayload`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectionCopyPayloadDto {
     pub text: String,
@@ -829,7 +717,7 @@ pub struct SelectionCopyPayloadDto {
     pub segments: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CutSelectionResultDto {
     pub text: String,
@@ -838,7 +726,7 @@ pub struct CutSelectionResultDto {
     pub frame: ViewportFrame,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplaceAllResultDto {
     pub replaced: usize,
@@ -908,7 +796,7 @@ pub enum EditorEditRequest {
     },
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -1018,6 +906,14 @@ pub async fn editor_subscribe_derived(
     channel: Channel<EditorDerivedEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<u64> {
+    if state.connection.is_remote() {
+        return crate::remote_editor_mirror::remote_editor_subscribe_derived(
+            &state,
+            &buffer_id,
+            window.as_ref(),
+            channel,
+        );
+    }
     if state.editors.get(&buffer_id).is_none() {
         return Err(DcError::new(
             DcErrorCode::NotFound,
@@ -1131,12 +1027,7 @@ pub async fn editor_open_file(
     state: State<'_, BackendState>,
 ) -> DcResult<BufferSummaryDto> {
     if state.connection.is_remote() {
-        return crate::remote_routing::remote_call(
-            &state,
-            "editor.open_file",
-            serde_json::json!({ "path": path }),
-        )
-        .await;
+        return crate::remote_editor_mirror::remote_editor_open_file(&state, &path).await;
     }
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
@@ -1242,6 +1133,12 @@ pub async fn editor_create_buffer(
     read_only: Option<bool>,
     state: State<'_, BackendState>,
 ) -> DcResult<BufferSummaryDto> {
+    if state.connection.is_remote() {
+        return crate::remote_editor_mirror::remote_editor_create_buffer(
+            &state, title, path, text, language, read_only,
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let order = Arc::clone(&state.editor_order);
@@ -1296,6 +1193,7 @@ pub async fn editor_close_buffer(
 ) -> DcResult<()> {
     if state.connection.is_remote() {
         state.connection.clear_dirty_buffer(&buffer_id);
+        state.connection.editor_mirror().remove_buffer(&buffer_id);
         let _: serde_json::Value = crate::remote_routing::remote_call(
             &state,
             "editor.close_buffer",
@@ -1328,6 +1226,12 @@ pub async fn editor_reload_buffer(
     disk_text: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<BufferSummaryDto> {
+    if state.connection.is_remote() {
+        return crate::remote_editor_mirror::remote_editor_reload_buffer(
+            &state, &buffer_id, disk_text,
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let titles = Arc::clone(&state.editor_titles);
@@ -1657,6 +1561,15 @@ pub async fn editor_apply_multi_edit(
     window: Option<FrameWindowArgs>,
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
+    if state.connection.is_remote() {
+        return crate::remote_editor_mirror::remote_editor_apply_multi_edit(
+            &state,
+            &buffer_id,
+            &operation,
+            window.as_ref(),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
@@ -1777,7 +1690,13 @@ pub async fn editor_set_caret(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     if state.connection.is_remote() {
-        return crate::remote_routing::remote_call(&state, "editor.set_caret", serde_json::json!({ "bufferId": buffer_id, "line": position.line, "column": position.column, "window": window })).await;
+        return crate::remote_editor_mirror::remote_editor_set_caret(
+            &state,
+            &buffer_id,
+            position,
+            window.as_ref(),
+        )
+        .await;
     }
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
@@ -1798,6 +1717,15 @@ pub async fn editor_set_selections(
     window: Option<FrameWindowArgs>,
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
+    if state.connection.is_remote() {
+        return crate::remote_editor_mirror::remote_editor_set_selections(
+            &state,
+            &buffer_id,
+            &selection,
+            window.as_ref(),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| {
@@ -1844,6 +1772,14 @@ pub async fn editor_get_selected_text(
     view_id: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<SelectionCopyPayloadDto> {
+    if state.connection.is_remote() {
+        return crate::remote_editor_mirror::remote_editor_get_selected_text(
+            &state,
+            &buffer_id,
+            view_id.as_deref(),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| {
@@ -1867,6 +1803,14 @@ pub async fn editor_cut_selection(
     window: Option<FrameWindowArgs>,
     state: State<'_, BackendState>,
 ) -> DcResult<CutSelectionResultDto> {
+    if state.connection.is_remote() {
+        return crate::remote_editor_mirror::remote_editor_cut_selection(
+            &state,
+            &buffer_id,
+            window.as_ref(),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
@@ -1909,6 +1853,14 @@ pub async fn editor_search(
     options: SearchOptions,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<SearchMatch>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "editor.search",
+            serde_json::json!({ "bufferId": buffer_id, "query": query, "options": options }),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
         // Clone O(1) Rope snapshot and immediately drop the session lock before searching!
@@ -1930,6 +1882,18 @@ pub async fn editor_replace_matches(
     window: Option<FrameWindowArgs>,
     state: State<'_, BackendState>,
 ) -> DcResult<ReplaceAllResultDto> {
+    if state.connection.is_remote() {
+        return crate::remote_editor_mirror::remote_editor_replace_matches(
+            &state,
+            &buffer_id,
+            query,
+            single_match,
+            replacement,
+            options,
+            window.as_ref(),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);

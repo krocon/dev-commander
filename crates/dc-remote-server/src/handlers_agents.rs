@@ -19,7 +19,7 @@ use dc_ai::agent_tools::{
     execute_codebase_search, execute_get_command_output, execute_glob_in_workspace,
     execute_grep_in_workspace, execute_list_files_in_workspace, execute_read_file_in_workspace,
     execute_sandboxed_command_v2, execute_search_workspace, execute_stop_command,
-    prepare_edit_file, prepare_write_file,
+    format_unified_diff_preview, prepare_edit_file, prepare_write_file,
 };
 use dc_ai::{
     AgentApprovalPolicy, AgentSessionEngine, AiFilePatch, AiIgnoreRules, redact_agent_secrets,
@@ -27,7 +27,10 @@ use dc_ai::{
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_editor_core::{Document, EditorSession};
 use dc_git::GitRepo;
-use dc_lsp::{LocationQueryKind, LspPosition, path_to_file_uri};
+use dc_lsp::{
+    LocationQueryKind, LspDocumentChangeStep, LspPosition, apply_editor_text_edits,
+    effective_ordered_steps, file_uri_to_path, path_to_file_uri,
+};
 use dc_shell::PtyManager;
 use dc_test::{StructuredTestRunRequest, execute_structured_test_run};
 use serde_json::{Value, json};
@@ -111,6 +114,7 @@ pub async fn dispatch_agents(
         "acp.set_mode" => Ok(Some(handle_acp_set_mode(state, params).await?)),
         "acp.set_config_option" => Ok(Some(handle_acp_set_config_option(state, params).await?)),
         "acp.stop_session" => Ok(Some(handle_acp_stop_session(state, params).await?)),
+        "acp.restart_session" => Ok(Some(handle_acp_restart_session(state, params).await?)),
         "acp.list_sessions" => Ok(Some(handle_acp_list_sessions(state).await?)),
         _ => Ok(None),
     }
@@ -395,6 +399,159 @@ async fn handle_agent_tool_execute(
             let text = serde_json::to_string_pretty(&locs).unwrap_or_else(|_| "[]".to_string());
             Ok(json!({ "ok": true, "output": text, "redactions": 0, "ignoredCount": 0 }))
         }
+        "rename_symbol" => {
+            state.require_trusted("agent_tool.rename_symbol")?;
+            let rel_path = required_str(&arguments, "path")?;
+            let new_name = arguments
+                .get("new_name")
+                .or_else(|| arguments.get("newName"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    DcError::new(
+                        DcErrorCode::InvalidInput,
+                        "Missing 'new_name' for rename_symbol",
+                    )
+                })?
+                .to_string();
+            let line = arguments
+                .get("line")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .max(1) as u32;
+            let col = arguments
+                .get("column")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .max(1) as u32;
+            let st = Arc::clone(state);
+            let resolved = tokio::task::spawn_blocking(move || st.resolve_confined(&rel_path))
+                .await
+                .map_err(join_err)??;
+            let uri = path_to_file_uri(&resolved);
+            state.lsp.ensure_document_synced(&uri, None);
+            let Some(ws_edit) = state
+                .lsp
+                .rename(&uri, None, LspPosition { line, column: col }, &new_name)
+                .await?
+            else {
+                return Ok(
+                    json!({ "ok": true, "edits": [], "output": "[]", "redactions": 0, "ignoredCount": 0 }),
+                );
+            };
+            let st_for_read = Arc::clone(state);
+            let edits = tokio::task::spawn_blocking(move || -> DcResult<Vec<Value>> {
+                let root = st_for_read.workspace_root();
+                let root_canon = std::fs::canonicalize(&root).unwrap_or(root);
+                let mut per_file: BTreeMap<String, (String, String)> = BTreeMap::new();
+                for step in effective_ordered_steps(&ws_edit) {
+                    if let LspDocumentChangeStep::TextEdits {
+                        uri: edit_uri,
+                        edits,
+                    } = step
+                    {
+                        let Some(target) = file_uri_to_path(&edit_uri) else {
+                            continue;
+                        };
+                        let confined = st_for_read.resolve_confined(&target.to_string_lossy())?;
+                        let rel_key = confined
+                            .strip_prefix(&root_canon)
+                            .unwrap_or(&confined)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        let (orig, cur) = if let Some((o, c)) = per_file.get(&rel_key) {
+                            (o.clone(), c.clone())
+                        } else {
+                            let initial = st_for_read
+                                .lsp
+                                .ropes()
+                                .get_open(&edit_uri)
+                                .map(|r| r.to_string())
+                                .or_else(|| std::fs::read_to_string(&confined).ok())
+                                .unwrap_or_default();
+                            (initial.clone(), initial)
+                        };
+                        let updated = apply_editor_text_edits(&cur, &edits);
+                        per_file.insert(rel_key, (orig, updated));
+                    }
+                }
+                Ok(per_file
+                    .into_iter()
+                    .filter(|(_, (orig, proposed))| orig != proposed)
+                    .map(|(file_path, (original_content, proposed_content))| {
+                        json!({
+                            "filePath": file_path,
+                            "originalContent": original_content,
+                            "proposedContent": proposed_content,
+                        })
+                    })
+                    .collect())
+            })
+            .await
+            .map_err(join_err)??;
+            let text = serde_json::to_string_pretty(&edits).unwrap_or_else(|_| "[]".to_string());
+            Ok(
+                json!({ "ok": true, "edits": edits, "output": text, "redactions": 0, "ignoredCount": 0 }),
+            )
+        }
+        "propose_edit" => {
+            let file_path = arguments
+                .get("file_path")
+                .or_else(|| arguments.get("filePath"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let proposed = arguments
+                .get("proposed_content")
+                .or_else(|| arguments.get("proposedContent"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if file_path.is_empty() {
+                return Ok(
+                    json!({ "ok": false, "error": "propose_edit requires a non-empty file_path" }),
+                );
+            }
+            let st = Arc::clone(state);
+            let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let rel = file_path
+                    .replace('\\', "/")
+                    .trim_start_matches("./")
+                    .to_string();
+                if ignore_rules.is_ignored(&rel) {
+                    return Err(
+                        "Refusing to edit file excluded by .dcaiignore / .aiignore".to_string()
+                    );
+                }
+                let abs = st.resolve_confined(&rel).map_err(|e| e.message)?;
+                let original = if abs.is_file() {
+                    std::fs::read_to_string(&abs).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let patch = AiFilePatch::from_contents(rel, original, proposed);
+                let diff_preview = format_unified_diff_preview(&patch);
+                let msg = format!(
+                    "Staged patch for {} (+{} / -{}, {} hunk(s))",
+                    patch.file_path,
+                    patch.added_lines,
+                    patch.removed_lines,
+                    patch.hunks.len()
+                );
+                Ok(json!({
+                    "output": msg,
+                    "patch": patch,
+                    "diffPreview": diff_preview,
+                    "redactions": 0,
+                    "ignoredCount": 0,
+                }))
+            })
+            .await
+            .map_err(join_err)?;
+            format_tool_result(res)
+        }
         "run_tests" => {
             state.require_trusted("agent_tool.run_tests")?;
             let mut req = StructuredTestRunRequest::new(ws.clone());
@@ -606,6 +763,23 @@ async fn handle_acp_stop_session(state: &Arc<RemoteServerState>, params: Value) 
     let session_id = required_str(&params, "sessionId")?;
     let stopped = state.acp_manager.stop_session(&session_id).await;
     Ok(Value::Bool(stopped))
+}
+
+async fn handle_acp_restart_session(
+    state: &Arc<RemoteServerState>,
+    params: Value,
+) -> DcResult<Value> {
+    state.require_trusted("acp.restart_session")?;
+    let session_id = required_str(&params, "sessionId")?;
+    let host = Arc::new(RemoteServerAcpHost {
+        state: Arc::clone(state),
+    });
+    let (info, rx) = state
+        .acp_manager
+        .restart_session_with_ide_mcp(&session_id, host, None, true)
+        .await?;
+    spawn_acp_event_relay(state, session_id, rx);
+    serde_json::to_value(info).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
 }
 
 async fn handle_acp_list_sessions(state: &Arc<RemoteServerState>) -> DcResult<Value> {

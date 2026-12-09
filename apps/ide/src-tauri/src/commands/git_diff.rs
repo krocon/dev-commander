@@ -107,7 +107,7 @@ pub async fn git_worktrees(repo_path: String) -> DcResult<Vec<WorktreeInfo>> {
 
 // --- Prompt 012: npm/pnpm & Frameworks ---
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitFileDiffPairDto {
     pub path: String,
@@ -339,6 +339,15 @@ pub async fn git_blame_file(
     file_path: String,
     revision: Option<String>,
 ) -> DcResult<Vec<BlameLine>> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.blame",
+            serde_json::json!({ "filePath": file_path, "revision": revision }),
+        )
+        .await;
+    }
     let path = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&path)?;
@@ -377,6 +386,15 @@ pub async fn git_gutter_diff_hunks(
     repo_path: String,
     file_path: String,
 ) -> DcResult<Vec<GutterDiffHunk>> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.gutter_hunks",
+            serde_json::json!({ "filePath": file_path }),
+        )
+        .await;
+    }
     let path = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&path)?;
@@ -405,6 +423,20 @@ pub async fn git_file_diff_pair(
     base_commit_hash: Option<String>,
     compare_with_local: Option<bool>,
 ) -> DcResult<GitFileDiffPairDto> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.file_diff_pair",
+            serde_json::json!({
+                "filePath": file_path,
+                "commitHash": commit_hash,
+                "baseCommitHash": base_commit_hash,
+                "compareWithLocal": compare_with_local.unwrap_or(false),
+            }),
+        )
+        .await;
+    }
     let root = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&root)?;

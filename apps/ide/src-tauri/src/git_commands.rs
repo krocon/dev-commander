@@ -61,6 +61,20 @@ pub async fn git_push(
     set_upstream: Option<bool>,
     force_with_lease: Option<bool>,
 ) -> DcResult<String> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.push",
+            serde_json::json!({
+                "remote": remote,
+                "branch": branch,
+                "setUpstream": set_upstream.unwrap_or(false),
+                "forceWithLease": force_with_lease.unwrap_or(false),
+            }),
+        )
+        .await;
+    }
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
         require_trusted_workspace(&root)?;
@@ -82,6 +96,19 @@ pub async fn git_pull(
     branch: Option<String>,
     rebase: Option<bool>,
 ) -> DcResult<String> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.pull",
+            serde_json::json!({
+                "remote": remote,
+                "branch": branch,
+                "rebase": rebase.unwrap_or(false),
+            }),
+        )
+        .await;
+    }
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
         require_trusted_workspace(&root)?;
@@ -101,6 +128,18 @@ pub async fn git_fetch(
     remote: Option<String>,
     prune: Option<bool>,
 ) -> DcResult<String> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.fetch",
+            serde_json::json!({
+                "remote": remote,
+                "prune": prune.unwrap_or(true),
+            }),
+        )
+        .await;
+    }
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
         require_trusted_workspace(&root)?;
@@ -290,6 +329,18 @@ pub async fn git_diff_file_unified(
     file_path: String,
     cached: Option<bool>,
 ) -> DcResult<String> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.diff_file",
+            serde_json::json!({
+                "filePath": file_path,
+                "staged": cached.unwrap_or(false),
+            }),
+        )
+        .await;
+    }
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
         require_trusted_workspace(&root)?;

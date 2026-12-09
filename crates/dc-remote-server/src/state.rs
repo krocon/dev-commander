@@ -2,12 +2,16 @@
 //! and Rope <-> LSP synchronization for headless `dc-server`.
 
 use dc_acp::AcpSessionManager;
-use dc_ai::BackgroundJobManager;
-use dc_core::{DcError, DcErrorCode, DcResult, resolve_confined_path};
-use dc_editor_core::{DocumentMutationEvent, EditorSession, EditorSessionStore, LanguageId};
+use dc_ai::{AgentSessionEngine, BackgroundJobManager};
+use dc_core::{DcError, DcErrorCode, DcResult, WorkspaceState, resolve_confined_path};
+use dc_debug::DebugSessionManager;
+use dc_editor_core::{
+    Document, DocumentMutationEvent, EditorSession, EditorSessionStore, LanguageId,
+};
 use dc_lsp::{LspIncrementalChange, LspOrchestrator, LspSyncMutation, path_to_file_uri};
 use dc_remote::{REMOTE_SERVER_VERSION, RemoteWireEvent, WirePayload};
 use dc_shell::PtyManager;
+use dc_test::LiveTestWatcher;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -51,6 +55,12 @@ pub struct RemoteServerState {
     pub lsp_relay_started: AtomicBool,
     pub acp_manager: Arc<AcpSessionManager>,
     pub bg_jobs: Arc<BackgroundJobManager>,
+    pub debug_manager: Arc<DebugSessionManager>,
+    pub debug_relay_started: AtomicBool,
+    pub active_test_runs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    pub live_test_watcher: Arc<Mutex<Option<LiveTestWatcher>>>,
+    pub agent_engine: Arc<Mutex<Option<AgentSessionEngine>>>,
+    pub workspace_state: Arc<Mutex<WorkspaceState>>,
     pub tcp_tunnels: Arc<tokio::sync::Mutex<HashMap<String, tokio::net::tcp::OwnedWriteHalf>>>,
     out_tx: mpsc::UnboundedSender<WirePayload>,
 }
@@ -60,6 +70,8 @@ impl RemoteServerState {
         let lsp = Arc::new(LspOrchestrator::new());
         lsp.set_config_dir(config.config_dir.clone());
         lsp.update_workspace_folders(vec![config.workspace_root.clone()]);
+        let mut initial_ws = WorkspaceState::default();
+        let _ = dc_core::open_project(&mut initial_ws, &config.workspace_root);
         Self {
             workspace_root: RwLock::new(config.workspace_root),
             trusted: AtomicBool::new(config.trusted),
@@ -75,6 +87,12 @@ impl RemoteServerState {
             lsp_relay_started: AtomicBool::new(false),
             acp_manager: Arc::new(AcpSessionManager::new()),
             bg_jobs: Arc::new(BackgroundJobManager::new()),
+            debug_manager: Arc::new(DebugSessionManager::new()),
+            debug_relay_started: AtomicBool::new(false),
+            active_test_runs: Arc::new(Mutex::new(HashMap::new())),
+            live_test_watcher: Arc::new(Mutex::new(None)),
+            agent_engine: Arc::new(Mutex::new(None)),
+            workspace_state: Arc::new(Mutex::new(initial_ws)),
             tcp_tunnels: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             out_tx,
         }
@@ -214,6 +232,35 @@ impl RemoteServerState {
             let uri = path_to_file_uri(p);
             self.lsp.sync_close_document(&uri);
         }
+    }
+
+    /// Reloads any open remote editor buffers matching `canonical_path` from disk and resyncs LSP.
+    pub fn reload_open_buffers_for_path(&self, canonical_path: &Path) {
+        let Ok(content) = std::fs::read_to_string(canonical_path) else {
+            return;
+        };
+        let target_canon =
+            std::fs::canonicalize(canonical_path).unwrap_or_else(|_| canonical_path.to_path_buf());
+        self.editors.for_each_session(|_, session| {
+            let matches = session.document().path().is_some_and(|p| {
+                p == canonical_path
+                    || std::fs::canonicalize(p)
+                        .map(|c| c == target_canon)
+                        .unwrap_or(false)
+            });
+            if matches {
+                let lang = session.language();
+                let existing_path = session.document().path().map(PathBuf::from);
+                let mut doc = Document::from_text(&content);
+                if let Some(p) = existing_path {
+                    doc = doc.with_path(p);
+                }
+                let mut fresh = EditorSession::from_document(doc);
+                fresh.set_language(lang);
+                *session = fresh;
+                self.sync_session_open_to_lsp(session);
+            }
+        });
     }
 }
 

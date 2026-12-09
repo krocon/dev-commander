@@ -5,7 +5,9 @@
 //! listening port detection, built-in agent tools, and ACP agent sessions over a single
 //! multiplexed NDJSON stdio channel.
 
+pub mod handlers_agent_patches;
 pub mod handlers_agents;
+pub mod handlers_debug_test;
 pub mod handlers_dev_tools;
 pub mod handlers_editor;
 pub mod handlers_fs_editor;
@@ -42,7 +44,17 @@ pub async fn dispatch_request(
     {
         return Ok(val);
     }
+    if let Some(val) =
+        handlers_debug_test::dispatch_debug_test(state, method, params.clone()).await?
+    {
+        return Ok(val);
+    }
     if let Some(val) = handlers_agents::dispatch_agents(state, method, params.clone()).await? {
+        return Ok(val);
+    }
+    if let Some(val) =
+        handlers_agent_patches::dispatch_agent_patches(state, method, params.clone()).await?
+    {
         return Ok(val);
     }
     if let Some(val) = handlers_tcp_tunnel::dispatch_tcp_tunnel(state, method, params).await? {
@@ -185,7 +197,13 @@ where
         }
     }
 
-    // Orderly cleanup of child ACP/LSP/PTY processes on exit.
+    // Orderly cleanup of child ACP/LSP/DAP/Test/PTY processes on exit.
+    if let Ok(mut guard) = state.live_test_watcher.lock()
+        && let Some(prev) = guard.take()
+    {
+        prev.stop();
+    }
+    state.debug_manager.shutdown_all().await;
     state.acp_manager.stop_all().await;
     let _ = state.lsp.shutdown_all().await;
     drop(out_tx);

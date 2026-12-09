@@ -1,15 +1,14 @@
 use crate::commands::{BackendState, app_config_dir};
 use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
-use dc_core::{DcError, DcErrorCode, DcResult, load_workspace_tasks};
+use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_debug::{
     AdapterLaunchSpec, BreakpointSpec, DapClient, DataBreakpoint, DataBreakpointInfoResponse,
     DebugAdapterInstallProgress, DebugAdapterInstallResult, DebugAdapterInstaller,
     DebugAdapterKind, DebugAdapterRegistryStatus, DebugEvaluateContext, DebugEvent, DebugScope,
     DebugSessionManager, DebugSessionSnapshot, DebugSessionState, DebugVariable,
     DisassemblyInstruction, FunctionBreakpoint, GotoTarget, HexMemorySnapshot, InlineDebugValue,
-    LaunchConfiguration, LaunchRequestKind, LoadedSourceInfo, OutputCategory,
-    RunInTerminalResponse, StepInTarget, TerminalRunner, TerminalRunnerFuture,
-    TerminalSpawnRequest, VariableExpansionContext, WatchEvaluationResult, ZeroConfigLaunchRequest,
+    LaunchConfiguration, LaunchRequestKind, LoadedSourceInfo, OutputCategory, StepInTarget,
+    VariableExpansionContext, WatchEvaluationResult, ZeroConfigLaunchRequest,
     build_zero_config_launch, default_extension_search_dirs,
     detect_debug_adapters_with_adapters_dir, expand_launch_configuration, extract_inline_values,
     list_adapter_registry, resolve_cargo_launch_executable, resolve_java_debug_plugin_jar,
@@ -17,13 +16,13 @@ use dc_debug::{
 use dc_http::{
     HISTORY_FILE_NAME, HttpEnvConfig, HttpHistoryStore, current_iso8601_utc, load_env_config,
 };
-use dc_shell::{PtyManager, SpawnShellRequest};
+use dc_shell::PtyManager;
 use dc_test::{
     CoverageReport, LiveTestWatcher, LiveTestingPlan, TestCaseResult, TestRunEvent, TestRunRequest,
     TestRunSummary, discover_workspace_coverage, run_tests_streaming,
 };
-use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -67,122 +66,13 @@ pub struct DebugConsoleEntryDto {
     pub line: Option<u32>,
 }
 
-/// Bridges DAP `runInTerminal` reverse requests to the IDE's integrated `dc-shell::PtyManager`.
-pub struct DcShellTerminalRunner {
-    pty: Arc<PtyManager>,
-}
-
-impl DcShellTerminalRunner {
-    pub fn new(pty: Arc<PtyManager>) -> Self {
-        Self { pty }
-    }
-}
-
-/// Translates a DAP `runInTerminal` [`TerminalSpawnRequest`] into a [`SpawnShellRequest`],
-/// respecting `argsCanBeInterpretedByShell` and `env: null` (variable removal).
-fn build_run_in_terminal_shell_request(
-    request: TerminalSpawnRequest,
-) -> Result<SpawnShellRequest, String> {
-    if request.args.is_empty()
-        || request
-            .args
-            .first()
-            .is_none_or(|first| first.trim().is_empty())
-    {
-        return Err("runInTerminal requires a non-empty args array".to_owned());
-    }
-
-    let (command, rest_args) = if request.args_can_be_interpreted_by_shell {
-        let joined = request.args.join(" ");
-        #[cfg(windows)]
-        {
-            ("cmd.exe".to_owned(), vec!["/C".to_owned(), joined])
-        }
-        #[cfg(not(windows))]
-        {
-            ("/bin/sh".to_owned(), vec!["-c".to_owned(), joined])
-        }
-    } else {
-        let mut iter = request.args.into_iter();
-        let cmd = iter.next().unwrap_or_default();
-        (cmd, iter.collect())
-    };
-
-    let mut clean_env = BTreeMap::new();
-    let mut env_remove = Vec::new();
-    for (k, v) in request.env {
-        match v {
-            Some(val) => {
-                clean_env.insert(k, val);
-            }
-            None => {
-                env_remove.push(k);
-            }
-        }
-    }
-
-    Ok(SpawnShellRequest {
-        profile_id: None,
-        command: Some(command),
-        args: rest_args,
-        cwd: request.cwd,
-        cols: 120,
-        rows: 32,
-        env: clean_env,
-        env_remove: if env_remove.is_empty() {
-            None
-        } else {
-            Some(env_remove)
-        },
-    })
-}
-
-impl TerminalRunner for DcShellTerminalRunner {
-    fn spawn_in_terminal(
-        &self,
-        request: TerminalSpawnRequest,
-        on_output: Arc<dyn Fn(String) + Send + Sync>,
-    ) -> TerminalRunnerFuture<RunInTerminalResponse> {
-        let pty = Arc::clone(&self.pty);
-        Box::pin(async move {
-            if let Some(ref dir) = request.cwd
-                && !dir.trim().is_empty()
-                && let Err(err) = require_trusted_workspace(Path::new(dir))
-            {
-                return Err(err.message);
-            }
-
-            let req = build_run_in_terminal_shell_request(request)?;
-
-            let spawned = tokio::task::spawn_blocking(move || {
-                pty.spawn_session(req, move |chunk| {
-                    if !chunk.raw.is_empty() {
-                        on_output(chunk.raw);
-                    }
-                })
-            })
-            .await
-            .map_err(|err| format!("runInTerminal task join error: {err}"))?
-            .map_err(|err| err.message)?;
-
-            let process_id = spawned.pid.filter(|&pid| pid <= i32::MAX as u32);
-            Ok(RunInTerminalResponse {
-                process_id,
-                shell_process_id: None,
-                terminal_session_id: Some(spawned.session_id),
-            })
-        })
-    }
-
-    fn close_terminal(&self, terminal_session_id: String) -> TerminalRunnerFuture<()> {
-        let pty = Arc::clone(&self.pty);
-        Box::pin(async move {
-            let _ =
-                tokio::task::spawn_blocking(move || pty.close_session(&terminal_session_id)).await;
-            Ok(())
-        })
-    }
-}
+pub use crate::remote_dev_routing::DcShellTerminalRunner;
+#[cfg(test)]
+use crate::remote_dev_routing::build_run_in_terminal_shell_request;
+#[cfg(test)]
+use dc_debug::TerminalSpawnRequest;
+#[cfg(test)]
+use std::collections::BTreeMap;
 
 type SessionConsoleBuffer = Arc<Mutex<VecDeque<DebugConsoleEntryDto>>>;
 type SessionMemoryCache = Arc<Mutex<HashMap<String, Vec<u8>>>>;
@@ -263,7 +153,7 @@ impl TestRuntimeRegistry {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestRunExecutionDto {
     pub summary: TestRunSummary,
@@ -392,118 +282,6 @@ async fn wait_for_initial_stop_or_ready(client: &DapClient, timeout: Duration) {
     }
 }
 
-async fn run_pre_launch_task(
-    workspace_root: &Path,
-    cwd: &Path,
-    task_label: &str,
-    root_session_id: &str,
-    on_event: &Channel<DebugEvent>,
-) -> DcResult<()> {
-    let root_owned = workspace_root.to_path_buf();
-    let tasks = tokio::task::spawn_blocking(move || load_workspace_tasks(&root_owned))
-        .await
-        .map_err(join_err)?
-        .unwrap_or_default();
-
-    let (program, args, task_cwd) = if let Some(task) = tasks
-        .into_iter()
-        .find(|t| t.label.eq_ignore_ascii_case(task_label.trim()))
-    {
-        let resolved_task_cwd = task
-            .cwd
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(|c| {
-                let p = PathBuf::from(c);
-                if p.is_absolute() {
-                    p
-                } else {
-                    workspace_root.join(p)
-                }
-            })
-            .unwrap_or_else(|| cwd.to_path_buf());
-        (task.command, task.args, resolved_task_cwd)
-    } else if let Some(script) = task_label.trim().strip_prefix("npm:") {
-        (
-            "npm".to_owned(),
-            vec!["run".to_owned(), script.trim().to_owned()],
-            cwd.to_path_buf(),
-        )
-    } else if let Some(script) = task_label.trim().strip_prefix("pnpm:") {
-        (
-            "pnpm".to_owned(),
-            vec!["run".to_owned(), script.trim().to_owned()],
-            cwd.to_path_buf(),
-        )
-    } else if let Some(rest) = task_label.trim().strip_prefix("cargo:") {
-        let cargo_args: Vec<String> = rest.split_whitespace().map(str::to_owned).collect();
-        ("cargo".to_owned(), cargo_args, cwd.to_path_buf())
-    } else {
-        return Err(DcError::new(
-            DcErrorCode::NotFound,
-            format!("preLaunchTask '{task_label}' not found in workspace tasks"),
-        ));
-    };
-
-    require_trusted_workspace(&task_cwd)?;
-
-    let _ = on_event.send(DebugEvent::Output {
-        session_id: root_session_id.to_owned(),
-        category: OutputCategory::Console,
-        output: format!(
-            "[preLaunchTask] Running '{task_label}': {program} {}\n",
-            args.join(" ")
-        ),
-        source: None,
-        line: None,
-    });
-
-    let output = tokio::process::Command::new(&program)
-        .args(&args)
-        .current_dir(&task_cwd)
-        .output()
-        .await
-        .map_err(|err| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("Failed to start preLaunchTask '{task_label}' ({program}): {err}"),
-            )
-        })?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !stdout.trim().is_empty() {
-        let _ = on_event.send(DebugEvent::Output {
-            session_id: root_session_id.to_owned(),
-            category: OutputCategory::Stdout,
-            output: stdout.into_owned(),
-            source: None,
-            line: None,
-        });
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.trim().is_empty() {
-        let _ = on_event.send(DebugEvent::Output {
-            session_id: root_session_id.to_owned(),
-            category: OutputCategory::Stderr,
-            output: stderr.into_owned(),
-            source: None,
-            line: None,
-        });
-    }
-
-    if !output.status.success() {
-        return Err(DcError::new(
-            DcErrorCode::Internal,
-            format!(
-                "preLaunchTask '{task_label}' failed with exit status {}",
-                output.status
-            ),
-        ));
-    }
-
-    Ok(())
-}
-
 fn parse_debug_server_addr(config: &LaunchConfiguration) -> Option<SocketAddr> {
     let val = config.extra.get("debugServer")?;
     let port: u16 = val
@@ -529,6 +307,18 @@ pub async fn debug_start_session(
     on_event: Channel<DebugEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<DebugSessionSnapshot> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_dev_routing::remote_debug_start_session(
+            &state,
+            config,
+            breakpoints,
+            active_file,
+            exception_filters,
+            on_event,
+        )
+        .await;
+    }
     require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
 
     let root = workspace_root
@@ -592,7 +382,14 @@ pub async fn debug_start_session(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        run_pre_launch_task(&root, &resolved_cwd, pre_task, &root_session_id, &on_event).await?;
+        crate::remote_dev_routing::run_local_pre_launch_task(
+            &root,
+            &resolved_cwd,
+            pre_task,
+            &root_session_id,
+            &on_event,
+        )
+        .await?;
     }
 
     // Resolve Cargo build specification into a compiled debug binary when `program` is absent.
@@ -858,6 +655,14 @@ pub async fn debug_build_zero_config_launch(
     mut request: ZeroConfigLaunchRequest,
     state: State<'_, BackendState>,
 ) -> DcResult<LaunchConfiguration> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "debug.build_zero_config_launch",
+            serde_json::json!({ "request": request }),
+        )
+        .await;
+    }
     let fallback_root = state
         .active_workspace_root()
         .map(|p| p.to_string_lossy().into_owned())
@@ -881,6 +686,14 @@ pub async fn debug_build_zero_config_launch(
 pub async fn debug_list_sessions(
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<DebugSessionSnapshot>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "debug.list_sessions",
+            serde_json::json!({}),
+        )
+        .await;
+    }
     Ok(state.debug_registry.manager.list_sessions().await)
 }
 
@@ -890,6 +703,14 @@ pub async fn debug_get_session_snapshot(
     thread_id: Option<u64>,
     state: State<'_, BackendState>,
 ) -> DcResult<DebugSessionSnapshot> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "debug.get_session_snapshot",
+            serde_json::json!({ "sessionId": session_id, "threadId": thread_id }),
+        )
+        .await;
+    }
     state
         .debug_registry
         .manager
@@ -903,6 +724,16 @@ pub async fn debug_set_exception_breakpoints(
     filters: Vec<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        let _: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "debug.set_exception_breakpoints",
+            serde_json::json!({ "sessionId": session_id, "filters": filters }),
+        )
+        .await?;
+        return Ok(());
+    }
     state
         .debug_registry
         .manager
@@ -917,6 +748,15 @@ pub async fn debug_control_session(
     thread_id: Option<u64>,
     state: State<'_, BackendState>,
 ) -> DcResult<DebugSessionSnapshot> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_routing::remote_call(
+            &state,
+            "debug.control_session",
+            serde_json::json!({ "sessionId": session_id, "action": action, "threadId": thread_id }),
+        )
+        .await;
+    }
     match action.as_str() {
         "terminate" => {
             return state
@@ -991,6 +831,10 @@ pub async fn debug_sync_breakpoints(
     let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) else {
         return Ok(breakpoints);
     };
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_routing::remote_call(&state, "debug.sync_breakpoints", serde_json::json!({ "sessionId": sid, "filePath": file_path, "breakpoints": breakpoints })).await;
+    }
     state
         .debug_registry
         .manager
@@ -1004,6 +848,14 @@ pub async fn debug_get_scopes(
     frame_id: u64,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<DebugScope>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "debug.get_scopes",
+            serde_json::json!({ "sessionId": session_id, "frameId": frame_id }),
+        )
+        .await;
+    }
     let client = get_debug_client(&state, &session_id).await?;
     client.scopes(frame_id).await
 }
@@ -1014,6 +866,9 @@ pub async fn debug_get_variables(
     variables_reference: u64,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<DebugVariable>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(&state, "debug.get_variables", serde_json::json!({ "sessionId": session_id, "variablesReference": variables_reference })).await;
+    }
     let client = get_debug_client(&state, &session_id).await?;
     client.variables(variables_reference).await
 }
@@ -1026,6 +881,10 @@ pub async fn debug_set_variable(
     value: String,
     state: State<'_, BackendState>,
 ) -> DcResult<DebugVariable> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_routing::remote_call(&state, "debug.set_variable", serde_json::json!({ "sessionId": session_id, "variablesReference": variables_reference, "name": name, "value": value })).await;
+    }
     let client = get_debug_client(&state, &session_id).await?;
     client
         .set_variable(variables_reference, &name, &value)
@@ -1040,6 +899,10 @@ pub async fn debug_evaluate(
     context: Option<DebugEvaluateContext>,
     state: State<'_, BackendState>,
 ) -> DcResult<WatchEvaluationResult> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_routing::remote_call(&state, "debug.evaluate", serde_json::json!({ "sessionId": session_id, "expression": expression, "frameId": frame_id, "context": context })).await;
+    }
     let client = get_debug_client(&state, &session_id).await?;
     client
         .evaluate(
@@ -1243,6 +1106,14 @@ pub async fn debug_loaded_sources(
     session_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LoadedSourceInfo>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "debug.loaded_sources",
+            serde_json::json!({ "sessionId": session_id }),
+        )
+        .await;
+    }
     let client = get_debug_client(&state, &session_id).await?;
     client.loaded_sources().await
 }
@@ -1257,6 +1128,10 @@ pub async fn test_run_suite(
     on_event: Channel<TestRunEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<TestRunExecutionDto> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_dev_routing::remote_test_run_suite(&state, request, on_event).await;
+    }
     let active_ws = state.active_workspace_root();
     let explicit_ws = request.workspace_root.trim().to_string();
     tokio::task::spawn_blocking(move || -> DcResult<()> {
@@ -1333,6 +1208,14 @@ pub async fn test_run_suite(
 
 #[tauri::command]
 pub async fn test_cancel_run(run_id: String, state: State<'_, BackendState>) -> DcResult<bool> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "test.cancel_run",
+            serde_json::json!({ "runId": run_id }),
+        )
+        .await;
+    }
     let runs = state
         .test_registry
         .active_runs
@@ -1350,6 +1233,14 @@ pub async fn test_cancel_run(run_id: String, state: State<'_, BackendState>) -> 
 pub async fn test_load_workspace_coverage(
     workspace_root: String,
 ) -> DcResult<Option<CoverageReport>> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "test.load_coverage",
+            serde_json::json!({}),
+        )
+        .await;
+    }
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || discover_workspace_coverage(&root))
         .await
@@ -1363,6 +1254,15 @@ pub async fn test_start_live_watch(
     on_plan: Channel<LiveTestingPlan>,
     state: State<'_, BackendState>,
 ) -> DcResult<bool> {
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+        return crate::remote_dev_routing::remote_test_start_live_watch(
+            &state,
+            debounce_ms,
+            on_plan,
+        )
+        .await;
+    }
     let active_ws = state.active_workspace_root();
     let explicit_ws = workspace_root.trim().to_string();
     let debounce = debounce_ms.unwrap_or(200);
@@ -1405,6 +1305,15 @@ pub async fn test_start_live_watch(
 
 #[tauri::command]
 pub async fn test_stop_live_watch(state: State<'_, BackendState>) -> DcResult<()> {
+    if state.connection.is_remote() {
+        let _: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "test.stop_live_watch",
+            serde_json::json!({}),
+        )
+        .await?;
+        return Ok(());
+    }
     let mut guard = state
         .test_registry
         .live_watcher

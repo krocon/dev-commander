@@ -46,6 +46,14 @@ fn join_err(err: tokio::task::JoinError) -> DcError {
 pub async fn debug_detect_adapters(
     workspace_root: Option<String>,
 ) -> DcResult<Vec<DetectedDebugAdapter>> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "debug.detect_adapters",
+            serde_json::json!({}),
+        )
+        .await;
+    }
     let root = workspace_root
         .filter(|w| !w.trim().is_empty())
         .map(PathBuf::from)
@@ -63,6 +71,14 @@ pub async fn debug_detect_adapters(
 
 #[tauri::command]
 pub async fn debug_load_launch_configs(workspace_root: String) -> DcResult<WorkspaceLaunchConfigs> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "debug.load_launch_configs",
+            serde_json::json!({}),
+        )
+        .await;
+    }
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || load_workspace_launch_configs(&root))
         .await
@@ -74,6 +90,15 @@ pub async fn debug_save_launch_configs(
     workspace_root: String,
     config_file: LaunchConfigFile,
 ) -> DcResult<String> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "debug.save_launch_configs",
+            serde_json::json!({ "configFile": config_file }),
+        )
+        .await;
+    }
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&root)?;
@@ -90,6 +115,14 @@ pub async fn debug_save_launch_configs(
 
 #[tauri::command]
 pub async fn test_discover_workspace(workspace_root: String) -> DcResult<TestDiscoveryResult> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "test.discover",
+            serde_json::json!({}),
+        )
+        .await;
+    }
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || {
         crate::test_runner_helpers::discover_tests_for_workspace(&root)
@@ -104,6 +137,17 @@ pub async fn test_plan_live_affected(
     workspace_root: String,
     discovered_tests: Vec<TestNode>,
 ) -> DcResult<LiveTestingPlan> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "test.plan_live_affected",
+            serde_json::json!({
+                "changedFiles": changed_files,
+                "discoveredTests": discovered_tests,
+            }),
+        )
+        .await;
+    }
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || {
         plan_affected_tests_with_arch(&changed_files, &root, &discovered_tests)
@@ -114,6 +158,14 @@ pub async fn test_plan_live_affected(
 
 #[tauri::command]
 pub async fn test_list_runners() -> DcResult<Vec<TestRunnerDescriptor>> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "test.list_runners",
+            serde_json::json!({}),
+        )
+        .await;
+    }
     tokio::task::spawn_blocking(|| {
         crate::test_runner_helpers::sync_language_pack_test_runners();
         Ok(list_registered_test_runners())
