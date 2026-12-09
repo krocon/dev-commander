@@ -39,6 +39,43 @@ for (const group of ['packages', 'apps']) {
   }
 }
 
+const packagingChecks = [
+  {
+    rel: 'packaging/homebrew/dev-commander.rb',
+    regex: /^\s*version\s+"([^"]+)"/m,
+  },
+  {
+    rel: 'packaging/winget/krocon.DevCommander.yaml',
+    regex: /^PackageVersion:\s*(\S+)/m,
+  },
+  {
+    rel: 'packaging/winget/krocon.DevCommander.installer.yaml',
+    regex: /^PackageVersion:\s*(\S+)/m,
+  },
+  {
+    rel: 'packaging/winget/krocon.DevCommander.locale.en-US.yaml',
+    regex: /^PackageVersion:\s*(\S+)/m,
+  },
+  {
+    rel: 'packaging/linux/PKGBUILD',
+    regex: /^pkgver=(\S+)/m,
+  },
+  {
+    rel: 'packaging/linux/io.github.krocon.devcommander.yml',
+    regex: /\/releases\/download\/v([^/\s]+)\//m,
+  },
+];
+
+for (const check of packagingChecks) {
+  const fullPath = path.join(rootDir, check.rel);
+  if (!fs.existsSync(fullPath)) continue;
+  const raw = fs.readFileSync(fullPath, 'utf8');
+  const m = check.regex.exec(raw);
+  if (!m || m[1] !== expectedVersion) {
+    errors.push(`${check.rel} version (${m?.[1] ?? 'missing'}) != ${expectedVersion}`);
+  }
+}
+
 if (errors.length > 0) {
   console.error('Version check FAILED:\n - ' + errors.join('\n - '));
   process.exit(1);

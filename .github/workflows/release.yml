@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   preflight:
-    name: Preflight checks
+    name: Preflight & Security Audit Gates
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,19 +33,74 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
       - run: pnpm install --frozen-lockfile
       - run: pnpm boundaries:check && pnpm ipc:check && pnpm ipc:types:check && pnpm icons:check && pnpm version:check && pnpm notices:check
-      - name: Verify git tag matches workspace version
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Security Audit Gate (pnpm audit + cargo audit)
         shell: bash
         run: |
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          set -euo pipefail
+          pnpm audit --audit-level=high
+          cargo audit --deny warnings
+      - name: Verify git tag, release notes extraction & required signing secrets
+        shell: bash
+        env:
+          IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && 'true' || 'false' }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
           PKG_VERSION="$(node -p "require('./package.json').version")"
+          node scripts/extract-release-notes.mjs --version "$PKG_VERSION" >/dev/null
+
+          if [ "$IS_RELEASE_TAG" != "true" ]; then
+            echo "Non-tag workflow_dispatch run: unsigned dev build allowed without release signing secrets."
+            exit 0
+          fi
+
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
           echo "Tag version: ${TAG_VERSION}, package.json version: ${PKG_VERSION}"
           if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
             echo "::error::Git tag v${TAG_VERSION} does not match package.json version ${PKG_VERSION}"
             exit 1
           fi
+
+          # Fail-closed gate for tagged releases: macOS Developer-ID signing, notarization,
+          # and Tauri Auto-Updater signing key are mandatory. Windows Authenticode remains
+          # an optional hook until a Windows certificate is configured by the owner.
+          MISSING=()
+          [ -n "$APPLE_CERTIFICATE" ] || MISSING+=("APPLE_CERTIFICATE")
+          [ -n "$APPLE_CERTIFICATE_PASSWORD" ] || MISSING+=("APPLE_CERTIFICATE_PASSWORD")
+          [ -n "$APPLE_SIGNING_IDENTITY" ] || MISSING+=("APPLE_SIGNING_IDENTITY")
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || MISSING+=("TAURI_SIGNING_PRIVATE_KEY")
+
+          HAS_APPLE_ID_AUTH="false"
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            HAS_APPLE_ID_AUTH="true"
+          fi
+          HAS_APPLE_API_AUTH="false"
+          if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY_PATH" ]; then
+            HAS_APPLE_API_AUTH="true"
+          fi
+          if [ "$HAS_APPLE_ID_AUTH" != "true" ] && [ "$HAS_APPLE_API_AUTH" != "true" ]; then
+            MISSING+=("APPLE_ID+APPLE_PASSWORD+APPLE_TEAM_ID (or APPLE_API_KEY+APPLE_API_ISSUER+APPLE_API_KEY_PATH)")
+          fi
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::Refusing to publish unsigned release tag ${GITHUB_REF_NAME}. Missing required secrets: ${MISSING[*]}"
+            exit 1
+          fi
+          echo "All mandatory release signing and notarization secrets verified for ${GITHUB_REF_NAME}."
 
   bundle:
     name: Build Installer (${{ matrix.target }})
@@ -63,10 +118,18 @@ jobs:
             target: x86_64-pc-windows-msvc
             bundles: msi,nsis
             cli_platform: windows-x64
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            bundles: msi,nsis
+            cli_platform: windows-arm64
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bundles: appimage,deb,rpm
             cli_platform: linux-x64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bundles: appimage,deb,rpm
+            cli_platform: linux-arm64
 
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +139,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm xvfb x11-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm xvfb x11-utils gnupg
 
       - uses: pnpm/action-setup@v4
         with:
@@ -98,28 +161,40 @@ jobs:
 
       - name: Build dc CLI binary (release)
         shell: bash
-        run: cargo build --release --bin dc
+        run: cargo build --release --target ${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin' || matrix.target }} --bin dc
 
       - name: Smoke-test built dc CLI binary (--version and --help)
         shell: bash
         run: |
           set -euo pipefail
           PKG_VERSION="$(node -p "require('./package.json').version")"
-          DC_BIN="target/release/dc"
+          CLI_TARGET="${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin' || matrix.target }}"
+          DC_BIN="target/${CLI_TARGET}/release/dc"
           if [ "${{ runner.os }}" = "Windows" ]; then
-            DC_BIN="target/release/dc.exe"
+            DC_BIN="target/${CLI_TARGET}/release/dc.exe"
           fi
           DC_VER="$("$DC_BIN" --version)"
           echo "Built dc CLI version output: ${DC_VER}"
           echo "$DC_VER" | grep -F "$PKG_VERSION"
           "$DC_BIN" --help >/dev/null
 
-      - name: Run Tauri release bundle (or dry-run)
+      - name: Run Tauri release bundle (signed on release tags, unsigned dev-build without secrets)
         shell: bash
         env:
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
           NO_STRIP: 'true'
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           BUNDLE_ROOT="target/${{ matrix.target }}/release/bundle"
@@ -127,13 +202,21 @@ jobs:
 
           stage_app_bundles() {
             if [ -d "$BUNDLE_ROOT" ]; then
-              find "$BUNDLE_ROOT" -maxdepth 2 -type f \
+              find "$BUNDLE_ROOT" -maxdepth 3 -type f \
                 ! -name 'linuxdeploy*' \
                 \( \
                   -name '*.dmg' -o \
+                  -name '*.app.tar.gz' -o \
+                  -name '*.app.tar.gz.sig' -o \
                   -name '*.msi' -o \
                   -name '*-setup.exe' -o \
+                  -name '*-setup.exe.sig' -o \
+                  -name '*.nsis.zip' -o \
+                  -name '*.nsis.zip.sig' -o \
                   -name '*.AppImage' -o \
+                  -name '*.AppImage.sig' -o \
+                  -name '*.AppImage.tar.gz' -o \
+                  -name '*.AppImage.tar.gz.sig' -o \
                   -name '*.deb' -o \
                   -name '*.rpm' \
                 \) -print0 | while IFS= read -r -d '' file; do
@@ -146,16 +229,100 @@ jobs:
             echo "Dry-run enabled: verifying Rust release build & benchmarks for ${{ matrix.target }}"
             cargo test --release -- --ignored measure_ --nocapture
           else
+            UPDATER_FLAG=""
+            if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+              UPDATER_FLAG='--config {"bundle":{"createUpdaterArtifacts":true}}'
+            fi
+
             for pkg in \
               @dev-commander/ide \
               @dev-commander/super-editor-app \
               @dev-commander/file-compare-app \
               @dev-commander/git-browser-app \
               @dev-commander/shell-app; do
-              pnpm --filter "$pkg" tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+              if [ "$pkg" = "@dev-commander/ide" ] && [ -n "$UPDATER_FLAG" ]; then
+                pnpm --filter "$pkg" tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
+              else
+                pnpm --filter "$pkg" tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+              fi
               stage_app_bundles
             done
           fi
+
+      - name: Verify macOS Developer-ID signature, notarization & stapling
+        if: runner.os == 'macOS' && inputs.dry_run != true
+        shell: bash
+        env:
+          IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && 'true' || 'false' }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            if [ "$IS_RELEASE_TAG" = "true" ]; then
+              echo "::error::macOS signing identity missing on release tag!"
+              exit 1
+            fi
+            echo "Unsigned dev build on macOS: skipping codesign/stapler/spctl verification."
+            exit 0
+          fi
+
+          APP_BUNDLE="target/${{ matrix.target }}/release/bundle/macos/Dev Commander.app"
+          test -d "$APP_BUNDLE"
+          codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+          xcrun stapler staple "$APP_BUNDLE" || true
+          xcrun stapler validate "$APP_BUNDLE"
+          spctl --assess --type exec --verbose=4 "$APP_BUNDLE"
+
+          for dmg in release-artifacts/*.dmg; do
+            xcrun stapler staple "$dmg" || true
+            xcrun stapler validate "$dmg"
+          done
+          echo "macOS Developer-ID signing, notarization, stapling, and Gatekeeper spctl verification PASSED."
+
+      - name: Optional Windows Authenticode signing hook (non-blocking if unconfigured)
+        if: runner.os == 'Windows' && inputs.dry_run != true
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_PASSWORD)) {
+            Write-Host "Windows Authenticode secrets not configured (optional per owner decision); continuing with unsigned Windows installers."
+            exit 0
+          }
+          $certPath = Join-Path $env:RUNNER_TEMP "dev-commander-win-cert.pfx"
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          try {
+            $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+            if (-not $signtool) {
+              throw "signtool.exe not found on Windows runner"
+            }
+            Get-ChildItem release-artifacts -Include *.msi,*-setup.exe -File | ForEach-Object {
+              & $signtool sign /f $certPath /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+              if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed for $($_.Name)" }
+            }
+            Write-Host "Windows Authenticode signing with RFC-3161 timestamp PASSED."
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $certPath
+          }
+
+      - name: Optional Linux AppImage detached GPG signature hook
+        if: runner.os == 'Linux' && inputs.dry_run != true
+        shell: bash
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LINUX_GPG_PRIVATE_KEY:-}" ]; then
+            echo "LINUX_GPG_PRIVATE_KEY not configured (optional); skipping detached AppImage GPG signatures."
+            exit 0
+          fi
+          printf '%s' "$LINUX_GPG_PRIVATE_KEY" | base64 -d | gpg --batch --import
+          for appimg in release-artifacts/*.AppImage; do
+            gpg --batch --yes --pinentry-mode loopback --passphrase "${LINUX_GPG_PASSPHRASE:-}" --armor --detach-sign "$appimg"
+          done
+          echo "Linux AppImage detached GPG signatures generated."
 
       - name: Smoke-test built Dev Commander desktop bundle
         if: inputs.dry_run != true
@@ -271,11 +438,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
+          CLI_TARGET="${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin' || matrix.target }}"
 
           if [ "${{ runner.os }}" = "Windows" ]; then
-            powershell -NoProfile -Command "Compress-Archive -Path 'target/release/dc.exe' -DestinationPath 'release-artifacts/dc-${{ matrix.cli_platform }}.zip' -Force"
+            powershell -NoProfile -Command "Compress-Archive -Path 'target/${CLI_TARGET}/release/dc.exe' -DestinationPath 'release-artifacts/dc-${{ matrix.cli_platform }}.zip' -Force"
           else
-            tar -czf "release-artifacts/dc-${{ matrix.cli_platform }}.tar.gz" -C target/release dc
+            tar -czf "release-artifacts/dc-${{ matrix.cli_platform }}.tar.gz" -C "target/${CLI_TARGET}/release" dc
           fi
 
           ls -lh release-artifacts/
@@ -313,12 +481,16 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish GitHub Release
+    name: Publish GitHub Release, Updater Manifest & SBOM
     needs: bundle
     if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       - name: Download all platform release artifacts
         uses: actions/download-artifact@v4
@@ -327,12 +499,31 @@ jobs:
           path: dist-release
           merge-multiple: true
 
+      - name: Extract version-scoped release notes, generate SBOM & updater latest.json
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${TAG_NAME#v}"
+          node scripts/extract-release-notes.mjs \
+            --version "$TAG_VERSION" \
+            --out dist-release/RELEASE_NOTES.md
+          node scripts/generate-sbom.mjs \
+            --out "dist-release/dev-commander-${TAG_VERSION}-sbom.cdx.json"
+          node scripts/generate-updater-manifest.mjs \
+            --version "$TAG_VERSION" \
+            --tag "$TAG_NAME" \
+            --artifacts-dir dist-release \
+            --notes-file dist-release/RELEASE_NOTES.md \
+            --out dist-release/latest.json
+
       - name: Generate SHA-256 checksums
         shell: bash
         run: |
           set -euo pipefail
           cd dist-release
-          sha256sum * > SHA256SUMS.txt
+          sha256sum $(find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' ! -name 'RELEASE_NOTES.md' -printf '%f\n' | sort) > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
@@ -342,12 +533,40 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          NOTES_FILE="dist-release/RELEASE_NOTES.md"
+          mv "$NOTES_FILE" ./RELEASE_NOTES_EXTRACTED.md
+
+          IS_PRERELEASE="false"
+          if [[ "$TAG_NAME" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" dist-release/* --clobber
-            gh release edit "$TAG_NAME" --title "Dev Commander ${TAG_NAME}" --notes-file CHANGELOG.md --draft=false
+            gh release edit "$TAG_NAME" --title "Dev Commander ${TAG_NAME}" --notes-file ./RELEASE_NOTES_EXTRACTED.md --draft=false
           else
-            gh release create "$TAG_NAME" dist-release/* \
-              --title "Dev Commander ${TAG_NAME}" \
-              --notes-file CHANGELOG.md \
-              --latest
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              gh release create "$TAG_NAME" dist-release/* \
+                --title "Dev Commander ${TAG_NAME}" \
+                --notes-file ./RELEASE_NOTES_EXTRACTED.md \
+                --prerelease
+            else
+              gh release create "$TAG_NAME" dist-release/* \
+                --title "Dev Commander ${TAG_NAME}" \
+                --notes-file ./RELEASE_NOTES_EXTRACTED.md \
+                --latest
+            fi
+          fi
+
+          # Maintain rolling `beta` channel pointer for prerelease tags
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            if gh release view beta >/dev/null 2>&1; then
+              gh release upload beta dist-release/latest.json --clobber
+              gh release edit beta --title "Dev Commander Beta Channel (${TAG_NAME})" --notes-file ./RELEASE_NOTES_EXTRACTED.md --prerelease
+            else
+              gh release create beta dist-release/latest.json \
+                --title "Dev Commander Beta Channel (${TAG_NAME})" \
+                --notes-file ./RELEASE_NOTES_EXTRACTED.md \
+                --prerelease
+            fi
           fi

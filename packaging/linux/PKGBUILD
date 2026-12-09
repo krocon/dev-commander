@@ -1,0 +1,28 @@
+# Maintainer: Marc Kronberg <https://github.com/krocon/dev-commander>
+pkgname=dev-commander-bin
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Fast cross-platform native IDE and AI agent workbench built with Tauri 2 and Rust"
+arch=('x86_64' 'aarch64')
+url="https://github.com/krocon/dev-commander"
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'openssl')
+provides=('dev-commander')
+conflicts=('dev-commander')
+options=('!strip')
+
+source_x86_64=("https://github.com/krocon/dev-commander/releases/download/v${pkgver}/Dev.Commander_${pkgver}_amd64.AppImage")
+source_aarch64=("https://github.com/krocon/dev-commander/releases/download/v${pkgver}/Dev.Commander_${pkgver}_aarch64.AppImage")
+# Update sha256sums from SHA256SUMS.txt on tagged release publication
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  local appimage
+  if [[ "$CARCH" == "aarch64" ]]; then
+    appimage="${srcdir}/Dev.Commander_${pkgver}_aarch64.AppImage"
+  else
+    appimage="${srcdir}/Dev.Commander_${pkgver}_amd64.AppImage"
+  fi
+  install -Dm755 "$appimage" "${pkgdir}/usr/bin/dev-commander"
+}

@@ -1,0 +1,35 @@
+# Flatpak manifest for Dev Commander (version 1.0.0)
+app-id: io.github.krocon.devcommander
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: dev-commander-ide
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --filesystem=home
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.Flatpak
+modules:
+  - name: dev-commander
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 dev-commander-ide /app/bin/dev-commander-ide
+      - install -Dm644 dev-commander.desktop /app/share/applications/io.github.krocon.devcommander.desktop
+      - install -Dm644 128x128.png /app/share/icons/hicolor/128x128/apps/io.github.krocon.devcommander.png
+    sources:
+      - type: archive
+        only-arches:
+          - x86_64
+        url: https://github.com/krocon/dev-commander/releases/download/v1.0.0/dev-commander_1.0.0_amd64.deb
+        # Update sha256 from SHA256SUMS.txt on tagged release publication
+        sha256: 0000000000000000000000000000000000000000000000000000000000000000
+      - type: archive
+        only-arches:
+          - aarch64
+        url: https://github.com/krocon/dev-commander/releases/download/v1.0.0/dev-commander_1.0.0_arm64.deb
+        # Update sha256 from SHA256SUMS.txt on tagged release publication
+        sha256: 0000000000000000000000000000000000000000000000000000000000000000

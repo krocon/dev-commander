@@ -54,6 +54,14 @@ jobs:
       - name: Verify versions and third-party notices
         run: pnpm version:check && pnpm notices:check
 
+      - name: Security dependency audit (Linux primary runner)
+        if: runner.os == 'Linux'
+        run: |
+          pnpm audit --audit-level=high
+          if command -v cargo-audit >/dev/null 2>&1; then
+            cargo audit --deny warnings
+          fi
+
       - name: Run full verification gate (IPC wiring, generated IPC type drift, all 5 apps, dc-cli, Rust workspace, perf budget & conformance gate)
         run: pnpm check
 

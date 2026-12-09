@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: krocon.DevCommander
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: Marc Kronberg
+PublisherUrl: https://github.com/krocon/dev-commander
+PublisherSupportUrl: https://github.com/krocon/dev-commander/issues
+PrivacyUrl: https://github.com/krocon/dev-commander/blob/main/PRIVACY.md
+PackageName: Dev Commander
+PackageUrl: https://github.com/krocon/dev-commander
+License: MIT
+LicenseUrl: https://github.com/krocon/dev-commander/blob/main/LICENSE
+ShortDescription: Fast cross-platform native IDE and AI agent workbench built with Tauri 2, Rust, and Angular 22.
+Description: >-
+  Dev Commander is a fast cross-platform IDE built with Tauri 2, Rust, Angular 22 (zoneless),
+  GuiExpert Table, and a modular Rust-powered Super-Editor supporting JavaScript, TypeScript,
+  Rust, Python, Java, SQL, Git, File-Compare, Docker, Kubernetes, LSP, DAP, MCP, and ACP.
+Tags:
+  - ide
+  - editor
+  - rust
+  - typescript
+  - git
+  - developer-tools
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
