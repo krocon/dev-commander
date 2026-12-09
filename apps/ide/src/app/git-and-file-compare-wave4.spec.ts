@@ -51,6 +51,17 @@ describe('Prompt 052: Git-Browser Complete Workflows & File-Compare UX', () => {
         if (cmd === 'git_pull') return 'Already up to date.';
         if (cmd === 'git_fetch') return 'Fetched origin';
         if (cmd === 'git_suggest_conventional_scopes') return ['git-browser', 'file-compare'];
+        if (cmd === 'ai_git_generate_commit_message') {
+          return {
+            message: 'feat(git-browser): wire real LLM commit generation',
+            styleDetected: 'conventional',
+            excludedFiles: 0,
+            redactedSecrets: 0,
+            truncated: false,
+            providerLabel: 'Local Test',
+            model: 'test-llm',
+          };
+        }
         if (cmd === 'diff_compute') {
           return {
             rows: [],
@@ -92,7 +103,11 @@ describe('Prompt 052: Git-Browser Complete Workflows & File-Compare UX', () => {
         unstaged: false,
       },
     ]);
-    expect(suggested).toContain('git-browser');
+    expect(suggested).toBe('feat(git-browser): wire real LLM commit generation');
+    expect(suggested).not.toMatch(/update \d+ files/);
+
+    const scopes = await git.suggestConventionalScopes(['packages/git-browser/src/git.ts']);
+    expect(scopes).toContain('git-browser');
 
     await diff.computeDiff('a', 'b', {
       algorithm: 'histogram',
@@ -107,6 +122,7 @@ describe('Prompt 052: Git-Browser Complete Workflows & File-Compare UX', () => {
     expect(cmds).toContain('git_push');
     expect(cmds).toContain('git_pull');
     expect(cmds).toContain('git_fetch');
+    expect(cmds).toContain('ai_git_generate_commit_message');
     expect(cmds).toContain('git_suggest_conventional_scopes');
     expect(cmds).toContain('diff_compute');
     expect(cmds).toContain('diff_compare_directories_with_options');

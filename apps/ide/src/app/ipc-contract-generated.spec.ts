@@ -51,9 +51,15 @@ import {
   type DiscoveredBuildTarget,
   type DiscoveredModelsResult,
   type DomNodeSnapshot,
+  type EnclosingBlockRange,
   type EnvProfile,
   type FileMetricsSummary,
   type FullDiffResult,
+  type GitBranchReviewResult,
+  type GitCommitMessageResult,
+  type GitExplainChangesResult,
+  type GitMergeSuggestionResult,
+  type GitPrDescriptionResult,
   type GitStatusSummary,
   type HeapSnapshotDeltaRow,
   type HelmReleaseInfo,
@@ -63,6 +69,8 @@ import {
   type IdeMcpClientConfigSnippet,
   type IdeMcpServerStatus,
   type IndexProgressEvent,
+  type InlineCompletionStatusDto,
+  type InlineEditStreamEvent,
   type InstalledExtension,
   type InstalledPackageLock,
   type InstalledVsixResult,
@@ -82,6 +90,8 @@ import {
   type McpElicitationRequest,
   type McpPromptInfo,
   type MergeResult,
+  type NextEditRequest,
+  type NextEditResponse,
   type OsProcessInfo,
   type PersistedAgentSession,
   type ProcessResourceSnapshot,
@@ -89,6 +99,7 @@ import {
   type ProjectMcpServerEntry,
   type ProviderCredentialStatus,
   type QueryResult,
+  type RecentEditEntry,
   type RecoveryBufferEntry,
   type RemotePresence,
   type SafeDeleteReport,
@@ -102,6 +113,7 @@ import {
   type ShellSessionInfo,
   type SpawnShellRequest,
   type SshHostConfig,
+  type TerminalErrorFixResult,
   type TestDiscoveryResult,
   type TestRunRequest,
   type ThemeDescriptor,
@@ -1259,5 +1271,100 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const search = await analysisBackend.hybridSearch('/workspace', 'add numbers', 10);
     expect(search.hits[0]?.symbolName).toBe('add');
     expect(search.hits[0]?.vectorScore).toBeCloseTo(0.91, 2);
+  });
+
+  it('31. Prompt 017 Next-Edit, Streamed Inline-Edit, AI Git & Terminal fixtures match Tauri adapters', async () => {
+    const fx = RUST_IPC_CONTRACT_FIXTURES.nextEditGitAi;
+    const enclosingBlock = fx.enclosingBlock satisfies EnclosingBlockRange;
+    const recentEdit = fx.recentEdit satisfies RecentEditEntry;
+    const inlineStatus = fx.inlineStatus satisfies InlineCompletionStatusDto;
+    const nextEditReq = fx.nextEditRequest satisfies NextEditRequest;
+    const nextEditRes = fx.nextEditResponse satisfies NextEditResponse;
+    const streamEv = fx.inlineEditStreamEvent satisfies InlineEditStreamEvent;
+    const commitMsg = fx.commitMessage satisfies GitCommitMessageResult;
+    const prDesc = fx.prDescription satisfies GitPrDescriptionResult;
+    const explainRes = fx.explainChanges satisfies GitExplainChangesResult;
+    const mergeSug = fx.mergeSuggestion satisfies GitMergeSuggestionResult;
+    const branchRev = fx.branchReview satisfies GitBranchReviewResult;
+    const terminalFix = fx.terminalFix satisfies TerminalErrorFixResult;
+
+    expect(nextEditReq.documentVersion).toBe(4);
+    expect(streamEv.activeRulesCount).toBe(2);
+
+    mockTauri((cmd) => {
+      switch (cmd) {
+        case 'editor_get_enclosing_block':
+          return enclosingBlock;
+        case 'editor_get_recent_edits':
+          return [recentEdit];
+        case 'ai_inline_completion_status':
+          return inlineStatus;
+        case 'ai_next_edit_predict':
+          return nextEditRes;
+        case 'ai_git_generate_commit_message':
+          return commitMsg;
+        case 'ai_git_generate_pr_description':
+          return prDesc;
+        case 'ai_git_explain_changes':
+          return explainRes;
+        case 'ai_git_suggest_merge_resolution':
+          return mergeSug;
+        case 'ai_git_review_branch_diff':
+          return branchRev;
+        case 'ai_terminal_explain_and_fix':
+          return terminalFix;
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    const editorBackend = new TauriEditorBackend();
+    const block = await editorBackend.getEnclosingBlock('buf-1', { line: 4, column: 3 });
+    expect(block?.nodeKind).toBe('function_declaration');
+    expect(block?.startByte).toBe(14);
+    expect((await editorBackend.getRecentEdits('buf-1', 8))[0]?.version).toBe(2);
+
+    const aiBackend = new TauriAiBackend();
+    const st = await aiBackend.getInlineCompletionStatus('localFim', false, null, null);
+    expect(st.state).toBe('noModel');
+    expect(st.cloudOptInRecommended).toBe(true);
+    expect(st.telemetry.targetLocalMs).toBe(300);
+
+    const ne = await aiBackend.predictNextEdit({
+      requestId: nextEditReq.requestId,
+      bufferId: nextEditReq.bufferId,
+      filePath: nextEditReq.filePath,
+      language: nextEditReq.language,
+      documentVersion: nextEditReq.documentVersion,
+      caretLine: nextEditReq.caretLine,
+      caretColumn: nextEditReq.caretColumn,
+      windowStartLine: nextEditReq.windowStartLine,
+      documentWindow: nextEditReq.documentWindow,
+      mode: 'cloudFastModel',
+    });
+    expect(ne.proposal?.expectedVersion).toBe(4);
+    expect(ne.proposal?.replacementText).toBe('return a + b + c;');
+
+    const term = await aiBackend.explainAndFixTerminalOutput({
+      selectedOutput: 'error: cannot find value',
+      shell: 'zsh',
+      os: 'macOS',
+    });
+    expect(term.requiresConfirmation).toBe(true);
+
+    const gitBackend = new TauriGitBackend();
+    expect((await gitBackend.generateCommitMessageAi('/repo')).styleDetected).toBe('conventional');
+    expect(
+      (await gitBackend.generatePrDescriptionAi('/repo', 'main', 'feature/inline-edit'))
+        .commitCount,
+    ).toBe(2);
+    expect((await gitBackend.explainChangesAi('/repo', 'main..HEAD')).keyChanges.length).toBe(1);
+    expect(
+      (await gitBackend.suggestMergeResolutionAi('/repo', 'src/config.ts', '', '', ''))
+        .resolvedContent,
+    ).toContain('retries = 3');
+    expect(
+      (await gitBackend.reviewBranchDiffAi('/repo', 'main', 'feature/inline-edit')).baseBranch,
+    ).toBe('main');
   });
 });
