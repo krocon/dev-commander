@@ -5,7 +5,7 @@
 //! debounced `tauri::ipc::Channel<EditorDerivedEvent>` push hub (Prompt 021).
 
 use crate::{StandaloneBridgeState, require_trusted_workspace};
-use dc_core::{DcError, DcErrorCode, DcResult, default_config_dir, resolve_editorconfig};
+use dc_core::{DcError, DcErrorCode, DcResult, default_config_dir, resolve_editorconfig_confined};
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, Decoration, DecorationKind, Document, EditorDerivedEvent,
     EditorPosition, EditorSession, EditorSessionStore, EnclosingBlockRange, EncodingKind,
@@ -631,10 +631,36 @@ pub async fn editor_list_buffers(
     .map_err(join_err)?
 }
 
+fn open_standalone_session_with_editorconfig(
+    file_path: &std::path::Path,
+    initial_text: Option<String>,
+    detect_editor_config: bool,
+) -> DcResult<EditorSession> {
+    let cancel = AtomicBool::new(false);
+    let mut session = match EditorSession::open_file(file_path, Some(&cancel)) {
+        Ok(s) => s,
+        Err(err)
+            if err.code != DcErrorCode::InvalidInput
+                && !dc_core::is_unsupported_binary_path(file_path)
+                && initial_text.is_some() =>
+        {
+            let text = initial_text.unwrap_or_default();
+            let doc = Document::from_text(&text).with_path(file_path.to_path_buf());
+            EditorSession::from_document(doc)
+        }
+        Err(err) => return Err(err),
+    };
+    if detect_editor_config && let Ok(ec_props) = resolve_editorconfig_confined(None, file_path) {
+        session.apply_editorconfig(&ec_props);
+    }
+    Ok(session)
+}
+
 #[tauri::command]
 pub async fn editor_open_file(
     path: String,
     initial_text: Option<String>,
+    detect_editor_config: Option<bool>,
     state: State<'_, StandaloneBridgeState>,
 ) -> DcResult<BufferSummaryDto> {
     let editors = Arc::clone(&state.editors);
@@ -643,6 +669,7 @@ pub async fn editor_open_file(
     let titles = Arc::clone(&state.editor_titles);
     let next_id = state.next_buffer_id();
     let file_path = PathBuf::from(&path);
+    let apply_ec = detect_editor_config.unwrap_or(true);
 
     let summary = tokio::task::spawn_blocking(move || {
         // Reuse already-open buffer for the same path without holding any global session lock.
@@ -659,20 +686,8 @@ pub async fn editor_open_file(
             }
         }
 
-        let cancel = AtomicBool::new(false);
-        let session = match EditorSession::open_file(&file_path, Some(&cancel)) {
-            Ok(s) => s,
-            Err(err)
-                if err.code != DcErrorCode::InvalidInput
-                    && !dc_core::is_unsupported_binary_path(&file_path)
-                    && initial_text.is_some() =>
-            {
-                let text = initial_text.unwrap_or_default();
-                let doc = Document::from_text(&text).with_path(file_path.clone());
-                EditorSession::from_document(doc)
-            }
-            Err(err) => return Err(err),
-        };
+        let session =
+            open_standalone_session_with_editorconfig(&file_path, initial_text, apply_ec)?;
         let title = title_for_path(&file_path);
         let summary = summarize_session(&next_id, &title, &session);
 
@@ -1731,7 +1746,6 @@ pub async fn editor_check_spelling(
     tokio::task::spawn_blocking(move || {
         let user_words = load_user_spell_dictionary(&cfg_dir).unwrap_or_default();
         editors.with_session(&buffer_id, |session| {
-            let _ = resolve_editorconfig;
             Ok(check_session_spelling(
                 session,
                 first_line,
@@ -1824,5 +1838,26 @@ mod tests {
         assert!(hub.unsubscribe_pane("primary", Some(sub_b)));
         tokio::time::sleep(Duration::from_millis(15)).await;
         assert_eq!(hub.active_relay_count(), 0);
+    }
+
+    #[test]
+    fn standalone_editor_open_file_respects_detect_editor_config_flag() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(".editorconfig"),
+            "root = true\n\n[*.txt]\nindent_style = tab\ntab_width = 8\n",
+        )
+        .expect("write .editorconfig");
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "\thello\n").expect("write notes.txt");
+
+        let enabled = open_standalone_session_with_editorconfig(&file, None, true).expect("open");
+        assert_eq!(enabled.tab_size(), 8);
+        assert!(enabled.indent_style().use_tabs);
+
+        let disabled =
+            open_standalone_session_with_editorconfig(&file, None, false).expect("open disabled");
+        assert_ne!(disabled.tab_size(), 8);
+        assert!(!disabled.indent_style().use_tabs);
     }
 }

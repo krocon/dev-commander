@@ -838,6 +838,7 @@ function main() {
         'allow-ai-git-suggest-merge-resolution',
         'allow-ai-git-review-branch-diff',
         'allow-ai-terminal-explain-and-fix',
+        'allow-editor-spell-add-word',
       ];
       for (const forbidden of forbiddenInDetached) {
         if (detachedRaw.includes(`"${forbidden}"`)) {

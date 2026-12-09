@@ -1222,10 +1222,39 @@ pub async fn editor_list_buffers(
     .map_err(join_err)?
 }
 
+fn open_session_with_editorconfig(
+    file_path: &std::path::Path,
+    initial_text: Option<String>,
+    workspace_root: Option<&std::path::Path>,
+    detect_editor_config: bool,
+) -> DcResult<EditorSession> {
+    let cancel = AtomicBool::new(false);
+    let mut session = match EditorSession::open_file(file_path, Some(&cancel)) {
+        Ok(s) => s,
+        Err(err)
+            if err.code != DcErrorCode::InvalidInput
+                && !dc_core::is_unsupported_binary_path(file_path)
+                && initial_text.is_some() =>
+        {
+            let text = initial_text.unwrap_or_default();
+            let doc = Document::from_text(&text).with_path(file_path.to_path_buf());
+            EditorSession::from_document(doc)
+        }
+        Err(err) => return Err(err),
+    };
+    if detect_editor_config
+        && let Ok(ec_props) = resolve_editorconfig_confined(workspace_root, file_path)
+    {
+        session.apply_editorconfig(&ec_props);
+    }
+    Ok(session)
+}
+
 #[tauri::command]
 pub async fn editor_open_file(
     path: String,
     initial_text: Option<String>,
+    detect_editor_config: Option<bool>,
     state: State<'_, BackendState>,
 ) -> DcResult<BufferSummaryDto> {
     let editors = Arc::clone(&state.editors);
@@ -1237,6 +1266,7 @@ pub async fn editor_open_file(
     let file_path = PathBuf::from(&path);
     let auto_start_path = file_path.clone();
     let workspace_root_for_ec = state.active_workspace_root();
+    let apply_ec = detect_editor_config.unwrap_or(true);
 
     let (summary, lsp_lang, should_auto_start_lsp) = tokio::task::spawn_blocking(move || {
         // Reuse already-open buffer for the same path without holding any global session lock.
@@ -1260,25 +1290,12 @@ pub async fn editor_open_file(
             }
         }
 
-        let cancel = AtomicBool::new(false);
-        let mut session = match EditorSession::open_file(&file_path, Some(&cancel)) {
-            Ok(s) => s,
-            Err(err)
-                if err.code != DcErrorCode::InvalidInput
-                    && !dc_core::is_unsupported_binary_path(&file_path)
-                    && initial_text.is_some() =>
-            {
-                let text = initial_text.unwrap_or_default();
-                let doc = Document::from_text(&text).with_path(file_path.clone());
-                EditorSession::from_document(doc)
-            }
-            Err(err) => return Err(err),
-        };
-        if let Ok(ec_props) =
-            resolve_editorconfig_confined(workspace_root_for_ec.as_deref(), &file_path)
-        {
-            session.apply_editorconfig(&ec_props);
-        }
+        let mut session = open_session_with_editorconfig(
+            &file_path,
+            initial_text,
+            workspace_root_for_ec.as_deref(),
+            apply_ec,
+        )?;
         let title = title_for_path(&file_path);
         let lang = lsp_language_id_for(session.language(), Some(&file_path));
         let allow_lsp = !session.large_file_profile().disable_lsp_sync;
@@ -2775,5 +2792,27 @@ mod tests {
         assert!(hub.unsubscribe_pane("primary", Some(sub_b)));
         tokio::time::sleep(Duration::from_millis(15)).await;
         assert_eq!(hub.active_relay_count(), 0);
+    }
+
+    #[test]
+    fn ide_editor_open_file_respects_detect_editor_config_flag() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(".editorconfig"),
+            "root = true\n\n[*.txt]\nindent_style = tab\ntab_width = 8\n",
+        )
+        .expect("write .editorconfig");
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "\thello\n").expect("write notes.txt");
+
+        let enabled = open_session_with_editorconfig(&file, None, Some(dir.path()), true)
+            .expect("open with editorconfig");
+        assert_eq!(enabled.tab_size(), 8);
+        assert!(enabled.indent_style().use_tabs);
+
+        let disabled = open_session_with_editorconfig(&file, None, Some(dir.path()), false)
+            .expect("open without editorconfig");
+        assert_ne!(disabled.tab_size(), 8);
+        assert!(!disabled.indent_style().use_tabs);
     }
 }

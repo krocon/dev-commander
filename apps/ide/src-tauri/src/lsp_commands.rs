@@ -919,6 +919,7 @@ mod tests {
         let opened = crate::editor_commands::editor_open_file(
             file_a.to_string_lossy().into_owned(),
             None,
+            None,
             state.clone(),
         )
         .await
@@ -1055,6 +1056,7 @@ mod tests {
         let opened = crate::editor_commands::editor_open_file(
             old_file.to_string_lossy().into_owned(),
             None,
+            None,
             state.clone(),
         )
         .await
@@ -1122,6 +1124,7 @@ mod tests {
         // Open `a.ts` via the non-canonical symlink path and make an UNSAVED edit shifting line 1 -> line 2.
         let opened = crate::editor_commands::editor_open_file(
             file_a_non_canon.to_string_lossy().into_owned(),
+            None,
             None,
             state.clone(),
         )

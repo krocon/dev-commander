@@ -1411,9 +1411,7 @@ impl EditorSession {
     }
 
     pub fn set_tab_size(&mut self, tab_size: u8) {
-        let clamped = tab_size.clamp(1, 16);
-        self.tab_size = clamped;
-        self.indent_style.size = clamped;
+        self.tab_size = tab_size.clamp(1, 16);
     }
 
     /// Applies resolved `.editorconfig` indentation, tab width, and line ending settings.
@@ -2851,6 +2849,11 @@ mod tests {
         assert_eq!(session.indent_style().size, 4);
         assert_eq!(session.tab_size(), 8);
         assert_eq!(session.line_ending(), LineEnding::Crlf);
+
+        // Changing visual tab_size directly must preserve an explicit indent_size.
+        session.set_tab_size(6);
+        assert_eq!(session.tab_size(), 6);
+        assert_eq!(session.indent_style().size, 4);
     }
 
     #[test]
