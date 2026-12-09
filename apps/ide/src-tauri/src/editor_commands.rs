@@ -8,6 +8,7 @@ use crate::commands::{BackendState, app_config_dir};
 use crate::trust::{is_workspace_trusted, require_trusted_workspace};
 use dc_core::{
     DcError, DcErrorCode, DcResult, HistoryAction, LocalHistoryStore, atomic_write_bytes,
+    resolve_editorconfig_confined,
 };
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, CompletionCandidate, CompletionCaseSensitivity, Decoration,
@@ -16,11 +17,12 @@ use dc_editor_core::{
     FoldKind, FoldRange, HippieCompletionResult, IndentStyle, LanguageId, LargeFileProfile,
     LineEnding, LiveTemplateEntry, MoveDirection, MoveGranularity, ParsedSnippet,
     PathCompletionItem, RecentEditEntry, ScoredCompletion, SearchMatch, SearchOptions,
-    SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType, SnippetContext,
-    StatementCompletionEdit, StickyLine, SymbolNode, ViewportFrame, analyze_expected_type,
-    collect_hippie_candidates, complete_current_statement, complete_words, compute_fold_ranges,
-    compute_fold_ranges_windowed, compute_sticky_lines, extract_structure_outline,
-    load_user_live_templates, minimap_slice_from_rope, parse_rope_snapshot_cancellable,
+    SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType, SnippetContext, SpellIssue,
+    StatementCompletionEdit, StickyLine, SymbolNode, ViewportFrame, VimKeyInput, VimKeyResponse,
+    add_user_spell_word, analyze_expected_type, check_session_spelling, collect_hippie_candidates,
+    complete_current_statement, complete_words, compute_fold_ranges, compute_fold_ranges_windowed,
+    compute_sticky_lines, extract_structure_outline, load_user_live_templates,
+    load_user_spell_dictionary, minimap_slice_from_rope, parse_rope_snapshot_cancellable,
     parse_snippet, parse_syntax_tree, resolve_path_completions, save_rope_atomic,
     save_user_live_templates, search_rope,
 };
@@ -1234,6 +1236,7 @@ pub async fn editor_open_file(
     let next_id = state.next_buffer_id();
     let file_path = PathBuf::from(&path);
     let auto_start_path = file_path.clone();
+    let workspace_root_for_ec = state.active_workspace_root();
 
     let (summary, lsp_lang, should_auto_start_lsp) = tokio::task::spawn_blocking(move || {
         // Reuse already-open buffer for the same path without holding any global session lock.
@@ -1271,6 +1274,11 @@ pub async fn editor_open_file(
             }
             Err(err) => return Err(err),
         };
+        if let Ok(ec_props) =
+            resolve_editorconfig_confined(workspace_root_for_ec.as_deref(), &file_path)
+        {
+            session.apply_editorconfig(&ec_props);
+        }
         let title = title_for_path(&file_path);
         let lang = lsp_language_id_for(session.language(), Some(&file_path));
         let allow_lsp = !session.large_file_profile().disable_lsp_sync;
@@ -2065,6 +2073,7 @@ pub async fn editor_set_eol(
 pub async fn editor_set_indent_style(
     buffer_id: String,
     indent_style: IndentStyle,
+    tab_size: Option<u8>,
     window: Option<FrameWindowArgs>,
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
@@ -2072,6 +2081,9 @@ pub async fn editor_set_indent_style(
     tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| {
             session.set_indent_style(indent_style);
+            if let Some(ts) = tab_size {
+                session.set_tab_size(ts);
+            }
             Ok(frame_for_window(session, window.as_ref()))
         })
     })
@@ -2505,6 +2517,119 @@ pub async fn editor_get_recent_edits(
     let max_items = limit.unwrap_or(8).clamp(1, 16);
     tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| Ok(session.recent_edits(max_items)))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_vim_set_enabled(
+    buffer_id: String,
+    enabled: bool,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        editors.with_session(&buffer_id, |session| {
+            session.set_vim_enabled(enabled);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_vim_key(
+    buffer_id: String,
+    input: VimKeyInput,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<VimKeyResponse> {
+    let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
+    let lsp = Arc::clone(&state.lsp);
+    let buf_id_for_sched = buffer_id.clone();
+
+    let (response, mutated) = tokio::task::spawn_blocking(move || {
+        let (first_line, visible_rows, first_col, visible_cols, view_id) = match window.as_ref() {
+            Some(win) => win.resolve(),
+            None => (1, 60, 0, 240, None),
+        };
+
+        editors.with_session(&buffer_id, |session| {
+            let before_rev = session.document().revision();
+            let resp = session.with_view(view_id, |s| {
+                s.handle_vim_key(&input, first_line, visible_rows, first_col, visible_cols)
+            });
+            let after_rev = session.document().revision();
+            let did_mutate = after_rev != before_rev;
+            if did_mutate {
+                sync_session_mutations_to_lsp(session, &lsp);
+            }
+            Ok((resp, did_mutate))
+        })
+    })
+    .await
+    .map_err(join_err)??;
+
+    if mutated {
+        schedule_derived_and_reparse(
+            Arc::clone(&state.editors),
+            derived_hub,
+            buf_id_for_sched,
+            false,
+        );
+    }
+    Ok(response)
+}
+
+#[tauri::command]
+pub async fn editor_check_spelling(
+    buffer_id: String,
+    first_line: usize,
+    last_line: usize,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<SpellIssue>> {
+    let editors = Arc::clone(&state.editors);
+    let cfg_dir = app_config_dir();
+    tokio::task::spawn_blocking(move || {
+        let user_words = load_user_spell_dictionary(&cfg_dir).unwrap_or_default();
+        editors.with_session(&buffer_id, |session| {
+            Ok(check_session_spelling(
+                session,
+                first_line,
+                last_line,
+                &user_words,
+                session.ignored_spell_words(),
+            ))
+        })
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_spell_add_word(word: String) -> DcResult<Vec<String>> {
+    let cfg_dir = app_config_dir();
+    tokio::task::spawn_blocking(move || add_user_spell_word(&cfg_dir, &word))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_spell_ignore_word(
+    buffer_id: String,
+    word: String,
+    state: State<'_, BackendState>,
+) -> DcResult<bool> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        editors.with_session(&buffer_id, |session| {
+            session.ignore_spell_word(&word);
+            Ok(true)
+        })
     })
     .await
     .map_err(join_err)?

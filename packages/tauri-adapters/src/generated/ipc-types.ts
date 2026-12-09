@@ -90,6 +90,11 @@ export const IDE_IPC_COMMANDS = [
   'editor_get_recent_edits',
   'editor_subscribe_derived',
   'editor_unsubscribe_derived',
+  'editor_vim_set_enabled',
+  'editor_vim_key',
+  'editor_check_spelling',
+  'editor_spell_add_word',
+  'editor_spell_ignore_word',
   'editor_get_buffer_outline',
   'editor_get_buffer_folds',
   'editor_get_buffer_sticky_lines',
@@ -2349,6 +2354,17 @@ export interface DomNodeSnapshot {
   children: DomNodeSnapshot[];
 }
 
+export interface EditorConfigProps {
+  indentStyle: string | null;
+  indentSize: number | null;
+  tabWidth: number | null;
+  endOfLine: string | null;
+  charset: string | null;
+  trimTrailingWhitespace: boolean | null;
+  insertFinalNewline: boolean | null;
+  maxLineLength: number | null;
+}
+
 export interface EditorDecorationState {
   filePath: string;
   line: number;
@@ -2627,6 +2643,10 @@ export interface FrameLine {
    * Full Unicode scalar length of this line (independent of horizontal viewport clipping).
    */
   rawLength: number;
+  /**
+   * `true` when the visible line contains strong right-to-left script characters (Arabic/Hebrew).
+   */
+  hasRtl: boolean;
   runnableScript?: string | null;
 }
 
@@ -5307,6 +5327,14 @@ export interface SpawnShellRequest {
   envRemove?: string[] | null;
 }
 
+export interface SpellIssue {
+  lineNumber: number;
+  startCol: number;
+  endCol: number;
+  word: string;
+  suggestions: string[];
+}
+
 export type SplitDirection = 'horizontal' | 'vertical';
 
 export type SplitPaneNode =
@@ -5511,6 +5539,30 @@ export interface TestStackFrame {
 
 export type TestStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'error';
 
+export interface TextSafetyFinding {
+  lineNumber: number;
+  /**
+   * 1-based inclusive Unicode scalar column.
+   */
+  startCol: number;
+  /**
+   * 1-based exclusive Unicode scalar column.
+   */
+  endCol: number;
+  /**
+   * Formatted code point such as `"U+202E"`.
+   */
+  codePoint: string;
+  /**
+   * Short human-readable marker tag such as `"RLO"` or `"ZWSP"`.
+   */
+  label: string;
+  kind: TextSafetyIssueKind;
+  message: string;
+}
+
+export type TextSafetyIssueKind = 'bidiControl' | 'invisibleChar' | 'confusableHomoglyph';
+
 export interface ThemeContribution {
   id: string;
   label: string;
@@ -5605,6 +5657,10 @@ export interface ViewportFrame {
   languagePackId?: string | null;
   indentStyle: IndentStyle;
   /**
+   * Visual tab-stop width in columns (`1..=16`, default from `indent_style.size` or `.editorconfig` `tab_width`).
+   */
+  tabSize: number;
+  /**
    * Primary caret head position (kept for direct status bar & backwards compatibility).
    */
   caret: EditorPosition;
@@ -5629,6 +5685,59 @@ export interface ViewportFrame {
    * Rust-authoritative graded large-file degradation profile.
    */
   largeFileProfile: LargeFileProfile;
+  /**
+   * Trojan-Source Bidi controls, invisible chars, and mixed-script homoglyphs in visible lines.
+   */
+  textSafetyFindings?: TextSafetyFinding[];
+  /**
+   * Active Vim modal status when Vim mode is enabled on this session.
+   */
+  vimState?: VimStatusDto | null;
+}
+
+export type VimHostAction =
+  | { kind: 'save' }
+  | { kind: 'close' }
+  | { kind: 'saveAndClose' }
+  | { kind: 'forceClose' }
+  | { kind: 'setLineNumbers'; enabled: boolean; relative: boolean }
+  | { kind: 'setWordWrap'; enabled: boolean }
+  | { kind: 'setTabSize'; tabSize: number };
+
+export interface VimKeyInput {
+  key: string;
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  meta: boolean;
+  /**
+   * Optional OS clipboard text supplied when pasting from `+`/`*` register.
+   */
+  clipboardText?: string | null;
+}
+
+export interface VimKeyResponse {
+  frame: ViewportFrame;
+  handled: boolean;
+  status: VimStatusDto;
+  hostAction?: VimHostAction | null;
+  clipboardWrite?: string | null;
+  statusMessage?: string | null;
+}
+
+export type VimMode =
+  'normal' | 'insert' | 'visual' | 'visualLine' | 'visualBlock' | 'commandLine' | 'replace';
+
+export interface VimStatusDto {
+  enabled: boolean;
+  mode: VimMode;
+  pendingKeys: string;
+  commandPrefix: string;
+  commandLine: string;
+  recordingRegister?: string | null;
+  activeRegister?: string | null;
+  searchPattern?: string | null;
+  statusMessage?: string | null;
 }
 
 export type VulnerabilitySeverity = 'low' | 'moderate' | 'high' | 'critical';

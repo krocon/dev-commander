@@ -5,7 +5,7 @@ use dc_core::{
     ProfileStoreState, SafeDeleteReport, SafeMovePreview, ScratchFileEntry, TodoEntry,
     WorkspaceTask, check_safe_delete, create_scratch_file, detect_listening_ports, list_scratches,
     load_profile_store, load_workspace_tasks, parse_cli_args_strict, preview_safe_move_file,
-    resolve_editorconfig, save_profile_store, scan_workspace_todos,
+    resolve_editorconfig_confined, save_profile_store, scan_workspace_todos,
 };
 use dc_debug::{
     DetectedDebugAdapter, LaunchConfigFile, WorkspaceLaunchConfigs,
@@ -176,11 +176,17 @@ pub async fn http_load_history() -> DcResult<Vec<HttpHistoryEntry>> {
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn core_resolve_editorconfig(file_path: String) -> DcResult<EditorConfigProps> {
+pub async fn core_resolve_editorconfig(
+    file_path: String,
+    state: tauri::State<'_, BackendState>,
+) -> DcResult<EditorConfigProps> {
     let path = PathBuf::from(file_path);
-    tokio::task::spawn_blocking(move || resolve_editorconfig(&path))
-        .await
-        .map_err(join_err)?
+    let workspace_root = state.active_workspace_root();
+    tokio::task::spawn_blocking(move || {
+        resolve_editorconfig_confined(workspace_root.as_deref(), &path)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]

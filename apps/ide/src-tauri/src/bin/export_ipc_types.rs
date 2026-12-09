@@ -99,6 +99,7 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_core::WorkspacePackagesReport>();
     c.register::<dc_core::GeneratedFile>();
     c.register::<dc_core::HistorySnapshot>();
+    c.register::<dc_core::EditorConfigProps>();
 
     // 2. Super-Editor
     c.register::<BufferSummaryDto>();
@@ -114,6 +115,14 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_editor_core::FoldRange>();
     c.register::<dc_editor_core::SearchMatch>();
     c.register::<dc_editor_core::SsrMatch>();
+    c.register::<dc_editor_core::TextSafetyIssueKind>();
+    c.register::<dc_editor_core::TextSafetyFinding>();
+    c.register::<dc_editor_core::SpellIssue>();
+    c.register::<dc_editor_core::VimMode>();
+    c.register::<dc_editor_core::VimKeyInput>();
+    c.register::<dc_editor_core::VimHostAction>();
+    c.register::<dc_editor_core::VimStatusDto>();
+    c.register::<dc_editor_core::VimKeyResponse>();
 
     // 3. File-Compare / Diff
     c.register::<dc_diff::FullDiffResult>();
@@ -2260,6 +2269,31 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "bufferSummary": ser(&buffer_summary)?,
             "viewportFrame": ser(&viewport_frame)?,
             "derivedEvent": ser(&derived_event)?,
+            "vimKeyResponse": ser(&dc_editor_core::VimKeyResponse {
+                frame: viewport_frame.clone(),
+                handled: true,
+                status: dc_editor_core::VimStatusDto {
+                    enabled: true,
+                    mode: dc_editor_core::VimMode::Normal,
+                    pending_keys: String::new(),
+                    command_prefix: String::new(),
+                    command_line: String::new(),
+                    recording_register: None,
+                    active_register: None,
+                    search_pattern: None,
+                    status_message: None,
+                },
+                host_action: None,
+                clipboard_write: None,
+                status_message: None,
+            })?,
+            "spellIssue": ser(&dc_editor_core::SpellIssue {
+                line_number: 1,
+                start_col: 4,
+                end_col: 11,
+                word: "funtion".to_string(),
+                suggestions: vec!["function".to_string()],
+            })?,
         },
         "diff": {
             "fullDiffResult": ser(&diff_result)?,
@@ -2612,7 +2646,9 @@ fn run() -> Result<(), String> {
                BreakpointSpec,\n\
                BufferSummaryDto,\n\
                EditorDerivedEvent,\n\
+               SpellIssue,\n\
                ViewportFrame,\n\
+               VimKeyResponse,\n\
                CdpStreamMessage,\n\
                CodeCloneGroup,\n\
                CollabChatMessage,\n\
@@ -2739,7 +2775,7 @@ fn run() -> Result<(), String> {
                  safeDeleteReport: SafeDeleteReport;\n\
                  createGistResult: CreateGistResult;\n\
                }};\n\
-               editor: {{ bufferSummary: BufferSummaryDto; viewportFrame: ViewportFrame; derivedEvent: EditorDerivedEvent }};\n\
+               editor: {{ bufferSummary: BufferSummaryDto; viewportFrame: ViewportFrame; derivedEvent: EditorDerivedEvent; vimKeyResponse: VimKeyResponse; spellIssue: SpellIssue }};\n\
                diff: {{ fullDiffResult: FullDiffResult; mergeResult: MergeResult }};\n\
                git: {{ status: GitStatusSummary }};\n\
                shell: {{ profile: ShellProfile; sessionInfo: ShellSessionInfo }};\n\

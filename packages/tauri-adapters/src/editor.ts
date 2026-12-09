@@ -24,9 +24,12 @@ import {
   SearchMatch,
   SearchOptions,
   SelectionCopyPayload,
+  SpellIssue,
   StickyLine,
   StructureSymbol,
   ViewportFrame,
+  VimKeyInput,
+  VimKeyResponse,
 } from '@dev-commander/super-editor';
 import { invokeCommand, isDesktopRuntime } from './ipc';
 
@@ -473,12 +476,57 @@ export class TauriEditorBackend implements EditorBackendApi {
     });
   }
 
-  async setIndentStyle(bufferId: string, indentStyle: IndentStyle): Promise<ViewportFrame> {
+  async setIndentStyle(
+    bufferId: string,
+    indentStyle: IndentStyle,
+    tabSize?: number,
+  ): Promise<ViewportFrame> {
     return invokeCommand<ViewportFrame>('editor_set_indent_style', {
       bufferId,
       indentStyle,
+      tabSize: tabSize ?? null,
       window: this.getWindow(bufferId, 'primary'),
     });
+  }
+
+  async setVimEnabled(bufferId: string, enabled: boolean): Promise<ViewportFrame> {
+    return invokeCommand<ViewportFrame>('editor_vim_set_enabled', {
+      bufferId,
+      enabled,
+      window: this.getWindow(bufferId, 'primary'),
+    });
+  }
+
+  async handleVimKey(
+    bufferId: string,
+    input: VimKeyInput,
+    viewId: EditorViewId = 'primary',
+  ): Promise<VimKeyResponse> {
+    return invokeCommand<VimKeyResponse>('editor_vim_key', {
+      bufferId,
+      input,
+      window: this.getWindow(bufferId, viewId),
+    });
+  }
+
+  async checkSpelling(
+    bufferId: string,
+    firstLine: number,
+    lastLine: number,
+  ): Promise<SpellIssue[]> {
+    return invokeCommand<SpellIssue[]>('editor_check_spelling', {
+      bufferId,
+      firstLine,
+      lastLine,
+    });
+  }
+
+  async addSpellWord(word: string): Promise<string[]> {
+    return invokeCommand<string[]>('editor_spell_add_word', { word });
+  }
+
+  async ignoreSpellWord(bufferId: string, word: string): Promise<boolean> {
+    return invokeCommand<boolean>('editor_spell_ignore_word', { bufferId, word });
   }
 
   async setLanguage(bufferId: string, language: LanguageId): Promise<ViewportFrame> {

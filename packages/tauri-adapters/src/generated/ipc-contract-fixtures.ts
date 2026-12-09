@@ -22,7 +22,9 @@ import type {
   BreakpointSpec,
   BufferSummaryDto,
   EditorDerivedEvent,
+  SpellIssue,
   ViewportFrame,
+  VimKeyResponse,
   CdpStreamMessage,
   CodeCloneGroup,
   CollabChatMessage,
@@ -154,6 +156,8 @@ export interface RustIpcContractFixtures {
     bufferSummary: BufferSummaryDto;
     viewportFrame: ViewportFrame;
     derivedEvent: EditorDerivedEvent;
+    vimKeyResponse: VimKeyResponse;
+    spellIssue: SpellIssue;
   };
   diff: { fullDiffResult: FullDiffResult; mergeResult: MergeResult };
   git: { status: GitStatusSummary };
@@ -443,6 +447,7 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
         useTabs: false,
         size: 2,
       },
+      tabSize: 2,
       caret: {
         line: 1,
         column: 1,
@@ -465,24 +470,28 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
           text: 'export function add(a: number, b: number) {',
           displayWidth: 43,
           rawLength: 43,
+          hasRtl: false,
         },
         {
           lineNumber: 2,
           text: '  return a + b;',
           displayWidth: 15,
           rawLength: 15,
+          hasRtl: false,
         },
         {
           lineNumber: 3,
           text: '}',
           displayWidth: 1,
           rawLength: 1,
+          hasRtl: false,
         },
         {
           lineNumber: 4,
           text: '',
           displayWidth: 0,
           rawLength: 0,
+          hasRtl: false,
         },
       ],
       spans: [[], [], [], []],
@@ -543,6 +552,140 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       bufferId: 'buf-1',
       documentRevision: 1,
       lines: ['export function add(a: number, b: number) {'],
+    },
+    vimKeyResponse: {
+      frame: {
+        totalLines: 4,
+        totalBytes: 62,
+        totalVisibleLines: 4,
+        maxLineCols: 43,
+        firstLine: 1,
+        firstCol: 0,
+        lineEnding: 'lf',
+        encoding: 'utf8',
+        dirty: false,
+        documentRevision: 0,
+        readOnly: false,
+        language: 'plainText',
+        indentStyle: {
+          useTabs: false,
+          size: 2,
+        },
+        tabSize: 2,
+        caret: {
+          line: 1,
+          column: 1,
+        },
+        carets: [
+          {
+            anchor: {
+              line: 1,
+              column: 1,
+            },
+            head: {
+              line: 1,
+              column: 1,
+            },
+          },
+        ],
+        lines: [
+          {
+            lineNumber: 1,
+            text: 'export function add(a: number, b: number) {',
+            displayWidth: 43,
+            rawLength: 43,
+            hasRtl: false,
+          },
+          {
+            lineNumber: 2,
+            text: '  return a + b;',
+            displayWidth: 15,
+            rawLength: 15,
+            hasRtl: false,
+          },
+          {
+            lineNumber: 3,
+            text: '}',
+            displayWidth: 1,
+            rawLength: 1,
+            hasRtl: false,
+          },
+          {
+            lineNumber: 4,
+            text: '',
+            displayWidth: 0,
+            rawLength: 0,
+            hasRtl: false,
+          },
+        ],
+        spans: [[], [], [], []],
+        decorations: [],
+        colors: [],
+        foldedLineStarts: [],
+        viewportBrackets: [
+          {
+            lineNumber: 1,
+            col: 19,
+            ch: '(',
+            depth: 0,
+            unmatched: false,
+          },
+          {
+            lineNumber: 1,
+            col: 40,
+            ch: ')',
+            depth: 0,
+            unmatched: false,
+          },
+          {
+            lineNumber: 1,
+            col: 42,
+            ch: '{',
+            depth: 0,
+            unmatched: false,
+          },
+          {
+            lineNumber: 3,
+            col: 0,
+            ch: '}',
+            depth: 0,
+            unmatched: false,
+          },
+        ],
+        largeFileProfile: {
+          tier: 'standard',
+          active: false,
+          byteLen: 62,
+          lineCount: 4,
+          maxLineChars: 43,
+          asyncTreesitter: false,
+          disableTreesitter: false,
+          disableFullTextSync: false,
+          disableLspSync: false,
+          disableSemanticTokens: false,
+          disableFolding: false,
+          disableBrackets: false,
+          disableMinimap: false,
+          disableWordWrap: false,
+          disableLiveLinting: false,
+          viewportFoldsOnly: false,
+        },
+      },
+      handled: true,
+      status: {
+        enabled: true,
+        mode: 'normal',
+        pendingKeys: '',
+        commandPrefix: '',
+        commandLine: '',
+      },
+    },
+    spellIssue: {
+      lineNumber: 1,
+      startCol: 4,
+      endCol: 11,
+      word: 'funtion',
+      suggestions: ['function'],
     },
   },
   diff: {

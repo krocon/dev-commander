@@ -118,8 +118,10 @@ import {
   type ShellSessionInfo,
   type SpawnShellRequest,
   type SshHostConfig,
+  type SpellIssue,
   type TerminalErrorFixResult,
   type ViewportFrame,
+  type VimKeyResponse,
   type TestDiscoveryResult,
   type TestRunRequest,
   type ThemeDescriptor,
@@ -293,16 +295,24 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(capturedGistRequest).toEqual(gistReqFixture);
   });
 
-  it('2. TauriEditorBackend deserializes real Rust BufferSummaryDto, ViewportFrame, and EditorDerivedEvent', async () => {
+  it('2. TauriEditorBackend deserializes real Rust BufferSummaryDto, ViewportFrame, EditorDerivedEvent, VimKeyResponse, and SpellIssue', async () => {
     const summary = RUST_IPC_CONTRACT_FIXTURES.editor.bufferSummary satisfies BufferSummaryDto;
     const frameFixture = RUST_IPC_CONTRACT_FIXTURES.editor.viewportFrame satisfies ViewportFrame;
     const derivedFixture = RUST_IPC_CONTRACT_FIXTURES.editor
       .derivedEvent satisfies EditorDerivedEvent;
+    const vimResponseFixture = RUST_IPC_CONTRACT_FIXTURES.editor
+      .vimKeyResponse satisfies VimKeyResponse;
+    const spellIssueFixture = RUST_IPC_CONTRACT_FIXTURES.editor.spellIssue satisfies SpellIssue;
 
     let unsubPayload: Record<string, unknown> | undefined;
     mockTauri((cmd, args, emitChannel) => {
       if (cmd === 'editor_list_buffers') return [summary];
       if (cmd === 'editor_get_frame') return frameFixture;
+      if (cmd === 'editor_vim_set_enabled') return frameFixture;
+      if (cmd === 'editor_vim_key') return vimResponseFixture;
+      if (cmd === 'editor_check_spelling') return [spellIssueFixture];
+      if (cmd === 'editor_spell_add_word') return ['devcommander'];
+      if (cmd === 'editor_spell_ignore_word') return true;
       if (cmd === 'editor_subscribe_derived') {
         const ch = args?.['channel'] as { id?: number } | undefined;
         if (ch && typeof ch.id === 'number') {
@@ -329,6 +339,23 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(frame.totalBytes).toBeGreaterThan(0);
     expect(frame.largeFileProfile?.tier).toBe('standard');
     expect(Array.isArray(frame.viewportBrackets)).toBe(true);
+    expect(frame.tabSize).toBeGreaterThan(0);
+
+    const vimFrame = await backend.setVimEnabled('buf-1', true);
+    expect(vimFrame.tabSize).toBeGreaterThan(0);
+    const vimResp = await backend.handleVimKey(
+      'buf-1',
+      { key: 'j', ctrl: false, alt: false, shift: false, meta: false },
+      'primary',
+    );
+    expect(vimResp.handled).toBe(true);
+    expect(vimResp.status.mode).toBe('normal');
+
+    const spellIssues = await backend.checkSpelling('buf-1', 1, 40);
+    expect(spellIssues).toHaveLength(1);
+    expect(spellIssues[0]?.word).toBe('funtion');
+    expect(await backend.addSpellWord('devcommander')).toEqual(['devcommander']);
+    expect(await backend.ignoreSpellWord('buf-1', 'funtion')).toBe(true);
 
     const received: unknown[] = [];
     const unsub = await backend.subscribeDerivedEvents('buf-1', (ev) => received.push(ev));

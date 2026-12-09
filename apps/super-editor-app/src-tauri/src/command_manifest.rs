@@ -55,4 +55,9 @@ pub const APP_COMMANDS: &[&str] = &[
     "editor_get_recent_edits",
     "editor_subscribe_derived",
     "editor_unsubscribe_derived",
+    "editor_vim_set_enabled",
+    "editor_vim_key",
+    "editor_check_spelling",
+    "editor_spell_add_word",
+    "editor_spell_ignore_word",
 ];

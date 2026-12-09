@@ -5,15 +5,17 @@
 //! debounced `tauri::ipc::Channel<EditorDerivedEvent>` push hub (Prompt 021).
 
 use crate::{StandaloneBridgeState, require_trusted_workspace};
-use dc_core::{DcError, DcErrorCode, DcResult};
+use dc_core::{DcError, DcErrorCode, DcResult, default_config_dir, resolve_editorconfig};
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, Decoration, DecorationKind, Document, EditorDerivedEvent,
     EditorPosition, EditorSession, EditorSessionStore, EnclosingBlockRange, EncodingKind,
     FoldRange, IndentStyle, LanguageId, LargeFileProfile, LineEnding, MoveDirection,
-    MoveGranularity, RecentEditEntry, SearchMatch, SearchOptions, StickyLine, SymbolNode,
-    ViewportFrame, complete_words, compute_fold_ranges, compute_fold_ranges_windowed,
-    compute_sticky_lines, extract_structure_outline, minimap_slice_from_rope,
-    parse_rope_snapshot_cancellable, parse_syntax_tree, save_rope_atomic, search_rope,
+    MoveGranularity, RecentEditEntry, SearchMatch, SearchOptions, SpellIssue, StickyLine,
+    SymbolNode, ViewportFrame, VimKeyInput, VimKeyResponse, add_user_spell_word,
+    check_session_spelling, complete_words, compute_fold_ranges, compute_fold_ranges_windowed,
+    compute_sticky_lines, extract_structure_outline, load_user_spell_dictionary,
+    minimap_slice_from_rope, parse_rope_snapshot_cancellable, parse_syntax_tree, save_rope_atomic,
+    search_rope,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -1352,6 +1354,7 @@ pub async fn editor_set_eol(
 pub async fn editor_set_indent_style(
     buffer_id: String,
     indent_style: IndentStyle,
+    tab_size: Option<u8>,
     window: Option<FrameWindowArgs>,
     state: State<'_, StandaloneBridgeState>,
 ) -> DcResult<ViewportFrame> {
@@ -1359,6 +1362,9 @@ pub async fn editor_set_indent_style(
     tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| {
             session.set_indent_style(indent_style);
+            if let Some(ts) = tab_size {
+                session.set_tab_size(ts);
+            }
             Ok(frame_for_window(session, window.as_ref()))
         })
     })
@@ -1649,6 +1655,115 @@ pub async fn editor_get_recent_edits(
     tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| {
             Ok(session.recent_edits(limit.unwrap_or(8)))
+        })
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_vim_set_enabled(
+    buffer_id: String,
+    enabled: bool,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, StandaloneBridgeState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        editors.with_session(&buffer_id, |session| {
+            session.set_vim_enabled(enabled);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_vim_key(
+    buffer_id: String,
+    input: VimKeyInput,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, StandaloneBridgeState>,
+) -> DcResult<VimKeyResponse> {
+    let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
+    let buf_id_for_sched = buffer_id.clone();
+
+    let (response, mutated) = tokio::task::spawn_blocking(move || {
+        let (first_line, visible_rows, first_col, visible_cols, view_id) = match window.as_ref() {
+            Some(win) => win.resolve(),
+            None => (1, 60, 0, 240, None),
+        };
+
+        editors.with_session(&buffer_id, |session| {
+            let before_rev = session.document().revision();
+            let resp = session.with_view(view_id, |s| {
+                s.handle_vim_key(&input, first_line, visible_rows, first_col, visible_cols)
+            });
+            let did_mutate = session.document().revision() != before_rev;
+            Ok((resp, did_mutate))
+        })
+    })
+    .await
+    .map_err(join_err)??;
+
+    if mutated {
+        schedule_derived_and_reparse(
+            Arc::clone(&state.editors),
+            derived_hub,
+            buf_id_for_sched,
+            false,
+        );
+    }
+    Ok(response)
+}
+
+#[tauri::command]
+pub async fn editor_check_spelling(
+    buffer_id: String,
+    first_line: usize,
+    last_line: usize,
+    state: State<'_, StandaloneBridgeState>,
+) -> DcResult<Vec<SpellIssue>> {
+    let editors = Arc::clone(&state.editors);
+    let cfg_dir = default_config_dir();
+    tokio::task::spawn_blocking(move || {
+        let user_words = load_user_spell_dictionary(&cfg_dir).unwrap_or_default();
+        editors.with_session(&buffer_id, |session| {
+            let _ = resolve_editorconfig;
+            Ok(check_session_spelling(
+                session,
+                first_line,
+                last_line,
+                &user_words,
+                session.ignored_spell_words(),
+            ))
+        })
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_spell_add_word(word: String) -> DcResult<Vec<String>> {
+    let cfg_dir = default_config_dir();
+    tokio::task::spawn_blocking(move || add_user_spell_word(&cfg_dir, &word))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_spell_ignore_word(
+    buffer_id: String,
+    word: String,
+    state: State<'_, StandaloneBridgeState>,
+) -> DcResult<bool> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        editors.with_session(&buffer_id, |session| {
+            session.ignore_spell_word(&word);
+            Ok(true)
         })
     })
     .await
