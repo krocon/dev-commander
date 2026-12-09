@@ -14,11 +14,12 @@ use dc_ai::{
     InlineCompletionStatusKind, InlineCompletionTelemetry, InlineEditScopeMode, InlineEditTurn,
     LocalFimModelInfo, NextEditCoordinator, NextEditHistoryEntry, NextEditMode,
     NextEditOpenFileWindow, NextEditRejectReason, NextEditRequest,
-    collect_index_signatures_for_completion, evaluate_inline_completion_status,
-    explain_and_fix_terminal_output_live, explain_git_changes_live, extract_imports_from_source,
-    generate_commit_message_live, generate_pr_description_live, infer_commit_style,
-    prepare_sanitized_git_diff, review_git_branch_diff_live, stream_inline_edit_live,
-    suggest_merge_conflict_resolution_live, validate_next_edit_proposal,
+    collect_index_signatures_for_completion, detect_local_fim_models,
+    evaluate_inline_completion_status, explain_and_fix_terminal_output_live,
+    explain_git_changes_live, extract_imports_from_source, generate_commit_message_live,
+    generate_pr_description_live, infer_commit_style, prepare_sanitized_git_diff,
+    review_git_branch_diff_live, stream_inline_edit_live, suggest_merge_conflict_resolution_live,
+    validate_next_edit_proposal,
 };
 use dc_git::GitRepo;
 use dc_index::WorkspaceIndexStore;
@@ -821,4 +822,140 @@ async fn terminal_explain_and_fix_redacts_secrets_classifies_risk_and_always_req
             .unwrap_or("")
             .contains("1460")
     );
+}
+
+#[tokio::test]
+async fn local_fim_and_next_edit_refuse_ssrf_redirects_and_oversized_responses() {
+    use dc_core::DcErrorCode;
+
+    // 1. Loopback server returning HTTP 302 redirect (attempting SSRF to metadata IP)
+    let redirect_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind redirect server");
+    let redirect_addr = redirect_listener.local_addr().expect("redirect addr");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = redirect_listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let redirect_base = format!("http://{redirect_addr}");
+    let transport = AiHttpTransport::default();
+
+    // detect_local_fim_models must reject 302 with PermissionDenied (never follow redirect!)
+    let detect_err = detect_local_fim_models(Some(&redirect_base), &transport)
+        .await
+        .expect_err("302 redirect must be rejected on detect_local_fim_models");
+    assert_eq!(detect_err.code, DcErrorCode::PermissionDenied);
+
+    // Inline completion local FIM must reject 302 with PermissionDenied
+    let fim_coord = InlineCompletionCoordinator::default();
+    let fim_req = InlineCompletionRequest {
+        request_id: "ssrf-fim-1".to_string(),
+        buffer_id: "buf-ssrf".to_string(),
+        file_path: "src/a.ts".to_string(),
+        language: "typescript".to_string(),
+        prefix: "const x = ".to_string(),
+        suffix: ";".to_string(),
+        mode: InlineCompletionMode::LocalFim,
+        multiline: false,
+        max_candidates: 1,
+        model: Some("qwen2.5-coder:1.5b".to_string()),
+        provider_id: None,
+        base_url: Some(redirect_base.clone()),
+        workspace_root: None,
+        open_tabs: Vec::new(),
+        recent_edits: Vec::new(),
+        imports: Vec::new(),
+        index_signatures: Vec::new(),
+    };
+    let fim_err = fim_coord
+        .complete(&fim_req, None, &transport)
+        .await
+        .expect_err("302 redirect must be rejected on local FIM");
+    assert_eq!(fim_err.code, DcErrorCode::PermissionDenied);
+
+    // Local Next-Edit must reject 302 with PermissionDenied
+    let ne_coord = NextEditCoordinator::default();
+    let ne_req = NextEditRequest {
+        request_id: "ssrf-ne-1".to_string(),
+        buffer_id: "buf-ssrf".to_string(),
+        file_path: "src/a.ts".to_string(),
+        language: "typescript".to_string(),
+        document_version: 1,
+        caret_line: 1,
+        caret_column: 1,
+        window_start_line: 1,
+        document_window: "const x = 1;".to_string(),
+        recent_edits: Vec::new(),
+        open_files: Vec::new(),
+        mode: NextEditMode::LocalEditModel,
+        model: Some("qwen2.5-coder:1.5b".to_string()),
+        provider_id: None,
+        base_url: Some(redirect_base),
+        workspace_root: None,
+    };
+    let ne_err = ne_coord
+        .predict(&ne_req, None, &transport, |_| Some(1))
+        .await
+        .expect_err("302 redirect must be rejected on local Next-Edit");
+    assert_eq!(ne_err.code, DcErrorCode::PermissionDenied);
+
+    // 2. Loopback server streaming > 4 MiB without Content-Length (chunked) -> must abort cleanly!
+    let huge_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind oversized server");
+    let huge_addr = huge_listener.local_addr().expect("huge addr");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = huge_listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                if stream.write_all(header.as_bytes()).await.is_err() {
+                    return;
+                }
+                let chunk_payload = vec![b'a'; 256 * 1024]; // 256 KiB per chunk
+                let chunk_head = format!("{:x}\r\n", chunk_payload.len());
+                // Stream 20 chunks = 5 MiB (> 4 MiB limit)
+                for _ in 0..20 {
+                    if stream.write_all(chunk_head.as_bytes()).await.is_err()
+                        || stream.write_all(&chunk_payload).await.is_err()
+                        || stream.write_all(b"\r\n").await.is_err()
+                    {
+                        return;
+                    }
+                }
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+            });
+        }
+    });
+    let huge_base = format!("http://{huge_addr}");
+
+    let huge_detect_err = detect_local_fim_models(Some(&huge_base), &transport)
+        .await
+        .expect_err("oversized local discovery response must fail");
+    assert_eq!(huge_detect_err.code, DcErrorCode::InvalidInput);
+
+    let mut huge_fim_req = fim_req.clone();
+    huge_fim_req.request_id = "huge-fim-1".to_string();
+    huge_fim_req.base_url = Some(huge_base.clone());
+    let huge_fim_err = fim_coord
+        .complete(&huge_fim_req, None, &transport)
+        .await
+        .expect_err("oversized local FIM response must fail");
+    assert_eq!(huge_fim_err.code, DcErrorCode::InvalidInput);
+
+    let mut huge_ne_req = ne_req.clone();
+    huge_ne_req.request_id = "huge-ne-1".to_string();
+    huge_ne_req.base_url = Some(huge_base);
+    let huge_ne_err = ne_coord
+        .predict(&huge_ne_req, None, &transport, |_| Some(1))
+        .await
+        .expect_err("oversized local Next-Edit response must fail");
+    assert_eq!(huge_ne_err.code, DcErrorCode::InvalidInput);
 }

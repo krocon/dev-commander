@@ -675,9 +675,19 @@ pub async fn suggest_merge_conflict_resolution_live(
     transport: &AiHttpTransport,
     cancel: &CancellationHandle,
 ) -> DcResult<GitMergeSuggestionResult> {
-    let ignore_rules = repo_path
-        .filter(|p| p.is_dir())
-        .and_then(|p| AiIgnoreRules::load_from_workspace(p).ok());
+    let ignore_rules = match repo_path.map(std::path::Path::to_path_buf) {
+        Some(root) => tokio::task::spawn_blocking(move || {
+            if root.is_dir() {
+                AiIgnoreRules::load_from_workspace(&root).ok()
+            } else {
+                None
+            }
+        })
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    };
 
     if is_inline_path_excluded(file_path, ignore_rules.as_ref()) {
         return Err(DcError::with_path(

@@ -596,6 +596,28 @@ mod tests {
         .expect_err("ai_terminal_explain_and_fix must fail in Restricted Mode");
         assert_eq!(term_fix_err.code, DcErrorCode::PermissionDenied);
 
+        let stream_inline_err = crate::ai_commands::ai_stream_inline_edit(
+            "ie-trust-1".to_string(),
+            None,
+            None,
+            "src/a.ts".to_string(),
+            "typescript".to_string(),
+            "const a = 1;".to_string(),
+            "rename to b".to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(ws_str.clone()),
+            tauri::ipc::Channel::new(|_| Ok(())),
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_stream_inline_edit must fail in Restricted Mode");
+        assert_eq!(stream_inline_err.code, DcErrorCode::PermissionDenied);
+
         let mcp_start_err = crate::ai_commands::mcp_start_server(
             "srv-1".to_string(),
             ws_str.clone(),

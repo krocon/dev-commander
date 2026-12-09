@@ -21,13 +21,15 @@ use crate::models::{
     is_loopback_host, redact_secrets_in_text,
 };
 use crate::providers::AiChatRequest;
-use crate::transport::{AiHttpTransport, CancellationHandle};
+use crate::transport::{
+    AiHttpTransport, CancellationHandle, MAX_LOCAL_JSON_RESPONSE_BYTES, read_bounded_response_bytes,
+};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_index::WorkspaceIndexStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -1250,11 +1252,27 @@ pub async fn detect_local_fim_models(
         .send()
         .await
     {
+        Ok(resp) if resp.status().is_redirection() => {
+            return Err(DcError::new(
+                DcErrorCode::PermissionDenied,
+                "Refusing HTTP redirect on local FIM model discovery endpoint",
+            ));
+        }
         Ok(resp) if resp.status().is_success() => resp,
         _ => return Ok(Vec::new()),
     };
 
-    let Ok(payload) = response.json::<Value>().await else {
+    let Some(bytes) = read_bounded_response_bytes(
+        response,
+        MAX_LOCAL_JSON_RESPONSE_BYTES,
+        None,
+        "Local FIM model discovery",
+    )
+    .await?
+    else {
+        return Ok(Vec::new());
+    };
+    let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
         return Ok(Vec::new());
     };
     let Some(models_arr) = payload.get("models").and_then(Value::as_array) else {
@@ -1468,13 +1486,22 @@ impl InlineCompletionCoordinator {
             request_id: request.request_id.clone(),
         };
 
-        // Load workspace `.dcaiignore` / `.aiignore` rules if workspace_root is set.
-        let ignore_rules = request
+        // Load workspace `.dcaiignore` / `.aiignore` rules off the async runtime thread.
+        let ignore_rules = match request
             .workspace_root
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .and_then(|root| AiIgnoreRules::load_from_workspace(Path::new(root)).ok());
+            .map(PathBuf::from)
+        {
+            Some(root) => {
+                tokio::task::spawn_blocking(move || AiIgnoreRules::load_from_workspace(&root).ok())
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
 
         // Enforce sensitive-file blocking + `.dcaiignore` + secret redaction BEFORE cache or network.
         let Some(sanitized) = build_sanitized_context(request, ignore_rules.as_ref()) else {
@@ -1793,19 +1820,25 @@ async fn send_local_json_post(
         }
     };
 
+    if response.status().is_redirection() {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            "Refusing HTTP redirect on local FIM endpoint",
+        ));
+    }
     if !response.status().is_success() {
         return Ok(None);
     }
 
-    let bytes = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Ok(None),
-        res = response.bytes() => res.map_err(|err| {
-            DcError::new(
-                DcErrorCode::Internal,
-                format!("Local FIM response read error: {err}"),
-            )
-        })?,
+    let Some(bytes) = read_bounded_response_bytes(
+        response,
+        MAX_LOCAL_JSON_RESPONSE_BYTES,
+        Some(cancel),
+        "Local FIM",
+    )
+    .await?
+    else {
+        return Ok(None);
     };
 
     let parsed: Value = serde_json::from_slice(&bytes).map_err(|err| {

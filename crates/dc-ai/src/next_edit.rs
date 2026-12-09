@@ -19,12 +19,13 @@ use crate::models::{
     redact_secrets_in_text,
 };
 use crate::providers::AiChatRequest;
-use crate::transport::{AiHttpTransport, CancellationHandle};
+use crate::transport::{
+    AiHttpTransport, CancellationHandle, MAX_LOCAL_JSON_RESPONSE_BYTES, read_bounded_response_bytes,
+};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -575,12 +576,21 @@ impl NextEditCoordinator {
             request_id: request.request_id.clone(),
         };
 
-        let ignore_rules = request
+        let ignore_rules = match request
             .workspace_root
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .and_then(|root| AiIgnoreRules::load_from_workspace(Path::new(root)).ok());
+            .map(std::path::PathBuf::from)
+        {
+            Some(root) => {
+                tokio::task::spawn_blocking(move || AiIgnoreRules::load_from_workspace(&root).ok())
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
 
         let Some((system_prompt, user_prompt, redacted_secrets)) =
             build_next_edit_prompt(request, ignore_rules.as_ref())
@@ -782,6 +792,12 @@ async fn execute_local_next_edit(
     };
 
     let resp = match send_res {
+        Ok(r) if r.status().is_redirection() => {
+            return Err(DcError::new(
+                DcErrorCode::PermissionDenied,
+                "Refusing HTTP redirect on local Next-Edit endpoint",
+            ));
+        }
         Ok(r) if r.status().is_success() => r,
         Ok(_) => return Ok(None),
         Err(err) if err.is_connect() || err.is_timeout() => return Ok(None),
@@ -796,12 +812,15 @@ async fn execute_local_next_edit(
         }
     };
 
-    let bytes = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Ok(None),
-        res = resp.bytes() => res.map_err(|err| {
-            DcError::new(DcErrorCode::Internal, format!("Local Next-Edit read error: {err}"))
-        })?,
+    let Some(bytes) = read_bounded_response_bytes(
+        resp,
+        MAX_LOCAL_JSON_RESPONSE_BYTES,
+        Some(cancel),
+        "Local Next-Edit",
+    )
+    .await?
+    else {
+        return Ok(None);
     };
     let val: Value = serde_json::from_slice(&bytes).map_err(|err| {
         DcError::new(

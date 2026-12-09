@@ -1035,12 +1035,12 @@ pub async fn git_list_pull_requests(repo_path: String) -> DcResult<Vec<PullReque
     .map_err(join_err)?
 }
 
-fn resolve_standalone_git_ai_provider(
+fn resolve_standalone_git_ai_provider_with_store(
     config_dir: &std::path::Path,
     provider_id: Option<&str>,
     workflow: dc_ai::AiWorkflow,
+    store: &dyn dc_ai::SecretStore,
 ) -> DcResult<(dc_ai::ApiProviderConfig, Option<String>)> {
-    let store = dc_ai::OsKeyringStore;
     let providers = dc_ai::load_api_providers(config_dir)?;
     let chosen = if let Some(pid) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
         providers
@@ -1061,7 +1061,7 @@ fn resolve_standalone_git_ai_provider(
                     && p.kind.supports_workflow(workflow)
                     && p.kind.capabilities().supports_http_chat
                     && p.kind != dc_ai::AiProviderKind::LocalOpenAi
-                    && dc_ai::resolve_provider_api_key_with_store(p, &store).is_some()
+                    && dc_ai::resolve_provider_api_key_with_store(p, store).is_some()
             })
             .or_else(|| {
                 providers.iter().find(|p| {
@@ -1073,13 +1073,46 @@ fn resolve_standalone_git_ai_provider(
             .cloned()
             .ok_or_else(|| {
                 DcError::new(
-                    DcErrorCode::InvalidInput,
+                    DcErrorCode::PermissionDenied,
                     "No configured AI provider available. Configure an AI provider in Settings.",
                 )
             })?
     };
-    let key = dc_ai::resolve_provider_api_key_with_store(&chosen, &store).map(|(k, _)| k);
+
+    chosen.validate()?;
+    if !chosen.kind.supports_workflow(workflow) {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!(
+                "Provider {} ({:?}) does not support workflow {:?}",
+                chosen.label, chosen.kind, workflow
+            ),
+        ));
+    }
+    if chosen.kind.capabilities().is_cli {
+        return Ok((chosen, None));
+    }
+    let key = dc_ai::resolve_provider_api_key_with_store(&chosen, store).map(|(k, _)| k);
+    if chosen.kind != dc_ai::AiProviderKind::LocalOpenAi && key.is_none() {
+        let env_hint = chosen.api_key_env_var.as_deref().unwrap_or("API_KEY");
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!(
+                "No API key found for {} ({}). Save a key in OS Keychain or set {}.",
+                chosen.label, chosen.model, env_hint
+            ),
+        ));
+    }
     Ok((chosen, key))
+}
+
+fn resolve_standalone_git_ai_provider(
+    config_dir: &std::path::Path,
+    provider_id: Option<&str>,
+    workflow: dc_ai::AiWorkflow,
+) -> DcResult<(dc_ai::ApiProviderConfig, Option<String>)> {
+    let store = dc_ai::OsKeyringStore;
+    resolve_standalone_git_ai_provider_with_store(config_dir, provider_id, workflow, &store)
 }
 
 #[tauri::command]
@@ -1195,12 +1228,11 @@ pub async fn ai_git_suggest_merge_resolution(
     provider_id: Option<String>,
     model: Option<String>,
 ) -> DcResult<dc_ai::GitMergeSuggestionResult> {
-    let root_opt = repo_path.clone();
+    let root_str = repo_path.clone().unwrap_or_default();
     let cfg_dir = app_config_dir();
     let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        if let Some(ref root_str) = root_opt {
-            require_trusted_workspace(&PathBuf::from(root_str))?;
-        }
+        // Fail closed: empty or missing repo_path must be rejected when workspace trust is required.
+        require_trusted_workspace(&PathBuf::from(&root_str))?;
         resolve_standalone_git_ai_provider(
             &cfg_dir,
             provider_id.as_deref(),
@@ -1263,4 +1295,107 @@ pub async fn ai_git_review_branch_diff(
         &cancel,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TestTrustDirGuard;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn merge_resolution_fails_closed_when_repo_path_is_none_or_empty() {
+        let trust_dir = TempDir::new().expect("temp trust dir");
+        let _guard = TestTrustDirGuard::new(trust_dir.path());
+
+        let err_none = ai_git_suggest_merge_resolution(
+            None,
+            "src/conflict.ts".to_string(),
+            "base".to_string(),
+            "left".to_string(),
+            "right".to_string(),
+            None,
+            None,
+        )
+        .await
+        .expect_err("repo_path: None must fail closed with PermissionDenied");
+        assert_eq!(err_none.code, DcErrorCode::PermissionDenied);
+
+        let err_empty = ai_git_suggest_merge_resolution(
+            Some("   ".to_string()),
+            "src/conflict.ts".to_string(),
+            "base".to_string(),
+            "left".to_string(),
+            "right".to_string(),
+            None,
+            None,
+        )
+        .await
+        .expect_err("empty repo_path must fail closed with PermissionDenied");
+        assert_eq!(err_empty.code, DcErrorCode::PermissionDenied);
+    }
+
+    #[test]
+    fn standalone_provider_resolution_validates_explicit_provider_id_and_credentials() {
+        let cfg_dir = TempDir::new().expect("temp cfg dir");
+        let store = dc_ai::InMemorySecretStore::new();
+
+        // Unknown explicit provider_id -> NotFound
+        let missing = resolve_standalone_git_ai_provider_with_store(
+            cfg_dir.path(),
+            Some("does-not-exist"),
+            dc_ai::AiWorkflow::GitWorkflow,
+            &store,
+        )
+        .expect_err("unknown provider_id must fail");
+        assert_eq!(missing.code, DcErrorCode::NotFound);
+
+        // Explicit cloud provider without API key -> PermissionDenied (never skips key check!)
+        let providers = vec![dc_ai::ApiProviderConfig {
+            id: "cloud-no-key".to_string(),
+            kind: dc_ai::AiProviderKind::OpenAi,
+            label: "OpenAI Missing Key".to_string(),
+            model: "gpt-4.1-mini".to_string(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            api_key_env_var: Some("DC_BRIDGE_TEST_UNSET_KEY_999".to_string()),
+            enabled: true,
+        }];
+        dc_ai::save_api_providers(cfg_dir.path(), &providers).expect("save providers");
+
+        let no_key = resolve_standalone_git_ai_provider_with_store(
+            cfg_dir.path(),
+            Some("cloud-no-key"),
+            dc_ai::AiWorkflow::GitWorkflow,
+            &store,
+        )
+        .expect_err("explicit cloud provider without key must fail");
+        assert_eq!(no_key.code, DcErrorCode::PermissionDenied);
+
+        // Explicit provider with invalid base_url (e.g. non-HTTP scheme) -> InvalidInput via validate()
+        let bad_json = serde_json::json!([
+            {
+                "id": "bad-url",
+                "kind": "openAi",
+                "label": "Bad URL",
+                "model": "gpt-4.1-mini",
+                "baseUrl": "file:///etc/passwd",
+                "apiKeyEnvVar": "DC_BRIDGE_TEST_UNSET_KEY_999",
+                "enabled": true
+            }
+        ]);
+        std::fs::write(
+            cfg_dir.path().join("ai_providers.json"),
+            serde_json::to_string_pretty(&bad_json).expect("json"),
+        )
+        .expect("write bad providers");
+
+        let invalid = resolve_standalone_git_ai_provider_with_store(
+            cfg_dir.path(),
+            Some("bad-url"),
+            dc_ai::AiWorkflow::GitWorkflow,
+            &store,
+        )
+        .expect_err("explicit provider with invalid URL must fail validate()");
+        assert_eq!(invalid.code, DcErrorCode::InvalidInput);
+    }
 }

@@ -249,10 +249,73 @@ pub struct AiHttpTransport {
     config: AiTransportConfig,
 }
 
+/// Maximum response body size accepted from local JSON/FIM/Next-Edit endpoints (4 MiB).
+pub(crate) const MAX_LOCAL_JSON_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Streams an HTTP response body into memory with an upfront `Content-Length` check and
+/// incremental `chunk().await` byte-limit enforcement. Returns `Ok(None)` if cancelled.
+pub(crate) async fn read_bounded_response_bytes(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    cancel: Option<&CancellationHandle>,
+    context_label: &str,
+) -> DcResult<Option<Vec<u8>>> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("{context_label} response exceeds {max_bytes} byte safety limit ({len} bytes)"),
+        ));
+    }
+
+    let initial_cap = resp
+        .content_length()
+        .map(|l| (l as usize).min(max_bytes))
+        .unwrap_or(4096)
+        .min(64 * 1024);
+    let mut buf = Vec::with_capacity(initial_cap);
+
+    loop {
+        let next_chunk = if let Some(handle) = cancel {
+            tokio::select! {
+                biased;
+                _ = handle.cancelled() => return Ok(None),
+                res = resp.chunk() => res,
+            }
+        } else {
+            resp.chunk().await
+        };
+
+        let chunk_opt = next_chunk.map_err(|err| {
+            DcError::new(
+                DcErrorCode::Internal,
+                format!("{context_label} response read error: {err}"),
+            )
+        })?;
+
+        let Some(chunk) = chunk_opt else {
+            break;
+        };
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!("{context_label} response exceeds {max_bytes} byte safety limit"),
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    Ok(Some(buf))
+}
+
 impl Default for AiHttpTransport {
     fn default() -> Self {
         Self::new(AiTransportConfig::default()).unwrap_or_else(|_| Self {
-            client: Client::new(),
+            client: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_else(|_| Client::new()),
             config: AiTransportConfig::default(),
         })
     }
@@ -263,6 +326,7 @@ impl AiHttpTransport {
         let client = Client::builder()
             .connect_timeout(config.connect_timeout)
             .timeout(config.request_timeout)
+            .redirect(reqwest::redirect::Policy::none())
             .user_agent("dev-commander-ai/0.1")
             .build()
             .map_err(|err| {
