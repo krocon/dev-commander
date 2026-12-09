@@ -914,18 +914,11 @@ export interface AgentSessionGlobalSettings {
 
 export type AgentSessionHubEvent =
   | { kind: 'sessionUpdated'; session: ManagedSessionSummary }
-  | { kind: 'transcriptAppended'; session_id: string; entry: AgentTranscriptEntry }
-  | { kind: 'streamDelta'; session_id: string; channel: string; text: string }
-  | {
-      kind: 'approvalRequested';
-      session_id: string;
-      request_id: string;
-      title: string;
-      preview: string | null;
-      agent_kind: AgentSessionKind;
-    }
-  | { kind: 'gatesUpdated'; session_id: string; gates: SessionGateSuiteResult }
-  | { kind: 'sessionDeleted'; session_id: string };
+  | { kind: 'transcriptAppended'; sessionId: string; entry: AgentTranscriptEntry }
+  | { kind: 'streamDelta'; sessionId: string; channel: string; text: string }
+  | { kind: 'approvalRequested'; sessionId: string; approval: PendingSessionApproval }
+  | { kind: 'gatesUpdated'; sessionId: string; gates: SessionGateSuiteResult }
+  | { kind: 'sessionDeleted'; sessionId: string };
 
 export type AgentSessionKind = 'builtIn' | 'acp';
 
@@ -3495,6 +3488,9 @@ export interface ManagedAgentSession {
   integratedAtMs?: number | null;
   integrationStrategy?: SessionIntegrationStrategy | null;
   pullRequestUrl?: string | null;
+  pendingApproval?: PendingSessionApproval | null;
+  acceptedReviewFiles: string[];
+  acceptedReviewHunks: string[];
 }
 
 export type ManagedSessionStatus =
@@ -3535,6 +3531,7 @@ export interface ManagedSessionSummary {
   comparisonGroupId?: string | null;
   entrySource?: string | null;
   pullRequestUrl?: string | null;
+  pendingApproval?: PendingSessionApproval | null;
 }
 
 export type MarkdownViewMode = 'source' | 'split' | 'preview';
@@ -3904,6 +3901,24 @@ export interface PendingJoinRequest {
   requestedAtMs: number;
 }
 
+export interface PendingSessionApproval {
+  sessionId: string;
+  approvalId: string;
+  /**
+   * `"tool"` | `"plan"` | `"budget"` | `"acp_permission"`
+   */
+  approvalKind: string;
+  agentKind: AgentSessionKind;
+  title: string;
+  toolName?: string | null;
+  commandOrDiffPreview?: string | null;
+  planMarkdown?: string | null;
+  budgetSpentUsd?: number | null;
+  budgetLimitUsd?: number | null;
+  acpSessionId?: string | null;
+  acpOptions: SessionApprovalOption[];
+}
+
 export interface PersistedAgentSession {
   id: string;
   workspaceRoot: string;
@@ -4149,6 +4164,12 @@ export interface SecretFinding {
 export type ServerDiscoverySource =
   'workspaceNodeModules' | 'workspaceVenv' | 'systemPath' | 'rustup' | 'javaEnv';
 
+export interface SessionApprovalOption {
+  optionId: string;
+  name: string;
+  kind: string;
+}
+
 export interface SessionCreatePrRequest {
   workspaceRoot: string;
   sessionId: string;
@@ -4184,6 +4205,7 @@ export interface SessionIntegrationResult {
   strategy: SessionIntegrationStrategy;
   hasConflicts: boolean;
   conflictingFiles: string[];
+  conflictRoot?: string | null;
   commitHash?: string | null;
   output: string;
 }
@@ -4200,6 +4222,10 @@ export interface SessionReviewDiff {
   files: AiFilePatch[];
   totalAdditions: number;
   totalDeletions: number;
+  acceptedFiles: string[];
+  acceptedHunks: string[];
+  acceptedHunkCount: number;
+  totalHunkCount: number;
 }
 
 export interface SftpEntry {

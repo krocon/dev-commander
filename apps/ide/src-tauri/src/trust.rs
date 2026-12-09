@@ -1431,6 +1431,15 @@ mod tests {
         .expect_err("agent_session_integrate must fail in Restricted Mode");
         assert_eq!(err_integrate.code, DcErrorCode::PermissionDenied);
 
+        let err_stop = crate::session_commands::agent_session_stop(
+            untrusted_str.clone(),
+            "s-1".to_string(),
+            state.clone(),
+        )
+        .await
+        .expect_err("agent_session_stop must fail in Restricted Mode");
+        assert_eq!(err_stop.code, DcErrorCode::PermissionDenied);
+
         let err_del_wt = crate::session_commands::agent_session_delete_worktree(
             untrusted_str.clone(),
             "s-1".to_string(),

@@ -132,11 +132,7 @@ impl AcpHost for IdeAcpHost {
 /// commands pass it directly to `require_trusted_workspace_or_active`.
 /// For managed worktree sessions, resolves to the authoritative source workspace root.
 async fn session_workspace_root(session_id: &str, state: &BackendState) -> Option<String> {
-    if let Some(src_ws) = state
-        .session_hub
-        .source_workspace_for_session(session_id)
-        .await
-    {
+    if let Some(src_ws) = state.session_hub.source_workspace_for_session(session_id) {
         return Some(src_ws);
     }
     state
@@ -377,10 +373,14 @@ pub async fn acp_respond_permission(
     } else {
         AcpPermissionDecision::Cancelled
     };
-    Ok(state
+    let resolved = state
         .acp_manager
         .respond_permission(&session_id, &request_id, decision)
-        .await)
+        .await;
+    if resolved {
+        state.session_hub.mark_approval_resolved(&session_id).await;
+    }
+    Ok(resolved)
 }
 
 #[tauri::command]
@@ -441,7 +441,17 @@ pub async fn acp_restart_session(
 ) -> DcResult<AcpSessionInfo> {
     let session_ws = session_workspace_root(&session_id, &state).await;
     require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
-    let host = Arc::new(IdeAcpHost::from_state(&state));
+    let host: Arc<dyn AcpHost> =
+        if let Some(source_ws) = state.session_hub.source_workspace_for_session(&session_id) {
+            Arc::new(
+                crate::session_commands::WorktreeAwareIdeAcpHost::from_state(
+                    PathBuf::from(source_ws),
+                    &state,
+                ),
+            )
+        } else {
+            Arc::new(IdeAcpHost::from_state(&state))
+        };
     let fresh_endpoint = live_ide_mcp_endpoint(&state);
     let (info, rx) = state
         .acp_manager

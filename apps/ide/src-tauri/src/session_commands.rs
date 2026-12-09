@@ -23,10 +23,11 @@ use dc_ai::{
     AgentSessionStore, AgentTranscriptEntry, AgentTranscriptKind, AiWorkflow, AsyncBudgetApprover,
     AsyncPlanApprover, AsyncToolApprover, CancellationHandle, CreateAgentSessionRequest,
     GateCheckResult, InlineReviewCommentRequest, ManagedAgentSession, ManagedSessionStatus,
-    ManagedSessionSummary, MultiSessionStore, PatchReviewStatus, SessionCreatePrRequest,
-    SessionGateConfig, SessionGateKind, SessionGateStatus, SessionGateSuiteResult,
-    SessionIntegrationResult, SessionIntegrationStrategy, SessionIsolationMode, SessionReviewDiff,
-    StartMultiAgentRequest, WorktreeDeletionReport, apply_session_review_decision,
+    ManagedSessionSummary, MultiSessionStore, PatchReviewStatus, PendingSessionApproval,
+    SessionApprovalOption, SessionCreatePrRequest, SessionGateConfig, SessionGateKind,
+    SessionGateStatus, SessionGateSuiteResult, SessionIntegrationResult,
+    SessionIntegrationStrategy, SessionIsolationMode, SessionReviewDiff, StartMultiAgentRequest,
+    WorktreeDeletionReport, apply_accepted_markers_to_review_diff, apply_session_review_decision,
     compute_session_review_diff, format_inline_review_prompt, integrate_session_branch,
     load_mcp_servers, prepare_session_worktree, remove_session_worktree, run_agent_loop_v2,
     run_sandboxed_gate, run_worktree_setup_command,
@@ -73,7 +74,7 @@ fn next_managed_session_id() -> String {
     format!("asess-{ts}-{seq}")
 }
 
-struct ActiveManagedRun {
+pub(crate) struct ActiveManagedRun {
     cancel: CancellationHandle,
     agent_kind: AgentSessionKind,
     source_workspace_root: PathBuf,
@@ -81,12 +82,66 @@ struct ActiveManagedRun {
     effective_root: PathBuf,
 }
 
+/// RAII concurrency slot reservation guard.
+///
+/// Guarantees that a reserved slot in `SessionHubRuntime::reserved_slots` (and any bound
+/// `active_runs` entry) is ALWAYS released on early error, panic, cancellation, or completion,
+/// eliminating TOCTOU races around `max_concurrent_sessions`.
+pub(crate) struct SessionRunSlotGuard {
+    hub: Arc<SessionHubRuntime>,
+    slot_key: String,
+    bound_session_id: Option<String>,
+}
+
+impl SessionRunSlotGuard {
+    /// Atomically binds this pre-reserved slot to a concrete `session_id` and registers its
+    /// `ActiveManagedRun` cancellation handle.
+    pub(crate) fn bind_active_run(&mut self, session_id: String, run: ActiveManagedRun) {
+        let old_key = std::mem::replace(&mut self.slot_key, session_id.clone());
+        self.bound_session_id = Some(session_id.clone());
+        if let Ok(mut reserved) = self.hub.reserved_slots.lock() {
+            reserved.remove(&old_key);
+            reserved.insert(session_id.clone());
+        }
+        if let Ok(mut runs) = self.hub.active_runs.lock() {
+            runs.insert(session_id, run);
+        }
+    }
+}
+
+impl Drop for SessionRunSlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut reserved) = self.hub.reserved_slots.lock() {
+            reserved.remove(&self.slot_key);
+            if let Some(ref sid) = self.bound_session_id {
+                reserved.remove(sid);
+            }
+        }
+        if let Some(ref sid) = self.bound_session_id
+            && let Ok(mut runs) = self.hub.active_runs.lock()
+        {
+            runs.remove(sid);
+        }
+    }
+}
+
 /// Shared runtime managing concurrent Built-in + ACP agent sessions and their broadcast event bus.
 pub struct SessionHubRuntime {
-    active_runs: AsyncMutex<HashMap<String, ActiveManagedRun>>,
+    /// Held only for brief, non-await critical sections so `cancel_all_sync` can lock reliably.
+    active_runs: StdMutex<HashMap<String, ActiveManagedRun>>,
+    /// Atomically reserved concurrency slot keys (placeholder tokens before provisioning,
+    /// swapped to `session_id` on start, released automatically by [`SessionRunSlotGuard::drop`]).
+    reserved_slots: StdMutex<HashSet<String>>,
+    /// Serializes limit checks + slot reservations so concurrent starts can never exceed
+    /// `max_concurrent_sessions` or global budgets via TOCTOU.
+    start_limit_gate: AsyncMutex<()>,
     /// Maps `session_id -> source_workspace_root` for active worktree ACP sessions so
     /// permission/mode commands check Workspace Trust against the authoritative source repo.
-    session_sources: AsyncMutex<HashMap<String, String>>,
+    session_sources: StdMutex<HashMap<String, String>>,
+    /// Per-worktree async mutex serializing temporary `node_modules` symlink & gate runs
+    /// so overlapping `agent_session_run_gates` calls never pull `node_modules` out from under
+    /// an active test process.
+    worktree_gate_locks: StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
     events_tx: broadcast::Sender<AgentSessionHubEvent>,
 }
 
@@ -94,8 +149,11 @@ impl SessionHubRuntime {
     pub fn new() -> Self {
         let (events_tx, _) = broadcast::channel(512);
         Self {
-            active_runs: AsyncMutex::new(HashMap::new()),
-            session_sources: AsyncMutex::new(HashMap::new()),
+            active_runs: StdMutex::new(HashMap::new()),
+            reserved_slots: StdMutex::new(HashSet::new()),
+            start_limit_gate: AsyncMutex::new(()),
+            session_sources: StdMutex::new(HashMap::new()),
+            worktree_gate_locks: StdMutex::new(HashMap::new()),
             events_tx,
         }
     }
@@ -108,30 +166,166 @@ impl SessionHubRuntime {
         let _ = self.events_tx.send(event);
     }
 
-    pub async fn active_ids(&self) -> HashSet<String> {
-        self.active_runs.lock().await.keys().cloned().collect()
+    pub fn active_ids(&self) -> HashSet<String> {
+        let mut ids = HashSet::new();
+        if let Ok(runs) = self.active_runs.lock() {
+            ids.extend(runs.keys().cloned());
+        }
+        if let Ok(reserved) = self.reserved_slots.lock() {
+            ids.extend(reserved.iter().cloned());
+        }
+        ids
     }
 
-    pub async fn source_workspace_for_session(&self, session_id: &str) -> Option<String> {
-        if let Some(run) = self.active_runs.lock().await.get(session_id) {
+    pub fn is_session_active(&self, session_id: &str) -> bool {
+        let in_runs = self
+            .active_runs
+            .lock()
+            .map(|g| g.contains_key(session_id))
+            .unwrap_or(false);
+        let in_reserved = self
+            .reserved_slots
+            .lock()
+            .map(|g| g.contains(session_id))
+            .unwrap_or(false);
+        in_runs || in_reserved
+    }
+
+    pub(crate) fn remove_active_run(&self, session_id: &str) -> Option<ActiveManagedRun> {
+        self.active_runs
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(session_id))
+    }
+
+    pub fn source_workspace_for_session(&self, session_id: &str) -> Option<String> {
+        if let Ok(runs) = self.active_runs.lock()
+            && let Some(run) = runs.get(session_id)
+        {
             return Some(run.source_workspace_root.to_string_lossy().into_owned());
         }
-        self.session_sources.lock().await.get(session_id).cloned()
-    }
-
-    pub async fn remember_session_source(&self, session_id: &str, source_ws: &str) {
         self.session_sources
             .lock()
-            .await
-            .insert(session_id.to_string(), source_ws.to_string());
+            .ok()
+            .and_then(|g| g.get(session_id).cloned())
     }
 
-    /// Best-effort synchronous teardown invoked during `RunEvent::Exit`.
+    pub fn remember_session_source(&self, session_id: &str, source_ws: &str) {
+        if let Ok(mut g) = self.session_sources.lock() {
+            g.insert(session_id.to_string(), source_ws.to_string());
+        }
+    }
+
+    pub fn worktree_gate_lock(&self, worktree_root: &Path) -> Arc<AsyncMutex<()>> {
+        let key =
+            std::fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
+        let mut guard = self
+            .worktree_gate_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            guard
+                .entry(key)
+                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+        )
+    }
+
+    /// Atomically verifies `max_concurrent_sessions` and global cost/token budgets under
+    /// `start_limit_gate` and reserves `count` RAII slots BEFORE worktree provisioning or spawn.
+    pub(crate) async fn reserve_run_slots(
+        self: &Arc<Self>,
+        store: MultiSessionStore,
+        workspace_root: PathBuf,
+        existing_session_id: Option<&str>,
+        count: usize,
+    ) -> DcResult<Vec<SessionRunSlotGuard>> {
+        let _gate = self.start_limit_gate.lock().await;
+        if let Some(sid) = existing_session_id
+            && self.is_session_active(sid)
+        {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!("Session `{sid}` is already running"),
+            ));
+        }
+        let occupied = self.active_ids();
+        let store_check = store.clone();
+        tokio::task::spawn_blocking(move || {
+            store_check.check_start_limits(&workspace_root, &occupied, count)
+        })
+        .await
+        .map_err(join_err)??;
+
+        let mut guards = Vec::with_capacity(count);
+        {
+            let mut reserved = self
+                .reserved_slots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for i in 0..count {
+                let token = if count == 1
+                    && let Some(sid) = existing_session_id
+                {
+                    sid.to_string()
+                } else {
+                    let seq = NEXT_MANAGED_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+                    format!("slot-{seq}-{i}")
+                };
+                reserved.insert(token.clone());
+                guards.push(SessionRunSlotGuard {
+                    hub: Arc::clone(self),
+                    slot_key: token,
+                    bound_session_id: None,
+                });
+            }
+        }
+        Ok(guards)
+    }
+
+    /// Clears any persisted `pending_approval` for `session_id` and transitions `AwaitingApproval`
+    /// back to `Running` immediately when an approval/permission response is submitted.
+    pub async fn mark_approval_resolved(&self, session_id: &str) {
+        let Some(ws_str) = self.source_workspace_for_session(session_id) else {
+            return;
+        };
+        let store = MultiSessionStore::new(hub_store_dir(&app_config_dir()));
+        let ws = PathBuf::from(ws_str);
+        let sid = session_id.to_string();
+        let updated = tokio::task::spawn_blocking(move || {
+            let mut sess = store.load_session(&ws, &sid).ok()?;
+            if sess.pending_approval.is_some()
+                || sess.status == ManagedSessionStatus::AwaitingApproval
+            {
+                sess.pending_approval = None;
+                if sess.status == ManagedSessionStatus::AwaitingApproval {
+                    sess.status = ManagedSessionStatus::Running;
+                    sess.status_detail = None;
+                }
+                sess.updated_at_ms = now_epoch_ms();
+                let _ = store.save_session(&sess);
+                return Some(ManagedSessionSummary::from(&sess));
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(summary) = updated {
+            self.emit(AgentSessionHubEvent::SessionUpdated {
+                session: Box::new(summary),
+            });
+        }
+    }
+
+    /// Synchronous teardown invoked during `RunEvent::Exit` (locks reliably via `StdMutex`).
     pub fn cancel_all_sync(&self) {
-        if let Ok(mut guard) = self.active_runs.try_lock() {
+        if let Ok(mut guard) = self.active_runs.lock() {
             for (_, run) in guard.drain() {
                 run.cancel.cancel();
             }
+        }
+        if let Ok(mut reserved) = self.reserved_slots.lock() {
+            reserved.clear();
         }
     }
 }
@@ -145,11 +339,22 @@ impl Default for SessionHubRuntime {
 /// ACP Host implementation for managed sessions that checks Workspace Trust against the
 /// authoritative `source_workspace_root` while strictly confining file/terminal operations
 /// inside the session's isolated `effective_root` (worktree or workspace).
-struct WorktreeAwareIdeAcpHost {
+pub(crate) struct WorktreeAwareIdeAcpHost {
     source_workspace_root: PathBuf,
     editors: Arc<StdMutex<HashMap<String, EditorSession>>>,
     lsp: Arc<LspOrchestrator>,
     pty: Arc<PtyManager>,
+}
+
+impl WorktreeAwareIdeAcpHost {
+    pub(crate) fn from_state(source_workspace_root: PathBuf, state: &BackendState) -> Self {
+        Self {
+            source_workspace_root,
+            editors: Arc::clone(&state.editors),
+            lsp: Arc::clone(&state.lsp),
+            pty: Arc::clone(&state.pty),
+        }
+    }
 }
 
 impl AcpHost for WorktreeAwareIdeAcpHost {
@@ -202,6 +407,29 @@ fn refresh_session_diff_stats(session: &mut ManagedAgentSession) {
     }
 }
 
+async fn refresh_session_diff_stats_async(session: &mut ManagedAgentSession) {
+    let sid = session.id.clone();
+    let eff = PathBuf::from(&session.effective_root);
+    let base_commit = session.base_commit.clone();
+    let branch_name = session.branch_name.clone();
+    let change_set = session.change_set.clone();
+    if let Ok(Ok(diff)) = tokio::task::spawn_blocking(move || {
+        compute_session_review_diff(
+            &sid,
+            &eff,
+            base_commit.as_deref(),
+            branch_name.as_deref(),
+            change_set.as_ref(),
+        )
+    })
+    .await
+    {
+        session.changed_files_count = diff.files.len();
+        session.additions = diff.total_additions;
+        session.deletions = diff.total_deletions;
+    }
+}
+
 fn persist_and_emit(
     store: &MultiSessionStore,
     hub: &SessionHubRuntime,
@@ -215,6 +443,25 @@ fn persist_and_emit(
     let _ = store.save_session(session);
     hub.emit(AgentSessionHubEvent::SessionUpdated {
         session: Box::new(ManagedSessionSummary::from(&*session)),
+    });
+}
+
+async fn persist_and_emit_async(
+    store: &MultiSessionStore,
+    hub: &SessionHubRuntime,
+    session: &mut ManagedAgentSession,
+) {
+    session.updated_at_ms = now_epoch_ms();
+    if let Some(started) = session.started_at_ms {
+        let end = session.finished_at_ms.unwrap_or(session.updated_at_ms);
+        session.duration_ms = end.saturating_sub(started);
+    }
+    let summary = ManagedSessionSummary::from(&*session);
+    let snapshot = session.clone();
+    let store_clone = store.clone();
+    let _ = tokio::task::spawn_blocking(move || store_clone.save_session(&snapshot)).await;
+    hub.emit(AgentSessionHubEvent::SessionUpdated {
+        session: Box::new(summary),
     });
 }
 
@@ -350,14 +597,33 @@ async fn provision_session_record(
         };
 
     // Execute optional worktree setup command strictly inside OS sandbox.
-    let setup_output = if let (Some(wt), Some(cmd)) =
-        (worktree_path.as_deref(), setup_cmd.as_deref())
-    {
-        let out = run_worktree_setup_command(Path::new(wt), cmd, Duration::from_secs(180)).await?;
-        Some(out)
-    } else {
-        None
-    };
+    // On failure, immediately clean up the freshly provisioned worktree + branch so no orphan remains.
+    let setup_output =
+        if let (Some(wt), Some(cmd)) = (worktree_path.as_deref(), setup_cmd.as_deref()) {
+            match run_worktree_setup_command(Path::new(wt), cmd, Duration::from_secs(180)).await {
+                Ok(out) => Some(out),
+                Err(err) => {
+                    let ws_cleanup = ws_root.clone();
+                    let wt_cleanup = PathBuf::from(wt);
+                    let branch_cleanup = branch_name.clone();
+                    let base_cleanup = base_branch.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = remove_session_worktree(
+                            &ws_cleanup,
+                            &wt_cleanup,
+                            branch_cleanup.as_deref(),
+                            base_cleanup.as_deref(),
+                            true,
+                            true,
+                        );
+                    })
+                    .await;
+                    return Err(err);
+                }
+            }
+        } else {
+            None
+        };
 
     let now = now_epoch_ms();
     let agent_label = req
@@ -423,6 +689,9 @@ async fn provision_session_record(
         integrated_at_ms: None,
         integration_strategy: None,
         pull_request_url: None,
+        pending_approval: None,
+        accepted_review_files: Vec::new(),
+        accepted_review_hunks: Vec::new(),
     };
 
     let s_clone = session.clone();
@@ -441,31 +710,38 @@ async fn spawn_managed_session_turn(
     mut session: ManagedAgentSession,
     prompt_text: String,
     is_resume: bool,
+    pre_reserved_slot: Option<SessionRunSlotGuard>,
 ) -> DcResult<ManagedAgentSession> {
     let config_dir = app_config_dir();
     let store = MultiSessionStore::new(hub_store_dir(&config_dir));
     let hub = Arc::clone(&state.session_hub);
     let session_id = session.id.clone();
 
-    // Enforce concurrency & global budget limits strictly in Rust.
-    {
-        let active_ids = hub.active_ids().await;
-        if active_ids.contains(&session_id) {
-            return Err(DcError::new(
-                DcErrorCode::InvalidInput,
-                format!("Session `{session_id}` is already running"),
-            ));
+    // Use a pre-reserved RAII slot (eliminating TOCTOU) or reserve one atomically now.
+    let mut slot_guard = match pre_reserved_slot {
+        Some(g) => g,
+        None => {
+            let mut guards = hub
+                .reserve_run_slots(
+                    store.clone(),
+                    PathBuf::from(&session.workspace_root),
+                    Some(&session_id),
+                    1,
+                )
+                .await?;
+            guards.pop().ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::Internal,
+                    "Failed to acquire concurrency slot guard",
+                )
+            })?
         }
-        let ws = PathBuf::from(&session.workspace_root);
-        let store_check = store.clone();
-        tokio::task::spawn_blocking(move || store_check.check_start_limits(&ws, &active_ids, 1))
-            .await
-            .map_err(join_err)??;
-    }
+    };
 
     let now = now_epoch_ms();
     session.status = ManagedSessionStatus::Running;
     session.status_detail = None;
+    session.pending_approval = None;
     if session.started_at_ms.is_none() {
         session.started_at_ms = Some(now);
     }
@@ -480,12 +756,11 @@ async fn spawn_managed_session_turn(
         None,
         None,
     );
-    persist_and_emit(&store, &hub, &mut session);
-    hub.remember_session_source(&session_id, &session.workspace_root)
-        .await;
+    persist_and_emit_async(&store, &hub, &mut session).await;
+    hub.remember_session_source(&session_id, &session.workspace_root);
 
     let cancel = CancellationHandle::new();
-    hub.active_runs.lock().await.insert(
+    slot_guard.bind_active_run(
         session_id.clone(),
         ActiveManagedRun {
             cancel: cancel.clone(),
@@ -505,6 +780,7 @@ async fn spawn_managed_session_turn(
                 prompt_text,
                 is_resume,
                 cancel,
+                slot_guard,
                 config_dir,
             )
             .await;
@@ -517,6 +793,7 @@ async fn spawn_managed_session_turn(
                 session.clone(),
                 prompt_text,
                 cancel,
+                slot_guard,
                 config_dir,
             )
             .await;
@@ -535,6 +812,7 @@ async fn spawn_builtin_background_task(
     prompt_text: String,
     is_resume: bool,
     cancel: CancellationHandle,
+    slot_guard: SessionRunSlotGuard,
     config_dir: PathBuf,
 ) {
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
@@ -564,6 +842,8 @@ async fn spawn_builtin_background_task(
     let session_id = session.id.clone();
 
     tokio::spawn(async move {
+        // Owns the concurrency slot for the entire lifetime of this background turn.
+        let _slot_guard = slot_guard;
         let eff_path = PathBuf::from(&session.effective_root);
         let hist_dir = history_dir_for_workspace(&config_dir);
         let v2_sessions_dir = agent_sessions_dir(&config_dir);
@@ -598,19 +878,19 @@ async fn spawn_builtin_background_task(
             Ok(Err(err)) => {
                 session.status = ManagedSessionStatus::Error;
                 session.status_detail = Some(err.message);
+                session.pending_approval = None;
                 session.finished_at_ms = Some(now_epoch_ms());
-                persist_and_emit(&store, &hub, &mut session);
+                persist_and_emit_async(&store, &hub, &mut session).await;
                 active_agents.lock().await.remove(&session_id);
-                hub.active_runs.lock().await.remove(&session_id);
                 return;
             }
             Err(err) => {
                 session.status = ManagedSessionStatus::Error;
                 session.status_detail = Some(err.to_string());
+                session.pending_approval = None;
                 session.finished_at_ms = Some(now_epoch_ms());
-                persist_and_emit(&store, &hub, &mut session);
+                persist_and_emit_async(&store, &hub, &mut session).await;
                 active_agents.lock().await.remove(&session_id);
-                hub.active_runs.lock().await.remove(&session_id);
                 return;
             }
         };
@@ -619,11 +899,32 @@ async fn spawn_builtin_background_task(
             provider_cfg.model = m.to_string();
         }
 
+        // Serialized async persister channel so the sync `AgentEvent` callback NEVER performs
+        // blocking Disk or Git I/O on a Tokio worker thread.
+        let (persist_tx, mut persist_rx) =
+            tokio::sync::mpsc::unbounded_channel::<(ManagedAgentSession, bool)>();
+        let store_bg = store.clone();
+        let hub_bg = Arc::clone(&hub);
+        let persister_handle = tokio::spawn(async move {
+            while let Some((mut snap, refresh_diff)) = persist_rx.recv().await {
+                if refresh_diff {
+                    refresh_session_diff_stats_async(&mut snap).await;
+                }
+                persist_and_emit_async(&store_bg, &hub_bg, &mut snap).await;
+            }
+        });
+
+        let session_shared = Arc::new(StdMutex::new(session));
+
         let approvals_cb = Arc::clone(&pending_approvals);
         let cancel_cb = cancel.clone();
+        let sess_after_tool = Arc::clone(&session_shared);
+        let tx_after_tool = persist_tx.clone();
         let approver: AsyncToolApprover = Box::new(move |call| {
             let map = Arc::clone(&approvals_cb);
             let ch = cancel_cb.clone();
+            let sess_ref = Arc::clone(&sess_after_tool);
+            let tx_ref = tx_after_tool.clone();
             Box::pin(async move {
                 let (tx, rx) = oneshot::channel();
                 map.lock().await.insert(call.id.clone(), tx);
@@ -632,15 +933,27 @@ async fn spawn_builtin_background_task(
                     res = rx => res.unwrap_or(false),
                 };
                 map.lock().await.remove(&call.id);
+                if let Ok(mut s) = sess_ref.lock() {
+                    s.pending_approval = None;
+                    if s.status == ManagedSessionStatus::AwaitingApproval {
+                        s.status = ManagedSessionStatus::Running;
+                        s.status_detail = None;
+                    }
+                    let _ = tx_ref.send((s.clone(), false));
+                }
                 approved
             })
         });
 
         let plan_cb = Arc::clone(&pending_plan);
         let cancel_plan = cancel.clone();
+        let sess_after_plan = Arc::clone(&session_shared);
+        let tx_after_plan = persist_tx.clone();
         let plan_approver: AsyncPlanApprover = Box::new(move |_summary, _steps| {
             let slot = Arc::clone(&plan_cb);
             let ch = cancel_plan.clone();
+            let sess_ref = Arc::clone(&sess_after_plan);
+            let tx_ref = tx_after_plan.clone();
             Box::pin(async move {
                 let (tx, rx) = oneshot::channel();
                 *slot.lock().await = Some(tx);
@@ -649,15 +962,27 @@ async fn spawn_builtin_background_task(
                     res = rx => res.unwrap_or(AgentPlanDecision::Reject),
                 };
                 *slot.lock().await = None;
+                if let Ok(mut s) = sess_ref.lock() {
+                    s.pending_approval = None;
+                    if s.status == ManagedSessionStatus::AwaitingApproval {
+                        s.status = ManagedSessionStatus::Running;
+                        s.status_detail = None;
+                    }
+                    let _ = tx_ref.send((s.clone(), false));
+                }
                 decision
             })
         });
 
         let budget_cb = Arc::clone(&pending_budget);
         let cancel_budget = cancel.clone();
+        let sess_after_budget = Arc::clone(&session_shared);
+        let tx_after_budget = persist_tx.clone();
         let budget_approver: AsyncBudgetApprover = Box::new(move |_reason, _status| {
             let slot = Arc::clone(&budget_cb);
             let ch = cancel_budget.clone();
+            let sess_ref = Arc::clone(&sess_after_budget);
+            let tx_ref = tx_after_budget.clone();
             Box::pin(async move {
                 let (tx, rx) = oneshot::channel();
                 *slot.lock().await = Some(tx);
@@ -666,6 +991,14 @@ async fn spawn_builtin_background_task(
                     res = rx => res.unwrap_or(AgentBudgetDecision::Abort),
                 };
                 *slot.lock().await = None;
+                if let Ok(mut s) = sess_ref.lock() {
+                    s.pending_approval = None;
+                    if s.status == ManagedSessionStatus::AwaitingApproval {
+                        s.status = ManagedSessionStatus::Running;
+                        s.status_detail = None;
+                    }
+                    let _ = tx_ref.send((s.clone(), false));
+                }
                 decision
             })
         });
@@ -673,12 +1006,16 @@ async fn spawn_builtin_background_task(
         let index_db =
             WorkspaceIndexStore::default_cache_db_path(&config_dir.join("cache"), &eff_path);
         let v2_store = AgentSessionStore::new(&v2_sessions_dir);
+        let (mode, budget_config) = {
+            let guard = session_shared.lock().unwrap_or_else(|e| e.into_inner());
+            (guard.mode, guard.budget_config.clone())
+        };
         let req = AgentLoopV2Request {
             session_id: session_id.clone(),
             goal: prompt_text,
-            mode: session.mode,
+            mode,
             resume_session,
-            budget: session.budget_config.clone(),
+            budget: budget_config,
             thinking: None,
             subagent_depth: 0,
             read_only_subagent: false,
@@ -699,8 +1036,7 @@ async fn spawn_builtin_background_task(
         };
 
         let hub_ev = Arc::clone(&hub);
-        let store_ev = store.clone();
-        let session_shared = Arc::new(StdMutex::new(session));
+        let tx_ev = persist_tx.clone();
         let session_for_cb = Arc::clone(&session_shared);
 
         let res = run_agent_loop_v2(req, ctx, move |ev| {
@@ -723,40 +1059,84 @@ async fn spawn_builtin_background_task(
                     });
                 }
                 AgentEvent::ToolCallRequested { call } => {
+                    let tool_name = format!("{:?}", call.tool);
+                    let approval = PendingSessionApproval {
+                        session_id: s.id.clone(),
+                        approval_id: call.id.clone(),
+                        approval_kind: "tool".to_string(),
+                        agent_kind: AgentSessionKind::BuiltIn,
+                        title: format!("Approve {tool_name}"),
+                        tool_name: Some(tool_name.clone()),
+                        command_or_diff_preview: call
+                            .approval_preview
+                            .clone()
+                            .or_else(|| serde_json::to_string(&call.arguments).ok()),
+                        plan_markdown: None,
+                        budget_spent_usd: None,
+                        budget_limit_usd: None,
+                        acp_session_id: None,
+                        acp_options: Vec::new(),
+                    };
                     s.status = ManagedSessionStatus::AwaitingApproval;
-                    s.status_detail = Some(format!("Approval needed: {:?}", call.tool));
+                    s.status_detail = Some(format!("Approval needed: {tool_name}"));
+                    s.pending_approval = Some(approval.clone());
                     hub_ev.emit(AgentSessionHubEvent::ApprovalRequested {
                         session_id: s.id.clone(),
-                        request_id: call.id.clone(),
-                        title: format!("Approve {:?}", call.tool),
-                        preview: call.approval_preview.clone(),
-                        agent_kind: AgentSessionKind::BuiltIn,
+                        approval: Box::new(approval),
                     });
-                    persist_and_emit(&store_ev, &hub_ev, &mut s);
+                    let _ = tx_ev.send((s.clone(), false));
                 }
-                AgentEvent::PlanApprovalRequested { summary, .. } => {
+                AgentEvent::PlanApprovalRequested { summary, steps } => {
+                    let mut md = format!("{summary}\n");
+                    for (i, step) in steps.iter().enumerate() {
+                        md.push_str(&format!("{}. {}\n", i + 1, step.title));
+                    }
+                    let approval = PendingSessionApproval {
+                        session_id: s.id.clone(),
+                        approval_id: "plan".to_string(),
+                        approval_kind: "plan".to_string(),
+                        agent_kind: AgentSessionKind::BuiltIn,
+                        title: "Approve execution plan".to_string(),
+                        tool_name: None,
+                        command_or_diff_preview: Some(summary.clone()),
+                        plan_markdown: Some(md),
+                        budget_spent_usd: None,
+                        budget_limit_usd: None,
+                        acp_session_id: None,
+                        acp_options: Vec::new(),
+                    };
                     s.status = ManagedSessionStatus::AwaitingApproval;
                     s.status_detail = Some(format!("Plan awaiting approval: {summary}"));
+                    s.pending_approval = Some(approval.clone());
                     hub_ev.emit(AgentSessionHubEvent::ApprovalRequested {
                         session_id: s.id.clone(),
-                        request_id: "plan".to_string(),
-                        title: "Approve execution plan".to_string(),
-                        preview: Some(summary),
-                        agent_kind: AgentSessionKind::BuiltIn,
+                        approval: Box::new(approval),
                     });
-                    persist_and_emit(&store_ev, &hub_ev, &mut s);
+                    let _ = tx_ev.send((s.clone(), false));
                 }
-                AgentEvent::BudgetExceeded { reason, .. } => {
+                AgentEvent::BudgetExceeded { reason, status } => {
+                    let approval = PendingSessionApproval {
+                        session_id: s.id.clone(),
+                        approval_id: "budget".to_string(),
+                        approval_kind: "budget".to_string(),
+                        agent_kind: AgentSessionKind::BuiltIn,
+                        title: "Budget limit reached".to_string(),
+                        tool_name: None,
+                        command_or_diff_preview: Some(reason.clone()),
+                        plan_markdown: None,
+                        budget_spent_usd: Some(status.used_cost_usd),
+                        budget_limit_usd: status.max_cost_usd,
+                        acp_session_id: None,
+                        acp_options: Vec::new(),
+                    };
                     s.status = ManagedSessionStatus::AwaitingApproval;
-                    s.status_detail = Some(reason.clone());
+                    s.status_detail = Some(reason);
+                    s.pending_approval = Some(approval.clone());
                     hub_ev.emit(AgentSessionHubEvent::ApprovalRequested {
                         session_id: s.id.clone(),
-                        request_id: "budget".to_string(),
-                        title: "Budget limit reached".to_string(),
-                        preview: Some(reason),
-                        agent_kind: AgentSessionKind::BuiltIn,
+                        approval: Box::new(approval),
                     });
-                    persist_and_emit(&store_ev, &hub_ev, &mut s);
+                    let _ = tx_ev.send((s.clone(), false));
                 }
                 AgentEvent::BudgetUpdated { status } => {
                     s.used_tokens = status.used_tokens;
@@ -765,23 +1145,27 @@ async fn spawn_builtin_background_task(
                     if s.status == ManagedSessionStatus::AwaitingApproval {
                         s.status = ManagedSessionStatus::Running;
                         s.status_detail = None;
+                        s.pending_approval = None;
                     }
-                    persist_and_emit(&store_ev, &hub_ev, &mut s);
+                    let _ = tx_ev.send((s.clone(), false));
                 }
                 AgentEvent::ChangeSetProposed { change_set } => {
                     s.change_set = Some(change_set);
-                    refresh_session_diff_stats(&mut s);
-                    persist_and_emit(&store_ev, &hub_ev, &mut s);
+                    let _ = tx_ev.send((s.clone(), true));
                 }
                 _ => {}
             }
         })
         .await;
 
+        drop(persist_tx);
+        let _ = persister_handle.await;
+
         let mut final_session = match session_shared.lock() {
             Ok(guard) => guard.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         };
+        final_session.pending_approval = None;
 
         match res {
             Ok(result) => {
@@ -834,7 +1218,7 @@ async fn spawn_builtin_background_task(
                 };
                 final_session.status_detail = None;
                 final_session.finished_at_ms = Some(now_epoch_ms());
-                refresh_session_diff_stats(&mut final_session);
+                refresh_session_diff_stats_async(&mut final_session).await;
             }
             Err(err) => {
                 final_session.status =
@@ -857,17 +1241,12 @@ async fn spawn_builtin_background_task(
             }
         }
 
-        let store_final = store.clone();
-        let hub_final = Arc::clone(&hub);
-        let _ = tokio::task::spawn_blocking(move || {
-            persist_and_emit(&store_final, &hub_final, &mut final_session);
-        })
-        .await;
+        persist_and_emit_async(&store, &hub, &mut final_session).await;
         active_agents.lock().await.remove(&session_id);
-        hub.active_runs.lock().await.remove(&session_id);
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn spawn_acp_background_task(
     state: &BackendState,
     store: MultiSessionStore,
@@ -875,6 +1254,7 @@ async fn spawn_acp_background_task(
     mut session: ManagedAgentSession,
     prompt_text: String,
     cancel: CancellationHandle,
+    slot_guard: SessionRunSlotGuard,
     config_dir: PathBuf,
 ) {
     let acp_manager = Arc::clone(&state.acp_manager);
@@ -886,6 +1266,8 @@ async fn spawn_acp_background_task(
     let session_id = session.id.clone();
 
     tokio::spawn(async move {
+        // Owns the concurrency slot for the entire lifetime of this background turn.
+        let _slot_guard = slot_guard;
         let source_ws = PathBuf::from(&session.workspace_root);
         let eff_root = PathBuf::from(&session.effective_root);
 
@@ -923,17 +1305,17 @@ async fn spawn_acp_background_task(
                 Ok(Err(err)) => {
                     session.status = ManagedSessionStatus::Error;
                     session.status_detail = Some(err.message);
+                    session.pending_approval = None;
                     session.finished_at_ms = Some(now_epoch_ms());
-                    persist_and_emit(&store, &hub, &mut session);
-                    hub.active_runs.lock().await.remove(&session_id);
+                    persist_and_emit_async(&store, &hub, &mut session).await;
                     return;
                 }
                 Err(err) => {
                     session.status = ManagedSessionStatus::Error;
                     session.status_detail = Some(err.to_string());
+                    session.pending_approval = None;
                     session.finished_at_ms = Some(now_epoch_ms());
-                    persist_and_emit(&store, &hub, &mut session);
-                    hub.active_runs.lock().await.remove(&session_id);
+                    persist_and_emit_async(&store, &hub, &mut session).await;
                     return;
                 }
             };
@@ -959,21 +1341,21 @@ async fn spawn_acp_background_task(
             match acp_manager.start_session(launch_cfg, host).await {
                 Ok((info, rx)) => {
                     session.acp_session_id = Some(info.acp_session_id);
-                    persist_and_emit(&store, &hub, &mut session);
+                    persist_and_emit_async(&store, &hub, &mut session).await;
                     maybe_rx = Some(rx);
                 }
                 Err(err) => {
                     session.status = ManagedSessionStatus::Error;
                     session.status_detail = Some(err.message);
+                    session.pending_approval = None;
                     session.finished_at_ms = Some(now_epoch_ms());
-                    persist_and_emit(&store, &hub, &mut session);
-                    hub.active_runs.lock().await.remove(&session_id);
+                    persist_and_emit_async(&store, &hub, &mut session).await;
                     return;
                 }
             }
         }
 
-        // Relay ACP events into our Session Hub broadcast & persistent store.
+        // Relay ACP events into our Session Hub broadcast & persistent store (all Disk/Git via spawn_blocking).
         let session_shared = Arc::new(AsyncMutex::new(session));
         let assistant_buf = Arc::new(AsyncMutex::new(String::new()));
         let relay_handle = if let Some(mut rx) = maybe_rx {
@@ -1006,16 +1388,36 @@ async fn spawn_acp_background_task(
                             }
                             AcpEvent::PermissionRequested { request, .. } => {
                                 let mut s = sess_ev.lock().await;
+                                let approval = PendingSessionApproval {
+                                    session_id: s.id.clone(),
+                                    approval_id: request.request_id.clone(),
+                                    approval_kind: "acp_permission".to_string(),
+                                    agent_kind: AgentSessionKind::Acp,
+                                    title: request.title.clone(),
+                                    tool_name: request.tool_name.clone(),
+                                    command_or_diff_preview: request.preview.clone(),
+                                    plan_markdown: None,
+                                    budget_spent_usd: None,
+                                    budget_limit_usd: None,
+                                    acp_session_id: Some(s.id.clone()),
+                                    acp_options: request
+                                        .options
+                                        .iter()
+                                        .map(|o| SessionApprovalOption {
+                                            option_id: o.option_id.clone(),
+                                            name: o.name.clone(),
+                                            kind: o.kind.clone(),
+                                        })
+                                        .collect(),
+                                };
                                 s.status = ManagedSessionStatus::AwaitingApproval;
                                 s.status_detail = Some(request.title.clone());
+                                s.pending_approval = Some(approval.clone());
                                 hub_ev.emit(AgentSessionHubEvent::ApprovalRequested {
                                     session_id: s.id.clone(),
-                                    request_id: request.request_id.clone(),
-                                    title: request.title.clone(),
-                                    preview: request.preview.clone(),
-                                    agent_kind: AgentSessionKind::Acp,
+                                    approval: Box::new(approval),
                                 });
-                                persist_and_emit(&store_ev, &hub_ev, &mut s);
+                                persist_and_emit_async(&store_ev, &hub_ev, &mut s).await;
                             }
                             AcpEvent::UsageUpdated { usage, .. } => {
                                 let mut s = sess_ev.lock().await;
@@ -1026,25 +1428,30 @@ async fn spawn_acp_background_task(
                                     s.used_cost_usd = cost;
                                     s.cost_known = true;
                                 }
-                                persist_and_emit(&store_ev, &hub_ev, &mut s);
+                                persist_and_emit_async(&store_ev, &hub_ev, &mut s).await;
                             }
                             AcpEvent::DiffReported { .. } => {
                                 let mut s = sess_ev.lock().await;
-                                if s.status == ManagedSessionStatus::AwaitingApproval {
+                                if s.status == ManagedSessionStatus::AwaitingApproval
+                                    || s.pending_approval.is_some()
+                                {
                                     s.status = ManagedSessionStatus::Running;
                                     s.status_detail = None;
+                                    s.pending_approval = None;
                                 }
-                                refresh_session_diff_stats(&mut s);
-                                persist_and_emit(&store_ev, &hub_ev, &mut s);
+                                refresh_session_diff_stats_async(&mut s).await;
+                                persist_and_emit_async(&store_ev, &hub_ev, &mut s).await;
                             }
                             AcpEvent::ToolCallUpdate { call, .. } => {
                                 let mut s = sess_ev.lock().await;
-                                if s.status == ManagedSessionStatus::AwaitingApproval
+                                if (s.status == ManagedSessionStatus::AwaitingApproval
+                                    || s.pending_approval.is_some())
                                     && call.status != "pending"
                                 {
                                     s.status = ManagedSessionStatus::Running;
                                     s.status_detail = None;
-                                    persist_and_emit(&store_ev, &hub_ev, &mut s);
+                                    s.pending_approval = None;
+                                    persist_and_emit_async(&store_ev, &hub_ev, &mut s).await;
                                 }
                             }
                             _ => {}
@@ -1081,6 +1488,7 @@ async fn spawn_acp_background_task(
         }
 
         let mut final_session = session_shared.lock().await.clone();
+        final_session.pending_approval = None;
         let collected_text = assistant_buf.lock().await.clone();
         if !collected_text.trim().is_empty() {
             append_transcript(
@@ -1112,7 +1520,7 @@ async fn spawn_acp_background_task(
                 };
                 final_session.status_detail = None;
                 final_session.finished_at_ms = Some(now_epoch_ms());
-                refresh_session_diff_stats(&mut final_session);
+                refresh_session_diff_stats_async(&mut final_session).await;
             }
             Err(err) => {
                 final_session.status =
@@ -1135,13 +1543,7 @@ async fn spawn_acp_background_task(
             }
         }
 
-        let store_final = store.clone();
-        let hub_final = Arc::clone(&hub);
-        let _ = tokio::task::spawn_blocking(move || {
-            persist_and_emit(&store_final, &hub_final, &mut final_session);
-        })
-        .await;
-        hub.active_runs.lock().await.remove(&session_id);
+        persist_and_emit_async(&store, &hub, &mut final_session).await;
     });
 }
 
@@ -1176,7 +1578,7 @@ pub async fn agent_session_list(
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<ManagedSessionSummary>> {
     require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
-    let active_ids = state.session_hub.active_ids().await;
+    let active_ids = state.session_hub.active_ids();
     let dir = hub_store_dir(&app_config_dir());
     let ws = PathBuf::from(workspace_root);
     let inc = include_archived.unwrap_or(false);
@@ -1194,7 +1596,7 @@ pub async fn agent_session_get(
     state: State<'_, BackendState>,
 ) -> DcResult<ManagedAgentSession> {
     require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
-    let active_ids = state.session_hub.active_ids().await;
+    let active_ids = state.session_hub.active_ids();
     let dir = hub_store_dir(&app_config_dir());
     let ws = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || {
@@ -1237,20 +1639,21 @@ pub async fn agent_session_create_and_start(
 ) -> DcResult<ManagedAgentSession> {
     require_trusted_workspace_or_active(Some(&request.workspace_root), &state)?;
 
-    // Check limits BEFORE provisioning a worktree so we never leave orphan worktrees on cap error.
+    // Atomically check limits & reserve a concurrency slot BEFORE provisioning a worktree
+    // so concurrent starts cannot race past `max_concurrent_sessions` or leave orphan worktrees.
     let config_dir = app_config_dir();
-    if request.auto_start {
-        let active_ids = state.session_hub.active_ids().await;
-        let store_dir = hub_store_dir(&config_dir);
-        let ws = PathBuf::from(&request.workspace_root);
-        tokio::task::spawn_blocking(move || {
-            MultiSessionStore::new(store_dir).check_start_limits(&ws, &active_ids, 1)
-        })
-        .await
-        .map_err(join_err)??;
-    }
+    let should_start = request.auto_start && !request.prompt.trim().is_empty();
+    let reserved_slot = if should_start {
+        let store = MultiSessionStore::new(hub_store_dir(&config_dir));
+        let mut guards = state
+            .session_hub
+            .reserve_run_slots(store, PathBuf::from(&request.workspace_root), None, 1)
+            .await?;
+        guards.pop()
+    } else {
+        None
+    };
 
-    let auto_start = request.auto_start;
     let initial_prompt = request.prompt.clone();
     let session = provision_session_record(request, config_dir).await?;
     state
@@ -1259,8 +1662,8 @@ pub async fn agent_session_create_and_start(
             session: Box::new(ManagedSessionSummary::from(&session)),
         });
 
-    if auto_start && !initial_prompt.trim().is_empty() {
-        spawn_managed_session_turn(&state, session, initial_prompt, false).await
+    if should_start {
+        spawn_managed_session_turn(&state, session, initial_prompt, false, reserved_slot).await
     } else {
         Ok(session)
     }
@@ -1280,20 +1683,18 @@ pub async fn agent_session_start_multi(
     }
 
     let config_dir = app_config_dir();
-    let active_ids = state.session_hub.active_ids().await;
-    let store_dir = hub_store_dir(&config_dir);
-    let ws = PathBuf::from(&request.workspace_root);
     let count = request.targets.len();
-    tokio::task::spawn_blocking(move || {
-        MultiSessionStore::new(store_dir).check_start_limits(&ws, &active_ids, count)
-    })
-    .await
-    .map_err(join_err)??;
+    let store = MultiSessionStore::new(hub_store_dir(&config_dir));
+    let mut reserved_slots = state
+        .session_hub
+        .reserve_run_slots(store, PathBuf::from(&request.workspace_root), None, count)
+        .await?;
 
     let group_id = format!("cmp-{}", now_epoch_ms());
     let mut created = Vec::with_capacity(count);
 
     for (idx, target) in request.targets.into_iter().enumerate() {
+        let slot = reserved_slots.pop();
         let target_label = target
             .agent_label
             .clone()
@@ -1321,7 +1722,7 @@ pub async fn agent_session_start_multi(
         };
         let sess = provision_session_record(create_req, config_dir.clone()).await?;
         let started =
-            spawn_managed_session_turn(&state, sess, request.prompt.clone(), false).await?;
+            spawn_managed_session_turn(&state, sess, request.prompt.clone(), false, slot).await?;
         created.push(started);
     }
 
@@ -1351,7 +1752,7 @@ pub async fn agent_session_send_prompt(
             .await
             .map_err(join_err)??;
 
-    spawn_managed_session_turn(&state, session, trimmed, true).await
+    spawn_managed_session_turn(&state, session, trimmed, true, None).await
 }
 
 #[tauri::command]
@@ -1360,13 +1761,8 @@ pub async fn agent_session_stop(
     session_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<ManagedAgentSession> {
-    if let Some(run) = state
-        .session_hub
-        .active_runs
-        .lock()
-        .await
-        .remove(&session_id)
-    {
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
+    if let Some(run) = state.session_hub.remove_active_run(&session_id) {
         run.cancel.cancel();
         if run.agent_kind == AgentSessionKind::Acp {
             let _ = state.acp_manager.cancel_prompt(&session_id).await;
@@ -1388,9 +1784,10 @@ pub async fn agent_session_stop(
     tokio::task::spawn_blocking(move || {
         let store = MultiSessionStore::new(dir);
         let mut sess = store.load_session(&ws, &session_id)?;
-        if sess.status.is_active_run() {
+        if sess.status.is_active_run() || sess.pending_approval.is_some() {
             sess.status = ManagedSessionStatus::Cancelled;
             sess.status_detail = Some("Stopped by user".to_string());
+            sess.pending_approval = None;
             sess.finished_at_ms = Some(now_epoch_ms());
             persist_and_emit(&store, &hub, &mut sess);
         }
@@ -1428,7 +1825,7 @@ pub async fn agent_session_resume(
             )
         });
 
-    spawn_managed_session_turn(&state, session, follow_up, true).await
+    spawn_managed_session_turn(&state, session, follow_up, true, None).await
 }
 
 #[tauri::command]
@@ -1443,10 +1840,29 @@ pub async fn agent_session_duplicate(
     let dir = hub_store_dir(&config_dir);
     let ws = PathBuf::from(&workspace_root);
     let sid = session_id.clone();
-    let orig =
-        tokio::task::spawn_blocking(move || MultiSessionStore::new(dir).load_session(&ws, &sid))
-            .await
-            .map_err(join_err)??;
+    let dir_load = dir.clone();
+    let ws_load = ws.clone();
+    let orig = tokio::task::spawn_blocking(move || {
+        MultiSessionStore::new(dir_load).load_session(&ws_load, &sid)
+    })
+    .await
+    .map_err(join_err)??;
+
+    let should_start = auto_start.unwrap_or(false) && !orig.initial_prompt.trim().is_empty();
+    let reserved_slot = if should_start {
+        let mut guards = state
+            .session_hub
+            .reserve_run_slots(
+                MultiSessionStore::new(dir),
+                PathBuf::from(&orig.workspace_root),
+                None,
+                1,
+            )
+            .await?;
+        guards.pop()
+    } else {
+        None
+    };
 
     let req = CreateAgentSessionRequest {
         workspace_root: orig.workspace_root,
@@ -1467,9 +1883,8 @@ pub async fn agent_session_duplicate(
         gate_config: Some(orig.gate_config),
         comparison_group_id: orig.comparison_group_id,
         entry_source: Some("duplicate".to_string()),
-        auto_start: auto_start.unwrap_or(false),
+        auto_start: should_start,
     };
-    let should_start = req.auto_start;
     let prompt = req.prompt.clone();
     let dup = provision_session_record(req, config_dir).await?;
     state
@@ -1477,8 +1892,8 @@ pub async fn agent_session_duplicate(
         .emit(AgentSessionHubEvent::SessionUpdated {
             session: Box::new(ManagedSessionSummary::from(&dup)),
         });
-    if should_start && !prompt.trim().is_empty() {
-        spawn_managed_session_turn(&state, dup, prompt, false).await
+    if should_start {
+        spawn_managed_session_turn(&state, dup, prompt, false, reserved_slot).await
     } else {
         Ok(dup)
     }
@@ -1545,15 +1960,29 @@ pub async fn agent_session_delete_worktree(
         });
     };
 
-    if force {
-        if let Some(run) = state
-            .session_hub
-            .active_runs
+    let is_active =
+        state.session_hub.is_session_active(&session_id) || session.status.is_active_run();
+    if is_active && !force {
+        return Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "Worktree deletion blocked: session is still running/awaiting approval. Stop the session first or confirm with force=true.",
+            Path::new(&wt_path_str),
+        ));
+    }
+
+    // Stop any running background task / built-in agent / ACP subprocess before removing the worktree.
+    if is_active || force {
+        if let Some(run) = state.session_hub.remove_active_run(&session_id) {
+            run.cancel.cancel();
+        }
+        if let Some(ctrl) = state
+            .ai_registry
+            .active_agents
             .lock()
             .await
-            .remove(&session_id)
+            .get(&session_id)
         {
-            run.cancel.cancel();
+            ctrl.cancel.cancel();
         }
         let _ = state.acp_manager.stop_session(&session_id).await;
     }
@@ -1573,6 +2002,11 @@ pub async fn agent_session_delete_worktree(
             updated.worktree_path = None;
             if report.branch_deleted {
                 updated.branch_name = None;
+            }
+            if updated.status.is_active_run() {
+                updated.status = ManagedSessionStatus::Cancelled;
+                updated.pending_approval = None;
+                updated.finished_at_ms = Some(now_epoch_ms());
             }
             updated.status_detail = Some(report.message.clone());
             persist_and_emit(&store, &hub, &mut updated);
@@ -1598,13 +2032,18 @@ pub async fn agent_session_get_review_diff(
     tokio::task::spawn_blocking(move || {
         let store = MultiSessionStore::new(dir);
         let mut sess = store.load_session(&ws, &session_id)?;
-        let diff = compute_session_review_diff(
+        let mut diff = compute_session_review_diff(
             &sess.id,
             Path::new(&sess.effective_root),
             sess.base_commit.as_deref(),
             sess.branch_name.as_deref(),
             sess.change_set.as_ref(),
         )?;
+        apply_accepted_markers_to_review_diff(
+            &mut diff,
+            &sess.accepted_review_files,
+            &sess.accepted_review_hunks,
+        );
         if sess.changed_files_count != diff.files.len()
             || sess.additions != diff.total_additions
             || sess.deletions != diff.total_deletions
@@ -1649,24 +2088,63 @@ pub async fn agent_session_apply_review_decision(
         let store = MultiSessionStore::new(dir);
         let mut sess = store.load_session(&ws, &session_id)?;
         let eff = PathBuf::from(&sess.effective_root);
+        let normalized_path = file_path.trim().replace('\\', "/");
         apply_session_review_decision(
             &eff,
             sess.base_commit.as_deref(),
-            &file_path,
+            &normalized_path,
             hunk_id.as_deref(),
             status,
             sess.change_set.as_mut(),
         )?;
-        let abs = eff.join(file_path.trim());
+        let abs = eff.join(&normalized_path);
         reload_open_buffers_for_path(&editors, &lsp, &abs, None);
 
-        let diff = compute_session_review_diff(
+        // Update persisted file-/hunk-level accept markers for visible review progress.
+        match (status, hunk_id.as_deref()) {
+            (PatchReviewStatus::Accepted, None) => {
+                if !sess
+                    .accepted_review_files
+                    .iter()
+                    .any(|f| f == &normalized_path)
+                {
+                    sess.accepted_review_files.push(normalized_path.clone());
+                }
+            }
+            (PatchReviewStatus::Accepted, Some(hid)) => {
+                let key = format!("{normalized_path}::{hid}");
+                if !sess.accepted_review_hunks.iter().any(|h| h == &key) {
+                    sess.accepted_review_hunks.push(key);
+                }
+            }
+            (PatchReviewStatus::Rejected, None) => {
+                sess.accepted_review_files.retain(|f| f != &normalized_path);
+                let prefix = format!("{normalized_path}::");
+                sess.accepted_review_hunks
+                    .retain(|h| !h.starts_with(&prefix));
+            }
+            (PatchReviewStatus::Rejected, Some(hid)) => {
+                sess.accepted_review_files.retain(|f| f != &normalized_path);
+                let key = format!("{normalized_path}::{hid}");
+                sess.accepted_review_hunks.retain(|h| h != &key && h != hid);
+            }
+            _ => {}
+        }
+
+        let mut diff = compute_session_review_diff(
             &sess.id,
             &eff,
             sess.base_commit.as_deref(),
             sess.branch_name.as_deref(),
             sess.change_set.as_ref(),
         )?;
+        apply_accepted_markers_to_review_diff(
+            &mut diff,
+            &sess.accepted_review_files,
+            &sess.accepted_review_hunks,
+        );
+        sess.accepted_review_files = diff.accepted_files.clone();
+        sess.accepted_review_hunks = diff.accepted_hunks.clone();
         sess.changed_files_count = diff.files.len();
         sess.additions = diff.total_additions;
         sess.deletions = diff.total_deletions;
@@ -1698,7 +2176,7 @@ pub async fn agent_session_send_inline_comment(
             .await
             .map_err(join_err)??;
 
-    spawn_managed_session_turn(&state, session, prompt, true).await
+    spawn_managed_session_turn(&state, session, prompt, true, None).await
 }
 
 struct TempWorktreeNodeModulesGuard {
@@ -1945,6 +2423,11 @@ pub async fn agent_session_run_gates(
     .map_err(join_err)??;
 
     let eff_root = PathBuf::from(&session.effective_root);
+    // Serialize gate execution & temporary `node_modules` symlink management per worktree
+    // so overlapping `agent_session_run_gates` calls never delete the symlink under a live run.
+    let wt_lock = state.session_hub.worktree_gate_lock(&eff_root);
+    let _wt_guard = wt_lock.lock().await;
+
     let mut suite = SessionGateSuiteResult::from_config(&gates);
 
     // Emit initial Running states for enabled gates.
@@ -1987,13 +2470,22 @@ pub async fn agent_session_run_gates(
 
     // 2. Lint / Format Gate (OS-sandboxed)
     if gates.run_lint {
-        let cmd = gates
+        let eff_for_detect = eff_root.clone();
+        let cmd = match gates
             .lint_command
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
-            .or_else(|| detect_default_gate_command(&eff_root, SessionGateKind::Lint));
+        {
+            Some(c) => Some(c),
+            None => tokio::task::spawn_blocking(move || {
+                detect_default_gate_command(&eff_for_detect, SessionGateKind::Lint)
+            })
+            .await
+            .ok()
+            .flatten(),
+        };
         suite.lint = match cmd {
             Some(c) => {
                 run_sandboxed_gate(
@@ -2018,13 +2510,22 @@ pub async fn agent_session_run_gates(
 
     // 3. Build Gate (OS-sandboxed)
     if gates.run_build {
-        let cmd = gates
+        let eff_for_detect = eff_root.clone();
+        let cmd = match gates
             .build_command
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
-            .or_else(|| detect_default_gate_command(&eff_root, SessionGateKind::Build));
+        {
+            Some(c) => Some(c),
+            None => tokio::task::spawn_blocking(move || {
+                detect_default_gate_command(&eff_for_detect, SessionGateKind::Build)
+            })
+            .await
+            .ok()
+            .flatten(),
+        };
         suite.build = match cmd {
             Some(c) => {
                 run_sandboxed_gate(
@@ -2171,4 +2672,47 @@ pub async fn agent_session_create_pr(
     })
     .await
     .map_err(join_err)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn atomic_slot_reservation_blocks_concurrent_overflow_and_releases_on_drop() {
+        let ws = TempDir::new().expect("ws");
+        let cfg = TempDir::new().expect("cfg");
+        let store = MultiSessionStore::new(cfg.path());
+        store
+            .save_settings(&AgentSessionGlobalSettings {
+                max_concurrent_sessions: 1,
+                ..AgentSessionGlobalSettings::default()
+            })
+            .expect("save settings");
+
+        let hub = Arc::new(SessionHubRuntime::new());
+        // Fire two concurrent slot reservations against max_concurrent_sessions = 1.
+        let (r1, r2) = tokio::join!(
+            hub.reserve_run_slots(store.clone(), ws.path().to_path_buf(), None, 1),
+            hub.reserve_run_slots(store.clone(), ws.path().to_path_buf(), None, 1),
+        );
+        let ok_count = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
+        assert_eq!(
+            ok_count, 1,
+            "exactly one caller may acquire the single slot"
+        );
+        assert_eq!(hub.active_ids().len(), 1);
+
+        // Drop the acquired guard -> slot is immediately released for the next caller.
+        drop(r1);
+        drop(r2);
+        assert!(hub.active_ids().is_empty());
+
+        let r3 = hub
+            .reserve_run_slots(store.clone(), ws.path().to_path_buf(), None, 1)
+            .await
+            .expect("slot must be reusable after RAII drop");
+        assert_eq!(r3.len(), 1);
+    }
 }

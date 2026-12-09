@@ -268,6 +268,8 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_ai::SessionGateConfig>();
     c.register::<dc_ai::SessionGateSuiteResult>();
     c.register::<dc_ai::AgentSessionGlobalSettings>();
+    c.register::<dc_ai::SessionApprovalOption>();
+    c.register::<dc_ai::PendingSessionApproval>();
     c.register::<dc_ai::ManagedAgentSession>();
     c.register::<dc_ai::ManagedSessionSummary>();
     c.register::<dc_ai::CreateAgentSessionRequest>();
@@ -1821,6 +1823,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         comparison_group_id: Some("cmp-1".to_string()),
         entry_source: Some("sessionsCenter".to_string()),
         pull_request_url: None,
+        pending_approval: None,
     };
     let agent_session_review = dc_ai::SessionReviewDiff {
         session_id: "asess-1001".to_string(),
@@ -1834,12 +1837,17 @@ fn build_contract_fixtures() -> Result<Value, String> {
         )],
         total_additions: 1,
         total_deletions: 0,
+        accepted_files: Vec::new(),
+        accepted_hunks: Vec::new(),
+        accepted_hunk_count: 0,
+        total_hunk_count: 1,
     };
     let agent_session_integration = dc_ai::SessionIntegrationResult {
         integrated: true,
         strategy: dc_ai::SessionIntegrationStrategy::Merge,
         has_conflicts: false,
         conflicting_files: Vec::new(),
+        conflict_root: None,
         commit_hash: Some("cafebabe".to_string()),
         output: "Merge made by the 'ort' strategy.".to_string(),
     };

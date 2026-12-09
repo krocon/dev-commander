@@ -2186,6 +2186,10 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       ],
       totalAdditions: 1,
       totalDeletions: 0,
+      acceptedFiles: [],
+      acceptedHunks: [],
+      acceptedHunkCount: 0,
+      totalHunkCount: 1,
     },
     integrationResult: {
       integrated: true,

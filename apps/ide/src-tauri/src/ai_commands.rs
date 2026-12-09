@@ -1338,6 +1338,7 @@ pub async fn ai_agent_respond_approval(
     let sender = map.lock().await.remove(&call_id);
     if let Some(tx) = sender {
         let _ = tx.send(approved);
+        state.session_hub.mark_approval_resolved(&session_id).await;
         return Ok(true);
     }
     Ok(false)
@@ -1371,6 +1372,7 @@ pub async fn ai_agent_respond_plan(
     };
     if let Some(tx) = slot.lock().await.take() {
         let _ = tx.send(decision);
+        state.session_hub.mark_approval_resolved(&session_id).await;
         return Ok(true);
     }
     Ok(false)
@@ -1407,6 +1409,7 @@ pub async fn ai_agent_respond_budget(
     };
     if let Some(tx) = slot.lock().await.take() {
         let _ = tx.send(decision);
+        state.session_hub.mark_approval_resolved(&session_id).await;
         return Ok(true);
     }
     Ok(false)
