@@ -34,6 +34,8 @@ export * from '../analysis/analysis.models';
 export * from '../analysis/code-analysis.service';
 export * from '../ai-agent/ai-agent.models';
 export * from '../ai-agent/ai-agent.service';
+export * from '../ai-agent/agent-sessions.models';
+export * from '../ai-agent/agent-sessions.service';
 export * from '../web-studio/web-studio.models';
 export * from '../web-studio/web-studio.service';
 export * from '../profiler/profiler.models';

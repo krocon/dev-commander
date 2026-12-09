@@ -104,6 +104,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
               (openLocation)="wb.onTestOpenLocation($event)"
               (openDiffRequested)="wb.onTestOpenDiff($event)"
               (debugNodeRequested)="wb.onDebugTestNode($event)"
+              (fixWithAgentRequested)="wb.onFixFailedTestWithAgent($event)"
             />
           } @placeholder {
             <p class="panel-hint">Loading Test Explorer...</p>

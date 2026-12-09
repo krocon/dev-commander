@@ -449,6 +449,22 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
                           @if (c.filePath) {
                             <span class="ga-meta">{{ c.filePath }}:{{ c.line ?? 1 }}</span>
                           }
+                          <button
+                            type="button"
+                            class="ga-btn"
+                            data-testid="pr-comment-fix-with-agent"
+                            title="Start a new AI Agent task to address this PR review comment"
+                            (click)="
+                              fixPrCommentWithAgentRequested.emit({
+                                prNumber: pr.number,
+                                prTitle: pr.title,
+                                comment: c,
+                              })
+                            "
+                          >
+                            <dc-icon name="bot" [size]="11" />
+                            <span>Fix with Agent</span>
+                          </button>
                         </div>
                         <p class="ga-comment-body">{{ c.body }}</p>
                       </div>
@@ -831,6 +847,11 @@ export class GitAdvancedPanelsComponent {
   readonly openFileRequested = output<string>();
   readonly rebaseExecuted = output<readonly InteractiveRebaseRow[]>();
   readonly stateChanged = output<void>();
+  readonly fixPrCommentWithAgentRequested = output<{
+    readonly prNumber: number;
+    readonly prTitle: string;
+    readonly comment: GitPullRequestDetail['comments'][number];
+  }>();
 
   readonly rebaseActions = REBASE_ACTIONS;
   readonly busy = signal<boolean>(false);

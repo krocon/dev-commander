@@ -1,6 +1,7 @@
 import { Component, computed, effect, inject, untracked, viewChild } from '@angular/core';
 import { FileCompareComponent } from '@dev-commander/file-compare';
 import { GitBrowserComponent } from '@dev-commander/git-browser';
+import { AgentSessionsPanelComponent } from '@dev-commander/ide-workbench/ai-agent';
 import { DebugPanelComponent } from '@dev-commander/ide-workbench/debug';
 import { ProblemsPanelComponent } from '@dev-commander/ide-workbench/lsp';
 import { TodoPanelComponent } from '@dev-commander/ide-workbench/productivity';
@@ -17,6 +18,7 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
 @Component({
   selector: 'dc-workbench-bottom-dock',
   imports: [
+    AgentSessionsPanelComponent,
     DcIconComponent,
     DebugPanelComponent,
     FileCompareComponent,
@@ -57,7 +59,9 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
                   ? ' (' + (wb.lspService.errorCount() + wb.lspService.warningCount()) + ')'
                   : tool.id === 'todo' && wb.productivityService.todos().length > 0
                     ? ' (' + wb.productivityService.todos().length + ')'
-                    : ''
+                    : tool.id === 'agent-sessions' && wb.agentSessionsService.runningCount() > 0
+                      ? ' (' + wb.agentSessionsService.runningCount() + ')'
+                      : ''
               }}
             </span>
           </button>
@@ -124,6 +128,7 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
               "
               (resolveConflictRequested)="wb.onGitResolveConflict($event)"
               (saveFileRequested)="wb.onFileCompareSave($event)"
+              (fixPrCommentWithAgentRequested)="wb.onFixPrCommentWithAgent($event)"
             />
           } @placeholder {
             <p class="panel-hint">Loading Git Browser...</p>
@@ -217,7 +222,10 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
         }
         @case ('problems') {
           @defer (when activeTool() === 'problems') {
-            <dc-problems-panel (diagnosticSelected)="wb.onDiagnosticSelected($event)" />
+            <dc-problems-panel
+              (diagnosticSelected)="wb.onDiagnosticSelected($event)"
+              (fixWithAgentRequested)="wb.onFixProblemWithAgent($event)"
+            />
           } @placeholder {
             <p class="panel-hint">Loading Problems...</p>
           }
@@ -231,9 +239,23 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
               [activeBufferText]="wb.activeBufferText()"
               [readFilePreview]="wb.todoPreviewReader"
               (openLocation)="wb.onPowerToolsNavigate($event)"
+              (delegateToAgentRequested)="wb.onDelegateTodoToAgent($event)"
             />
           } @placeholder {
             <p class="panel-hint">Loading TODO Panel...</p>
+          }
+        }
+        @case ('agent-sessions') {
+          @defer (when activeTool() === 'agent-sessions') {
+            <dc-agent-sessions-panel
+              [workspaceRoot]="wb.activeProjectRoot()"
+              (openSessionInAgentPanel)="wb.onOpenManagedSessionInAgentPanel($event)"
+              (openDiffReview)="wb.onAiAgentDiffReview($event)"
+              (conflictResolveRequested)="wb.onAgentSessionConflictResolve($event)"
+              (gitStateChanged)="wb.onAgentSessionGitChanged()"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading Agent Sessions Center...</p>
           }
         }
         @case ('debug') {

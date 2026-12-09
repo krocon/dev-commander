@@ -19,9 +19,13 @@ import {
 } from '@dev-commander/git-browser/backend';
 import type { QuickNavMode, QuickNavTarget } from '@dev-commander/ide-workbench/search';
 import {
+  AgentSessionConflictEvent,
+  AgentSessionsService,
   AiAgentLocationEvent,
   AiAgentPanelTab,
   AiAgentService,
+  ManagedAgentSession,
+  TodoItem,
   AiAssistantService,
   AiCodeApplyRequest,
   AiDiffReviewRequest,
@@ -295,6 +299,7 @@ const BOTTOM_PRIMARY_TOOLS: readonly BottomToolDescriptor[] = [
   { id: 'todo', label: 'TODO', icon: 'check-square' },
   { id: 'debug', label: 'Debug', icon: 'debug' },
   { id: 'services', label: 'Services', icon: 'server' },
+  { id: 'agent-sessions', label: 'Agent Sessions', icon: 'layers' },
 ];
 
 const BOTTOM_OVERFLOW_TOOLS: readonly BottomToolDescriptor[] = [
@@ -306,6 +311,7 @@ const BOTTOM_OVERFLOW_TOOLS: readonly BottomToolDescriptor[] = [
 const EXPANDABLE_BOTTOM_PANELS = new Set<string>([
   'git',
   'compare',
+  'agent-sessions',
   'web-studio',
   'profiler',
   'remote',
@@ -552,6 +558,7 @@ export class IdeWorkbenchController {
   readonly securityService = inject(SecurityCenterService);
   readonly codeAnalysisService = inject(CodeAnalysisService);
   readonly aiAgentService = inject(AiAgentService);
+  readonly agentSessionsService = inject(AgentSessionsService);
   readonly aiAssistantService = inject(AiAssistantService);
   readonly webStudioService = inject(WebStudioService);
   readonly profilerService = inject(ProfilerService);
@@ -971,6 +978,8 @@ export class IdeWorkbenchController {
         return { title: 'Remote & Kubernetes', icon: 'cloud' };
       case 'arch':
         return { title: 'Architecture & Dependency Graph', icon: 'network' };
+      case 'agent-sessions':
+        return { title: 'Agent Sessions Center', icon: 'layers' };
       default:
         return null;
     }
@@ -2705,6 +2714,22 @@ export class IdeWorkbenchController {
     );
     this.actionCatalog.registerHandler('tools.codeAnalysis', () => this.selectLeftTool('analysis'));
     this.actionCatalog.registerHandler('tools.aiAgent', () => this.selectRightTool('ai-agent'));
+    this.actionCatalog.registerHandler('tools.agentSessions', () => this.openAgentSessionsCenter());
+    this.actionCatalog.registerHandler('ai.newAgentTask', () => {
+      this.openAgentSessionsCenter();
+      this.agentSessionsService.openNewTaskComposer({
+        title: '',
+        prompt: '',
+        entrySource: 'sessionsCenter',
+      });
+    });
+    this.actionCatalog.registerHandler('ai.newAgentTaskFromSelection', () => {
+      this.onNewAgentTaskFromEditorSelection({
+        filePath: this.activeFileDisplayPath(),
+        line: this.activeEditorFrame()?.caret?.line ?? 1,
+        selection: this.activeEditorSelectionOrLine(),
+      });
+    });
     this.actionCatalog.registerHandler('tools.webStudio', () =>
       this.selectBottomTool('web-studio'),
     );
@@ -3895,6 +3920,25 @@ export class IdeWorkbenchController {
 
   onServiceNotificationAction(notification: NotificationRecord): void {
     const commandId = notification.actionCommandId?.trim() ?? '';
+    if (commandId.startsWith('agent-session-review:')) {
+      const sid = commandId.slice('agent-session-review:'.length);
+      this.openAgentSessionsCenter();
+      void this.agentSessionsService.selectSession(sid).then(() => {
+        this.agentSessionsService.activeSubView.set('review');
+        void this.agentSessionsService.loadReviewDiff(sid);
+      });
+      return;
+    }
+    if (commandId.startsWith('agent-session:')) {
+      const sid = commandId.slice('agent-session:'.length);
+      this.openAgentSessionsCenter();
+      void this.agentSessionsService.selectSession(sid).then((full) => {
+        if (full) {
+          this.onOpenManagedSessionInAgentPanel(full);
+        }
+      });
+      return;
+    }
     if (commandId.startsWith('services.openPort.')) {
       const port = Number.parseInt(commandId.slice('services.openPort.'.length), 10);
       if (Number.isFinite(port) && port > 0) {
@@ -6644,6 +6688,126 @@ export class IdeWorkbenchController {
       rightLabel: req.rightLabel,
       leftContent: req.originalContent,
       rightContent: req.proposedContent,
+    });
+  }
+
+  openAgentSessionsCenter(): void {
+    this.ensureBottomTool('agent-sessions');
+    const root = this.activeProjectRoot().trim();
+    if (root) {
+      void this.agentSessionsService.bindWorkspace(root);
+    }
+  }
+
+  onNewAgentTaskFromEditorSelection(ev: {
+    readonly filePath: string;
+    readonly line: number;
+    readonly selection: string;
+  }): void {
+    this.openAgentSessionsCenter();
+    const snippet = ev.selection.trim();
+    this.agentSessionsService.openNewTaskComposer({
+      title: `Edit ${ev.filePath.split('/').pop() ?? ev.filePath}:${ev.line}`,
+      prompt: snippet
+        ? `Update selection in \`${ev.filePath}\` around line ${ev.line}:\n\n\`\`\`\n${snippet}\n\`\`\``
+        : `Inspect and improve \`${ev.filePath}\` around line ${ev.line}.`,
+      entrySource: 'editorSelection',
+    });
+  }
+
+  onFixProblemWithAgent(diag: LspDiagnostic): void {
+    this.openAgentSessionsCenter();
+    const fileLabel = diag.uri.replace(/^file:\/\//i, '');
+    const line = diag.range.start.line;
+    const codeTag = diag.code ? ` (${diag.code})` : '';
+    this.agentSessionsService.openNewTaskComposer({
+      title: `Fix ${diag.severity}${codeTag}: ${fileLabel.split('/').pop() ?? fileLabel}:${line}`,
+      prompt: `Fix this ${diag.severity} diagnostic${codeTag} in \`${fileLabel}\` at line ${line}:\n${diag.message}`,
+      entrySource: 'problems',
+    });
+  }
+
+  onFixFailedTestWithAgent(node: TestNode): void {
+    this.openAgentSessionsCenter();
+    const fileInfo = node.filePath ? ` in \`${node.filePath}\`` : '';
+    const failureDetail = node.failure?.message
+      ? `\n\nFailure output:\n${node.failure.message}`
+      : '';
+    this.agentSessionsService.openNewTaskComposer({
+      title: `Fix failing test: ${node.label}`,
+      prompt: `Fix failing test \`${node.fullName}\`${fileInfo}.${failureDetail}`,
+      entrySource: 'testExplorer',
+    });
+  }
+
+  onFixPrCommentWithAgent(ev: {
+    readonly prNumber: number;
+    readonly prTitle: string;
+    readonly comment: {
+      readonly id: string;
+      readonly author: string;
+      readonly body: string;
+      readonly filePath?: string | null;
+      readonly line?: number | null;
+    };
+  }): void {
+    this.openAgentSessionsCenter();
+    const loc = ev.comment.filePath ? ` on \`${ev.comment.filePath}:${ev.comment.line ?? 1}\`` : '';
+    this.agentSessionsService.openNewTaskComposer({
+      title: `Address PR #${ev.prNumber} comment`,
+      prompt: `Address PR #${ev.prNumber} (${ev.prTitle}) review comment by ${ev.comment.author}${loc}:\n\n${ev.comment.body}`,
+      entrySource: 'prComment',
+    });
+  }
+
+  onDelegateTodoToAgent(todo: TodoItem): void {
+    this.openAgentSessionsCenter();
+    this.agentSessionsService.openNewTaskComposer({
+      title: `${todo.tag}: ${todo.text.slice(0, 40) || todo.filePath}`,
+      prompt: `Implement ${todo.tag} in \`${todo.filePath}\` at line ${todo.line}:\n${todo.text}`,
+      entrySource: 'todoExplorer',
+    });
+  }
+
+  onOpenManagedSessionInAgentPanel(session: ManagedAgentSession): void {
+    this.aiAgentService.openManagedSession(session);
+    this.aiAgentInitialTab.set('agent');
+    this.ensureRightTool('ai-agent');
+  }
+
+  onAgentSessionConflictResolve(ev: AgentSessionConflictEvent): void {
+    const firstFile = ev.conflictingFiles[0];
+    if (!firstFile) {
+      return;
+    }
+    const repoRoot = ev.workspaceRoot || this.activeProjectRoot();
+    if (this.gitBackend.getConflictVersions) {
+      void this.gitBackend
+        .getConflictVersions(repoRoot, firstFile)
+        .then((payload) => {
+          this.onGitResolveConflict(payload);
+        })
+        .catch(() => {
+          this.onGitResolveConflict({
+            path: firstFile,
+            base: '',
+            left: '',
+            right: '',
+          });
+        });
+    } else {
+      this.onGitResolveConflict({
+        path: firstFile,
+        base: '',
+        left: '',
+        right: '',
+      });
+    }
+  }
+
+  onAgentSessionGitChanged(): void {
+    this.toastService.show('Agent session changes integrated into working branch.', {
+      severity: 'success',
     });
   }
 

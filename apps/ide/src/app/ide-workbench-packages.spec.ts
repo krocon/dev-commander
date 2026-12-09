@@ -4,6 +4,7 @@
  * rather than remaining unexecuted outside `apps/ide`.
  */
 import '../../../../packages/ide-workbench/src/ai-agent/ai-agent.spec';
+import '../../../../packages/ide-workbench/src/ai-agent/agent-sessions.spec';
 import '../../../../packages/ide-workbench/src/analysis/code-analysis.spec';
 import '../../../../packages/ide-workbench/src/productivity/productivity.spec';
 import '../../../../packages/ide-workbench/src/profiler/profiler.spec';

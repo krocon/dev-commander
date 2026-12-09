@@ -1,6 +1,7 @@
 import { Component, DestroyRef, computed, effect, inject, viewChild } from '@angular/core';
 import { FileCompareComponent } from '@dev-commander/file-compare';
 import { GitBrowserComponent } from '@dev-commander/git-browser';
+import { AgentSessionsPanelComponent } from '@dev-commander/ide-workbench/ai-agent';
 import { ArchitecturePanelComponent } from '@dev-commander/ide-workbench/architecture';
 import { ProfilerPanelComponent } from '@dev-commander/ide-workbench/profiler';
 import { RemoteK8sPanelComponent } from '@dev-commander/ide-workbench/remote';
@@ -12,6 +13,7 @@ import type { GitBrowserHandle } from './workbench.handles';
 @Component({
   selector: 'dc-workbench-editor-panel-tab',
   imports: [
+    AgentSessionsPanelComponent,
     ArchitecturePanelComponent,
     DcIconComponent,
     FileCompareComponent,
@@ -63,6 +65,7 @@ import type { GitBrowserHandle } from './workbench.handles';
                   "
                   (resolveConflictRequested)="wb.onGitResolveConflict($event)"
                   (saveFileRequested)="wb.onFileCompareSave($event)"
+                  (fixPrCommentWithAgentRequested)="wb.onFixPrCommentWithAgent($event)"
                 />
               } @placeholder {
                 <p class="panel-hint">Loading Git Browser...</p>
@@ -163,6 +166,19 @@ import type { GitBrowserHandle } from './workbench.handles';
                 />
               } @placeholder {
                 <p class="panel-hint">Loading Architecture Graph...</p>
+              }
+            }
+            @case ('agent-sessions') {
+              @defer (when expandedPanel() === 'agent-sessions') {
+                <dc-agent-sessions-panel
+                  [workspaceRoot]="wb.activeProjectRoot()"
+                  (openSessionInAgentPanel)="wb.onOpenManagedSessionInAgentPanel($event)"
+                  (openDiffReview)="wb.onAiAgentDiffReview($event)"
+                  (conflictResolveRequested)="wb.onAgentSessionConflictResolve($event)"
+                  (gitStateChanged)="wb.onAgentSessionGitChanged()"
+                />
+              } @placeholder {
+                <p class="panel-hint">Loading Agent Sessions Center...</p>
               }
             }
           }

@@ -1716,6 +1716,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
           (openFileRequested)="openFileRequested.emit($event)"
           (rebaseExecuted)="onRebaseExecuted()"
           (stateChanged)="refreshAll()"
+          (fixPrCommentWithAgentRequested)="fixPrCommentWithAgentRequested.emit($event)"
         />
       }
 
@@ -3342,6 +3343,17 @@ export class GitBrowserComponent {
   readonly openFileRequested = output<string>();
   readonly resolveConflictRequested = output<GitConflictThreeWayPayload>();
   readonly saveFileRequested = output<FileCompareSaveEvent>();
+  readonly fixPrCommentWithAgentRequested = output<{
+    readonly prNumber: number;
+    readonly prTitle: string;
+    readonly comment: {
+      readonly id: string;
+      readonly author: string;
+      readonly body: string;
+      readonly filePath?: string | null;
+      readonly line?: number | null;
+    };
+  }>();
 
   private readonly branchSearchInputRef =
     viewChild<ElementRef<HTMLInputElement>>('branchSearchInput');

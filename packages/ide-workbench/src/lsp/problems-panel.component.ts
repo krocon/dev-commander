@@ -197,6 +197,16 @@ const SEVERITY_CHIPS: readonly SeverityChipDescriptor[] = [
           >
             Go to Source
           </button>
+          <button
+            type="button"
+            class="dc-action-btn"
+            data-testid="problems-fix-with-agent"
+            title="Start a new AI Agent task to fix this diagnostic"
+            (click)="fixWithAgentRequested.emit(selected)"
+          >
+            <dc-icon name="bot" [size]="12" />
+            <span>Fix with Agent</span>
+          </button>
         }
       </div>
 
@@ -692,6 +702,7 @@ export class ProblemsPanelComponent implements OnInit {
   readonly autoInitialize = input<boolean>(true);
 
   readonly diagnosticSelected = output<LspDiagnostic>();
+  readonly fixWithAgentRequested = output<LspDiagnostic>();
 
   readonly severityChips = SEVERITY_CHIPS;
 

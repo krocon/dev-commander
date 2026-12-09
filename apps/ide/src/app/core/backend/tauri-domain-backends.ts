@@ -70,8 +70,24 @@ import {
   AgentBudgetConfig,
   AgentMode,
   AgentRollbackResult,
+  AgentSessionGlobalSettings,
+  AgentSessionHubEvent,
   AgentSessionSummary,
+  AgentSessionsBackendApi,
   AiAgentBackendApi,
+  CreateAgentSessionRequest,
+  CreatePullRequestResult,
+  InlineReviewCommentRequest,
+  ManagedAgentSession,
+  ManagedSessionSummary,
+  SessionCreatePrRequest,
+  SessionGateConfig,
+  SessionGateSuiteResult,
+  SessionIntegrationResult,
+  SessionIntegrationStrategy,
+  SessionReviewDiff,
+  StartMultiAgentRequest,
+  WorktreeDeletionReport,
   AiBackendApi,
   SandboxStatusDto,
   AiReviewFindingItem,
@@ -2274,6 +2290,170 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
 
 export function createAiAgentBackend(): AiAgentBackendApi | null {
   return isDesktopRuntime() ? new TauriAiAgentBackend() : null;
+}
+
+export class TauriAgentSessionsBackend implements AgentSessionsBackendApi {
+  async getSettings(): Promise<AgentSessionGlobalSettings> {
+    return invokeCommand<AgentSessionGlobalSettings>('agent_session_get_settings', {});
+  }
+
+  async saveSettings(settings: AgentSessionGlobalSettings): Promise<AgentSessionGlobalSettings> {
+    return invokeCommand<AgentSessionGlobalSettings>('agent_session_save_settings', { settings });
+  }
+
+  async listSessions(
+    workspaceRoot: string,
+    includeArchived = false,
+  ): Promise<readonly ManagedSessionSummary[]> {
+    return invokeCommand<ManagedSessionSummary[]>('agent_session_list', {
+      workspaceRoot,
+      includeArchived,
+    });
+  }
+
+  async getSession(workspaceRoot: string, sessionId: string): Promise<ManagedAgentSession> {
+    return invokeCommand<ManagedAgentSession>('agent_session_get', { workspaceRoot, sessionId });
+  }
+
+  async subscribeEvents(onEvent: (event: AgentSessionHubEvent) => void): Promise<void> {
+    const channel = createIpcChannel<AgentSessionHubEvent>((ev) => onEvent(ev));
+    await invokeCommand<void>('agent_session_subscribe_events', { onEvent: channel });
+  }
+
+  async createAndStart(request: CreateAgentSessionRequest): Promise<ManagedAgentSession> {
+    return invokeCommand<ManagedAgentSession>('agent_session_create_and_start', { request });
+  }
+
+  async startMultiAgent(request: StartMultiAgentRequest): Promise<readonly ManagedAgentSession[]> {
+    return invokeCommand<ManagedAgentSession[]>('agent_session_start_multi', { request });
+  }
+
+  async sendPrompt(
+    workspaceRoot: string,
+    sessionId: string,
+    prompt: string,
+  ): Promise<ManagedAgentSession> {
+    return invokeCommand<ManagedAgentSession>('agent_session_send_prompt', {
+      workspaceRoot,
+      sessionId,
+      prompt,
+    });
+  }
+
+  async stopSession(workspaceRoot: string, sessionId: string): Promise<ManagedAgentSession> {
+    return invokeCommand<ManagedAgentSession>('agent_session_stop', { workspaceRoot, sessionId });
+  }
+
+  async resumeSession(
+    workspaceRoot: string,
+    sessionId: string,
+    prompt?: string | null,
+  ): Promise<ManagedAgentSession> {
+    return invokeCommand<ManagedAgentSession>('agent_session_resume', {
+      workspaceRoot,
+      sessionId,
+      prompt: prompt ?? null,
+    });
+  }
+
+  async duplicateSession(
+    workspaceRoot: string,
+    sessionId: string,
+    autoStart = false,
+  ): Promise<ManagedAgentSession> {
+    return invokeCommand<ManagedAgentSession>('agent_session_duplicate', {
+      workspaceRoot,
+      sessionId,
+      autoStart,
+    });
+  }
+
+  async archiveSession(
+    workspaceRoot: string,
+    sessionId: string,
+    archived: boolean,
+  ): Promise<ManagedAgentSession> {
+    return invokeCommand<ManagedAgentSession>('agent_session_archive', {
+      workspaceRoot,
+      sessionId,
+      archived,
+    });
+  }
+
+  async deleteWorktree(
+    workspaceRoot: string,
+    sessionId: string,
+    deleteBranch: boolean,
+    force: boolean,
+  ): Promise<WorktreeDeletionReport> {
+    return invokeCommand<WorktreeDeletionReport>('agent_session_delete_worktree', {
+      workspaceRoot,
+      sessionId,
+      deleteBranch,
+      force,
+    });
+  }
+
+  async getReviewDiff(workspaceRoot: string, sessionId: string): Promise<SessionReviewDiff> {
+    return invokeCommand<SessionReviewDiff>('agent_session_get_review_diff', {
+      workspaceRoot,
+      sessionId,
+    });
+  }
+
+  async applyReviewDecision(
+    workspaceRoot: string,
+    sessionId: string,
+    filePath: string,
+    hunkId: string | null,
+    decision: 'accept' | 'reject',
+  ): Promise<SessionReviewDiff> {
+    return invokeCommand<SessionReviewDiff>('agent_session_apply_review_decision', {
+      workspaceRoot,
+      sessionId,
+      filePath,
+      hunkId,
+      decision,
+    });
+  }
+
+  async sendInlineComment(request: InlineReviewCommentRequest): Promise<ManagedAgentSession> {
+    return invokeCommand<ManagedAgentSession>('agent_session_send_inline_comment', { request });
+  }
+
+  async runGates(
+    workspaceRoot: string,
+    sessionId: string,
+    gates: SessionGateConfig,
+  ): Promise<SessionGateSuiteResult> {
+    return invokeCommand<SessionGateSuiteResult>('agent_session_run_gates', {
+      workspaceRoot,
+      sessionId,
+      gates,
+    });
+  }
+
+  async integrate(
+    workspaceRoot: string,
+    sessionId: string,
+    strategy: SessionIntegrationStrategy,
+    commitMessage?: string | null,
+  ): Promise<SessionIntegrationResult> {
+    return invokeCommand<SessionIntegrationResult>('agent_session_integrate', {
+      workspaceRoot,
+      sessionId,
+      strategy,
+      commitMessage: commitMessage ?? null,
+    });
+  }
+
+  async createPullRequest(request: SessionCreatePrRequest): Promise<CreatePullRequestResult> {
+    return invokeCommand<CreatePullRequestResult>('agent_session_create_pr', { request });
+  }
+}
+
+export function createAgentSessionsBackend(): AgentSessionsBackendApi | null {
+  return isDesktopRuntime() ? new TauriAgentSessionsBackend() : null;
 }
 
 export function createWorkspaceBackend(): WorkspaceBackendApi {

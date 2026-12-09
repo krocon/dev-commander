@@ -7,6 +7,7 @@ import {
 import { DIFF_BACKEND_API } from '@dev-commander/file-compare/backend';
 import { GIT_BACKEND_API } from '@dev-commander/git-browser/backend';
 import {
+  AGENT_SESSIONS_BACKEND_API,
   AI_AGENT_BACKEND_API,
   AI_BACKEND_API,
   ARCHITECTURE_BACKEND_API,
@@ -47,6 +48,7 @@ import {
 import { IdeBackendApi } from './core/backend/ide-backend.api';
 import { LspEditorIntelligenceProvider } from './core/backend/lsp-intelligence.provider';
 import {
+  createAgentSessionsBackend,
   createAiAgentBackend,
   createAiBackend,
   createArchitectureBackend,
@@ -167,6 +169,7 @@ export const appConfig: ApplicationConfig = {
     { provide: DATABASE_BACKEND_API, useFactory: createDatabaseBackend },
     { provide: AI_BACKEND_API, useFactory: createAiBackend },
     { provide: AI_AGENT_BACKEND_API, useFactory: createAiAgentBackend },
+    { provide: AGENT_SESSIONS_BACKEND_API, useFactory: createAgentSessionsBackend },
     { provide: DEBUG_BACKEND_API, useFactory: createDebugBackend },
     { provide: TEST_BACKEND_API, useFactory: createTestBackend },
     { provide: HTTP_CLIENT_BACKEND_API, useFactory: createHttpClientBackend },

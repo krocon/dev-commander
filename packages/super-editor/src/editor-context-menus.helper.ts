@@ -60,6 +60,7 @@ export interface EditorContextMenuCallbacks {
   readonly onGitCommitFile?: () => void;
   readonly onGitAddToGitignore?: () => void;
   readonly onGitAnnotateBlame?: () => void;
+  readonly onNewAgentTaskFromSelection?: () => void;
 }
 
 export function buildTabContextMenu(
@@ -606,6 +607,17 @@ export function buildEditorContextMenu(cb: EditorContextMenuCallbacks): ContextM
       separatorBefore: true,
       action: () => cb.compareWithClipboard(),
     },
+    ...(cb.onNewAgentTaskFromSelection
+      ? [
+          {
+            id: 'ed.newAgentTaskFromSelection',
+            label: 'New Agent Task from Selection...',
+            icon: 'bot',
+            separatorBefore: true,
+            action: () => cb.onNewAgentTaskFromSelection?.(),
+          } satisfies ContextMenuItem,
+        ]
+      : []),
     {
       id: 'ed.foldAll',
       label: 'Fold All',

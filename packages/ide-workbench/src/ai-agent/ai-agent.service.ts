@@ -3148,6 +3148,50 @@ export class AiAgentService {
     };
   }
 
+  /**
+   * Switches the active Agent Panel view to a managed session from the Agent Sessions Center
+   * without stopping or cancelling any other running background sessions.
+   */
+  openManagedSession(session: {
+    readonly id: string;
+    readonly title: string;
+    readonly effectiveRoot: string;
+    readonly agentKind: 'builtIn' | 'acp';
+    readonly agentId: string;
+    readonly status: string;
+    readonly initialPrompt: string;
+    readonly transcript: readonly AgentTranscriptEntry[];
+    readonly changeSet?: BackendAiChangeSet | null;
+  }): void {
+    this.activeSessionId = session.id;
+    this.activePersistedSessionId.set(session.id);
+    this.activeGoal.set(session.initialPrompt);
+    this.transcript.set(session.transcript);
+    this.selectedAgentBackend.set(session.agentKind === 'acp' ? session.agentId : 'builtin');
+    switch (session.status) {
+      case 'running':
+        this.runStatus.set('running');
+        break;
+      case 'awaitingApproval':
+        this.runStatus.set('awaitingApproval');
+        break;
+      case 'completed':
+        this.runStatus.set('completed');
+        break;
+      case 'cancelled':
+      case 'interrupted':
+        this.runStatus.set('cancelled');
+        break;
+      default:
+        this.runStatus.set('idle');
+        break;
+    }
+    if (session.changeSet) {
+      this.ingestBackendChangeSet(session.changeSet, session.effectiveRoot);
+    }
+    this.errorMessage.set(null);
+  }
+
   private nextId(prefix: string): string {
     this.seq += 1;
     return `${prefix}-${this.seq}`;

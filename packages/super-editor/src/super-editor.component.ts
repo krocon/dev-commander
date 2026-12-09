@@ -2871,6 +2871,11 @@ export class SuperEditorComponent {
     readonly left: string;
     readonly right: string;
   }>();
+  readonly newAgentTaskFromSelectionRequested = output<{
+    readonly filePath: string;
+    readonly line: number;
+    readonly selection: string;
+  }>();
 
   private readonly imeInput = viewChild<ElementRef<HTMLTextAreaElement>>('imeInput');
   private readonly secondaryImeInput =
@@ -7567,6 +7572,17 @@ export class SuperEditorComponent {
           },
         );
       },
+      onNewAgentTaskFromSelection: activeTab
+        ? () => {
+            void this.getSelectedTextOrCurrentLine().then((sel: string) => {
+              this.newAgentTaskFromSelectionRequested.emit({
+                filePath: activeTab.path ?? activeTab.title,
+                line: frame?.caret.line ?? 1,
+                selection: sel,
+              });
+            });
+          }
+        : undefined,
       foldAll: () => this.foldAll(),
       unfoldAll: () => this.unfoldAll(),
     });

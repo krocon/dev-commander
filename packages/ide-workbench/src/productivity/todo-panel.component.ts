@@ -308,6 +308,16 @@ const TODO_TAGS: readonly ('ALL' | TodoTag)[] = ['ALL', 'TODO', 'FIXME', 'HACK',
                             <span class="dc-todo-message">{{ todo.text }}</span>
                           }
                         </span>
+                        <button
+                          type="button"
+                          class="dc-todo-tool-btn"
+                          data-testid="todo-send-to-agent"
+                          [attr.aria-label]="'Start agent task for TODO at line ' + todo.line"
+                          dcTooltip="Start new AI Agent task for this TODO"
+                          (click)="$event.stopPropagation(); delegateToAgentRequested.emit(todo)"
+                        >
+                          <dc-icon name="bot" [size]="12" />
+                        </button>
                       </div>
                       @if (todo.continuationLines && todo.continuationLines.length > 0) {
                         @for (extra of todo.continuationLines; track $index) {
@@ -778,6 +788,7 @@ export class TodoPanelComponent {
   readonly readFilePreview = input<((filePath: string) => Promise<string | null>) | null>(null);
 
   readonly openLocation = output<ProductivityNavigationTarget>();
+  readonly delegateToAgentRequested = output<TodoItem>();
 
   readonly todoTags = TODO_TAGS;
   readonly activeTab = signal<TodoPanelTab>('project');

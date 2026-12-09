@@ -1239,6 +1239,27 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     shortcuts: {},
   },
   {
+    id: 'tools.agentSessions',
+    title: 'Agent Sessions Center (Parallel Worktrees & Review)',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'ai.newAgentTask',
+    title: 'New Agent Task (Worktree / Multi-Agent)...',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'ai.newAgentTaskFromSelection',
+    title: 'New Agent Task from Selection...',
+    category: 'Code',
+    when: 'editor',
+    shortcuts: {},
+  },
+  {
     id: 'tools.webStudio',
     title: 'Web Studio, Live Preview & Browser DevTools',
     category: 'Tools',

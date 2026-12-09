@@ -359,6 +359,18 @@ const TEST_EXPLORER_TABS: readonly { readonly id: TestExplorerTabId; readonly la
                             <dc-icon name="debug" [size]="11" tone="accent" />
                           </button>
                         }
+                        @if (row.node.status === 'failed' || row.node.status === 'error') {
+                          <button
+                            type="button"
+                            class="dc-micro-btn"
+                            data-testid="test-fix-with-agent"
+                            [title]="'Fix failed test with Agent: ' + row.node.label"
+                            [attr.aria-label]="'Fix failed test with Agent: ' + row.node.label"
+                            (click)="fixWithAgentRequested.emit(row.node)"
+                          >
+                            <dc-icon name="bot" [size]="11" tone="warning" />
+                          </button>
+                        }
                         @if (row.node.filePath) {
                           <button
                             type="button"
@@ -1249,6 +1261,7 @@ export class TestExplorerComponent {
   readonly openLocation = output<TestLocationEvent>();
   readonly openDiffRequested = output<TestDiffRequestEvent>();
   readonly debugNodeRequested = output<TestNode>();
+  readonly fixWithAgentRequested = output<TestNode>();
 
   readonly filterChips = FILTER_CHIPS;
   readonly tabs = TEST_EXPLORER_TABS;

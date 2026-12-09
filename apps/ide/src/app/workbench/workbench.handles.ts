@@ -48,4 +48,4 @@ export interface BottomToolDescriptor {
 }
 
 export type EditorWorkspacePanelKind =
-  'git' | 'compare' | 'web-studio' | 'profiler' | 'remote' | 'arch';
+  'git' | 'compare' | 'web-studio' | 'profiler' | 'remote' | 'arch' | 'agent-sessions';
