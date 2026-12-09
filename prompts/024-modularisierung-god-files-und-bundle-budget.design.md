@@ -209,6 +209,57 @@ Alle Zerlegungen nutzen Rust-Modulverzeichnisse (`<name>/mod.rs` + fokussierte U
 
 ---
 
-## 3. Verifikation & Vorher-/Nachher-Tabelle (wird nach Umsetzung ausgefuellt)
+## 3. Verifikation & Vorher-/Nachher-Tabelle (Abnahme-Stand 2026-12-09)
 
-*(Wird nach Abschluss aller Schnitte und Gates mit den real gemessenen Nachher-Werten ergaenzt.)*
+### 3.1 Ziel-God-Files (alle 11 <= 1.000 Zeilen, 0 in Allowlist)
+
+| Datei | Sprache | Vorher (Zeilen) | Nachher (Hauptdatei) | Zerlegte Struktur (Max. Einzeldatei) |
+|---|---|---:|---:|---|
+| `packages/super-editor/src/super-editor.component.ts` | TS | 11.537 | **942** | `src/editor/` (12 Services + 4 Kind-Komponenten, max. 940 Z.) + externes HTML/CSS + `editor-find-bar`, `editor-deferred-overlays` |
+| `apps/ide/src/app/workbench/ide-workbench.controller.ts` | TS | 8.294 | **570** | `workbench/services/` (14 Domain-Services + 2 Lazy-Facade-Module, max. 919 Z., dezentrale `registerActions(catalog)`) |
+| `apps/ide/src/app/core/backend/tauri-domain-backends.ts` | TS | 6.233 | **22** | `core/backend/domains/` (18 Domain-Dateien, max. 638 Z.; DTOs aus `generated/ipc-types.ts`) |
+| `packages/git-browser/src/git-browser.component.ts` | TS | 5.735 | **973** | `git-topbar`, `git-log-view`, `git-staging-view`, `git-worktrees-stash-view`, `git-file-history-tab`, `git-modals`, 2 Services + geteilte Styles |
+| `packages/super-editor/src/editor-backend.api.ts` | TS | 4.438 | **5** | `editor-backend.models.ts`, `editor-backend.token.ts`, `src/in-memory/` (5 Dateien, max. 953 Z.) |
+| `packages/file-compare/src/file-compare.component.ts` | TS | 4.083 | **995** | `file-compare-toolbar`, `file-compare-diff-view`, `file-compare-merge-view`, `file-compare-folder-view`, `file-compare.models.ts` |
+| `crates/dc-ai/src/agent.rs` | Rust | 3.855 | **63** (`agent/mod.rs`) | `crates/dc-ai/src/agent/` (7 Produktiv-Module + `tests.rs`, max. 822 Z.) |
+| `crates/dc-editor-core/src/ast.rs` | Rust | 3.279 | **28** (`ast/mod.rs`) | `crates/dc-editor-core/src/ast/` (6 Produktiv-Module + `tests.rs`, max. 732 Z.) |
+| `crates/dc-debug/src/client.rs` | Rust | 2.841 | **64** (`client/mod.rs`) | `crates/dc-debug/src/client/` (6 Produktiv-Module + `tests.rs`, max. 820 Z.) |
+| `apps/ide/src-tauri/src/commands.rs` | Rust | 2.733 | **297** (`commands/mod.rs`) | `apps/ide/src-tauri/src/commands/` (7 Produktiv-Module + `tests.rs`, max. 539 Z.) |
+| `crates/dc-git/src/repo.rs` | Rust | 2.624 | **306** (`repo/mod.rs`) | `crates/dc-git/src/repo/` (5 Produktiv-Module + `tests.rs`, max. 687 Z.) |
+
+### 3.2 Repo-weite Groessenmetriken & Groessen-Gate
+
+| Kennzahl | Vorher | Nachher | Delta |
+|---|---:|---:|---:|
+| TS Produktivdateien > 1.000 Zeilen | 66 | **54** | **-12** |
+| TS Produktivdateien > 1.500 Zeilen | 39 | **27** | **-12** |
+| Rust Produktivdateien > 1.000 Zeilen | 95 | **90** | **-5** |
+| Rust Produktivdateien > 1.500 Zeilen | 56 | **51** | **-5** |
+| Ziel-God-Files in `scripts/file-size-allowlist.json` | 11 | **0** | **-11** |
+| Durch `pnpm boundaries:check` gepruefte Produktivdateien | 0 (kein Groessen-Gate) | **660** (144 gedeckelte Alt-Ausnahmen) | Hartes CI-Gate aktiv |
+
+### 3.3 Bundle-Budget, CSS-Warnungen & Kaltstartzeit
+
+| Kennzahl | Vorher | Nachher | Delta |
+|---|---:|---:|---:|
+| IDE `main.js` (raw / transfer) | 3.26 MB / 659.53 kB | **1.38 MB / 277.84 kB** | **-57.7% raw / -57.9% transfer** |
+| IDE `styles.css` (raw / transfer) | 91.79 kB / 13.57 kB | **91.79 kB / 13.57 kB** | 0% |
+| **IDE Initial total (raw / transfer)** | **3.36 MB / 673.10 kB** | **1.47 MB / 291.41 kB** | **-56.2% raw / -56.7% transfer** |
+| `apps/ide/angular.json` Initial-Budget | Warn 3.5 MB / Err 4.5 MB | **Warn 1.48 MB / Err 1.50 MB** | Verbindlich < 1.5 MB |
+| `super-editor-app` Initial total | 1.61 MB (Budget-Warnung) | **895.97 kB / 189.19 kB** | **-44.3%**, 0 Warnungen |
+| CSS- & Bundle-Budget-Warnungen (`pnpm build:all`) | **3 CSS-Warnungen** | **0 Warnungen ueber alle 5 Apps** | **-100%** |
+| Desktop Kaltstart `interactiveMs` (Median, 3 Laeufe) | 786 ms | **697 ms** (697 / 742 / 655 ms) | **-11.3%** |
+| Desktop Kaltstart `loadEventEndMs` (Median) | 149 ms | **120 ms** (120 / 120 / 123 ms) | **-19.5%** |
+| Desktop Kaltstart WebView `perfNowMs` (Median) | 338 ms | **190 ms** (210 / 186 / 190 ms) | **-43.8%** |
+
+### 3.4 Ausgefuehrte Verifikations-Gates
+
+- `pnpm boundaries:check`: PASSED (7 Pakete, 6 Apps, 448 Quelldateien, 596 Kanten, **660 TS+Rust Dateien groessengeprueft**, 144 gedeckelte Alt-Allowlist-Eintraege, 0 Verletzungen, 0 Zyklen).
+- `pnpm ipc:check`: PASSED (593 IDE + 147 Standalone Commands, 0 dead, 0 missing, 0 mock/demo, 234 trust-guarded).
+- `pnpm ipc:types:check`: PASSED (577 generierte Rust->TS Typen + 27 Domain-Fixtures synchron).
+- `pnpm perf:gate`: PASSED (2/2 `engine_conformance` + 9/9 `perf_budget_gate`).
+- `pnpm check`: PASSED komplett (`boundaries:check`, `ipc:check`, `ipc:types:check`, `icons:check`, `version:check`, `notices:check`, `format:check`, `lint`, `test` 57/57 Dateien / 450/450 Tests, `build:all` alle 5 Apps mit 0 Warnungen, `rust:fmt`, `rust:lint`, `rust:test`, `perf:gate`).
+- `cargo check -p dev-commander-ide --release`: PASSED (0 Fehler).
+- `pnpm test:e2e:desktop` (OHNE `SKIP_BUILD`): **23 / 23 Desktop-E2E-Tests PASSED** (inkl. `editor-performance.spec.ts`, `a11y-bidi-vim.spec.ts`, `mcp-server-client.spec.ts` und alle 9 `workflows.spec.ts`).
+- `node scripts/measure-cold-start.mjs --runs=3`: PASSED (Median `interactiveMs = 697 ms`, `loadEventEndMs = 120 ms`, `perfNowMs = 190 ms`).
+- Agenten-Doku: `docs/architecture.md` Abschnitt 11 (Modulkarte) + **30 `README.md`-Dateien** (alle 7 `packages/*` + alle 23 `crates/*`).

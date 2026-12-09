@@ -79,7 +79,7 @@ Schnellster sichtbarer Gewinn: `011` (behebt den Claude-Code-Routing-Bug) und `0
 | 021 | `done/021-editor-performance-latenz-budget-und-grosse-dateien.md` | Gemessenes Tastendruck-Budget als CI-Gate, ein IPC pro Taste, Sperre pro Buffer, abgestufter Large-File-Modus, eine Engine statt zwei | P1 | 010, 018 | L | Erledigt |
 | 022 | `done/022-editor-barrierefreiheit-bidi-und-vim-modus.md` | Screenreader-faehiger Editor, Tab-Breite, Bidi/unsichtbare Zeichen, Vim-Modus | P1 | 021 | L | Erledigt |
 | 023 | `023-release-vertrauen-signierung-updater-und-crash-reports.md` | macOS-Notarisierung, Windows-Signierung, Auto-Updater, Opt-in-Crash-Reports, arm64, ehrliche Versionierung | P1 | 009, 010 | M-L | Offen |
-| 024 | `024-modularisierung-god-files-und-bundle-budget.md` | Dateien ueber 1.000 Zeilen zerlegen, Groessenregel im Gate, Initial-Bundle senken | P1 | 010, 021 | L | Offen |
+| 024 | `024-modularisierung-god-files-und-bundle-budget.md` | Dateien ueber 1.000 Zeilen zerlegen, Groessenregel im Gate, Initial-Bundle senken | P1 | 010, 021 | L | In Abnahme |
 | 025 | `025-test-runner-python-java-go-und-agenten-testschleife.md` | pytest, JUnit, `go test`, Coverage, strukturierte Testergebnisse fuer Agenten | P2 | 012, 020 | M-L | Offen |
 | 026 | `026-remote-development-echte-remote-workspaces.md` | Kopfloser `dc-server` fuer SSH, Dev Container, WSL; Agenten auf dem Zielsystem | P2 | 009, 018, 021 | L | Offen |
 | 027 | `027-extension-plattform-wasm-host-und-erweiterungspunkte.md` | Protokolle als Erweiterungspunkte, produktiver WASM-Host mit kleiner API, eigene Registry | P2 | 009, 014, 019, 020 | L | Offen |
