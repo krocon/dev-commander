@@ -54,7 +54,11 @@ import {
   type StoredCommitRecord,
   type StoredWorkingFile,
 } from './git-backend.fixtures';
-import { InMemoryChangelistStore } from './git-changelist.helper';
+import {
+  InMemoryChangelistStore,
+  buildUnifiedHunkPatch,
+  parseUnifiedDiffHunks,
+} from './git-changelist.helper';
 
 /**
  * Complete browser-mode and unit-test fallback implementing every `GitBackendApi` operation
@@ -780,72 +784,11 @@ export class InMemoryGitBackend implements GitBackendApi {
   }
 
   async parseDiffHunks(unifiedDiff: string): Promise<readonly GitHunkPatchRequest[]> {
-    const hunks: GitHunkPatchRequest[] = [];
-    let currentFile = '';
-    let cur: {
-      filePath: string;
-      oldStart: number;
-      oldCount: number;
-      newStart: number;
-      newCount: number;
-      lines: string[];
-    } | null = null;
-    for (const line of unifiedDiff.split('\n')) {
-      if (line.startsWith('diff --git ')) {
-        if (cur) {
-          hunks.push(cur);
-          cur = null;
-        }
-        const m = /\sb\/(.+)$/.exec(line);
-        currentFile = m ? m[1].replace(/^"|"$/g, '') : '';
-      } else if (line.startsWith('@@ ')) {
-        if (cur) hunks.push(cur);
-        const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
-        if (m && currentFile) {
-          cur = {
-            filePath: currentFile,
-            oldStart: Number(m[1]),
-            oldCount: m[2] ? Number(m[2]) : 1,
-            newStart: Number(m[3]),
-            newCount: m[4] ? Number(m[4]) : 1,
-            lines: [],
-          };
-        }
-      } else if (cur && (line.startsWith(' ') || line.startsWith('+') || line.startsWith('-'))) {
-        cur.lines.push(line);
-      }
-    }
-    if (cur) hunks.push(cur);
-    return hunks;
+    return parseUnifiedDiffHunks(unifiedDiff);
   }
 
   async buildHunkPatch(req: GitHunkPatchRequest): Promise<string> {
-    const selected = req.selectedLineIndices ? new Set(req.selectedLineIndices) : null;
-    const filtered: string[] = [];
-    let oldCount = 0;
-    let newCount = 0;
-    req.lines.forEach((line, idx) => {
-      if (line.startsWith('+')) {
-        if (!selected || selected.has(idx)) {
-          filtered.push(line);
-          newCount += 1;
-        }
-      } else if (line.startsWith('-')) {
-        if (!selected || selected.has(idx)) {
-          filtered.push(line);
-          oldCount += 1;
-        } else {
-          filtered.push(` ${line.slice(1)}`);
-          oldCount += 1;
-          newCount += 1;
-        }
-      } else {
-        filtered.push(line);
-        oldCount += 1;
-        newCount += 1;
-      }
-    });
-    return `diff --git a/${req.filePath} b/${req.filePath}\n--- a/${req.filePath}\n+++ b/${req.filePath}\n@@ -${req.oldStart},${oldCount} +${req.newStart},${newCount} @@\n${filtered.join('\n')}\n`;
+    return buildUnifiedHunkPatch(req);
   }
 
   async stageHunkPatch(_repoPath: string, patch: string): Promise<void> {

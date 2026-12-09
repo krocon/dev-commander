@@ -9,6 +9,10 @@
  * - Standalone apps (`apps/*-app`) must NEVER import `@dev-commander/ide-workbench`
  *   or sibling `apps/*`.
  * - No package or app may introduce circular dependencies between `@dev-commander/*` packages.
+ * - File-size gate (Prompt 024): No production TypeScript (`packages/`, `apps/`) or Rust
+ *   (`crates/`, `apps/`) source file may exceed 1,000 lines unless listed in the decreasing
+ *   `scripts/file-size-allowlist.json` with an exact per-file line cap. Allowlisted files may
+ *   never grow above their cap, and stale allowlist entries (<= 1,000 lines or removed) fail.
  *
  * Pure Node ESM, zero external dependencies.
  */
@@ -552,11 +556,94 @@ function main() {
     }
   }
 
+const MAX_SOURCE_LINES = 1000;
+const FILE_SIZE_IGNORED_DIRS = new Set([
+  'node_modules',
+  'dist',
+  '.angular',
+  'target',
+  'coverage',
+  '.git',
+]);
+
+function collectSizeCheckedFiles(dir, kind, out) {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (FILE_SIZE_IGNORED_DIRS.has(entry.name)) continue;
+    const full = path.join(dir, entry.name);
+    const rel = path.relative(REPO_ROOT, full).replace(/\\/g, '/');
+    if (entry.isDirectory()) {
+      if (kind === 'rs' && (entry.name === 'tests' || entry.name === 'benches')) continue;
+      collectSizeCheckedFiles(full, kind, out);
+    } else if (entry.isFile()) {
+      if (kind === 'ts') {
+        if (!rel.endsWith('.ts')) continue;
+        if (rel.endsWith('.spec.ts') || rel.endsWith('.test.ts') || rel.endsWith('.d.ts')) continue;
+        if (rel.startsWith('packages/tauri-adapters/src/generated/')) continue;
+      } else {
+        if (!rel.endsWith('.rs')) continue;
+        if (rel.endsWith('/tests.rs') || rel.includes('/tests/')) continue;
+      }
+      out.push({ abs: full, rel });
+    }
+  }
+}
+
+function checkSourceFileSizes(violations) {
+  const allowlistPath = path.join(__dirname, 'file-size-allowlist.json');
+  const raw = JSON.parse(fs.readFileSync(allowlistPath, 'utf8'));
+  const maxLines = typeof raw.maxLines === 'number' ? raw.maxLines : MAX_SOURCE_LINES;
+  const caps = raw.caps && typeof raw.caps === 'object' ? raw.caps : {};
+
+  const files = [];
+  collectSizeCheckedFiles(path.join(REPO_ROOT, 'packages'), 'ts', files);
+  collectSizeCheckedFiles(path.join(REPO_ROOT, 'apps'), 'ts', files);
+  collectSizeCheckedFiles(path.join(REPO_ROOT, 'crates'), 'rs', files);
+  collectSizeCheckedFiles(path.join(REPO_ROOT, 'apps'), 'rs', files);
+
+  const seen = new Set();
+  for (const { abs, rel } of files) {
+    seen.add(rel);
+    const content = fs.readFileSync(abs, 'utf8');
+    const lineCount = content.length === 0 ? 0 : content.split(/\r?\n/).length;
+    const cap = caps[rel];
+
+    if (lineCount > maxLines) {
+      if (cap === undefined) {
+        violations.push(
+          `file-size: ${rel} has ${lineCount} lines (exceeds ${maxLines}-line limit; split into focused modules)`,
+        );
+      } else if (lineCount > cap) {
+        violations.push(
+          `file-size: allowlisted legacy file ${rel} grew to ${lineCount} lines (exceeds cap ${cap}; legacy allowlist files may only shrink)`,
+        );
+      }
+    } else if (cap !== undefined) {
+      violations.push(
+        `file-size: stale allowlist entry ${rel} is now ${lineCount} lines (<= ${maxLines}); remove it from scripts/file-size-allowlist.json`,
+      );
+    }
+  }
+
+  for (const rel of Object.keys(caps)) {
+    if (!seen.has(rel)) {
+      violations.push(
+        `file-size: stale allowlist entry ${rel} no longer exists; remove it from scripts/file-size-allowlist.json`,
+      );
+    }
+  }
+
+  return { checkedCount: files.length, allowlistCount: Object.keys(caps).length };
+}
+
   // 3. Detect circular dependencies across workspace units
   const cycles = detectCycles(graph);
   for (const cycle of cycles) {
     violations.push(`circular dependency detected: ${cycle}`);
   }
+
+  // 4. Enforce 1,000-line maximum source file size with decreasing legacy allowlist
+  const sizeStats = checkSourceFileSizes(violations);
 
   if (violations.length > 0) {
     console.error(`Boundary check FAILED (${violations.length} violation(s)):`);
@@ -567,7 +654,7 @@ function main() {
   }
 
   console.log(
-    `Boundary check PASSED: ${packageUnits.length} packages, ${appUnits.length} apps, ${scannedFiles} source files, ${inspectedEdges} workspace edges checked (0 violations, 0 cycles).`,
+    `Boundary check PASSED: ${packageUnits.length} packages, ${appUnits.length} apps, ${scannedFiles} source files, ${inspectedEdges} workspace edges, ${sizeStats.checkedCount} TS+Rust files size-checked (${sizeStats.allowlistCount} capped legacy allowlist entries, 0 violations, 0 cycles).`,
   );
 }
 
