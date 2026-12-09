@@ -46,25 +46,37 @@ impl EditorSession {
 
     /// Inserts a newline at each caret, preserving the current line's leading indentation
     /// (and adding one PEP 8 indent level after `:` in Python).
+    /// Operates on O(1) bounded `RopeSlice` windows so 50+ MB single lines stay sub-millisecond.
     pub fn insert_newline(&mut self) {
         if self.read_only {
             return;
         }
+        const MAX_INDENT_SCAN_CHARS: usize = 256;
         let is_python = self.highlighter.language() == crate::highlight::LanguageId::Python;
         let indent_unit = self.indent_style.unit_str();
         let mut edits = Vec::with_capacity(self.carets.len());
         for caret in &self.carets {
             let (start, end) = caret.char_range(&self.document);
             let line_idx = caret.ordered().0.line.saturating_sub(1);
-            let line = self.document.line_text(line_idx);
-            let leading: String = line
-                .chars()
-                .take_while(|c| *c == ' ' || *c == '\t')
-                .collect();
             let col0 = caret.ordered().0.column.saturating_sub(1);
-            let mut indent: String = leading.chars().take(col0).collect();
-            if is_python {
-                let prefix_before_caret: String = line.chars().take(col0).collect();
+            let line_len = self.document.line_len_chars(line_idx);
+            let clamped_col0 = col0.min(line_len);
+
+            // Scan only up to MAX_INDENT_SCAN_CHARS at the start of the line via RopeSlice.
+            let line_slice = self.document.rope().line(line_idx);
+            let lead_cap = clamped_col0.min(MAX_INDENT_SCAN_CHARS);
+            let mut indent = String::new();
+            for ch in line_slice.slice(0..lead_cap).chars() {
+                if ch == ' ' || ch == '\t' {
+                    indent.push(ch);
+                } else {
+                    break;
+                }
+            }
+            if is_python && clamped_col0 > 0 {
+                // Only inspect the bounded window before the caret (comments/trailing `:` fit in 512 chars).
+                let py_start = clamped_col0.saturating_sub(512);
+                let prefix_before_caret = line_slice.slice(py_start..clamped_col0).to_string();
                 if python_line_opens_block(&prefix_before_caret) {
                     indent.push_str(&indent_unit);
                 }
@@ -76,10 +88,12 @@ impl EditorSession {
     }
 
     /// Grapheme-aware backward deletion across all carets (deletes selection if non-empty).
+    /// Operates on a bounded local `RopeSlice` window so 50+ MB single lines stay O(1).
     pub fn delete_backward(&mut self) {
         if self.read_only {
             return;
         }
+        const LOCAL_WINDOW: usize = 64;
         let mut edits = Vec::with_capacity(self.carets.len());
         for caret in &self.carets {
             let (start, end) = caret.char_range(&self.document);
@@ -88,8 +102,20 @@ impl EditorSession {
             } else if start > 0 {
                 let pos = self.document.char_to_pos(start);
                 if pos.column > 1 {
-                    let line = self.document.line_text(pos.line - 1);
-                    let prev_col = prev_grapheme_col(&line, pos.column);
+                    let line_idx = pos.line - 1;
+                    let line_len = self.document.line_len_chars(line_idx);
+                    let col0 = (pos.column - 1).min(line_len);
+                    let win_start = col0.saturating_sub(LOCAL_WINDOW);
+                    let win_end = (col0 + LOCAL_WINDOW).min(line_len);
+                    let local = self
+                        .document
+                        .rope()
+                        .line(line_idx)
+                        .slice(win_start..win_end)
+                        .to_string();
+                    let rel_col1 = (col0 - win_start) + 1;
+                    let prev_rel_col1 = prev_grapheme_col(&local, rel_col1);
+                    let prev_col = win_start + prev_rel_col1;
                     let prev_char = self
                         .document
                         .pos_to_char(EditorPosition::new(pos.line, prev_col));
@@ -118,10 +144,12 @@ impl EditorSession {
     }
 
     /// Grapheme-aware forward deletion across all carets (deletes selection if non-empty).
+    /// Operates on a bounded local `RopeSlice` window so 50+ MB single lines stay O(1).
     pub fn delete_forward(&mut self) {
         if self.read_only {
             return;
         }
+        const LOCAL_WINDOW: usize = 64;
         let doc_len = self.document.len_chars();
         let mut edits = Vec::with_capacity(self.carets.len());
         for caret in &self.carets {
@@ -130,10 +158,21 @@ impl EditorSession {
                 edits.push((start, end, String::new()));
             } else if start < doc_len {
                 let pos = self.document.char_to_pos(start);
-                let line = self.document.line_text(pos.line - 1);
-                let line_chars = line.chars().count();
-                if pos.column <= line_chars {
-                    let next_col = next_grapheme_col(&line, pos.column);
+                let line_idx = pos.line - 1;
+                let line_len = self.document.line_len_chars(line_idx);
+                if pos.column <= line_len {
+                    let col0 = pos.column - 1;
+                    let win_start = col0.saturating_sub(LOCAL_WINDOW);
+                    let win_end = (col0 + LOCAL_WINDOW).min(line_len);
+                    let local = self
+                        .document
+                        .rope()
+                        .line(line_idx)
+                        .slice(win_start..win_end)
+                        .to_string();
+                    let rel_col1 = (col0 - win_start) + 1;
+                    let next_rel_col1 = next_grapheme_col(&local, rel_col1);
+                    let next_col = win_start + next_rel_col1;
                     let next_char = self
                         .document
                         .pos_to_char(EditorPosition::new(pos.line, next_col));

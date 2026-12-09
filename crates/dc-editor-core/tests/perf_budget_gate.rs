@@ -9,6 +9,7 @@ use dc_editor_core::{
     LargeFileTier, LineEnding, MoveDirection, MoveGranularity, SearchOptions,
     evaluate_large_file_profile, parse_rope_snapshot_cancellable, save_rope_atomic, search_rope,
 };
+use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -321,4 +322,124 @@ fn budget_gate_streaming_rope_save_roundtrips_crlf_and_preserves_dirty_on_concur
         !session.is_dirty(),
         "buffer saved at latest revision must be clean"
     );
+}
+
+#[test]
+fn budget_gate_50mb_single_line_enter_backspace_delete_and_autoclose_are_o1() {
+    let payload = "a".repeat(50 * 1024 * 1024);
+    let doc = Document::from_text(&payload).with_path(PathBuf::from("huge-single.ts"));
+    let mut session = EditorSession::from_document(doc);
+    session.set_caret(EditorPosition::new(1, 25_000_000));
+
+    let t_auto = Instant::now();
+    session.insert_with_auto_close('(');
+    let dt_auto = t_auto.elapsed();
+    assert!(
+        dt_auto < Duration::from_millis(10),
+        "insert_with_auto_close('(') on 50 MB single line must be O(1) (< 10 ms), took {dt_auto:?}"
+    );
+
+    let t_bs = Instant::now();
+    session.delete_backward();
+    let dt_bs = t_bs.elapsed();
+    assert!(
+        dt_bs < Duration::from_millis(10),
+        "delete_backward() on 50 MB single line must be O(1) (< 10 ms), took {dt_bs:?}"
+    );
+
+    let t_del = Instant::now();
+    session.delete_forward();
+    let dt_del = t_del.elapsed();
+    assert!(
+        dt_del < Duration::from_millis(10),
+        "delete_forward() on 50 MB single line must be O(1) (< 10 ms), took {dt_del:?}"
+    );
+
+    let t_nl = Instant::now();
+    session.insert_newline();
+    let dt_nl = t_nl.elapsed();
+    assert!(
+        dt_nl < Duration::from_millis(10),
+        "insert_newline() on 50 MB single line must be O(1) (< 10 ms), took {dt_nl:?}"
+    );
+    assert_eq!(session.line_count(), 2);
+}
+
+#[test]
+fn budget_gate_60k_line_file_folds_and_unfolds_at_line_40000() {
+    // 60,000 lines (15,000 4-line functions) -> Elevated/Large viewport_folds_only tier (> 25k lines!)
+    let mut src = String::with_capacity(60_000 * 44);
+    for i in 0..15_000_usize {
+        src.push_str(&format!("export function fn_{i}(x: number) {{\n"));
+        src.push_str("  const doubled = x * 2;\n");
+        src.push_str("  return doubled + 1;\n");
+        src.push_str("}\n");
+    }
+    let doc = Document::from_text(&src).with_path(PathBuf::from("big-60k.ts"));
+    let mut session = EditorSession::from_document(doc);
+    assert!(session.line_count() >= 60_000);
+
+    let profile = session.large_file_profile();
+    assert!(
+        !profile.disable_folding,
+        "60k-line TS must keep folding active"
+    );
+    assert!(
+        profile.viewport_folds_only,
+        "60k-line TS should use windowed viewport folds"
+    );
+
+    // Scroll to line 40,001 (start of function fn_10000: lines 40,001..=40,004)
+    let target_start = 40_001_usize;
+    let ranges = session.fold_ranges_for_window(target_start, 40).to_vec();
+    assert!(
+        ranges
+            .iter()
+            .any(|r| r.start_line == target_start && r.end_line == target_start + 3),
+        "Expected fold range covering lines {target_start}..={} in 60k-line file",
+        target_start + 3
+    );
+
+    // Collapse the fold at line 40,001 -> lines 40,002..=40,004 must be hidden in viewport_frame!
+    let collapsed = session.toggle_fold(target_start);
+    assert!(
+        collapsed,
+        "toggle_fold({target_start}) must collapse region past 25k lines"
+    );
+    let frame_collapsed = session.viewport_frame(target_start, 10, 0, 120);
+    assert!(frame_collapsed.folded_line_starts.contains(&target_start));
+    assert_eq!(frame_collapsed.lines[0].line_number, target_start);
+    assert_eq!(
+        frame_collapsed.lines[1].line_number,
+        target_start + 4,
+        "interior lines 40002..=40004 must be collapsed away"
+    );
+
+    // Toggle again -> region expands cleanly back to normal!
+    let expanded = session.toggle_fold(target_start);
+    assert!(!expanded, "second toggle_fold must expand region");
+    let frame_expanded = session.viewport_frame(target_start, 10, 0, 120);
+    assert!(!frame_expanded.folded_line_starts.contains(&target_start));
+    assert_eq!(frame_expanded.lines[1].line_number, target_start + 1);
+}
+
+#[test]
+fn budget_gate_ultra_long_line_search_finds_match_across_512k_chunk_boundary() {
+    // Construct a >2 MiB single line with a sentinel token straddling the exact 512 KiB boundary.
+    let needle = "BOUNDARY_NEEDLE_TOKEN_021";
+    let half = needle.len() / 2;
+    let mut line = "x".repeat(512 * 1024 - half);
+    line.push_str(needle);
+    line.push_str(&"y".repeat(2 * 1024 * 1024));
+    let rope = ropey::Rope::from_str(&line);
+
+    let matches = search_rope(&rope, needle, SearchOptions::default(), None)
+        .expect("chunked search must succeed");
+    assert_eq!(
+        matches.len(),
+        1,
+        "must find exact 1 match across 512 KiB chunk boundary (no miss, no duplicate)"
+    );
+    assert_eq!(matches[0].matched_text, needle);
+    assert_eq!(matches[0].start_char, 512 * 1024 - half);
 }

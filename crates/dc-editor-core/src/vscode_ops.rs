@@ -858,21 +858,29 @@ impl EditorSession {
                 continue;
             }
 
-            // 2. Empty caret: check overtype for closing brackets and quotes.
+            // 2. Empty caret: check overtype for closing brackets and quotes on a bounded local
+            // RopeSlice window so 50+ MB single lines stay O(1) in time and memory.
             if start == end {
+                const LOCAL_WINDOW: usize = 64;
                 let line_idx = caret.head.line.saturating_sub(1);
-                let line = self.document.line_text(line_idx);
-                let line_chars: Vec<char> = line.chars().collect();
-                let col0 = caret.head.column.saturating_sub(1).min(line_chars.len());
-                let prev_char = col0.checked_sub(1).and_then(|i| line_chars.get(i).copied());
-                let next_char = line_chars.get(col0).copied();
+                let line_len = self.document.line_len_chars(line_idx);
+                let col0 = caret.head.column.saturating_sub(1).min(line_len);
+                let win_start = col0.saturating_sub(LOCAL_WINDOW);
+                let win_end = (col0 + LOCAL_WINDOW).min(line_len);
+                let line_slice = self.document.rope().line(line_idx);
+                let local_chars: Vec<char> = line_slice.slice(win_start..win_end).chars().collect();
+                let local_col0 = col0 - win_start;
+                let prev_char = local_col0
+                    .checked_sub(1)
+                    .and_then(|i| local_chars.get(i).copied());
+                let next_char = local_chars.get(local_col0).copied();
 
                 let is_quote = matches!(ch, '"' | '\'' | '`');
                 let escaped_prev = prev_char == Some('\\')
-                    && col0 >= 2
-                    && line_chars.get(col0 - 2).is_none_or(|&c| c != '\\');
+                    && local_col0 >= 2
+                    && local_chars.get(local_col0 - 2).is_none_or(|&c| c != '\\');
                 let prev_is_single_backslash =
-                    prev_char == Some('\\') && (col0 < 2 || escaped_prev);
+                    prev_char == Some('\\') && (local_col0 < 2 || escaped_prev);
 
                 if next_char == Some(ch)
                     && (is_pair_close || (is_quote && !prev_is_single_backslash))
@@ -884,7 +892,7 @@ impl EditorSession {
                 // 3. Auto-close opening pair if context permits.
                 if let Some(close) = closing_pair_for(ch) {
                     let should_close = if is_quote {
-                        should_auto_close_quote(ch, lang, &line_chars, col0, next_char)
+                        should_auto_close_quote(ch, lang, &local_chars, local_col0, next_char)
                     } else {
                         should_auto_close_bracket(next_char)
                     };

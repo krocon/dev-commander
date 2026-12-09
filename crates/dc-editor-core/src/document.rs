@@ -590,14 +590,17 @@ pub struct Document {
     undo: UndoStack,
     pending_changes: Vec<DocumentMutationEvent>,
     recent_edits: VecDeque<RecentEditEntry>,
+    cached_sampled_max_line_chars: usize,
 }
 
 impl Document {
     pub fn from_text(text: &str) -> Self {
         let line_ending = detect_line_ending(text);
         let normalized = normalize_line_endings(text);
+        let rope = Rope::from_str(&normalized);
+        let cached_sampled_max_line_chars = Self::compute_sampled_max_line_chars(&rope);
         Self {
-            rope: Rope::from_str(&normalized),
+            rope,
             encoding: EncodingKind::Utf8,
             line_ending,
             path: None,
@@ -608,6 +611,7 @@ impl Document {
             undo: UndoStack::new(),
             pending_changes: Vec::new(),
             recent_edits: VecDeque::with_capacity(MAX_RECENT_EDIT_HISTORY),
+            cached_sampled_max_line_chars,
         }
     }
 
@@ -641,6 +645,7 @@ impl Document {
         self.rope = reopened.rope;
         self.encoding = reopened.encoding;
         self.line_ending = reopened.line_ending;
+        self.cached_sampled_max_line_chars = reopened.cached_sampled_max_line_chars;
         self.revision = self.revision.saturating_add(1);
         self.state_id = 0;
         self.saved_state_id = 0;
@@ -820,8 +825,10 @@ impl Document {
             builder.append("\n");
         }
 
+        let rope = builder.finish();
+        let cached_sampled_max_line_chars = Self::compute_sampled_max_line_chars(&rope);
         Ok(Self {
-            rope: builder.finish(),
+            rope,
             encoding,
             line_ending: detected_eol.unwrap_or(LineEnding::Lf),
             path: Some(path.to_path_buf()),
@@ -832,6 +839,7 @@ impl Document {
             undo: UndoStack::new(),
             pending_changes: Vec::new(),
             recent_edits: VecDeque::with_capacity(MAX_RECENT_EDIT_HISTORY),
+            cached_sampled_max_line_chars,
         })
     }
 
@@ -959,23 +967,45 @@ impl Document {
     /// Samples up to 256 lines (head, middle, tail) in O(log N) to estimate maximum line length
     /// without scanning an entire multi-million-line file.
     #[must_use]
-    pub fn sampled_max_line_chars(&self) -> usize {
-        let total = self.line_count();
+    fn rope_line_len_chars(rope: &Rope, line_idx: usize) -> usize {
+        if line_idx >= rope.len_lines() {
+            return 0;
+        }
+        let slice = rope.line(line_idx);
+        let mut len = slice.len_chars();
+        while len > 0 {
+            let ch = slice.char(len - 1);
+            if ch == '\n' || ch == '\r' {
+                len -= 1;
+            } else {
+                break;
+            }
+        }
+        len
+    }
+
+    fn compute_sampled_max_line_chars(rope: &Rope) -> usize {
+        let total = rope.len_lines().max(1);
         let mut max_len = 0_usize;
         let head = total.min(128);
         for i in 0..head {
-            max_len = max_len.max(self.line_len_chars(i));
+            max_len = max_len.max(Self::rope_line_len_chars(rope, i));
         }
         if total > 128 {
             let mid = total / 2;
             for i in mid.saturating_sub(32)..total.min(mid.saturating_add(32)) {
-                max_len = max_len.max(self.line_len_chars(i));
+                max_len = max_len.max(Self::rope_line_len_chars(rope, i));
             }
             for i in total.saturating_sub(64)..total {
-                max_len = max_len.max(self.line_len_chars(i));
+                max_len = max_len.max(Self::rope_line_len_chars(rope, i));
             }
         }
         max_len
+    }
+
+    /// Returns the cached O(1) sampled max line length (computed on load and updated on edits).
+    pub fn sampled_max_line_chars(&self) -> usize {
+        self.cached_sampled_max_line_chars
     }
 
     /// Returns the 0-based line content without trailing `\n` or `\r`.
@@ -1214,6 +1244,9 @@ impl Document {
         let next_revision = self.revision.saturating_add(1);
         for change in &recorded {
             let start_pos = self.char_to_pos(change.start_char);
+            let edited_line_len = self.line_len_chars(start_pos.line.saturating_sub(1));
+            self.cached_sampled_max_line_chars =
+                self.cached_sampled_max_line_chars.max(edited_line_len);
             let added_lines = change.new_text.matches('\n').count();
             let removed_lines = change.old_text.matches('\n').count();
             let end_line = start_pos.line + added_lines.max(removed_lines);
@@ -1281,6 +1314,9 @@ impl Document {
         let rev = self.revision;
         for change in &tx.changes {
             let start_pos = self.char_to_pos(change.start_char.min(self.rope.len_chars()));
+            let edited_line_len = self.line_len_chars(start_pos.line.saturating_sub(1));
+            self.cached_sampled_max_line_chars =
+                self.cached_sampled_max_line_chars.max(edited_line_len);
             let span = change
                 .old_text
                 .matches('\n')
@@ -1334,6 +1370,9 @@ impl Document {
         let rev = self.revision;
         for change in &tx.changes {
             let start_pos = self.char_to_pos(change.start_char.min(self.rope.len_chars()));
+            let edited_line_len = self.line_len_chars(start_pos.line.saturating_sub(1));
+            self.cached_sampled_max_line_chars =
+                self.cached_sampled_max_line_chars.max(edited_line_len);
             let span = change
                 .old_text
                 .matches('\n')

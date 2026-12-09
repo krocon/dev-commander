@@ -291,11 +291,6 @@ pub enum EditorDerivedEvent {
         first_line: usize,
         spans: Vec<Vec<FrameSpan>>,
     },
-    DiagnosticsUpdated {
-        buffer_id: String,
-        document_revision: u64,
-        count: usize,
-    },
 }
 
 /// Samples up to `max_samples` evenly spaced line prefixes across any `Rope` snapshot in
@@ -673,7 +668,7 @@ impl EditorSession {
         if detected != LanguageId::PlainText {
             self.highlighter.set_language(detected);
             self.ts_state.set_language(detected);
-            let _ = self.ts_state.ensure_parsed(&self.document);
+            let _ = self.ts_state.ensure_parsed_if_sync(&self.document);
         }
     }
 
@@ -743,7 +738,7 @@ impl EditorSession {
         self.document.reopen_with_encoding(encoding)?;
         self.highlighter.invalidate_from_line(0);
         self.ts_state.invalidate();
-        let _ = self.ts_state.ensure_parsed(&self.document);
+        let _ = self.ts_state.ensure_parsed_if_sync(&self.document);
         self.fold_ranges_rev = None;
         self.collapsed_folds.clear();
         self.semantic_tokens.clear();
@@ -785,14 +780,21 @@ impl EditorSession {
 
     pub fn ensure_fold_ranges_fresh(&mut self) {
         let rev = self.document.revision();
+        let profile = self.large_file_profile();
+        if profile.disable_folding {
+            self.fold_ranges.clear();
+            self.fold_ranges_rev = Some(rev);
+            return;
+        }
+        if profile.viewport_folds_only {
+            let anchor = self.scroll.top_line.max(1);
+            self.ensure_windowed_folds_around(anchor, 256);
+            return;
+        }
         if self.fold_ranges_rev == Some(rev) {
             return;
         }
-        // Skip expensive full-document AST fold extraction on huge files (> 25k lines).
-        if self.document.line_count() > 25_000 {
-            self.fold_ranges.clear();
-        } else if let (Some(pack), Some(tree)) =
-            (self.ts_state.compiled_pack(), self.ts_state.tree())
+        if let (Some(pack), Some(tree)) = (self.ts_state.compiled_pack(), self.ts_state.tree())
             && pack.folds.is_some()
         {
             self.fold_ranges = extract_folds_with_pack_query(pack, tree, &self.document.text());
@@ -802,9 +804,56 @@ impl EditorSession {
         self.fold_ranges_rev = Some(rev);
     }
 
+    /// Computes windowed fold ranges around `anchor_line` for Elevated/Large files (`viewport_folds_only`),
+    /// preserving any already-collapsed fold entries outside the current window so `hidden_line_set()`
+    /// stays accurate across scrolling and toggling at arbitrary line offsets (e.g. line 40,000 / 60,000).
+    fn ensure_windowed_folds_around(&mut self, anchor_line: usize, visible_rows: usize) {
+        let rev = self.document.revision();
+        let computed = crate::folding::compute_fold_ranges_windowed(
+            self.document.rope(),
+            self.language(),
+            anchor_line,
+            visible_rows,
+        );
+        if self.fold_ranges_rev != Some(rev) {
+            self.fold_ranges = computed;
+            self.fold_ranges_rev = Some(rev);
+            return;
+        }
+        let mut by_start: std::collections::BTreeMap<usize, FoldRange> = self
+            .fold_ranges
+            .iter()
+            .filter(|r| self.collapsed_folds.contains(&r.start_line))
+            .map(|r| (r.start_line, r.clone()))
+            .collect();
+        for r in computed {
+            by_start.insert(r.start_line, r);
+        }
+        self.fold_ranges = by_start.into_values().collect();
+    }
+
     pub fn fold_ranges(&mut self) -> &[FoldRange] {
         self.ensure_fold_ranges_fresh();
         &self.fold_ranges
+    }
+
+    /// Computes or returns fold ranges covering the given viewport window (`first_line..first_line+visible_rows`).
+    pub fn fold_ranges_for_window(
+        &mut self,
+        first_line: usize,
+        visible_rows: usize,
+    ) -> &[FoldRange] {
+        let profile = self.large_file_profile();
+        if profile.disable_folding {
+            self.fold_ranges.clear();
+            self.fold_ranges_rev = Some(self.document.revision());
+            return &self.fold_ranges;
+        }
+        if profile.viewport_folds_only {
+            self.ensure_windowed_folds_around(first_line.max(1), visible_rows.max(64));
+            return &self.fold_ranges;
+        }
+        self.fold_ranges()
     }
 
     /// Installs server-provided LSP folding ranges into this session so `toggle_fold`,
@@ -858,7 +907,15 @@ impl EditorSession {
     }
 
     pub fn toggle_fold(&mut self, start_line: usize) -> bool {
-        self.ensure_fold_ranges_fresh();
+        let profile = self.large_file_profile();
+        if profile.disable_folding {
+            return false;
+        }
+        if profile.viewport_folds_only {
+            self.ensure_windowed_folds_around(start_line.max(1), 256);
+        } else {
+            self.ensure_fold_ranges_fresh();
+        }
         if self.collapsed_folds.contains(&start_line) {
             self.collapsed_folds.remove(&start_line);
             return false;
@@ -871,7 +928,18 @@ impl EditorSession {
     }
 
     pub fn set_collapsed_folds(&mut self, starts: Vec<usize>) {
-        self.ensure_fold_ranges_fresh();
+        let profile = self.large_file_profile();
+        if profile.disable_folding {
+            self.collapsed_folds.clear();
+            return;
+        }
+        if profile.viewport_folds_only {
+            for &s in &starts {
+                self.ensure_windowed_folds_around(s.max(1), 128);
+            }
+        } else {
+            self.ensure_fold_ranges_fresh();
+        }
         let valid: BTreeSet<usize> = self.fold_ranges.iter().map(|r| r.start_line).collect();
         self.collapsed_folds = starts.into_iter().filter(|s| valid.contains(s)).collect();
     }
@@ -1634,7 +1702,7 @@ impl EditorSession {
         self.highlighter.invalidate_from_line(earliest_line);
         self.semantic_tokens.retain(|tok| tok.line < earliest_line);
         self.ts_state.invalidate();
-        let _ = self.ts_state.ensure_parsed(&self.document);
+        let _ = self.ts_state.ensure_parsed_if_sync(&self.document);
         if let Some(&(start, _, inserted)) = deltas.last() {
             let pos = self.document.char_to_pos(start + inserted);
             self.carets = vec![Caret::at(pos)];
@@ -1924,11 +1992,16 @@ impl EditorSession {
             line_idx += 1;
         }
 
-        // For reasonably sized files, also inspect bounded neighborhood for max_line_cols
-        // so the horizontal scrollbar stays stable when scrolling vertically.
-        let sample_end = total_lines.min(start_idx.saturating_add(visible_rows * 4).max(256));
-        for idx in 0..sample_end.min(256) {
-            max_line_cols = max_line_cols.max(self.document.line_len_chars(idx));
+        // For standard/elevated files, also inspect bounded neighborhood for max_line_cols
+        // so the horizontal scrollbar stays stable when scrolling vertically. For very large
+        // files (>50k lines), reuse Document's O(1) cached sampled max line length.
+        if total_lines <= 50_000 {
+            let sample_end = total_lines.min(start_idx.saturating_add(visible_rows * 4).max(256));
+            for idx in 0..sample_end.min(256) {
+                max_line_cols = max_line_cols.max(self.document.line_len_chars(idx));
+            }
+        } else {
+            max_line_cols = max_line_cols.max(self.document.sampled_max_line_chars());
         }
 
         let end_idx = last_rendered_idx.saturating_add(1).min(total_lines);

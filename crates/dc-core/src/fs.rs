@@ -293,7 +293,11 @@ where
     let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
 
     let write_res = (|| -> DcResult<()> {
-        let file = File::create(&tmp_path).map_err(|err| DcError::from_io(err, &tmp_path))?;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|err| DcError::from_io(err, &tmp_path))?;
         #[cfg(unix)]
         if let Some(perms) = existing_perms {
             file.set_permissions(perms)

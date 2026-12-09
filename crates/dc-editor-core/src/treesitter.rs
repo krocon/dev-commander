@@ -2307,13 +2307,25 @@ pub fn ts_highlight_line(
     }
     let mut spans: Vec<HighlightSpan> = Vec::new();
     let mut cursor = ts_tree.root_node().walk();
+    let target_point = Point::new(line_idx, 0);
 
-    // DFS with strict line-range pruning.
+    // O(log N) DFS using Tree-sitter's binary-search `goto_first_child_for_point` and early exit
+    // as soon as sibling nodes start past `line_idx` (avoids scanning thousands of top-level nodes).
     let mut visit_children = true;
     loop {
         let node = cursor.node();
         let start = node.start_position();
         let end = node.end_position();
+
+        // Siblings are ordered by source position: once past `line_idx`, pop up to parent immediately.
+        if start.row > line_idx {
+            if cursor.goto_parent() {
+                visit_children = false;
+                continue;
+            }
+            break;
+        }
+
         let overlaps = start.row <= line_idx && end.row >= line_idx;
 
         if visit_children && overlaps {
@@ -2338,10 +2350,10 @@ pub fn ts_highlight_line(
                     node.kind(),
                     "template_string" | "template_substitution" | "jsx_expression"
                 );
-                if descend && cursor.goto_first_child() {
+                if descend && cursor.goto_first_child_for_point(target_point).is_some() {
                     continue;
                 }
-            } else if cursor.goto_first_child() {
+            } else if cursor.goto_first_child_for_point(target_point).is_some() {
                 continue;
             }
         }

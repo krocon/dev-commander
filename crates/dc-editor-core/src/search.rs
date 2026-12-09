@@ -106,13 +106,16 @@ pub fn search_rope(
         while line_idx < total_lines && batch.len() < 256 * 1024 {
             let line_slice = rope.line(line_idx);
             if line_slice.len_bytes() > 2 * 1024 * 1024 {
-                // Ultra-long single line: scan in bounded overlapping chunks.
+                // Ultra-long single line: scan in bounded overlapping chunks so matches spanning
+                // a 512 KiB chunk boundary are never missed.
                 if !batch.is_empty() {
                     break;
                 }
                 let mut offset = 0_usize;
                 let line_bytes = line_slice.len_bytes();
                 let chunk_bytes = 512 * 1024;
+                let overlap_bytes = query.len().max(256).min(chunk_bytes / 2);
+                let mut last_match_start_char: Option<usize> = None;
                 while offset < line_bytes {
                     if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
                         break;
@@ -127,7 +130,11 @@ pub fn search_rope(
                             continue;
                         }
                         let start_char = rope.byte_to_char(sub_base_byte + m.start());
+                        if last_match_start_char.is_some_and(|prev| start_char <= prev) {
+                            continue;
+                        }
                         let end_char = rope.byte_to_char(sub_base_byte + m.end());
+                        last_match_start_char = Some(start_char);
                         matches.push(SearchMatch {
                             start_char,
                             end_char,
@@ -139,7 +146,15 @@ pub fn search_rope(
                             return Ok(matches);
                         }
                     }
-                    offset = end;
+                    if end >= line_bytes {
+                        break;
+                    }
+                    let next_offset = end.saturating_sub(overlap_bytes);
+                    offset = if next_offset <= offset {
+                        end
+                    } else {
+                        next_offset
+                    };
                 }
                 line_idx += 1;
                 break;
