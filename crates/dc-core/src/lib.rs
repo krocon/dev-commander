@@ -1,6 +1,7 @@
 pub mod app_info;
 pub mod bookmarks;
 pub mod cli;
+pub mod crash_reports;
 pub mod diagnostics;
 pub mod editor_tabs;
 pub mod editorconfig;
@@ -23,6 +24,7 @@ pub mod settings;
 pub mod tasks;
 pub mod theme;
 pub mod todos;
+pub mod updater;
 pub mod workspace;
 pub mod workspace_multi;
 
@@ -31,6 +33,12 @@ pub use bookmarks::{BOOKMARKS_FILE_NAME, BookmarkEntry, BookmarkStore};
 pub use cli::{
     CliExtSubcommand, CliFileTarget, CliLaunchAction, ParsedCliInvocation, parse_cli_args,
     parse_cli_args_strict, parse_file_location,
+};
+pub use crash_reports::{
+    CRASH_EXPORTS_DIR_NAME, CRASH_REPORTS_DIR_NAME, CrashReportExportResult, CrashReportPreview,
+    CrashReportRecord, CrashReportSource, CrashReportStore, CrashReportSummary, MAX_CRASH_REPORTS,
+    MAX_SINGLE_REPORT_BYTES, ScrubResult, WebViewCrashInput, scrub_crash_text,
+    scrub_crash_text_with_context,
 };
 pub use diagnostics::{
     DiagnosticsBundleReport, LogEntry, LogLevel, ProcessResourceSnapshot, RotatingLogger,
@@ -142,6 +150,18 @@ pub use theme::{
     relative_luminance,
 };
 pub use todos::{DEFAULT_TODO_TAGS, TodoEntry, scan_workspace_todos};
+pub use updater::{
+    BETA_UPDATER_ENDPOINT, DEFAULT_UPDATER_PUBKEY, ENTERPRISE_POLICY_FILE_NAME,
+    ENV_DISABLE_AUTO_UPDATER, MAX_MANIFEST_BYTES, MAX_UPDATE_ARTIFACT_BYTES,
+    RELEASE_SETTINGS_FILE_NAME, ReleaseSettings, ReleaseStatusSnapshot, STABLE_UPDATER_ENDPOINT,
+    UnsavedRestartMode, UpdateChannel, UpdateCheckOutcome, UpdateCheckStatus, UpdateInstallOutcome,
+    UpdateInstallRequest, UpdateStageResult, UpdaterManifest, UpdaterPlatformEntry,
+    UpdaterPolicySource, UpdaterPolicyStatus, VerifiedUpdateArtifact,
+    check_for_update_with_options, current_updater_target, decode_minisign_public_key,
+    download_and_verify_update_artifact, evaluate_updater_policy, evaluate_updater_policy_with_env,
+    is_newer_version, load_release_settings, save_release_settings, validate_updater_url,
+    verify_minisign_signature,
+};
 pub use workspace::{
     DirectoryMark, MAX_RECENT_PROJECTS, ProjectMetadata, WORKSPACE_FILE_NAME, WorkspaceState,
     attach_project, close_all_projects, close_other_projects, close_project, derive_accent_color,

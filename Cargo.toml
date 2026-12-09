@@ -69,6 +69,11 @@ serde_json = "1.0"
 tauri = { version = "2.13.0", features = [] }
 tauri-build = { version = "2.7.3", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2.14.1"
+minisign-verify = "0.3.0"
+base64 = "0.22"
+url = "2.5"
+ring = "0.17"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "process", "io-util", "net", "fs"] }
 tempfile = "3"
 ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }

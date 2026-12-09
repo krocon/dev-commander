@@ -34,6 +34,8 @@ const requiredAttributions = [
   'lzma-rust2',
   'zip',
   'agent-client-protocol',
+  'tauri-plugin-updater',
+  'minisign-verify',
 ];
 
 const missing = requiredAttributions.filter(

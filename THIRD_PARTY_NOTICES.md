@@ -32,6 +32,8 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | `tree-sitter-wasm` (`Crysthamus/tree-sitter-wasm@2.0.4`) | MIT | Reproducible SLSA L3 / Cosign prebuilt Tree-sitter `.wasm` grammars and base `.scm` queries bundled in `crates/dc-editor-core/data/language-packs/` |
 | `typescript-language-server` | Apache-2.0 | Live TypeScript/JavaScript Language Server used in desktop E2E verification (`e2e/desktop/`) |
 | `agent-client-protocol` & `agent-client-protocol-schema` | Apache-2.0 | Official Rust SDK and protocol v1 wire schema for the Agent Client Protocol (ACP) host in `crates/dc-acp` |
+| `tauri-plugin-updater` | MIT / Apache-2.0 | Official Tauri 2 signed auto-updater plugin integrated into `apps/ide/src-tauri` |
+| `minisign-verify` | MIT | Zero-dependency Ed25519 / Minisign cryptographic signature verification for release update artifacts in `crates/dc-core` |
 
 ## Bundled Tree-sitter WASM Language Packs (19 Languages)
 
