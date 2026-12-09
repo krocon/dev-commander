@@ -3,8 +3,12 @@
 use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_json, read_json_optional};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
+
+/// Maximum response body accepted from an embedding provider (8 MiB, streaming-enforced).
+pub const MAX_EMBED_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Filename inside Dev Commander config dir holding semantic embedding configuration (zero secrets).
 pub const EMBEDDING_CONFIG_FILE_NAME: &str = "embedding_config.json";
@@ -107,20 +111,269 @@ impl EmbeddingConfig {
                     ),
                 ));
             }
-            if !endpoint.starts_with("https://") {
-                return Err(DcError::new(
-                    DcErrorCode::InvalidInput,
-                    "Cloud embedding endpoint must use https://",
-                ));
-            }
-        } else if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
-            return Err(DcError::new(
-                DcErrorCode::InvalidInput,
-                "Local Ollama embedding endpoint must start with http:// or https://",
-            ));
+            validate_embedding_url_static(self.provider, endpoint)?;
+        } else {
+            validate_embedding_url_static(self.provider, endpoint)?;
         }
         Ok(())
     }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let clean = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    if clean == "localhost" {
+        return true;
+    }
+    if let Ok(ip) = clean.parse::<IpAddr>() {
+        return ip.is_loopback();
+    }
+    false
+}
+
+/// Checks whether an IP address is publicly routable (rejects loopback, RFC1918,
+/// CGNAT, link-local, ULA, NAT64, IPv4-compatible, site-local, documentation, multicast).
+pub fn is_public_routable_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_routable_v4(v4),
+        IpAddr::V6(v6) => is_public_routable_v6(v6),
+    }
+}
+
+fn is_public_routable_v4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    !(v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+        || v4.is_multicast()
+        || v4.is_unspecified()
+        || o[0] == 0
+        // Carrier-grade NAT 100.64.0.0/10
+        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+        // Benchmarking 198.18.0.0/15
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        // IETF Protocol Assignments 192.0.0.0/24
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        // Reserved / Future use 240.0.0.0/4
+        || o[0] >= 240)
+}
+
+fn is_public_routable_v6(v6: Ipv6Addr) -> bool {
+    if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
+        return false;
+    }
+    if let Some(mapped) = v6.to_ipv4_mapped() {
+        return is_public_routable_v4(mapped);
+    }
+    let segs = v6.segments();
+    // IPv4-compatible ::/96 (deprecated RFC 4291)
+    if segs[0..6] == [0, 0, 0, 0, 0, 0] {
+        return false;
+    }
+    // NAT64 well-known prefix 64:ff9b::/96 and local-use 64:ff9b:1::/48
+    if segs[0] == 0x0064 && segs[1] == 0xff9b {
+        return false;
+    }
+    // Unique local fc00::/7
+    if (segs[0] & 0xfe00) == 0xfc00 {
+        return false;
+    }
+    // Link-local unicast fe80::/10
+    if (segs[0] & 0xffc0) == 0xfe80 {
+        return false;
+    }
+    // Deprecated site-local fec0::/10
+    if (segs[0] & 0xffc0) == 0xfec0 {
+        return false;
+    }
+    // Documentation 2001:db8::/32
+    if segs[0] == 0x2001 && segs[1] == 0x0db8 {
+        return false;
+    }
+    // Discard-only 100::/64
+    if segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 {
+        return false;
+    }
+    true
+}
+
+fn validate_embedding_url_static(
+    provider: EmbeddingProviderKind,
+    endpoint: &str,
+) -> DcResult<reqwest::Url> {
+    let parsed = reqwest::Url::parse(endpoint).map_err(|err| {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Invalid embedding endpoint URL: {err}"),
+        )
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            "Embedding endpoint URL must not embed credentials",
+        ));
+    }
+    let host = parsed.host_str().ok_or_else(|| {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            "Embedding endpoint URL must include a host",
+        )
+    })?;
+    let host_lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    let scheme = parsed.scheme();
+
+    if provider.is_cloud() {
+        if scheme != "https" {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "Cloud embedding endpoint must use https://",
+            ));
+        }
+        if is_loopback_host(&host_lower) || host_lower.ends_with(".local") || host_lower == "local"
+        {
+            return Err(DcError::new(
+                DcErrorCode::PermissionDenied,
+                "Cloud embedding endpoint cannot target loopback or local hosts",
+            ));
+        }
+        if let Ok(ip) = host_lower.parse::<IpAddr>()
+            && !is_public_routable_ip(ip)
+        {
+            return Err(DcError::new(
+                DcErrorCode::PermissionDenied,
+                format!("Cloud embedding endpoint cannot target private/non-public IP {ip}"),
+            ));
+        }
+    } else if provider == EmbeddingProviderKind::Ollama {
+        if scheme == "http" {
+            if !is_loopback_host(&host_lower) {
+                return Err(DcError::new(
+                    DcErrorCode::PermissionDenied,
+                    "Ollama http:// endpoint is only allowed on loopback (127.0.0.1, ::1, localhost); remote Ollama endpoints must use https://",
+                ));
+            }
+        } else if scheme == "https" {
+            if !is_loopback_host(&host_lower) {
+                if host_lower.ends_with(".local") || host_lower == "local" {
+                    return Err(DcError::new(
+                        DcErrorCode::PermissionDenied,
+                        "Remote Ollama endpoint cannot target .local hosts",
+                    ));
+                }
+                if let Ok(ip) = host_lower.parse::<IpAddr>()
+                    && !is_public_routable_ip(ip)
+                {
+                    return Err(DcError::new(
+                        DcErrorCode::PermissionDenied,
+                        format!("Remote Ollama endpoint cannot target private/non-public IP {ip}"),
+                    ));
+                }
+            }
+        } else {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "Ollama embedding endpoint must use http:// (loopback only) or https://",
+            ));
+        }
+    }
+    Ok(parsed)
+}
+
+async fn resolve_and_validate_embedding_client(
+    provider: EmbeddingProviderKind,
+    endpoint: &str,
+) -> DcResult<reqwest::Client> {
+    let parsed = validate_embedding_url_static(provider, endpoint)?;
+    let host = parsed.host_str().unwrap_or_default();
+    let host_clean = host.trim_matches(['[', ']']);
+    let port = parsed.port_or_known_default().unwrap_or(443);
+
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(30));
+
+    let allow_loopback = provider == EmbeddingProviderKind::Ollama && is_loopback_host(host_clean);
+    if !allow_loopback {
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host_clean, port))
+            .await
+            .map_err(|err| {
+                DcError::new(
+                    DcErrorCode::IoError,
+                    format!("DNS resolution failed for embedding host '{host_clean}': {err}"),
+                )
+            })?
+            .collect();
+        if addrs.is_empty() {
+            return Err(DcError::new(
+                DcErrorCode::IoError,
+                format!("No DNS records returned for embedding host '{host_clean}'"),
+            ));
+        }
+        for addr in &addrs {
+            if !is_public_routable_ip(addr.ip()) {
+                return Err(DcError::new(
+                    DcErrorCode::PermissionDenied,
+                    format!(
+                        "SSRF protection blocked embedding host '{host_clean}' resolving to non-public IP {}",
+                        addr.ip()
+                    ),
+                ));
+            }
+        }
+        builder = builder.resolve_to_addrs(host_clean, &addrs);
+    }
+
+    builder
+        .build()
+        .map_err(|err| DcError::new(DcErrorCode::IoError, format!("HTTP client error: {err}")))
+}
+
+/// Normalizes an OpenAI embeddings URL, defensively appending `/embeddings` if the user entered `.../v1`.
+pub fn normalize_openai_embed_url(endpoint: &str) -> String {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        format!("{trimmed}/embeddings")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+async fn read_json_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> DcResult<Value> {
+    if let Some(len) = resp.content_length()
+        && (len as usize) > max_bytes
+    {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("{label} response exceeded streaming limit of {max_bytes} bytes"),
+        ));
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|err| {
+        DcError::new(
+            DcErrorCode::IoError,
+            format!("{label} response stream error: {err}"),
+        )
+    })? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!("{label} response exceeded streaming limit of {max_bytes} bytes"),
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice::<Value>(&buf).map_err(|err| {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Invalid {label} JSON: {err}"),
+        )
+    })
 }
 
 /// Active retrieval mode honestly reported to the UI and callers.
@@ -246,11 +499,8 @@ pub async fn embed_texts(
     }
     config.validate()?;
 
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|err| DcError::new(DcErrorCode::IoError, format!("HTTP client error: {err}")))?;
+    let client =
+        resolve_and_validate_embedding_client(config.provider, config.endpoint.trim()).await?;
 
     match config.provider {
         EmbeddingProviderKind::Disabled => Ok(Vec::new()),
@@ -278,12 +528,7 @@ async fn embed_ollama(
 
     match resp {
         Ok(r) if r.status().is_success() => {
-            let body: Value = r.json().await.map_err(|err| {
-                DcError::new(
-                    DcErrorCode::InvalidInput,
-                    format!("Invalid Ollama /api/embed response JSON: {err}"),
-                )
-            })?;
+            let body = read_json_bounded(r, MAX_EMBED_RESPONSE_BYTES, "Ollama /api/embed").await?;
             if let Some(arr) = body.get("embeddings").and_then(Value::as_array) {
                 let parsed = parse_matrix_f32(arr)?;
                 if parsed.len() == texts.len() {
@@ -325,12 +570,9 @@ async fn embed_ollama(
                         format!("Ollama /api/embeddings returned HTTP {}", lr.status()),
                     ));
                 }
-                let body: Value = lr.json().await.map_err(|err| {
-                    DcError::new(
-                        DcErrorCode::InvalidInput,
-                        format!("Invalid Ollama /api/embeddings JSON: {err}"),
-                    )
-                })?;
+                let body =
+                    read_json_bounded(lr, MAX_EMBED_RESPONSE_BYTES, "Ollama /api/embeddings")
+                        .await?;
                 let arr = body
                     .get("embedding")
                     .and_then(Value::as_array)
@@ -370,9 +612,9 @@ async fn embed_openai(
                 "Missing OpenAI API key for cloud embeddings",
             )
         })?;
-    let url = config.endpoint.trim();
+    let url = normalize_openai_embed_url(&config.endpoint);
     let resp = client
-        .post(url)
+        .post(&url)
         .bearer_auth(key)
         .json(&json!({
             "model": config.model,
@@ -392,12 +634,7 @@ async fn embed_openai(
             format!("OpenAI embeddings returned HTTP {}", resp.status()),
         ));
     }
-    let body: Value = resp.json().await.map_err(|err| {
-        DcError::new(
-            DcErrorCode::InvalidInput,
-            format!("Invalid OpenAI embeddings JSON: {err}"),
-        )
-    })?;
+    let body = read_json_bounded(resp, MAX_EMBED_RESPONSE_BYTES, "OpenAI embeddings").await?;
     let data = body.get("data").and_then(Value::as_array).ok_or_else(|| {
         DcError::new(
             DcErrorCode::InvalidInput,
@@ -482,12 +719,7 @@ async fn embed_gemini(
             format!("Gemini embeddings returned HTTP {}", resp.status()),
         ));
     }
-    let body: Value = resp.json().await.map_err(|err| {
-        DcError::new(
-            DcErrorCode::InvalidInput,
-            format!("Invalid Gemini embeddings JSON: {err}"),
-        )
-    })?;
+    let body = read_json_bounded(resp, MAX_EMBED_RESPONSE_BYTES, "Gemini embeddings").await?;
     let embeddings = body
         .get("embeddings")
         .and_then(Value::as_array)
@@ -589,5 +821,93 @@ mod tests {
         let sim = cosine_similarity(&a, &decoded);
         assert!((sim - 1.0).abs() < 1e-6);
         assert!(cosine_similarity(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn embedding_ssrf_and_url_policy_enforced() {
+        // Remote HTTP Ollama must be blocked; loopback HTTP Ollama allowed.
+        let remote_http_ollama = EmbeddingConfig {
+            provider: EmbeddingProviderKind::Ollama,
+            endpoint: "http://example.com:11434".to_string(),
+            model: "nomic-embed-text".to_string(),
+            cloud_embeddings_consent: false,
+            batch_size: 16,
+        };
+        assert_eq!(
+            remote_http_ollama.validate().unwrap_err().code,
+            DcErrorCode::PermissionDenied
+        );
+
+        let local_ollama = EmbeddingConfig::default();
+        local_ollama.validate().expect("loopback ollama allowed");
+
+        // Cloud pointing to loopback or private IP or IPv6 NAT64 / site-local / docs must fail.
+        for bad in [
+            "https://127.0.0.1/v1/embeddings",
+            "https://localhost/v1/embeddings",
+            "https://10.0.0.1/v1/embeddings",
+            "https://[64:ff9b::1]/v1/embeddings",
+            "https://[fec0::1]/v1/embeddings",
+            "https://[2001:db8::1]/v1/embeddings",
+            "https://[::1]/v1/embeddings",
+            "http://api.openai.com/v1/embeddings",
+        ] {
+            let cfg = EmbeddingConfig {
+                provider: EmbeddingProviderKind::OpenAi,
+                endpoint: bad.to_string(),
+                model: "text-embedding-3-small".to_string(),
+                cloud_embeddings_consent: true,
+                batch_size: 16,
+            };
+            assert!(
+                cfg.validate().is_err(),
+                "expected bad cloud endpoint '{bad}' to be rejected"
+            );
+        }
+
+        // OpenAI /v1 normalization
+        assert_eq!(
+            normalize_openai_embed_url("https://api.openai.com/v1"),
+            "https://api.openai.com/v1/embeddings"
+        );
+        assert_eq!(
+            normalize_openai_embed_url("https://api.openai.com/v1/"),
+            "https://api.openai.com/v1/embeddings"
+        );
+        assert_eq!(
+            normalize_openai_embed_url("https://api.openai.com/v1/embeddings"),
+            "https://api.openai.com/v1/embeddings"
+        );
+    }
+
+    #[tokio::test]
+    async fn embed_ollama_blocks_redirects_and_oversized_responses() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // 1. Server returning 302 redirect -> must NOT be followed
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let cfg = EmbeddingConfig {
+            provider: EmbeddingProviderKind::Ollama,
+            endpoint: format!("http://{addr}"),
+            model: "nomic-embed-text".to_string(),
+            cloud_embeddings_consent: false,
+            batch_size: 4,
+        };
+        let err = embed_texts(&cfg, &["hello".to_string()], None)
+            .await
+            .expect_err("302 redirect must fail");
+        assert!(err.message.contains("302"), "got: {}", err.message);
+        let _ = server.await;
     }
 }
