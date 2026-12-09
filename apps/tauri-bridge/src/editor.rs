@@ -18,12 +18,12 @@ use dc_editor_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::State;
 use tauri::ipc::Channel;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot};
 
 fn join_err(err: tokio::task::JoinError) -> DcError {
     DcError::new(DcErrorCode::Internal, format!("task join error: {err}"))
@@ -33,12 +33,22 @@ fn lock_err() -> DcError {
     DcError::new(DcErrorCode::Internal, "editor state lock poisoned")
 }
 
+struct RelayTaskGuard(Arc<AtomicUsize>);
+
+impl Drop for RelayTaskGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Per-buffer broadcast channel and debounced worker coordinator for derived viewport pushes.
 #[derive(Default)]
 pub struct EditorDerivedHub {
     senders: Mutex<HashMap<String, broadcast::Sender<EditorDerivedEvent>>>,
     windows: Mutex<HashMap<String, (usize, usize, usize, usize)>>,
     generations: Mutex<HashMap<String, Arc<AtomicU64>>>,
+    active_relays: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    active_relay_count: Arc<AtomicUsize>,
 }
 
 impl EditorDerivedHub {
@@ -51,6 +61,56 @@ impl EditorDerivedHub {
             .entry(buffer_id.to_owned())
             .or_insert_with(|| broadcast::channel(64).0);
         tx.subscribe()
+    }
+
+    pub fn spawn_relay<F>(&self, pane_key: &str, buffer_id: &str, mut send_fn: F)
+    where
+        F: FnMut(EditorDerivedEvent) -> bool + Send + 'static,
+    {
+        let mut rx = self.subscribe(buffer_id);
+        let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+        {
+            let mut relays = self
+                .active_relays
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(prev_cancel) = relays.insert(pane_key.to_owned(), cancel_tx) {
+                let _ = prev_cancel.send(());
+            }
+        }
+        self.active_relay_count.fetch_add(1, Ordering::AcqRel);
+        let guard = RelayTaskGuard(Arc::clone(&self.active_relay_count));
+        tokio::spawn(async move {
+            let _guard = guard;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut cancel_rx => break,
+                    recv = rx.recv() => match recv {
+                        Ok(event) => {
+                            if !send_fn(event) {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn unsubscribe_pane(&self, pane_key: &str) {
+        if let Ok(mut relays) = self.active_relays.lock()
+            && let Some(cancel_tx) = relays.remove(pane_key)
+        {
+            let _ = cancel_tx.send(());
+        }
+    }
+
+    #[cfg(test)]
+    pub fn active_relay_count(&self) -> usize {
+        self.active_relay_count.load(Ordering::Acquire)
     }
 
     pub fn has_subscribers(&self, buffer_id: &str) -> bool {
@@ -132,15 +192,35 @@ pub fn schedule_derived_and_reparse(
 ) {
     let (gen_counter, expected_gen) = hub.bump_generation(&buffer_id);
 
-    // 1. Background cancellable Tree-sitter parse when the buffer is in the async tier.
-    if let Some(handle) = editors.get(&buffer_id)
-        && let Ok(session) = handle.lock()
-        && let Some(job) = session.prepare_background_parse()
-    {
+    // 1. Inspect session once to decide whether async Tree-sitter or derived pushes are needed.
+    //    For Extreme / 50 MB single-line buffers where minimap, folding, and Tree-sitter are all
+    //    disabled, return immediately with zero background tasks and zero lock contention.
+    let (bg_job, needs_derived) = {
+        let Some(handle) = editors.get(&buffer_id) else {
+            return;
+        };
+        let Ok(session) = handle.lock() else {
+            return;
+        };
+        let profile = session.large_file_profile();
+        (
+            session.prepare_background_parse(),
+            !profile.disable_minimap || !profile.disable_folding,
+        )
+    };
+
+    if let Some(job) = bg_job {
         let editors_ts = Arc::clone(&editors);
         let hub_ts = Arc::clone(&hub);
         let buf_id_ts = buffer_id.clone();
+        let gen_ts = Arc::clone(&gen_counter);
         tokio::spawn(async move {
+            if !immediate {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                if gen_ts.load(Ordering::Acquire) != expected_gen {
+                    return;
+                }
+            }
             let parsed = tokio::task::spawn_blocking(move || {
                 let res = parse_rope_snapshot_cancellable(&job);
                 (job.expected_generation, job.document_revision, res)
@@ -167,8 +247,8 @@ pub fn schedule_derived_and_reparse(
         });
     }
 
-    // 2. Debounced derived data push (folds + sampled minimap) only when a subscriber is active.
-    if !hub.has_subscribers(&buffer_id) {
+    // 2. Debounced derived data push (folds + sampled minimap) only when needed & subscribed.
+    if !needs_derived || !hub.has_subscribers(&buffer_id) {
         return;
     }
     tokio::spawn(async move {
@@ -470,27 +550,33 @@ pub async fn editor_subscribe_derived(
             format!("Unknown buffer {buffer_id}"),
         ));
     }
+    let pane_key = window
+        .as_ref()
+        .and_then(|w| w.view_id.as_deref())
+        .unwrap_or("primary")
+        .to_owned();
     record_window(&state.derived_hub, &buffer_id, window.as_ref());
-    let mut rx = state.derived_hub.subscribe(&buffer_id);
-    tokio::spawn(async move {
-        loop {
-            match rx.recv().await {
-                Ok(event) => {
-                    if channel.send(event).is_err() {
-                        break;
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
+    state
+        .derived_hub
+        .spawn_relay(&pane_key, &buffer_id, move |event| {
+            channel.send(event).is_ok()
+        });
     schedule_derived_and_reparse(
         Arc::clone(&state.editors),
         Arc::clone(&state.derived_hub),
         buffer_id,
         true,
     );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn editor_unsubscribe_derived(
+    view_id: Option<String>,
+    state: State<'_, StandaloneBridgeState>,
+) -> DcResult<()> {
+    let pane_key = view_id.as_deref().unwrap_or("primary");
+    state.derived_hub.unsubscribe_pane(pane_key);
     Ok(())
 }
 
@@ -767,6 +853,7 @@ pub async fn editor_get_frame(
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
+    let prev_first_line = derived_hub.window_for(&buffer_id).0;
     let window = FrameWindowArgs {
         first_line: Some(first_line),
         visible_rows: Some(visible_rows),
@@ -775,13 +862,26 @@ pub async fn editor_get_frame(
         view_id,
     };
     record_window(&derived_hub, &buffer_id, Some(&window));
-    tokio::task::spawn_blocking(move || {
+    let buf_id_for_sched = buffer_id.clone();
+    let (frame, viewport_folds_only) = tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| {
-            Ok(frame_for_window(session, Some(&window)))
+            let f = frame_for_window(session, Some(&window));
+            let vp_folds = f.large_file_profile.viewport_folds_only;
+            Ok((f, vp_folds))
         })
     })
     .await
-    .map_err(join_err)?
+    .map_err(join_err)??;
+
+    if viewport_folds_only && prev_first_line != first_line {
+        schedule_derived_and_reparse(
+            Arc::clone(&state.editors),
+            derived_hub,
+            buf_id_for_sched,
+            false,
+        );
+    }
+    Ok(frame)
 }
 
 #[tauri::command]
@@ -1534,4 +1634,25 @@ pub async fn editor_get_recent_edits(
     })
     .await
     .map_err(join_err)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn standalone_derived_hub_20x_resubscribe_and_unsubscribe_leaves_zero_leaked_tasks() {
+        let hub = EditorDerivedHub::default();
+        for i in 0..20_usize {
+            let buf_id = format!("buf-{i}");
+            hub.spawn_relay("primary", &buf_id, |_| true);
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(hub.active_relay_count(), 1);
+
+        hub.unsubscribe_pane("primary");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(hub.active_relay_count(), 0);
+    }
 }

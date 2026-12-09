@@ -145,6 +145,7 @@ fn main() {
             dc_tauri_bridge::editor::editor_get_enclosing_block,
             dc_tauri_bridge::editor::editor_get_recent_edits,
             dc_tauri_bridge::editor::editor_subscribe_derived,
+            dc_tauri_bridge::editor::editor_unsubscribe_derived,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| eprintln!("error while running Super-Editor: {err}"));

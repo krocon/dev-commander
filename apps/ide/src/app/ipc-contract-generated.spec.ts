@@ -309,6 +309,7 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
         }
         return null;
       }
+      if (cmd === 'editor_unsubscribe_derived') return null;
       throw new Error(`Unexpected command: ${cmd}`);
     });
 

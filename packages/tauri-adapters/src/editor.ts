@@ -643,7 +643,11 @@ export class TauriEditorBackend implements EditorBackendApi {
       channel,
     });
     return () => {
+      if (closed) return;
       closed = true;
+      void invokeCommand<void>('editor_unsubscribe_derived', {
+        viewId: effectiveWindow.viewId,
+      }).catch(() => undefined);
     };
   }
 }

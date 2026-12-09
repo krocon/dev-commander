@@ -56,4 +56,5 @@ permissions = [
   "allow-editor-get-enclosing-block",
   "allow-editor-get-recent-edits",
   "allow-editor-subscribe-derived",
+  "allow-editor-unsubscribe-derived",
 ]

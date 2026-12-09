@@ -89,6 +89,7 @@ export const IDE_IPC_COMMANDS = [
   'editor_get_enclosing_block',
   'editor_get_recent_edits',
   'editor_subscribe_derived',
+  'editor_unsubscribe_derived',
   'editor_get_buffer_outline',
   'editor_get_buffer_folds',
   'editor_get_buffer_sticky_lines',
@@ -2364,8 +2365,7 @@ export type EditorDerivedEvent =
       documentRevision: number;
       firstLine: number;
       spans: FrameSpan[][];
-    }
-  | { kind: 'diagnosticsUpdated'; bufferId: string; documentRevision: number; count: number };
+    };
 
 export interface EditorFrameBudgetSummary {
   sampleCount: number;
