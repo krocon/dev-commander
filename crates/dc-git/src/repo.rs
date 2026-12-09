@@ -936,9 +936,171 @@ impl GitRepo {
 
     /// Merges `branch` into the current HEAD, surfacing merge conflicts in [`MergeBranchResult`].
     pub fn merge_branch(&self, branch: &str) -> DcResult<MergeBranchResult> {
+        self.merge_branch_with_message(branch, None)
+    }
+
+    /// Merges `branch` into the current HEAD with an optional custom commit message.
+    pub fn merge_branch_with_message(
+        &self,
+        branch: &str,
+        message: Option<&str>,
+    ) -> DcResult<MergeBranchResult> {
         let trimmed = branch.trim();
         validate_ref_arg(trimmed)?;
-        self.run_conflict_aware_op(&["merge", "--no-edit", trimmed])
+        if let Some(msg) = message.map(str::trim).filter(|s| !s.is_empty()) {
+            self.run_conflict_aware_op(&["merge", "--no-ff", "-m", msg, trimmed])
+        } else {
+            self.run_conflict_aware_op(&["merge", "--no-edit", trimmed])
+        }
+    }
+
+    /// Cherry-picks all commits in `base_rev..branch` onto the current HEAD, surfacing conflicts.
+    pub fn cherry_pick_range(&self, base_rev: &str, branch: &str) -> DcResult<MergeBranchResult> {
+        let base_trimmed = base_rev.trim();
+        let branch_trimmed = branch.trim();
+        validate_ref_arg(base_trimmed)?;
+        validate_ref_arg(branch_trimmed)?;
+        let count = self.count_unmerged_commits(branch_trimmed, base_trimmed)?;
+        if count == 0 {
+            return Ok(MergeBranchResult {
+                merged: true,
+                has_conflicts: false,
+                conflicting_files: Vec::new(),
+                output: "No new commits to cherry-pick.".to_string(),
+            });
+        }
+        let range = format!("{base_trimmed}..{branch_trimmed}");
+        self.run_conflict_aware_op(&["cherry-pick", &range])
+    }
+
+    /// Returns the full commit SHA of `HEAD`.
+    pub fn head_commit(&self) -> DcResult<String> {
+        Ok(self.run_git(&["rev-parse", "HEAD"])?.trim().to_string())
+    }
+
+    /// Returns the currently checked out local branch name, or `None` if HEAD is detached.
+    pub fn current_branch(&self) -> DcResult<Option<String>> {
+        let out = self.run_git_raw(&["symbolic-ref", "--short", "HEAD"])?;
+        if !out.success {
+            return Ok(None);
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let name = stdout.trim();
+        if name.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(name.to_string()))
+        }
+    }
+
+    /// Stages all working-tree and untracked (non-ignored) changes and commits them if dirty.
+    /// Returns `Ok(None)` when the working tree is already clean.
+    pub fn stage_all_and_commit(&self, message: &str) -> DcResult<Option<String>> {
+        let status = self.status()?;
+        if status.files.is_empty() {
+            return Ok(None);
+        }
+        let trimmed_msg = message.trim();
+        if trimmed_msg.is_empty() {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "commit message must not be empty",
+            ));
+        }
+        self.run_git(&["add", "-A"])?;
+        let has_name = self
+            .run_git_raw(&["config", "--get", "user.name"])
+            .is_ok_and(|o| o.success && !String::from_utf8_lossy(&o.stdout).trim().is_empty());
+        let has_email = self
+            .run_git_raw(&["config", "--get", "user.email"])
+            .is_ok_and(|o| o.success && !String::from_utf8_lossy(&o.stdout).trim().is_empty());
+
+        if has_name && has_email {
+            self.run_git(&["commit", "-m", trimmed_msg])?;
+        } else {
+            self.run_git(&[
+                "-c",
+                "user.name=Dev Commander Agent",
+                "-c",
+                "user.email=agent@dev-commander.local",
+                "commit",
+                "-m",
+                trimmed_msg,
+            ])?;
+        }
+        let hash = self.head_commit()?;
+        Ok(Some(hash))
+    }
+
+    /// Counts commits reachable from `branch` that are not reachable from `target_ref`.
+    pub fn count_unmerged_commits(&self, branch: &str, target_ref: &str) -> DcResult<usize> {
+        let trimmed_branch = branch.trim();
+        let trimmed_target = target_ref.trim();
+        validate_ref_arg(trimmed_branch)?;
+        validate_ref_arg(trimmed_target)?;
+        let range = format!("{trimmed_target}..{trimmed_branch}");
+        let out = self.run_git(&["rev-list", "--count", &range])?;
+        out.trim().parse::<usize>().map_err(|err| {
+            DcError::new(
+                DcErrorCode::Internal,
+                format!("Failed to parse git rev-list count `{}`: {err}", out.trim()),
+            )
+        })
+    }
+
+    /// Creates a dangling stash commit (`git stash create`) capturing tracked staged and
+    /// unstaged modifications WITHOUT modifying the working tree, index, or stash reflog.
+    /// Returns `Ok(None)` if there are no tracked modifications.
+    pub fn create_stash_snapshot(&self) -> DcResult<Option<String>> {
+        let out = self.run_git(&["stash", "create"])?;
+        let trimmed = out.trim();
+        if trimmed.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(trimmed.to_string()))
+        }
+    }
+
+    /// Produces a binary-safe unified diff from `base_rev` to `target_rev`.
+    pub fn diff_binary_between_revs(&self, base_rev: &str, target_rev: &str) -> DcResult<String> {
+        let base_trimmed = base_rev.trim();
+        let target_trimmed = target_rev.trim();
+        validate_ref_arg(base_trimmed)?;
+        validate_ref_arg(target_trimmed)?;
+        self.run_git(&[
+            "diff",
+            "--binary",
+            "--no-color",
+            base_trimmed,
+            target_trimmed,
+        ])
+    }
+
+    /// Lists all untracked, non-ignored file paths relative to the repository root.
+    pub fn list_untracked_files(&self) -> DcResult<Vec<String>> {
+        let out = self.run_git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        Ok(out
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(|p| p.replace('\\', "/"))
+            .collect())
+    }
+
+    /// Lists all file paths that differ between `base_rev` and the current working tree
+    /// (covering both committed changes since `base_rev`, uncommitted tracked changes, and
+    /// untracked non-ignored files), sorted and deduplicated.
+    pub fn list_changed_paths_against_rev(&self, base_rev: &str) -> DcResult<Vec<String>> {
+        let trimmed = base_rev.trim();
+        validate_ref_arg(trimmed)?;
+        let tracked_out = self.run_git(&["diff", "--name-only", "-z", trimmed])?;
+        let mut set = std::collections::BTreeSet::new();
+        for path in tracked_out.split('\0').filter(|p| !p.is_empty()) {
+            set.insert(path.replace('\\', "/"));
+        }
+        for path in self.list_untracked_files()? {
+            set.insert(path);
+        }
+        Ok(set.into_iter().collect())
     }
 
     /// Stages a file path into the Git index.
@@ -1005,6 +1167,28 @@ impl GitRepo {
         branch: &str,
         create_branch: bool,
     ) -> DcResult<WorktreeInfo> {
+        self.add_worktree_internal(path, branch, create_branch, None)
+    }
+
+    /// Adds a new linked worktree at `path` creating `branch` anchored explicitly at `start_rev`.
+    pub fn add_worktree_from_rev(
+        &self,
+        path: impl AsRef<Path>,
+        branch: &str,
+        start_rev: &str,
+    ) -> DcResult<WorktreeInfo> {
+        let rev = start_rev.trim();
+        validate_ref_arg(rev)?;
+        self.add_worktree_internal(path, branch, true, Some(rev))
+    }
+
+    fn add_worktree_internal(
+        &self,
+        path: impl AsRef<Path>,
+        branch: &str,
+        create_branch: bool,
+        start_rev: Option<&str>,
+    ) -> DcResult<WorktreeInfo> {
         let trimmed_branch = branch.trim();
         if create_branch {
             validate_branch_name(trimmed_branch)?;
@@ -1021,7 +1205,11 @@ impl GitRepo {
         }
 
         if create_branch {
-            self.run_git(&["worktree", "add", "-b", trimmed_branch, &path_str])?;
+            if let Some(rev) = start_rev {
+                self.run_git(&["worktree", "add", "-b", trimmed_branch, &path_str, rev])?;
+            } else {
+                self.run_git(&["worktree", "add", "-b", trimmed_branch, &path_str])?;
+            }
         } else {
             self.run_git(&["worktree", "add", &path_str, trimmed_branch])?;
         }
@@ -1050,6 +1238,12 @@ impl GitRepo {
             is_main: false,
             is_detached: false,
         })
+    }
+
+    /// Prunes stale linked worktree administrative metadata (`git worktree prune`).
+    pub fn prune_worktrees(&self) -> DcResult<()> {
+        self.run_git(&["worktree", "prune"])?;
+        Ok(())
     }
 
     /// Removes a linked worktree at `path`.

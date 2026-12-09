@@ -13,8 +13,10 @@ pub mod mcp;
 pub mod models;
 pub mod providers;
 pub mod sandbox;
+pub mod sessions;
 pub mod streaming;
 pub mod transport;
+pub mod worktree;
 
 pub use catalog::{
     DiscoveredModelsResult, ModelApiMode, ModelCatalog, ModelCatalogEntry, ModelCatalogFile,
@@ -65,6 +67,22 @@ pub use sandbox::{
     BackgroundJobManager, BackgroundJobSnapshot, SandboxBackendKind, SandboxExecutionOutput,
     SandboxPolicy, SandboxStatus, build_macos_seatbelt_profile, detect_sandbox_status,
     escape_sbpl_string, execute_in_sandbox,
+};
+pub use sessions::{
+    AgentSessionGlobalSettings, AgentSessionHubEvent, AgentSessionKind, CreateAgentSessionRequest,
+    DEFAULT_GLOBAL_BUDGET_TOKENS, DEFAULT_GLOBAL_BUDGET_USD, DEFAULT_MAX_CONCURRENT_SESSIONS,
+    GateCheckResult, InlineReviewCommentRequest, MAX_ALLOWED_CONCURRENT_SESSIONS,
+    ManagedAgentSession, ManagedSessionStatus, ManagedSessionSummary, MultiAgentTargetSpec,
+    MultiSessionStore, SessionCreatePrRequest, SessionGateConfig, SessionGateKind,
+    SessionGateStatus, SessionGateSuiteResult, StartMultiAgentRequest, format_inline_review_prompt,
+};
+pub use worktree::{
+    SessionIntegrationResult, SessionIntegrationStrategy, SessionIsolationMode, SessionReviewDiff,
+    WorktreeBasePolicy, WorktreeDeletionReport, WorktreeProvisionOutcome,
+    apply_session_review_decision, build_agent_branch_name, compute_session_review_diff,
+    inspect_worktree_unmerged, integrate_session_branch, prepare_session_worktree,
+    remove_session_worktree, repo_worktree_hash, resolve_worktree_path, run_sandboxed_gate,
+    run_sandboxed_shell_command, run_worktree_setup_command,
 };
 
 pub use live_workflows::{

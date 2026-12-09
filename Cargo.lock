@@ -824,6 +824,7 @@ name = "dc-ai"
 version = "1.0.0"
 dependencies = [
  "dc-core",
+ "dc-git",
  "dc-index",
  "dc-mcp",
  "futures-util",

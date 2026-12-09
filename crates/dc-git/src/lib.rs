@@ -29,8 +29,9 @@ pub use models::{
     WorkingTreeFile, WorktreeInfo,
 };
 pub use pr::{
-    CiCheckStatus, PullRequestComment, PullRequestDetail, PullRequestProvider, PullRequestState,
-    PullRequestSummary, approve_pull_request, checkout_pull_request, comment_pull_request,
+    CiCheckStatus, CreatePullRequestRequest, CreatePullRequestResult, PullRequestComment,
+    PullRequestDetail, PullRequestProvider, PullRequestState, PullRequestSummary,
+    approve_pull_request, checkout_pull_request, comment_pull_request, create_pull_request,
     detect_pr_provider, get_pull_request_detail, get_pull_request_diff, list_pull_requests,
     merge_pull_request, parse_gh_pr_detail_json, parse_gh_pr_list_json, parse_glab_mr_detail_json,
     parse_glab_mr_list_json,

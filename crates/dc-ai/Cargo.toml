@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 dc-core.workspace = true
+dc-git.workspace = true
 dc-index.workspace = true
 dc-mcp.workspace = true
 futures-util.workspace = true

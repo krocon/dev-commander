@@ -348,7 +348,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
 
                     // Write with permission + diff + location scenario: `[edit:<rel_path>]`
-                    if let Some(rel) = extract_bracket_arg(&prompt_text, "edit:") {
+                    // or `[edit:<rel_path>:<fn_name>]`, and `[auto-edit:<rel_path>:<fn_name>]` (no permission pause).
+                    let auto_edit_spec = extract_bracket_arg(&prompt_text, "auto-edit:");
+                    let perm_edit_spec = extract_bracket_arg(&prompt_text, "edit:");
+                    let (edit_spec, require_perm) = match (auto_edit_spec, perm_edit_spec) {
+                        (Some(spec), _) => (Some(spec), false),
+                        (None, Some(spec)) => (Some(spec), true),
+                        (None, None) => (None, true),
+                    };
+                    if let Some(raw_spec) = edit_spec {
+                        let mut parts = raw_spec.splitn(2, ':');
+                        let rel = parts.next().unwrap_or("").to_string();
+                        let fn_name = parts
+                            .next()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("acpMultiply");
                         let target_path = cwd.join(&rel);
                         let old_content = cx
                             .send_request(ReadTextFileRequest::new(sid.clone(), target_path.clone()))
@@ -357,7 +372,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .map(|r| r.content)
                             .unwrap_or_default();
                         let new_content = format!(
-                            "{old_content}\nexport function acpMultiply(a: number, b: number): number {{\n  return a * b;\n}}\n"
+                            "{old_content}\nexport function {fn_name}(a: number, b: number): number {{\n  return a * b;\n}}\n"
                         );
 
                         let tc_id = "fake-tc-edit-1";
@@ -372,42 +387,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             SessionUpdate::ToolCall(tc.clone()),
                         ));
 
-                        let perm_req = RequestPermissionRequest::new(
-                            sid.clone(),
-                            ToolCallUpdate::from(tc),
-                            vec![
-                                PermissionOption::new(
-                                    "allow_once",
-                                    "Allow Once",
-                                    PermissionOptionKind::AllowOnce,
-                                ),
-                                PermissionOption::new(
-                                    "allow_always",
-                                    "Allow Always",
-                                    PermissionOptionKind::AllowAlways,
-                                ),
-                                PermissionOption::new(
-                                    "reject_once",
-                                    "Reject Once",
-                                    PermissionOptionKind::RejectOnce,
-                                ),
-                            ],
-                        );
+                        let allowed_option = if require_perm {
+                            let perm_req = RequestPermissionRequest::new(
+                                sid.clone(),
+                                ToolCallUpdate::from(tc),
+                                vec![
+                                    PermissionOption::new(
+                                        "allow_once",
+                                        "Allow Once",
+                                        PermissionOptionKind::AllowOnce,
+                                    ),
+                                    PermissionOption::new(
+                                        "allow_always",
+                                        "Allow Always",
+                                        PermissionOptionKind::AllowAlways,
+                                    ),
+                                    PermissionOption::new(
+                                        "reject_once",
+                                        "Reject Once",
+                                        PermissionOptionKind::RejectOnce,
+                                    ),
+                                ],
+                            );
 
-                        let perm_resp = cx.send_request(perm_req).block_task().await;
-                        let allowed_option = match perm_resp {
-                            Ok(resp) => match resp.outcome {
-                                RequestPermissionOutcome::Selected(sel) => {
-                                    let id = sel.option_id.to_string();
-                                    if id.starts_with("allow") {
-                                        Some(id)
-                                    } else {
-                                        None
+                            let perm_resp = cx.send_request(perm_req).block_task().await;
+                            match perm_resp {
+                                Ok(resp) => match resp.outcome {
+                                    RequestPermissionOutcome::Selected(sel) => {
+                                        let id = sel.option_id.to_string();
+                                        if id.starts_with("allow") {
+                                            Some(id)
+                                        } else {
+                                            None
+                                        }
                                     }
-                                }
-                                _ => None,
-                            },
-                            Err(_) => None,
+                                    _ => None,
+                                },
+                                Err(_) => None,
+                            }
+                        } else {
+                            Some("auto".to_string())
                         };
 
                         if let Some(opt_id) = allowed_option {

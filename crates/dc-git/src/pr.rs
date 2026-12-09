@@ -11,13 +11,46 @@ use serde::{Deserialize, Serialize};
 use crate::models::PrMergeStrategy;
 
 /// Hosting provider detected for a repository's pull/merge requests.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum PullRequestProvider {
     GitHub,
     GitLab,
     #[cfg(test)]
     Mock,
+}
+
+/// Request payload for creating a pull/merge request via `gh` or `glab`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePullRequestRequest {
+    pub title: String,
+    pub body: String,
+    pub head_branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub base_branch: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default = "default_push_branch")]
+    pub push_branch: bool,
+}
+
+fn default_push_branch() -> bool {
+    true
+}
+
+/// Outcome of creating a pull/merge request via `gh pr create` or `glab mr create`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePullRequestResult {
+    pub provider: PullRequestProvider,
+    pub url: String,
+    pub head_branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub base_branch: Option<String>,
+    pub output: String,
 }
 
 /// Lifecycle state of a pull/merge request.
@@ -483,6 +516,114 @@ pub fn merge_pull_request(repo: &Path, number: u64, strategy: PrMergeStrategy) -
             repo,
         )),
     }
+}
+
+/// Creates a new pull/merge request via `gh pr create` or `glab mr create`.
+pub fn create_pull_request(
+    repo: &Path,
+    request: &CreatePullRequestRequest,
+) -> DcResult<CreatePullRequestResult> {
+    validate_repo_dir(repo)?;
+    let title = request.title.trim();
+    if title.is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Pull request title must not be empty",
+        ));
+    }
+    let head = request.head_branch.trim();
+    if head.is_empty() || head.starts_with('-') {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Pull request head branch must be a valid branch name",
+        ));
+    }
+    let base = request
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(b) = base
+        && b.starts_with('-')
+    {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Pull request base branch must not start with '-'",
+        ));
+    }
+
+    let provider = detect_pr_provider(repo).ok_or_else(|| {
+        DcError::with_path(
+            DcErrorCode::NotFound,
+            "No GitHub or GitLab remote configured for PR creation",
+            repo,
+        )
+    })?;
+
+    if request.push_branch {
+        let git_repo = crate::repo::GitRepo::new(repo);
+        git_repo.push(Some("origin"), Some(head), true, false)?;
+    }
+
+    let output = match provider {
+        PullRequestProvider::GitHub => {
+            let mut args = vec![
+                "pr",
+                "create",
+                "--head",
+                head,
+                "--title",
+                title,
+                "--body",
+                request.body.as_str(),
+            ];
+            if let Some(b) = base {
+                args.push("--base");
+                args.push(b);
+            }
+            if request.draft {
+                args.push("--draft");
+            }
+            run_pr_cli(repo, "gh", &args)?
+        }
+        PullRequestProvider::GitLab => {
+            let mut args = vec![
+                "mr",
+                "create",
+                "--source-branch",
+                head,
+                "--title",
+                title,
+                "--description",
+                request.body.as_str(),
+                "--yes",
+            ];
+            if let Some(b) = base {
+                args.push("--target-branch");
+                args.push(b);
+            }
+            if request.draft {
+                args.push("--draft");
+            }
+            run_pr_cli(repo, "glab", &args)?
+        }
+        #[cfg(test)]
+        PullRequestProvider::Mock => "https://github.com/krocon/dev-commander/pull/999".to_string(),
+    };
+
+    let url = output
+        .split_whitespace()
+        .find(|token| token.starts_with("https://") || token.starts_with("http://"))
+        .unwrap_or(output.trim())
+        .to_string();
+
+    Ok(CreatePullRequestResult {
+        provider,
+        url,
+        head_branch: head.to_string(),
+        base_branch: base.map(ToOwned::to_owned),
+        output,
+    })
 }
 
 fn run_pr_cli(repo: &Path, program: &str, args: &[&str]) -> DcResult<String> {
