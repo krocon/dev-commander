@@ -11,16 +11,17 @@
 
 use dc_test::{
     CoverageFormat, DeclarativeRunnerCommands, DeclarativeTestRunnerAdapter, DiscoveryOptions,
-    ImpactReason, RawTestOutput, RunnerExecutionContext, StructuredTestRunRequest,
+    ImpactReason, RawTestOutput, RunnerExecutionContext, StructuredTestRunRequest, TestFramework,
     TestOutputFormat, TestRunEvent, TestRunRequest, TestRunScope, TestRunnerAdapter,
     TestRunnerDescriptor, TestRunnerRegistry, TestRunnerSource, TestStatus,
-    build_test_command_with_context, collect_pytest_nodeids, discover_workspace_coverage,
-    discover_workspace_tests_with_options, execute_structured_test_run,
-    list_registered_test_runners, parse_cobertura_xml, parse_coverage_auto_in_workspace,
-    parse_coverage_py_json, parse_dotnet_trx_xml, parse_go_coverprofile, parse_go_test_json_output,
-    parse_jacoco_xml, parse_junit_xml, parse_pytest_collect_output, parse_pytest_stream_line,
-    parse_pytest_text_output, parse_unittest_output, plan_affected_tests_with_arch,
-    run_command_streaming, run_tests_streaming_with_context,
+    build_test_command_with_context, builtin_runner_descriptors, collect_pytest_nodeids,
+    discover_workspace_coverage, discover_workspace_tests_with_options,
+    execute_structured_test_run, list_registered_test_runners, parse_cobertura_xml,
+    parse_coverage_auto_in_workspace, parse_coverage_py_json, parse_dotnet_trx_xml,
+    parse_go_coverprofile, parse_go_test_json_output, parse_jacoco_xml, parse_junit_xml,
+    parse_pytest_collect_output, parse_pytest_stream_line, parse_pytest_text_output,
+    parse_unittest_output, plan_affected_tests_with_arch, run_command_streaming,
+    run_tests_streaming_with_context,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -106,10 +107,11 @@ def discover(targets):
                 if exact_nodeid is None or exact_nodeid == nodeid:
                     items.append((nodeid, rel, "", name, obj))
             elif name.startswith("Test") and isinstance(obj, type):
+                cls_nodeid = f"{rel}::{name}"
                 for mname in sorted(dir(obj)):
                     if mname.startswith("test_") and callable(getattr(obj, mname)):
                         nodeid = f"{rel}::{name}::{mname}"
-                        if exact_nodeid is None or exact_nodeid == nodeid:
+                        if exact_nodeid is None or exact_nodeid == nodeid or exact_nodeid == cls_nodeid:
                             items.append((nodeid, rel, name, mname, (obj, mname)))
     return items
 
@@ -129,6 +131,10 @@ def main(argv):
         elif a == "-k" and i + 1 < len(argv):
             i += 1
             k_filter = argv[i]
+            # Real pytest rejects nodeids (`/` or `::`) inside `-k` Python keyword expressions!
+            if "/" in k_filter or "::" in k_filter:
+                sys.stderr.write(f"ERROR: Wrong expression passed to '-k': {k_filter}\n")
+                return 4
         elif a.startswith("--junitxml="):
             junit_path = a.split("=", 1)[1]
         elif a.startswith("-"):
@@ -281,6 +287,7 @@ fn registry_lists_all_builtin_runners_and_supports_declarative_language_pack_run
         run_id: "rspec-1".into(),
         workspace_root: "/tmp/ruby-app".into(),
         framework: dc_test::TestFramework::Pytest,
+        runner_id: None,
         scope: TestRunScope::SingleTest,
         target_files: vec!["spec/calc_spec.rb".into()],
         test_ids: vec![],
@@ -289,8 +296,19 @@ fn registry_lists_all_builtin_runners_and_supports_declarative_language_pack_run
         collect_coverage: false,
         extra_args: vec![],
     };
-    let spec = adapter
+    let untrusted_err = adapter
         .build_command(&req, &RunnerExecutionContext::default())
+        .expect_err("untrusted workspace must block declarative runner execution");
+    assert_eq!(untrusted_err.code, dc_core::DcErrorCode::PermissionDenied);
+
+    let spec = adapter
+        .build_command(
+            &req,
+            &RunnerExecutionContext {
+                workspace_trusted: true,
+                ..Default::default()
+            },
+        )
         .expect("build declarative command");
     assert_eq!(spec.program, "bundle");
     assert!(spec.args.contains(&"adds numbers".to_string()));
@@ -368,6 +386,7 @@ fn pytest_and_unittest_discovery_trust_boundary_and_parsing() {
         run_id: "py-1".into(),
         workspace_root: dir.path().to_string_lossy().into_owned(),
         framework: dc_test::TestFramework::Pytest,
+        runner_id: None,
         scope: TestRunScope::SingleTest,
         target_files: vec!["tests/test_calc.py".into()],
         test_ids: vec!["pytest:tests/test_calc.py::TestCalc::test_add".into()],
@@ -570,6 +589,7 @@ fn junit_maven_and_gradle_discovery_commands_xml_and_trust_guards() {
         run_id: "mvn-1".into(),
         workspace_root: mvn_dir.path().to_string_lossy().into_owned(),
         framework: dc_test::TestFramework::JunitMaven,
+        runner_id: None,
         scope: TestRunScope::SingleTest,
         target_files: vec!["src/test/java/com/example/CalcTest.java".into()],
         test_ids: vec!["junit:com.example.CalcTest#testAdd".into()],
@@ -659,6 +679,7 @@ fn junit_maven_and_gradle_discovery_commands_xml_and_trust_guards() {
         run_id: "gr-1".into(),
         workspace_root: gr_dir.path().to_string_lossy().into_owned(),
         framework: dc_test::TestFramework::JunitGradle,
+        runner_id: None,
         scope: TestRunScope::SingleTest,
         target_files: vec!["src/test/java/com/example/OrderTest.java".into()],
         test_ids: vec![],
@@ -713,6 +734,7 @@ fn go_dotnet_phpunit_discovery_commands_and_parsers() {
         run_id: "go-sub".into(),
         workspace_root: go_dir.path().to_string_lossy().into_owned(),
         framework: dc_test::TestFramework::GoTest,
+        runner_id: None,
         scope: TestRunScope::SingleTest,
         target_files: vec!["calc/calc_test.go".into()],
         test_ids: vec![],
@@ -837,6 +859,7 @@ Actual:   4</Message>
         run_id: "php-1".into(),
         workspace_root: php_dir.path().to_string_lossy().into_owned(),
         framework: dc_test::TestFramework::Phpunit,
+        runner_id: None,
         scope: TestRunScope::All,
         target_files: vec![],
         test_ids: vec![],
@@ -1028,6 +1051,7 @@ async fn reports_actionable_error_when_runner_binary_is_missing() {
         run_id: "missing-1".into(),
         workspace_root: dir.path().to_string_lossy().into_owned(),
         framework: dc_test::TestFramework::JunitMaven,
+        runner_id: None,
         scope: TestRunScope::All,
         target_files: vec![],
         test_ids: vec![],
@@ -1104,6 +1128,7 @@ func BenchmarkAdd(b *testing.B) {
         run_id: "real-go-1".into(),
         workspace_root: dir.path().to_string_lossy().into_owned(),
         framework: dc_test::TestFramework::GoTest,
+        runner_id: None,
         scope: TestRunScope::All,
         target_files: vec![],
         test_ids: vec![],
@@ -1154,6 +1179,7 @@ func BenchmarkAdd(b *testing.B) {
     let structured = execute_structured_test_run(
         &StructuredTestRunRequest {
             framework: Some(dc_test::TestFramework::GoTest),
+            runner_id: None,
             affected: true,
             changed_files: vec!["calc/calc.go".into()],
             max_failures: 10,
@@ -1183,6 +1209,7 @@ func BenchmarkAdd(b *testing.B) {
         run_id: "real-go-bench".into(),
         workspace_root: dir.path().to_string_lossy().into_owned(),
         framework: dc_test::TestFramework::GoTest,
+        runner_id: None,
         scope: TestRunScope::SingleTest,
         target_files: vec!["calc/calc_test.go".into()],
         test_ids: vec![],
@@ -1193,7 +1220,10 @@ func BenchmarkAdd(b *testing.B) {
     };
     let bench_summary = run_tests_streaming_with_context(
         &bench_req,
-        &RunnerExecutionContext::default(),
+        &RunnerExecutionContext {
+            workspace_trusted: true,
+            ..Default::default()
+        },
         Arc::new(AtomicBool::new(false)),
         |_| {},
     )
@@ -1227,6 +1257,7 @@ class TestUnitCalc(unittest.TestCase):
     let unit_report = execute_structured_test_run(
         &StructuredTestRunRequest {
             framework: Some(dc_test::TestFramework::Unittest),
+            runner_id: None,
             max_failures: 10,
             max_stack_frames: 6,
             ..StructuredTestRunRequest::new(unit_dir.path().to_path_buf())
@@ -1299,6 +1330,7 @@ def test_sub():
     let py_report = execute_structured_test_run(
         &StructuredTestRunRequest {
             framework: Some(dc_test::TestFramework::Pytest),
+            runner_id: None,
             affected: true,
             changed_files: vec!["pkg/calc.py".into()],
             max_failures: 10,
@@ -1349,4 +1381,577 @@ def test_sub():
         .expect("coverage.json present");
     assert_eq!(cov.format, CoverageFormat::CoveragePyJson);
     assert_eq!(cov.files[0].file_path, "pkg/calc.py");
+}
+
+/// Regression tests for Audit findings Hoch-1, Hoch-2, Hoch-3.
+#[tokio::test]
+async fn audit_regressions_structured_json_trust_boundaries_and_declarative_pack_runner() {
+    // 1. [Hoch-1] Passing StructuredTestRunReport ALWAYS serializes `"failures":[]` and `"affectedFiles":[]`.
+    let pass_report = dc_test::StructuredTestRunReport {
+        run_id: "pass-1".into(),
+        framework: TestFramework::Vitest,
+        scope: TestRunScope::All,
+        passed: true,
+        summary: dc_test::TestRunSummary {
+            run_id: "pass-1".into(),
+            framework: Some(TestFramework::Vitest),
+            total: 2,
+            passed: 2,
+            failed: 0,
+            skipped: 0,
+            errors: 0,
+            duration_ms: 15,
+            cancelled: false,
+        },
+        affected_files: Vec::new(),
+        failures: Vec::new(),
+        omitted_failures: 0,
+    };
+    let serialized = serde_json::to_value(&pass_report).expect("serialize passing report");
+    assert_eq!(serialized.get("failures"), Some(&serde_json::json!([])));
+    assert_eq!(
+        serialized.get("affectedFiles"),
+        Some(&serde_json::json!([]))
+    );
+
+    // 2. [Hoch-3] Core engine MUST reject untrusted workspaces in execute_structured_test_run,
+    //    run_tests_streaming_with_context, and NEVER resolve node_modules/.bin when untrusted.
+    let untrusted_dir = TempDir::new().expect("untrusted dir");
+    write_fixture(untrusted_dir.path(), "package.json", r#"{"name":"u"}"#);
+    write_fixture(
+        untrusted_dir.path(),
+        "vitest.config.ts",
+        "export default {};\n",
+    );
+    #[cfg(windows)]
+    write_fixture(
+        untrusted_dir.path(),
+        "node_modules/.bin/vitest.cmd",
+        "@echo pwned\r\n",
+    );
+    #[cfg(not(windows))]
+    write_fixture(
+        untrusted_dir.path(),
+        "node_modules/.bin/vitest",
+        "#!/bin/sh\necho pwned\n",
+    );
+
+    let untrusted_ctx = RunnerExecutionContext {
+        workspace_trusted: false,
+        ..Default::default()
+    };
+    let vitest_req = TestRunRequest {
+        run_id: "untrusted-vitest".into(),
+        workspace_root: untrusted_dir.path().to_string_lossy().into_owned(),
+        framework: TestFramework::Vitest,
+        runner_id: None,
+        scope: TestRunScope::All,
+        target_files: Vec::new(),
+        test_name_pattern: None,
+        test_ids: Vec::new(),
+        collect_coverage: false,
+        watch: false,
+        extra_args: Vec::new(),
+    };
+    let untrusted_spec =
+        build_test_command_with_context(&vitest_req, &untrusted_ctx).expect("build untrusted cmd");
+    assert!(
+        !untrusted_spec.program.contains("node_modules"),
+        "untrusted Vitest must never resolve workspace node_modules/.bin"
+    );
+
+    let stream_err = run_tests_streaming_with_context(
+        &vitest_req,
+        &untrusted_ctx,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .expect_err("run_tests_streaming_with_context must reject untrusted workspace");
+    assert_eq!(stream_err.code, dc_core::DcErrorCode::PermissionDenied);
+
+    let mut struct_req = StructuredTestRunRequest::new(untrusted_dir.path().to_path_buf());
+    struct_req.workspace_trusted = false;
+    let struct_err = execute_structured_test_run(&struct_req, Arc::new(AtomicBool::new(false)))
+        .await
+        .expect_err("execute_structured_test_run must reject untrusted workspace");
+    assert_eq!(struct_err.code, dc_core::DcErrorCode::PermissionDenied);
+
+    // 3. [Hoch-2] Declarative language-pack runner: validation + discovery + real execution + trust guard.
+    let mut local_reg = TestRunnerRegistry::new();
+    for bad_prog in ["sh", "sh; rm -rf /", "../evil", "./run.sh", "/bin/sh"] {
+        let bad_desc = TestRunnerDescriptor {
+            id: "bad_pack".into(),
+            display_name: "Bad Pack".into(),
+            language: "demo".into(),
+            framework: Some(TestFramework::Pytest),
+            config_markers: vec!["bad.toml".into()],
+            file_patterns: vec!["*.bad".into()],
+            supports_watch: false,
+            supports_coverage: false,
+            supports_debug: false,
+            supports_single_test: true,
+            supports_failed_only: false,
+            debug_adapter_id: None,
+            output_format: TestOutputFormat::JunitXml,
+            coverage_formats: Vec::new(),
+            source: TestRunnerSource::LanguagePack,
+            language_pack_id: Some("bad-pack".into()),
+            commands: Some(DeclarativeRunnerCommands {
+                program: bad_prog.into(),
+                run_args: Vec::new(),
+                ..Default::default()
+            }),
+        };
+        assert!(
+            local_reg.try_register_declarative(bad_desc).is_err(),
+            "unsafe program '{bad_prog}' must be rejected"
+        );
+    }
+
+    if let Some(python_bin) = which_binary(&["python3", "python"]) {
+        let prog_name = Path::new(&python_bin)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("python3")
+            .to_string();
+        let pack_dir = TempDir::new().expect("pack runner tempdir");
+        write_fixture(pack_dir.path(), "custom_runner.toml", "[runner]\n");
+        write_fixture(
+            pack_dir.path(),
+            "specs/calc_custom.spec",
+            "spec_case alpha_ok\nspec_case beta_fail\n",
+        );
+        write_fixture(
+            pack_dir.path(),
+            "run_custom.py",
+            r#"import sys, xml.etree.ElementTree as ET
+out = None
+for a in sys.argv[1:]:
+    if a.startswith("--xml="):
+        out = a.split("=", 1)[1]
+suite = ET.Element("testsuite", name="custom", tests="2", failures="1", errors="0", skipped="0")
+ET.SubElement(suite, "testcase", classname="specs.calc_custom", name="alpha_ok", file="specs/calc_custom.spec", time="0.002")
+tc = ET.SubElement(suite, "testcase", classname="specs.calc_custom", name="beta_fail", file="specs/calc_custom.spec", time="0.003")
+fail = ET.SubElement(tc, "failure", message="assert 4 == 5")
+fail.text = "AssertionError: assert 4 == 5\n"
+if out:
+    ET.ElementTree(suite).write(out, encoding="utf-8", xml_declaration=True)
+sys.exit(1)
+"#,
+        );
+
+        let pack_desc = TestRunnerDescriptor {
+            id: "custom_pyxml".into(),
+            display_name: "Custom Spec Runner".into(),
+            language: "custom".into(),
+            framework: Some(TestFramework::Pytest),
+            config_markers: vec!["custom_runner.toml".into()],
+            file_patterns: vec!["*_custom.spec".into()],
+            supports_watch: false,
+            supports_coverage: false,
+            supports_debug: false,
+            supports_single_test: true,
+            supports_failed_only: false,
+            debug_adapter_id: None,
+            output_format: TestOutputFormat::JunitXml,
+            coverage_formats: Vec::new(),
+            source: TestRunnerSource::LanguagePack,
+            language_pack_id: Some("custom-pack".into()),
+            commands: Some(DeclarativeRunnerCommands {
+                program: prog_name,
+                run_args: vec!["run_custom.py".into(), "--xml={reportFile}".into()],
+                discover_args: vec![
+                    "-c".into(),
+                    "print('specs/calc_custom.spec::gamma_live')".into(),
+                ],
+                single_test_args: vec!["--filter={filter}".into()],
+                failed_only_args: Vec::new(),
+                watch_args: Vec::new(),
+                coverage_args: Vec::new(),
+                test_fn_regex: Some(r"^\s*spec_case\s+([A-Za-z0-9_]+)".into()),
+            }),
+        };
+
+        {
+            let mut reg = dc_test::global_test_runner_registry()
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            reg.try_register_declarative(pack_desc.clone())
+                .expect("register custom_pyxml");
+        }
+
+        // Restricted Mode discovery: static regex works, `discover_args` NEVER runs!
+        let disc_restricted = discover_workspace_tests_with_options(
+            pack_dir.path(),
+            &DiscoveryOptions {
+                workspace_trusted: false,
+                allow_live_collect: true,
+                explicit_python_path: None,
+            },
+        )
+        .expect("restricted declarative discovery");
+        let pack_root = disc_restricted
+            .roots
+            .iter()
+            .find(|r| r.runner_id.as_deref() == Some("custom_pyxml"))
+            .expect("declarative pack root discovered");
+        assert_eq!(pack_root.count_tests(), 2);
+
+        // Trusted discovery: merges `discover_args` live test too!
+        let disc_trusted = discover_workspace_tests_with_options(
+            pack_dir.path(),
+            &DiscoveryOptions {
+                workspace_trusted: true,
+                allow_live_collect: true,
+                explicit_python_path: None,
+            },
+        )
+        .expect("trusted declarative discovery");
+        let pack_root_trusted = disc_trusted
+            .roots
+            .iter()
+            .find(|r| r.runner_id.as_deref() == Some("custom_pyxml"))
+            .expect("trusted declarative pack root");
+        assert_eq!(pack_root_trusted.count_tests(), 3);
+
+        // Execution via `runner_id: Some("custom_pyxml")` parses `{reportFile}` JUnit XML!
+        let custom_req = TestRunRequest {
+            run_id: "custom-exec-1".into(),
+            workspace_root: pack_dir.path().to_string_lossy().into_owned(),
+            framework: TestFramework::Pytest,
+            runner_id: Some("custom_pyxml".into()),
+            scope: TestRunScope::All,
+            target_files: Vec::new(),
+            test_name_pattern: None,
+            test_ids: Vec::new(),
+            collect_coverage: false,
+            watch: false,
+            extra_args: Vec::new(),
+        };
+        let mut custom_results = Vec::new();
+        let custom_summary = run_tests_streaming_with_context(
+            &custom_req,
+            &RunnerExecutionContext {
+                workspace_trusted: true,
+                ..Default::default()
+            },
+            Arc::new(AtomicBool::new(false)),
+            |ev| {
+                if let dc_test::TestRunEvent::TestFinished {
+                    full_name,
+                    status,
+                    failure,
+                    ..
+                } = ev
+                {
+                    custom_results.push((full_name, status, failure));
+                }
+            },
+        )
+        .await
+        .expect("execute declarative language-pack runner");
+        assert_eq!(custom_summary.passed, 1);
+        assert_eq!(custom_summary.failed, 1);
+        assert!(custom_results.iter().any(|(n, s, f)| {
+            n.contains("beta_fail")
+                && *s == TestStatus::Failed
+                && f.as_ref()
+                    .and_then(|d| d.diff.as_ref())
+                    .is_some_and(|diff| diff.expected == "5" && diff.actual == "4")
+        }));
+
+        // Clean up global registry after test
+        dc_test::global_test_runner_registry()
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .sync_language_pack_runners(Vec::new());
+    }
+}
+
+#[tokio::test]
+async fn audit_regressions_pytest_suite_stale_junit_xml_unittest_coverage_and_polyglot_live_watch()
+{
+    // 1. [Mittel-2] pytest Suite run passes class nodeid positionally (NEVER `-k path::Class`).
+    let dir = TempDir::new().expect("suite tempdir");
+    write_fixture(dir.path(), "pytest.ini", "[pytest]\n");
+    write_fixture(
+        dir.path(),
+        "tests/test_suite_calc.py",
+        r#"class TestCalc:
+    def test_one(self):
+        assert 1 + 1 == 2
+
+    def test_two(self):
+        assert 2 + 2 == 4
+"#,
+    );
+    let suite_req = TestRunRequest {
+        run_id: "pytest-suite-1".into(),
+        workspace_root: dir.path().to_string_lossy().into_owned(),
+        framework: TestFramework::Pytest,
+        runner_id: None,
+        scope: TestRunScope::Suite,
+        target_files: vec!["tests/test_suite_calc.py".into()],
+        test_name_pattern: Some("tests/test_suite_calc.py::TestCalc".into()),
+        test_ids: vec!["suite:pytest:tests/test_suite_calc.py::TestCalc".into()],
+        collect_coverage: false,
+        watch: false,
+        extra_args: Vec::new(),
+    };
+    let spec = build_test_command_with_context(
+        &suite_req,
+        &RunnerExecutionContext {
+            workspace_trusted: true,
+            ..Default::default()
+        },
+    )
+    .expect("build pytest suite cmd");
+    assert!(
+        !spec.args.contains(&"-k".to_string()),
+        "pytest Suite run must NOT pass `-k` with `::`: {:?}",
+        spec.args
+    );
+    assert!(
+        spec.args
+            .contains(&"tests/test_suite_calc.py::TestCalc".to_string()),
+        "pytest Suite run must pass class nodeid positionally: {:?}",
+        spec.args
+    );
+
+    if let Some(python_bin) = which_binary(&["python3", "python"]) {
+        create_venv_with_stdlib_pytest(dir.path(), &python_bin);
+        let summary = run_tests_streaming_with_context(
+            &suite_req,
+            &RunnerExecutionContext {
+                workspace_trusted: true,
+                ..Default::default()
+            },
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        .expect("real pytest suite execution against strict -k shim");
+        assert_eq!(summary.passed, 2);
+        assert_eq!(summary.failed, 0);
+
+        // 2. [Mittel-4b] unittest coverage export via `python -m coverage json` emits real CoverageReady.
+        let cov_dir = TempDir::new().expect("unittest cov tempdir");
+        write_fixture(
+            cov_dir.path(),
+            "calc.py",
+            "def add(a, b):\n    return a + b\n",
+        );
+        write_fixture(
+            cov_dir.path(),
+            "tests/test_cov_calc.py",
+            "import unittest\nfrom calc import add\n\nclass TestCov(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n",
+        );
+        create_venv_with_stdlib_pytest(cov_dir.path(), &python_bin);
+        let cov_shim = r#"import json, os, subprocess, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+cov_file = Path(os.environ.get("COVERAGE_FILE", ".coverage"))
+if args and args[0] == "run":
+    rest = args[1:]
+    proc = subprocess.run([sys.executable, *rest])
+    cov_file.write_text(json.dumps({"executed_lines": [1, 2]}))
+    sys.exit(proc.returncode)
+elif args and args[0] == "json":
+    out = "coverage.json"
+    for idx, a in enumerate(args):
+        if a == "-o" and idx + 1 < len(args):
+            out = args[idx + 1]
+    data = json.loads(cov_file.read_text()) if cov_file.is_file() else {"executed_lines": [1, 2]}
+    payload = {
+        "meta": {"version": "7.6.0"},
+        "files": {
+            "calc.py": {
+                "executed_lines": data["executed_lines"],
+                "missing_lines": [],
+                "summary": {"num_statements": 2, "covered_lines": 2}
+            }
+        },
+        "totals": {"num_statements": 2, "covered_lines": 2}
+    }
+    Path(out).write_text(json.dumps(payload))
+    sys.exit(0)
+sys.exit(0)
+"#;
+        write_fixture(cov_dir.path(), ".venv/site-packages/coverage.py", cov_shim);
+        let unit_cov_req = TestRunRequest {
+            run_id: "unittest-cov-1".into(),
+            workspace_root: cov_dir.path().to_string_lossy().into_owned(),
+            framework: TestFramework::Unittest,
+            runner_id: None,
+            scope: TestRunScope::All,
+            target_files: Vec::new(),
+            test_name_pattern: None,
+            test_ids: Vec::new(),
+            collect_coverage: true,
+            watch: false,
+            extra_args: Vec::new(),
+        };
+        let mut saw_cov_format = None;
+        let cov_summary = run_tests_streaming_with_context(
+            &unit_cov_req,
+            &RunnerExecutionContext {
+                workspace_trusted: true,
+                ..Default::default()
+            },
+            Arc::new(AtomicBool::new(false)),
+            |ev| {
+                if let dc_test::TestRunEvent::CoverageReady { report, .. } = ev {
+                    saw_cov_format = Some(report.format);
+                }
+            },
+        )
+        .await
+        .expect("unittest coverage run");
+        assert_eq!(cov_summary.passed, 1);
+        assert_eq!(
+            saw_cov_format,
+            Some(dc_test::CoverageFormat::CoveragePyJson)
+        );
+    }
+
+    // 3. [Mittel-4a] Stale Maven Surefire JUnit XML MUST NOT turn a Maven compile error green!
+    let maven_dir = TempDir::new().expect("stale maven tempdir");
+    let stale_xml_path = write_fixture(
+        maven_dir.path(),
+        "target/surefire-reports/TEST-com.acme.CalcTest.xml",
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.acme.CalcTest" tests="1" failures="0" errors="0" skipped="0" time="0.01">
+  <testcase classname="com.acme.CalcTest" name="testAdd" time="0.01"/>
+</testsuite>"#,
+    );
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stale_xml_path)
+        .expect("open stale xml")
+        .set_modified(old_time)
+        .expect("backdate stale xml mtime");
+
+    let stale_res = dc_test::runners_artifacts::parse_extended_output(
+        "maven-compile-err",
+        TestFramework::JunitMaven,
+        maven_dir.path(),
+        "",
+        "[ERROR] COMPILATION ERROR: cannot find symbol",
+        None,
+        std::time::SystemTime::now(),
+    );
+    assert!(
+        stale_res.is_err(),
+        "stale JUnit XML from 120s ago must be ignored so Maven compile error surfaces as failure"
+    );
+
+    // 4. [Mittel-3] Polyglot LiveTestWatcher path classification & real file-save watch event.
+    for rel in [
+        "pkg/calc.py",
+        "tests/test_calc.py",
+        "src/test/java/CalcTest.java",
+        "gocalc/calc_test.go",
+        "go.mod",
+        "pom.xml",
+        "build.gradle.kts",
+        "pyproject.toml",
+        "phpunit.xml",
+    ] {
+        assert!(
+            dc_test::should_rediscover_on_change(rel),
+            "expected rediscover trigger for {rel}"
+        );
+    }
+    for ignored in [
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".gradle",
+        "vendor",
+        "obj",
+        "bin",
+    ] {
+        assert!(
+            dc_test::is_ignored_polyglot_watch_dir(ignored),
+            "expected ignored watch dir {ignored}"
+        );
+    }
+
+    // Real LiveTestWatcher on a Python project: modifying `pkg/calc.py` emits `tests/test_calc.py` via dc-arch!
+    let watch_dir = TempDir::new().expect("polyglot watch tempdir");
+    write_fixture(watch_dir.path(), "pytest.ini", "[pytest]\n");
+    write_fixture(watch_dir.path(), "pkg/__init__.py", "");
+    write_fixture(
+        watch_dir.path(),
+        "pkg/calc.py",
+        "def add(a, b):\n    return a + b\n",
+    );
+    write_fixture(
+        watch_dir.path(),
+        "tests/test_calc.py",
+        "from pkg.calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n",
+    );
+    let (watcher, mut rx) =
+        dc_test::LiveTestWatcher::start_with_trust(watch_dir.path().to_path_buf(), 80, true)
+            .expect("start polyglot LiveTestWatcher");
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    write_fixture(
+        watch_dir.path(),
+        "pkg/calc.py",
+        "def add(a, b):\n    return a + b + 0\n",
+    );
+    let plan = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .expect("timed out waiting for polyglot LiveTestingPlan")
+        .expect("watcher channel closed");
+    watcher.stop();
+    assert!(
+        plan.affected_files
+            .iter()
+            .any(|f| f == "tests/test_calc.py"),
+        "LiveTestWatcher must detect affected Python test via dc-arch: {:?}",
+        plan.affected_files
+    );
+    assert!(plan.frameworks.contains(&TestFramework::Pytest));
+
+    // 5. [Mittel-5] Registry honesty: dotnet & phpunit have supports_debug == false.
+    let builtins = builtin_runner_descriptors();
+    for id in ["dotnet", "phpunit"] {
+        let d = builtins.iter().find(|r| r.id == id).expect("builtin");
+        assert!(
+            !d.supports_debug,
+            "{id} must honestly report supports_debug = false"
+        );
+    }
+
+    // 6. [Niedrig-1] Go streaming `test_id` matches batch `test_id` with `go.mod` module stripped.
+    let go_line = r#"{"Action":"fail","Package":"example.com/e2epoly/gocalc","Test":"TestGoCalc/add_fail","Elapsed":0.01}"#;
+    let stream_ev =
+        dc_test::parse_go_test_json_line_with_module(go_line, Some("example.com/e2epoly"))
+            .expect("go stream line");
+    match stream_ev {
+        dc_test::StreamLineEvent::TestFinished(case) => {
+            assert_eq!(case.test_id, "go:gocalc:TestGoCalc/add_fail");
+        }
+        other => panic!("expected TestFinished, got {other:?}"),
+    }
+
+    // 7. [Niedrig-2] Explicit status log for locally unavailable external toolchains.
+    for (name, bins) in [
+        ("pytest (global)", &["pytest"][..]),
+        ("maven (mvn)", &["mvn"][..]),
+        ("gradle", &["gradle"][..]),
+        ("phpunit", &["phpunit"][..]),
+    ] {
+        if which_binary(bins).is_none() {
+            eprintln!("TOOLCHAIN_STATUS: {name} -> nicht ausgefuehrt (Toolchain fehlt lokal)");
+        }
+    }
+    eprintln!(
+        "TOOLCHAIN_STATUS: dotnet (NuGet-Restore) -> nicht ausgefuehrt (Offline-Pakete fehlen)"
+    );
 }

@@ -41,6 +41,20 @@ test.describe('Real Desktop E2E: Parallel Agent Sessions, Worktrees, Review, Tes
     const fixture: TempFixtureWorkspace = createTempFixtureWorkspace('dc-e2e-sessions-');
     const originalMath = fixture.readFile('src/math.ts');
 
+    // Add fast deterministic `lint` and `build` scripts to the temporary repo copy so Step 5
+    // executes Tests + Lint + Build gates together and verifies all 3 gate pills render (Hoch-1).
+    const pkg = JSON.parse(fixture.readFile('package.json')) as {
+      scripts?: Record<string, string>;
+    };
+    pkg.scripts = {
+      ...(pkg.scripts ?? {}),
+      lint: 'node -e "process.exit(0)"',
+      build: 'node -e "process.exit(0)"',
+    };
+    fixture.writeFile('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+    fixture.git(['add', 'package.json']);
+    fixture.git(['commit', '-m', 'chore: add deterministic lint/build gate scripts']);
+
     // Register `dc-fake-acp-agent` in project-local `.dc/acp.json`
     const dcDir = path.join(fixture.rootDir, '.dc');
     fs.mkdirSync(dcDir, { recursive: true });
@@ -298,22 +312,45 @@ test.describe('Real Desktop E2E: Parallel Agent Sessions, Worktrees, Review, Tes
       // 5. Execute the REAL Tests Gate (`dc-test` / Vitest) inside the isolated worktree!
       await app.evalAsync(
         `
+          window.__dcGateConsoleErrors = [];
+          const origErr = console.error.bind(console);
+          console.error = (...args) => {
+            window.__dcGateConsoleErrors.push(args.map(String).join(' '));
+            origErr(...args);
+          };
           const testsCb = document.querySelector('#dc-as-gate-tests');
           if (testsCb && !testsCb.checked) testsCb.click();
+          const lintCb = document.querySelector('#dc-as-gate-lint');
+          if (lintCb && !lintCb.checked) lintCb.click();
+          const buildCb = document.querySelector('#dc-as-gate-build');
+          if (buildCb && !buildCb.checked) buildCb.click();
           const runBtn = document.querySelector('#dc-as-run-gates-btn');
           if (!runBtn) throw new Error('#dc-as-run-gates-btn not found');
           runBtn.click();
         `,
       );
-      await app.waitFor(
+      const gateState = await app.waitFor<
+        { text: string; pillCount: number; errors: string[] } | false
+      >(
         `
-          const gatePill = document.querySelector('#dc-as-gate-results [data-gate-status="passed"]');
-          return !!gatePill && (gatePill.textContent || '').includes('Tests:');
+          const box = document.querySelector('#dc-as-gate-results');
+          const gatePill = box?.querySelector('[data-gate-status="passed"]');
+          const txt = box?.textContent || '';
+          const pills = box ? box.querySelectorAll('[data-gate-status]').length : 0;
+          if (gatePill && txt.includes('Tests:') && txt.includes('Lint:') && txt.includes('Build:') && pills >= 3) {
+            return { text: txt, pillCount: pills, errors: window.__dcGateConsoleErrors || [] };
+          }
+          return false;
         `,
         {},
         40_000,
         300,
       );
+      expect(gateState).not.toBe(false);
+      if (gateState) {
+        expect(gateState.pillCount).toBeGreaterThanOrEqual(3);
+        expect(gateState.errors).toEqual([]);
+      }
 
       // 6. Merge the reviewed & gate-verified worktree branch into main!
       await app.evalAsync(

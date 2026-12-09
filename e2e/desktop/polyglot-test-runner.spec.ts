@@ -84,6 +84,9 @@ def main(argv):
         elif a == "-k" and i + 1 < len(argv):
             i += 1
             k_filter = argv[i]
+            if "/" in k_filter or "::" in k_filter:
+                sys.stderr.write(f"ERROR: Wrong expression passed to '-k': {k_filter}\\n")
+                return 4
         elif a.startswith("--junitxml="):
             junit_path = a.split("=", 1)[1]
         elif not a.startswith("-"):
