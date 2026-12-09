@@ -274,6 +274,48 @@ impl AgentSessionGlobalSettings {
     }
 }
 
+/// Selectable permission option reported by an ACP agent when awaiting approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionApprovalOption {
+    pub option_id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+/// Full approval payload persisted on a session and emitted via `ApprovalRequested`
+/// so both the Agent Sessions Center and the Agent Panel can resolve Built-in and ACP gates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingSessionApproval {
+    pub session_id: String,
+    pub approval_id: String,
+    /// `"tool"` | `"plan"` | `"budget"` | `"acp_permission"`
+    pub approval_kind: String,
+    pub agent_kind: AgentSessionKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub command_or_diff_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub plan_markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub budget_spent_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub budget_limit_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub acp_session_id: Option<String>,
+    #[serde(default)]
+    pub acp_options: Vec<SessionApprovalOption>,
+}
+
 /// Complete persisted record of a managed parallel agent session (Built-in OR ACP).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -372,6 +414,13 @@ pub struct ManagedAgentSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub pull_request_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub pending_approval: Option<PendingSessionApproval>,
+    #[serde(default)]
+    pub accepted_review_files: Vec<String>,
+    #[serde(default)]
+    pub accepted_review_hunks: Vec<String>,
 }
 
 /// Compact row DTO rendered in the GuiExpert Table of the Agent Sessions Center.
@@ -416,6 +465,9 @@ pub struct ManagedSessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub pull_request_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub pending_approval: Option<PendingSessionApproval>,
 }
 
 impl From<&ManagedAgentSession> for ManagedSessionSummary {
@@ -447,6 +499,7 @@ impl From<&ManagedAgentSession> for ManagedSessionSummary {
             comparison_group_id: s.comparison_group_id.clone(),
             entry_source: s.entry_source.clone(),
             pull_request_url: s.pull_request_url.clone(),
+            pending_approval: s.pending_approval.clone(),
         }
     }
 }
@@ -575,7 +628,11 @@ pub struct SessionCreatePrRequest {
 
 /// Real-time event broadcast by the Session Hub to the UI over `Channel<AgentSessionHubEvent>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum AgentSessionHubEvent {
     SessionUpdated {
         session: Box<ManagedSessionSummary>,
@@ -591,10 +648,7 @@ pub enum AgentSessionHubEvent {
     },
     ApprovalRequested {
         session_id: String,
-        request_id: String,
-        title: String,
-        preview: Option<String>,
-        agent_kind: AgentSessionKind,
+        approval: Box<PendingSessionApproval>,
     },
     GatesUpdated {
         session_id: String,
@@ -738,6 +792,7 @@ impl MultiSessionStore {
                 full.status = ManagedSessionStatus::Interrupted;
                 full.status_detail =
                     Some("Interrupted by IDE restart - resume to continue".to_string());
+                full.pending_approval = None;
                 full.updated_at_ms = now;
                 self.save_session(&full)?;
                 recovered.push(full);

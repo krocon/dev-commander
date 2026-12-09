@@ -116,6 +116,9 @@ fn make_managed_session(
         integrated_at_ms: None,
         integration_strategy: None,
         pull_request_url: None,
+        pending_approval: None,
+        accepted_review_files: Vec::new(),
+        accepted_review_hunks: Vec::new(),
     }
 }
 
@@ -792,4 +795,283 @@ fn concurrency_and_global_budget_limits_are_enforced_in_rust() {
         .expect_err("must reject when global token budget is exceeded");
     assert_eq!(err.code, DcErrorCode::PermissionDenied);
     assert!(err.message.contains("Global session token budget"));
+}
+
+#[test]
+fn rebase_integration_preserves_divergent_main_sha_and_handles_conflicts_without_detaching_main() {
+    // 1. Clean divergent rebase: main gets a new commit while agent works in worktree.
+    {
+        let (repo_dir, repo) = init_test_repo();
+        let cfg_dir = TempDir::new().expect("cfg dir");
+        let wt = prepare_session_worktree(
+            cfg_dir.path(),
+            None,
+            repo_dir.path(),
+            "sess-rb-div",
+            "Rebase Divergent",
+            WorktreeBasePolicy::CleanHead,
+            &[],
+        )
+        .expect("wt");
+        let wt_path = Path::new(&wt.worktree_path);
+
+        // Divergent commit on main (different file so rebase applies cleanly).
+        fs::write(
+            repo_dir.path().join("src/main_only.ts"),
+            "export const MAIN = 1;\n",
+        )
+        .expect("write main_only");
+        repo.stage_all_and_commit("feat: main divergent commit")
+            .expect("commit main divergent");
+        let main_divergent_sha = repo.head_commit().expect("main divergent sha");
+
+        // Agent edit in isolated worktree.
+        fs::write(
+            wt_path.join("src/agent_only.ts"),
+            "export const AGENT = 2;\n",
+        )
+        .expect("write agent_only");
+
+        let res = integrate_session_branch(
+            repo_dir.path(),
+            wt_path,
+            &wt.branch_name,
+            &wt.base_commit,
+            SessionIntegrationStrategy::Rebase,
+            Some("feat: agent rebased commit"),
+        )
+        .expect("rebase integrate");
+        assert!(res.integrated, "output: {}", res.output);
+        assert!(!res.has_conflicts);
+        assert!(repo_dir.path().join("src/main_only.ts").is_file());
+        assert!(repo_dir.path().join("src/agent_only.ts").is_file());
+
+        // Main branch must NOT be detached and MUST contain the exact unchanged `main_divergent_sha`
+        // as parent of the new HEAD (main's history was NEVER rewritten).
+        assert_eq!(
+            repo.current_branch().expect("current branch").as_deref(),
+            Some("main")
+        );
+        let new_head = repo.head_commit().expect("new head");
+        assert_ne!(new_head, main_divergent_sha);
+        let parent_out = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD^"])
+            .current_dir(repo_dir.path())
+            .output()
+            .expect("rev-parse HEAD^");
+        let parent_sha = String::from_utf8_lossy(&parent_out.stdout)
+            .trim()
+            .to_string();
+        assert_eq!(
+            parent_sha, main_divergent_sha,
+            "Rebase MUST preserve main's existing commit SHA and replay agent commits on top"
+        );
+    }
+
+    // 2. Rebase conflict: main and agent edit the same line -> conflicts reported in worktree,
+    //    main stays cleanly on `main` at its original SHA (never detached or conflicted).
+    {
+        let (repo_dir, repo) = init_test_repo();
+        let cfg_dir = TempDir::new().expect("cfg dir");
+        let wt = prepare_session_worktree(
+            cfg_dir.path(),
+            None,
+            repo_dir.path(),
+            "sess-rb-conf",
+            "Rebase Conflict",
+            WorktreeBasePolicy::CleanHead,
+            &[],
+        )
+        .expect("wt");
+        let wt_path = Path::new(&wt.worktree_path);
+
+        fs::write(
+            repo_dir.path().join("src/math.ts"),
+            "export function add(a: number, b: number): number {\n  return a + b + 500;\n}\n",
+        )
+        .expect("write main conflict");
+        repo.stage_all_and_commit("main conflict edit")
+            .expect("commit main conflict");
+        let main_sha_before = repo.head_commit().expect("main sha before");
+
+        fs::write(
+            wt_path.join("src/math.ts"),
+            "export function add(a: number, b: number): number {\n  return a + b + 999;\n}\n",
+        )
+        .expect("write wt conflict");
+
+        let res = integrate_session_branch(
+            repo_dir.path(),
+            wt_path,
+            &wt.branch_name,
+            &wt.base_commit,
+            SessionIntegrationStrategy::Rebase,
+            None,
+        )
+        .expect("rebase conflict result");
+        assert!(!res.integrated);
+        assert!(res.has_conflicts);
+        assert!(res.conflicting_files.iter().any(|f| f == "src/math.ts"));
+        assert_eq!(
+            res.conflict_root.as_deref(),
+            Some(wt.worktree_path.as_str()),
+            "conflict_root must point to the worktree where rebase paused"
+        );
+        // Main repo MUST remain untouched on `main` with identical SHA and clean status.
+        assert_eq!(
+            repo.current_branch().expect("main branch").as_deref(),
+            Some("main")
+        );
+        assert_eq!(repo.head_commit().expect("main sha after"), main_sha_before);
+        assert!(repo.status().expect("main status").files.is_empty());
+    }
+}
+
+#[test]
+fn worktree_deletion_fails_closed_when_git_inspection_fails() {
+    let (repo_dir, _repo) = init_test_repo();
+    let cfg_dir = TempDir::new().expect("cfg dir");
+    let wt = prepare_session_worktree(
+        cfg_dir.path(),
+        None,
+        repo_dir.path(),
+        "sess-fail-closed",
+        "Fail Closed",
+        WorktreeBasePolicy::CleanHead,
+        &[],
+    )
+    .expect("wt");
+    let wt_path = Path::new(&wt.worktree_path);
+
+    // Passing a bogus/deleted branch ref causes `count_unmerged_commits` to fail.
+    // With `force: false`, deletion MUST fail closed and keep the worktree intact.
+    let err = remove_session_worktree(
+        repo_dir.path(),
+        wt_path,
+        Some("agent/non-existent-branch-ref"),
+        Some("main"),
+        true,
+        false,
+    )
+    .expect_err("force=false must fail closed when git inspection errors");
+    assert_eq!(err.code, DcErrorCode::PermissionDenied);
+    assert!(err.message.contains("fail-closed"));
+    assert!(wt_path.is_dir(), "worktree must remain intact");
+
+    // With `force: true`, cleanup is allowed.
+    let report = remove_session_worktree(
+        repo_dir.path(),
+        wt_path,
+        Some("agent/non-existent-branch-ref"),
+        Some("main"),
+        true,
+        true,
+    )
+    .expect("force=true cleans up");
+    assert!(report.removed);
+}
+
+#[test]
+fn review_accept_markers_binary_reject_and_symlink_hygiene() {
+    let (repo_dir, repo) = init_test_repo();
+    let cfg_dir = TempDir::new().expect("cfg dir");
+
+    // Commit a binary file containing invalid UTF-8 bytes.
+    let bin_bytes: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFF, 0xFE, 0x00,
+    ];
+    fs::write(repo_dir.path().join("logo.bin"), &bin_bytes).expect("write bin");
+    repo.stage_all_and_commit("chore: add binary fixture")
+        .expect("commit bin");
+
+    let wt = prepare_session_worktree(
+        cfg_dir.path(),
+        None,
+        repo_dir.path(),
+        "sess-hygiene",
+        "Hygiene",
+        WorktreeBasePolicy::CleanHead,
+        &[],
+    )
+    .expect("wt");
+    let wt_path = Path::new(&wt.worktree_path);
+
+    // Modify binary file and text file in worktree.
+    fs::write(wt_path.join("logo.bin"), b"corrupted").expect("overwrite bin");
+    fs::write(
+        wt_path.join("src/math.ts"),
+        "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+    )
+    .expect("edit math.ts");
+
+    // Reject whole binary file -> raw bytes must be restored byte-for-byte.
+    apply_session_review_decision(
+        wt_path,
+        Some(&wt.base_commit),
+        "logo.bin",
+        None,
+        PatchReviewStatus::Rejected,
+        None,
+    )
+    .expect("reject binary file");
+    assert_eq!(
+        fs::read(wt_path.join("logo.bin")).expect("read restored bin"),
+        bin_bytes,
+        "whole-file reject must restore raw binary bytes losslessly"
+    );
+
+    // Accepted markers propagate onto SessionReviewDiff with hunk progress counts.
+    let mut diff = compute_session_review_diff(
+        "sess-hygiene",
+        wt_path,
+        Some(&wt.base_commit),
+        Some(&wt.branch_name),
+        None,
+    )
+    .expect("review diff");
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.accepted_hunk_count, 0);
+    assert!(diff.total_hunk_count >= 1);
+    let first_hunk = format!("{}::{}", diff.files[0].file_path, diff.files[0].hunks[0].id);
+    dc_ai::apply_accepted_markers_to_review_diff(&mut diff, &[], &[first_hunk]);
+    assert_eq!(diff.accepted_hunk_count, 1);
+    assert_eq!(diff.files[0].hunks[0].status, PatchReviewStatus::Accepted);
+    assert_eq!(diff.files[0].status, PatchReviewStatus::Accepted);
+
+    // Symlink cycle inside a copied ignored directory must NOT infinite-loop,
+    // and a custom base dir symlink pointing to `/` must be rejected.
+    #[cfg(unix)]
+    {
+        let ignored_dir = repo_dir.path().join(".local-cache");
+        fs::create_dir_all(&ignored_dir).expect("mkdir .local-cache");
+        fs::write(ignored_dir.join("ok.txt"), "safe").expect("write ok.txt");
+        std::os::unix::fs::symlink(&ignored_dir, ignored_dir.join("loop"))
+            .expect("create symlink loop");
+        let wt2 = prepare_session_worktree(
+            cfg_dir.path(),
+            None,
+            repo_dir.path(),
+            "sess-loop",
+            "Loop Safe",
+            WorktreeBasePolicy::CleanHead,
+            &[".local-cache".to_string()],
+        )
+        .expect("symlink loop must not hang or crash");
+        assert!(
+            Path::new(&wt2.worktree_path)
+                .join(".local-cache/ok.txt")
+                .is_file()
+        );
+
+        let root_link = cfg_dir.path().join("link-to-root");
+        std::os::unix::fs::symlink(Path::new("/"), &root_link).expect("symlink to /");
+        let err = resolve_worktree_path(
+            cfg_dir.path(),
+            Some(root_link.to_string_lossy().as_ref()),
+            repo_dir.path(),
+            "sess-root-link",
+        )
+        .expect_err("symlink resolving to filesystem root must be rejected");
+        assert_eq!(err.code, DcErrorCode::InvalidPath);
+    }
 }

@@ -94,6 +94,14 @@ pub struct SessionReviewDiff {
     pub files: Vec<AiFilePatch>,
     pub total_additions: usize,
     pub total_deletions: usize,
+    #[serde(default)]
+    pub accepted_files: Vec<String>,
+    #[serde(default)]
+    pub accepted_hunks: Vec<String>,
+    #[serde(default)]
+    pub accepted_hunk_count: usize,
+    #[serde(default)]
+    pub total_hunk_count: usize,
 }
 
 /// Outcome of integrating a session branch via Merge, Rebase, or Cherry-Pick.
@@ -104,6 +112,9 @@ pub struct SessionIntegrationResult {
     pub strategy: SessionIntegrationStrategy,
     pub has_conflicts: bool,
     pub conflicting_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub conflict_root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub commit_hash: Option<String>,
@@ -213,6 +224,12 @@ pub fn resolve_worktree_path(
     // Ensure target is strictly outside `workspace_root` (canonicalizing deepest existing
     // ancestor so macOS `/var` -> `/private/var` and non-existent subdirectories match reliably).
     let base_check = canonicalize_with_ancestor_walk(&base_dir);
+    if base_check.parent().is_none() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidPath,
+            "Custom worktree base directory must not resolve to a filesystem root",
+        ));
+    }
     let target_check = canonicalize_with_ancestor_walk(&target);
     if base_check.starts_with(&ws_canon)
         || target_check.starts_with(&ws_canon)
@@ -275,26 +292,42 @@ fn validate_relative_copy_entry(raw: &str) -> DcResult<PathBuf> {
     Ok(path)
 }
 
-/// Copies a single relative file (or directory tree, without following escaping symlinks)
-/// from `source_root` to `dest_root` strictly via `resolve_confined_path`.
+/// Copies a single relative file (or directory tree, without following symlinks into cycles
+/// or escaping confinement) from `source_root` to `dest_root` strictly via `resolve_confined_path`.
 fn copy_confined_entry(source_root: &Path, dest_root: &Path, rel: &Path) -> DcResult<bool> {
     let raw_src = source_root.join(rel);
-    // Reject symlinks before resolving if the symlink itself escapes confinement.
-    if !raw_src.exists() && fs::symlink_metadata(&raw_src).is_err() {
+    // Inspect symlink metadata first so broken or escaping symlinks are caught cleanly.
+    let Ok(raw_meta) = fs::symlink_metadata(&raw_src) else {
+        return Ok(false);
+    };
+    let confined_src = resolve_confined_path(source_root, rel)?;
+    if raw_meta.file_type().is_symlink() {
+        // Symlink target passed confinement check; only copy regular files, never recurse symlinks.
+        let target_meta =
+            fs::metadata(&confined_src).map_err(|err| DcError::from_io(err, &confined_src))?;
+        if target_meta.is_file() {
+            let confined_dest = resolve_confined_path(dest_root, rel)?;
+            let bytes =
+                fs::read(&confined_src).map_err(|err| DcError::from_io(err, &confined_src))?;
+            atomic_write_bytes(&confined_dest, &bytes)?;
+            return Ok(true);
+        }
         return Ok(false);
     }
-    let confined_src = resolve_confined_path(source_root, rel)?;
-    let meta = fs::metadata(&confined_src).map_err(|err| DcError::from_io(err, &confined_src))?;
 
-    if meta.is_file() {
+    if raw_meta.is_file() {
         let confined_dest = resolve_confined_path(dest_root, rel)?;
         let bytes = fs::read(&confined_src).map_err(|err| DcError::from_io(err, &confined_src))?;
         atomic_write_bytes(&confined_dest, &bytes)?;
         return Ok(true);
     }
 
-    if meta.is_dir() {
+    if raw_meta.is_dir() {
         let mut copied_any = false;
+        let mut visited_dirs = std::collections::HashSet::new();
+        if let Ok(canon) = fs::canonicalize(&confined_src) {
+            visited_dirs.insert(canon);
+        }
         let mut stack = vec![rel.to_path_buf()];
         while let Some(cur_rel) = stack.pop() {
             let cur_src = resolve_confined_path(source_root, &cur_rel)?;
@@ -302,12 +335,32 @@ fn copy_confined_entry(source_root: &Path, dest_root: &Path, rel: &Path) -> DcRe
             for entry_res in entries {
                 let entry = entry_res.map_err(|err| DcError::from_io(err, &cur_src))?;
                 let child_rel = cur_rel.join(entry.file_name());
+                let raw_child = source_root.join(&child_rel);
+                let child_link_meta = fs::symlink_metadata(&raw_child)
+                    .map_err(|err| DcError::from_io(err, &raw_child))?;
+                // Never follow directory symlinks inside copied subtrees (prevents symlink cycles).
+                if child_link_meta.file_type().is_symlink() {
+                    let child_src = resolve_confined_path(source_root, &child_rel)?;
+                    let target_meta = fs::metadata(&child_src)
+                        .map_err(|err| DcError::from_io(err, &child_src))?;
+                    if target_meta.is_file() {
+                        let child_dest = resolve_confined_path(dest_root, &child_rel)?;
+                        let bytes = fs::read(&child_src)
+                            .map_err(|err| DcError::from_io(err, &child_src))?;
+                        atomic_write_bytes(&child_dest, &bytes)?;
+                        copied_any = true;
+                    }
+                    continue;
+                }
                 let child_src = resolve_confined_path(source_root, &child_rel)?;
-                let child_meta =
-                    fs::metadata(&child_src).map_err(|err| DcError::from_io(err, &child_src))?;
-                if child_meta.is_dir() {
+                if child_link_meta.is_dir() {
+                    if let Ok(canon) = fs::canonicalize(&child_src)
+                        && !visited_dirs.insert(canon)
+                    {
+                        continue;
+                    }
                     stack.push(child_rel);
-                } else if child_meta.is_file() {
+                } else if child_link_meta.is_file() {
                     let child_dest = resolve_confined_path(dest_root, &child_rel)?;
                     let bytes =
                         fs::read(&child_src).map_err(|err| DcError::from_io(err, &child_src))?;
@@ -511,6 +564,9 @@ pub async fn run_sandboxed_gate(
 }
 
 /// Inspects unmerged commits and uncommitted dirty files for a session worktree.
+///
+/// Fails closed: if Git cannot inspect the branch or worktree status, returns an error so
+/// non-forced worktree deletion can never silently discard unverified changes.
 pub fn inspect_worktree_unmerged(
     workspace_root: &Path,
     worktree_path: &Path,
@@ -518,27 +574,22 @@ pub fn inspect_worktree_unmerged(
     base_ref: Option<&str>,
 ) -> DcResult<(usize, usize)> {
     let main_repo = GitRepo::new(workspace_root);
-    let target_ref = base_ref
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| main_repo.current_branch().ok().flatten())
-        .unwrap_or_else(|| "HEAD".to_string());
+    let target_ref = match base_ref.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(r) => r.to_string(),
+        None => main_repo
+            .current_branch()?
+            .unwrap_or_else(|| "HEAD".to_string()),
+    };
 
     let unmerged_commits =
         if let Some(branch) = branch_name.map(str::trim).filter(|s| !s.is_empty()) {
-            main_repo
-                .count_unmerged_commits(branch, &target_ref)
-                .unwrap_or(0)
+            main_repo.count_unmerged_commits(branch, &target_ref)?
         } else {
             0
         };
 
     let dirty_files = if worktree_path.is_dir() {
-        GitRepo::new(worktree_path)
-            .status()
-            .map(|s| s.files.len())
-            .unwrap_or(0)
+        GitRepo::new(worktree_path).status()?.files.len()
     } else {
         0
     };
@@ -556,8 +607,24 @@ pub fn remove_session_worktree(
     delete_branch: bool,
     force: bool,
 ) -> DcResult<WorktreeDeletionReport> {
-    let (unmerged_commits, dirty_files) =
-        inspect_worktree_unmerged(workspace_root, worktree_path, branch_name, base_ref)?;
+    let (unmerged_commits, dirty_files) = match inspect_worktree_unmerged(
+        workspace_root,
+        worktree_path,
+        branch_name,
+        base_ref,
+    ) {
+        Ok(counts) => counts,
+        Err(err) if !force => {
+            return Err(DcError::with_path(
+                DcErrorCode::PermissionDenied,
+                format!(
+                    "Worktree deletion blocked (fail-closed: could not verify unmerged commits/status: {err}). Confirm with force=true to delete."
+                ),
+                worktree_path,
+            ));
+        }
+        Err(_) => (0, 0),
+    };
 
     if (unmerged_commits > 0 || dirty_files > 0) && !force {
         return Err(DcError::with_path(
@@ -668,6 +735,7 @@ pub fn compute_session_review_diff(
     let files: Vec<AiFilePatch> = patches_by_path.into_values().collect();
     let total_additions = files.iter().map(|f| f.added_lines).sum();
     let total_deletions = files.iter().map(|f| f.removed_lines).sum();
+    let total_hunk_count = files.iter().map(|f| f.hunks.len()).sum();
 
     Ok(SessionReviewDiff {
         session_id: session_id.to_string(),
@@ -677,7 +745,56 @@ pub fn compute_session_review_diff(
         files,
         total_additions,
         total_deletions,
+        accepted_files: Vec::new(),
+        accepted_hunks: Vec::new(),
+        accepted_hunk_count: 0,
+        total_hunk_count,
     })
+}
+
+/// Applies persisted file-/hunk-level accept markers onto a computed [`SessionReviewDiff`]
+/// so the Review UI displays live acceptance progress (e.g. `2/3 hunks accepted`).
+pub fn apply_accepted_markers_to_review_diff(
+    diff: &mut SessionReviewDiff,
+    accepted_files: &[String],
+    accepted_hunks: &[String],
+) {
+    let file_set: std::collections::HashSet<&str> =
+        accepted_files.iter().map(String::as_str).collect();
+    let hunk_set: std::collections::HashSet<&str> =
+        accepted_hunks.iter().map(String::as_str).collect();
+    let mut accepted_hunk_count = 0usize;
+    let mut total_hunk_count = 0usize;
+    let mut active_accepted_files = Vec::new();
+    let mut active_accepted_hunks = Vec::new();
+
+    for patch in &mut diff.files {
+        let whole_file_accepted = file_set.contains(patch.file_path.as_str());
+        let mut all_hunks_accepted = !patch.hunks.is_empty();
+        for hunk in &mut patch.hunks {
+            total_hunk_count += 1;
+            let key = format!("{}::{}", patch.file_path, hunk.id);
+            if whole_file_accepted
+                || hunk_set.contains(key.as_str())
+                || hunk_set.contains(hunk.id.as_str())
+            {
+                hunk.status = PatchReviewStatus::Accepted;
+                accepted_hunk_count += 1;
+                active_accepted_hunks.push(key);
+            } else {
+                all_hunks_accepted = false;
+            }
+        }
+        if whole_file_accepted || (all_hunks_accepted && !patch.hunks.is_empty()) {
+            patch.status = PatchReviewStatus::Accepted;
+            active_accepted_files.push(patch.file_path.clone());
+        }
+    }
+
+    diff.accepted_files = active_accepted_files;
+    diff.accepted_hunks = active_accepted_hunks;
+    diff.accepted_hunk_count = accepted_hunk_count;
+    diff.total_hunk_count = total_hunk_count;
 }
 
 /// Applies a file-level or hunk-level Accept / Reject decision directly against the session's
@@ -742,11 +859,10 @@ pub fn apply_session_review_decision(
             )
         })?;
 
-    let original_opt = repo.file_content_at_revision(&base_rev, &normalized).ok();
-    let existed_before = original_opt.is_some();
-    let original_text = original_opt.unwrap_or_default();
-
     if let Some(hid) = hunk_id {
+        let original_opt = repo.file_content_at_revision(&base_rev, &normalized).ok();
+        let existed_before = original_opt.is_some();
+        let original_text = original_opt.unwrap_or_default();
         let current_text = if confined.is_file() {
             fs::read_to_string(&confined).map_err(|err| DcError::from_io(err, &confined))?
         } else {
@@ -769,8 +885,9 @@ pub fn apply_session_review_decision(
         } else {
             atomic_write_bytes(&confined, next_content.as_bytes())?;
         }
-    } else if existed_before {
-        atomic_write_bytes(&confined, original_text.as_bytes())?;
+    } else if let Ok(original_bytes) = repo.file_bytes_at_revision(&base_rev, &normalized) {
+        // Restore raw bytes so binary files are never corrupted by lossy UTF-8 conversion.
+        atomic_write_bytes(&confined, &original_bytes)?;
     } else if confined.is_file() {
         fs::remove_file(&confined).map_err(|err| DcError::from_io(err, &confined))?;
     }
@@ -800,13 +917,43 @@ pub fn integrate_session_branch(
     let _ = wt_repo.stage_all_and_commit(&auto_msg)?;
 
     let main_repo = GitRepo::new(workspace_root);
+    let mut conflict_root: Option<String> = None;
     let res = match strategy {
         SessionIntegrationStrategy::Merge => {
-            main_repo.merge_branch_with_message(branch_name, commit_message)?
+            let r = main_repo.merge_branch_with_message(branch_name, commit_message)?;
+            if r.has_conflicts {
+                conflict_root = Some(workspace_root.to_string_lossy().into_owned());
+            }
+            r
         }
-        SessionIntegrationStrategy::Rebase => main_repo.rebase(branch_name)?,
+        SessionIntegrationStrategy::Rebase => {
+            // Rebase the agent branch INSIDE its isolated worktree onto the target branch so
+            // existing commits on `main` NEVER have their SHAs rewritten and `main` is never
+            // left in a detached/conflicted state.
+            let target_ref = main_repo
+                .current_branch()?
+                .unwrap_or(main_repo.head_commit()?);
+            let rebase_res = wt_repo.rebase(&target_ref)?;
+            if !rebase_res.merged || rebase_res.has_conflicts {
+                if rebase_res.has_conflicts {
+                    conflict_root = Some(worktree_path.to_string_lossy().into_owned());
+                }
+                rebase_res
+            } else {
+                // Fast-forward `main` cleanly onto the rebased agent branch tip.
+                let ff_res = main_repo.merge_ff_only(branch_name)?;
+                if ff_res.has_conflicts {
+                    conflict_root = Some(workspace_root.to_string_lossy().into_owned());
+                }
+                ff_res
+            }
+        }
         SessionIntegrationStrategy::CherryPick => {
-            main_repo.cherry_pick_range(base_commit, branch_name)?
+            let r = main_repo.cherry_pick_range(base_commit, branch_name)?;
+            if r.has_conflicts {
+                conflict_root = Some(workspace_root.to_string_lossy().into_owned());
+            }
+            r
         }
     };
 
@@ -821,6 +968,7 @@ pub fn integrate_session_branch(
         strategy,
         has_conflicts: res.has_conflicts,
         conflicting_files: res.conflicting_files,
+        conflict_root,
         commit_hash,
         output: res.output,
     })

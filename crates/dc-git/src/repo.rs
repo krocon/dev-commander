@@ -954,6 +954,13 @@ impl GitRepo {
         }
     }
 
+    /// Fast-forwards the current HEAD strictly to `branch` (`git merge --ff-only`).
+    pub fn merge_ff_only(&self, branch: &str) -> DcResult<MergeBranchResult> {
+        let trimmed = branch.trim();
+        validate_ref_arg(trimmed)?;
+        self.run_conflict_aware_op(&["merge", "--ff-only", trimmed])
+    }
+
     /// Cherry-picks all commits in `base_rev..branch` onto the current HEAD, surfacing conflicts.
     pub fn cherry_pick_range(&self, base_rev: &str, branch: &str) -> DcResult<MergeBranchResult> {
         let base_trimmed = base_rev.trim();
@@ -1484,6 +1491,29 @@ impl GitRepo {
         let normalized_path = path.trim().replace('\\', "/");
         let spec = format!("{trimmed_rev}:{normalized_path}");
         self.run_git(&["show", &spec])
+    }
+
+    /// Reads the raw bytes of `path` at a specific `revision` (lossless for binary files).
+    pub fn file_bytes_at_revision(&self, revision: &str, path: &str) -> DcResult<Vec<u8>> {
+        let trimmed_rev = revision.trim();
+        validate_ref_arg(trimmed_rev)?;
+        validate_path_arg(path)?;
+        let normalized_path = path.trim().replace('\\', "/");
+        let spec = format!("{trimmed_rev}:{normalized_path}");
+        let out = self.run_git_raw(&["show", &spec])?;
+        if out.success {
+            Ok(out.stdout)
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(DcError::new(
+                DcErrorCode::NotFound,
+                if stderr.is_empty() {
+                    format!("git show {spec} failed")
+                } else {
+                    stderr
+                },
+            ))
+        }
     }
 
     fn run_git_combined(&self, args: &[&str]) -> DcResult<String> {
