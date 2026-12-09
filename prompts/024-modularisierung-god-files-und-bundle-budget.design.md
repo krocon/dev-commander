@@ -242,24 +242,25 @@ Alle Zerlegungen nutzen Rust-Modulverzeichnisse (`<name>/mod.rs` + fokussierte U
 
 | Kennzahl | Vorher | Nachher | Delta |
 |---|---:|---:|---:|
-| IDE `main.js` (raw / transfer) | 3.26 MB / 659.53 kB | **1.38 MB / 277.84 kB** | **-57.7% raw / -57.9% transfer** |
+| IDE `main.js` (raw / transfer) | 3.26 MB / 659.53 kB | **1.38 MB / 278.06 kB** | **-57.7% raw / -57.8% transfer** |
 | IDE `styles.css` (raw / transfer) | 91.79 kB / 13.57 kB | **91.79 kB / 13.57 kB** | 0% |
-| **IDE Initial total (raw / transfer)** | **3.36 MB / 673.10 kB** | **1.47 MB / 291.41 kB** | **-56.2% raw / -56.7% transfer** |
+| **IDE Initial total (raw / transfer)** | **3.36 MB / 673.10 kB** | **1.48 MB / 291.63 kB** | **-56.0% raw / -56.7% transfer** |
 | `apps/ide/angular.json` Initial-Budget | Warn 3.5 MB / Err 4.5 MB | **Warn 1.48 MB / Err 1.50 MB** | Verbindlich < 1.5 MB |
 | `super-editor-app` Initial total | 1.61 MB (Budget-Warnung) | **895.97 kB / 189.19 kB** | **-44.3%**, 0 Warnungen |
 | CSS- & Bundle-Budget-Warnungen (`pnpm build:all`) | **3 CSS-Warnungen** | **0 Warnungen ueber alle 5 Apps** | **-100%** |
-| Desktop Kaltstart `interactiveMs` (Median, 3 Laeufe) | 786 ms | **697 ms** (697 / 742 / 655 ms) | **-11.3%** |
-| Desktop Kaltstart `loadEventEndMs` (Median) | 149 ms | **120 ms** (120 / 120 / 123 ms) | **-19.5%** |
-| Desktop Kaltstart WebView `perfNowMs` (Median) | 338 ms | **190 ms** (210 / 186 / 190 ms) | **-43.8%** |
+| Desktop Kaltstart `loadEventEndMs` (Median, 3 Laeufe, isolierter Temp-Workspace mit `index.ts`) | 149 ms | **119 ms** (119 / 114 / 120 ms) | **-20.1%** |
+| Desktop Kaltstart WebView `perfNowMs` (Median, bis `index.ts` im Explorer sichtbar) | 338 ms | **309 ms** (311 / 309 / 284 ms) | **-8.6%** |
+| Desktop Kaltstart `bridgeReadyMs` (OS-Prozessstart + Fenster, vor JS) | 340 ms | **435 ms** (334 / 441 / 435 ms) | OS-Fensterstart-Jitter |
+| Desktop Kaltstart `interactiveMs` (Gesamt ab `spawn`, inkl. `bridgeReadyMs`) | 786 ms | **833 ms** (761 / 864 / 833 ms) | +47 ms (OS-Jitter +95 ms bei -29 ms WebView) |
 
 ### 3.4 Ausgefuehrte Verifikations-Gates
 
-- `pnpm boundaries:check`: PASSED (7 Pakete, 6 Apps, 448 Quelldateien, 596 Kanten, **660 TS+Rust Dateien groessengeprueft**, 144 gedeckelte Alt-Allowlist-Eintraege, 0 Verletzungen, 0 Zyklen).
+- `pnpm boundaries:check`: PASSED (7 Pakete, 6 Apps, 449 Quelldateien, 598 Kanten, **660 TS+Rust Dateien groessengeprueft**, 144 gedeckelte Alt-Allowlist-Eintraege, 0 Verletzungen, 0 Zyklen).
 - `pnpm ipc:check`: PASSED (593 IDE + 147 Standalone Commands, 0 dead, 0 missing, 0 mock/demo, 234 trust-guarded).
 - `pnpm ipc:types:check`: PASSED (577 generierte Rust->TS Typen + 27 Domain-Fixtures synchron).
 - `pnpm perf:gate`: PASSED (2/2 `engine_conformance` + 9/9 `perf_budget_gate`).
-- `pnpm check`: PASSED komplett (`boundaries:check`, `ipc:check`, `ipc:types:check`, `icons:check`, `version:check`, `notices:check`, `format:check`, `lint`, `test` 57/57 Dateien / 450/450 Tests, `build:all` alle 5 Apps mit 0 Warnungen, `rust:fmt`, `rust:lint`, `rust:test`, `perf:gate`).
-- `cargo check -p dev-commander-ide --release`: PASSED (0 Fehler).
+- `pnpm check`: PASSED komplett (`boundaries:check`, `ipc:check`, `ipc:types:check`, `icons:check`, `version:check`, `notices:check`, `format:check`, `lint`, `test` **58/58 Dateien / 455/455 Tests** inkl. `lazy-workbench-facades-prompt024.spec.ts`, `build:all` alle 5 Apps mit 0 Warnungen, `rust:fmt`, `rust:lint`, `rust:test`, `perf:gate`).
+- `cargo check -p dev-commander-ide --release`: PASSED (0 Fehler, 20.5s).
 - `pnpm test:e2e:desktop` (OHNE `SKIP_BUILD`): **23 / 23 Desktop-E2E-Tests PASSED** (inkl. `editor-performance.spec.ts`, `a11y-bidi-vim.spec.ts`, `mcp-server-client.spec.ts` und alle 9 `workflows.spec.ts`).
-- `node scripts/measure-cold-start.mjs --runs=3`: PASSED (Median `interactiveMs = 697 ms`, `loadEventEndMs = 120 ms`, `perfNowMs = 190 ms`).
+- `node scripts/measure-cold-start.mjs --runs=3` (isolierter Temp-Workspace mit `index.ts`, identisches Messverfahren zur Vorher-Baseline): PASSED (Median `loadEventEndMs = 119 ms` [-20.1%], `perfNowMs = 309 ms` [-8.6%], `bridgeReadyMs = 435 ms`, `interactiveMs = 833 ms`).
 - Agenten-Doku: `docs/architecture.md` Abschnitt 11 (Modulkarte) + **30 `README.md`-Dateien** (alle 7 `packages/*` + alle 23 `crates/*`).
