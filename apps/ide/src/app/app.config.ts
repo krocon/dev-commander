@@ -58,8 +58,13 @@ import {
 import { IdeBackendApi } from './core/backend/ide-backend.api';
 import { LspEditorIntelligenceProvider } from './core/backend/lsp-intelligence.provider';
 
-function lazyDesktopBackend<T extends object>(loader: () => Promise<T | null>): T | null {
-  return isDesktopRuntime() ? createLazyBackendProxy<T>(() => loader().then((b) => b as T)) : null;
+function lazyDesktopBackend<T extends object>(
+  loader: () => Promise<T | null>,
+  staticProps?: Partial<Record<keyof T, unknown>>,
+): T | null {
+  return isDesktopRuntime()
+    ? createLazyBackendProxy<T>(() => loader().then((b) => b as T), staticProps)
+    : null;
 }
 
 function lazyBackend<T extends object>(
@@ -251,24 +256,28 @@ export const appConfig: ApplicationConfig = {
     {
       provide: DEBUG_BACKEND_API,
       useFactory: () =>
-        lazyDesktopBackend(() =>
-          import('./core/backend/domains/debug-backend').then((m) => m.createDebugBackend()),
+        lazyDesktopBackend(
+          () => import('./core/backend/domains/debug-backend').then((m) => m.createDebugBackend()),
+          { isBrowserFake: false },
         ),
     },
     {
       provide: TEST_BACKEND_API,
       useFactory: () =>
-        lazyDesktopBackend(() =>
-          import('./core/backend/domains/test-backend').then((m) => m.createTestBackend()),
+        lazyDesktopBackend(
+          () => import('./core/backend/domains/test-backend').then((m) => m.createTestBackend()),
+          { isBrowserFake: false },
         ),
     },
     {
       provide: HTTP_CLIENT_BACKEND_API,
       useFactory: () =>
-        lazyDesktopBackend(() =>
-          import('./core/backend/domains/http-client-backend').then((m) =>
-            m.createHttpClientBackend(),
-          ),
+        lazyDesktopBackend(
+          () =>
+            import('./core/backend/domains/http-client-backend').then((m) =>
+              m.createHttpClientBackend(),
+            ),
+          { isBrowserFake: false },
         ),
     },
     {

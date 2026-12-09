@@ -163,9 +163,25 @@ export function createSecurityAndServicesFacades(
   });
 
   host.registry.onRegister<SecurityCenterService>('securityCenter', (svc) => {
+    // Replay facade-known trust state synchronously BEFORE exposing `svc` via
+    // `refs.securityCenter.set(svc)` so `workspaceTrusted()` never transiently flips to
+    // `false` on desktop when `SecurityCenterService` is lazily loaded for a trusted workspace.
+    const knownTrusted = trustedFolders();
+    for (const folder of knownTrusted) {
+      svc.syncTrustFromBackend(folder, true);
+    }
+    const cur = cleanFolderPath(currentWorkspace());
+    if (cur) {
+      const curTrusted = knownTrusted.some((folder) => {
+        const clean = cleanFolderPath(folder);
+        return cur === clean || cur.startsWith(`${clean}/`);
+      });
+      if (!curTrusted) {
+        svc.syncTrustFromBackend(cur, false);
+      }
+      svc.setCurrentWorkspace(cur);
+    }
     if (pendingVulnFixRunner) svc.setVulnerabilityFixRunner(pendingVulnFixRunner);
-    const cur = currentWorkspace();
-    if (cur) svc.setCurrentWorkspace(cur);
     refs.securityCenter.set(svc);
   });
 
@@ -245,12 +261,22 @@ export function createSecurityAndServicesFacades(
     enterRestrictedMode: (): void => {
       const cur = cleanFolderPath(currentWorkspace());
       if (cur) trustedFolders.update((list) => list.filter((f) => cleanFolderPath(f) !== cur));
-      getSec()?.enterRestrictedMode();
+      host.dispatchOrLoad(
+        'securityCenter',
+        refs.securityCenter,
+        () => host.loadSecurityCenter(),
+        (s) => s.enterRestrictedMode(),
+      );
     },
     trustCurrentFolder: (): void => {
       const cur = cleanFolderPath(currentWorkspace());
       if (cur) trustedFolders.update((list) => (list.includes(cur) ? list : [...list, cur]));
-      getSec()?.trustCurrentFolder();
+      host.dispatchOrLoad(
+        'securityCenter',
+        refs.securityCenter,
+        () => host.loadSecurityCenter(),
+        (s) => s.trustCurrentFolder(),
+      );
     },
     setVulnerabilityFixRunner: (runner: ((vuln: VulnerabilityRow) => void) | null): void => {
       pendingVulnFixRunner = runner;
@@ -331,8 +357,17 @@ export function createToolDomainFacades(
   const marketplaceTrusted = signal(true);
   const codeAnalysisHasLiveIndex = signal(false);
   let pendingRemoteDelegate: RemoteWorkspaceFileDelegate | null = null;
+  const MAX_BUFFERED_LOCATIONS = 100;
+  const MAX_BUFFERED_HISTORY_SNAPSHOTS = 50;
   let pendingSsrFileWriter: ProductivitySsrFileWriter | null = null;
   let pendingHttpScratchRunner: ProductivityHttpScratchRunner | null = null;
+  let pendingActiveFilePath: string | null = null;
+  let pendingOpenFilePaths: readonly string[] | null = null;
+  let pendingChangedFilePaths: ReadonlySet<string> | null = null;
+  let pendingActiveFileTodos: Parameters<ProductivityService['syncActiveFileTodos']> | null = null;
+  let pendingLocations: Parameters<ProductivityService['recordLocation']>[] = [];
+  let pendingLocalHistorySnapshots: Parameters<ProductivityService['addLocalHistorySnapshot']>[] =
+    [];
 
   host.registry.onRegister<DebugService>('debug', (s) => {
     if (host.getWorkspaceRoot()) void s.initialize(host.getWorkspaceRoot());
@@ -375,6 +410,34 @@ export function createToolDomainFacades(
   host.registry.onRegister<ProductivityService>('productivity', (s) => {
     if (pendingSsrFileWriter) s.setSsrFileWriter(pendingSsrFileWriter);
     if (pendingHttpScratchRunner) s.setHttpScratchRunner(pendingHttpScratchRunner);
+    if (pendingActiveFilePath !== null) {
+      s.setActiveFilePath(pendingActiveFilePath);
+      pendingActiveFilePath = null;
+    }
+    if (pendingOpenFilePaths !== null) {
+      s.syncOpenFilePaths(pendingOpenFilePaths);
+      pendingOpenFilePaths = null;
+    }
+    if (pendingChangedFilePaths !== null) {
+      s.syncChangedFilePaths(pendingChangedFilePaths);
+      pendingChangedFilePaths = null;
+    }
+    if (pendingActiveFileTodos !== null) {
+      s.syncActiveFileTodos(...pendingActiveFileTodos);
+      pendingActiveFileTodos = null;
+    }
+    if (pendingLocations.length > 0) {
+      for (const locArgs of pendingLocations) {
+        s.recordLocation(...locArgs);
+      }
+      pendingLocations = [];
+    }
+    if (pendingLocalHistorySnapshots.length > 0) {
+      for (const snapArgs of pendingLocalHistorySnapshots) {
+        s.addLocalHistorySnapshot(...snapArgs);
+      }
+      pendingLocalHistorySnapshots = [];
+    }
     if (host.getWorkspaceRoot()) void s.hydrateWorkspace(host.getWorkspaceRoot());
     refs.productivity.set(s);
   });
@@ -640,20 +703,72 @@ export function createToolDomainFacades(
       host.setWorkspaceRoot(root);
       await getProd()?.hydrateWorkspace(root);
     },
-    resetWorkspace: (): void => getProd()?.resetWorkspace(),
-    setActiveFilePath: (path: string): void => getProd()?.setActiveFilePath(path),
-    syncOpenFilePaths: (paths: readonly string[]): void => getProd()?.syncOpenFilePaths(paths),
-    syncChangedFilePaths: (paths: ReadonlySet<string>): void =>
-      getProd()?.syncChangedFilePaths(paths),
-    syncActiveFileTodos: (...args: Parameters<ProductivityService['syncActiveFileTodos']>): void =>
-      getProd()?.syncActiveFileTodos(...args),
+    resetWorkspace: (): void => {
+      pendingActiveFilePath = null;
+      pendingOpenFilePaths = null;
+      pendingChangedFilePaths = null;
+      pendingActiveFileTodos = null;
+      pendingLocations = [];
+      pendingLocalHistorySnapshots = [];
+      getProd()?.resetWorkspace();
+    },
+    setActiveFilePath: (path: string): void => {
+      const loaded = getProd();
+      if (loaded) {
+        loaded.setActiveFilePath(path);
+      } else {
+        pendingActiveFilePath = path;
+      }
+    },
+    syncOpenFilePaths: (paths: readonly string[]): void => {
+      const loaded = getProd();
+      if (loaded) {
+        loaded.syncOpenFilePaths(paths);
+      } else {
+        pendingOpenFilePaths = [...paths];
+      }
+    },
+    syncChangedFilePaths: (paths: ReadonlySet<string>): void => {
+      const loaded = getProd();
+      if (loaded) {
+        loaded.syncChangedFilePaths(paths);
+      } else {
+        pendingChangedFilePaths = new Set(paths);
+      }
+    },
+    syncActiveFileTodos: (
+      ...args: Parameters<ProductivityService['syncActiveFileTodos']>
+    ): void => {
+      const loaded = getProd();
+      if (loaded) {
+        loaded.syncActiveFileTodos(...args);
+      } else {
+        pendingActiveFileTodos = args;
+      }
+    },
     addLocalHistorySnapshot: (
       ...args: Parameters<ProductivityService['addLocalHistorySnapshot']>
     ): void => {
-      getProd()?.addLocalHistorySnapshot(...args);
+      const loaded = getProd();
+      if (loaded) {
+        loaded.addLocalHistorySnapshot(...args);
+      } else {
+        pendingLocalHistorySnapshots.push(args);
+        if (pendingLocalHistorySnapshots.length > MAX_BUFFERED_HISTORY_SNAPSHOTS) {
+          pendingLocalHistorySnapshots.shift();
+        }
+      }
     },
     recordLocation: (...args: Parameters<ProductivityService['recordLocation']>): void => {
-      getProd()?.recordLocation(...args);
+      const loaded = getProd();
+      if (loaded) {
+        loaded.recordLocation(...args);
+      } else {
+        pendingLocations.push(args);
+        if (pendingLocations.length > MAX_BUFFERED_LOCATIONS) {
+          pendingLocations.shift();
+        }
+      }
     },
     recordMacroStep: (...args: Parameters<ProductivityService['recordMacroStep']>): void => {
       getProd()?.recordMacroStep(...args);
@@ -661,13 +776,19 @@ export function createToolDomainFacades(
     pushKeystroke: (keys: string): void => {
       getProd()?.pushKeystroke(keys);
     },
-    toggleViewMode: (mode: Parameters<ProductivityService['toggleViewMode']>[0]): void =>
-      host.dispatchOrLoad(
-        'productivity',
-        refs.productivity,
-        () => host.loadProductivity(),
-        (s) => s.toggleViewMode(mode),
-      ),
+    toggleViewMode: async (
+      mode: Parameters<ProductivityService['toggleViewMode']>[0],
+    ): Promise<boolean> => {
+      const existing = getProd();
+      if (existing) {
+        existing.toggleViewMode(mode);
+        return existing.viewModes()[mode];
+      }
+      const svc = await host.loadProductivity();
+      if (!svc) return false;
+      svc.toggleViewMode(mode);
+      return svc.viewModes()[mode];
+    },
     setRecentLocationsChangedOnly: (changedOnly: boolean): void =>
       host.dispatchOrLoad(
         'productivity',

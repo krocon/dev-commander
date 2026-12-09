@@ -3,9 +3,11 @@
  * Reproducible Desktop Cold-Start Benchmark (`node scripts/measure-cold-start.mjs`)
  *
  * Launches the real Tauri debug binary (`target/debug/dev-commander-ide`, built with
- * `--features desktop-e2e`) against an isolated temporary config directory and measures:
+ * `--features desktop-e2e`) against an isolated temporary config directory AND an isolated
+ * minimal temporary workspace containing `index.ts` (matching the Prompt 024 baseline
+ * methodology) and measures:
  * - `bridgeReadyMs`: process spawn -> `DC_DESKTOP_E2E_READY` stdout handshake
- * - `interactiveMs`: process spawn -> first interactive workbench shell rendered in WebView
+ * - `interactiveMs`: process spawn -> `.workbench` + `dc-project-explorer` visibly rendering `index.ts`
  * - `loadEventEndMs`: WebView Navigation Timing `loadEventEnd`
  * - `perfNowMs`: WebView `performance.now()` at interactive detection
  *
@@ -41,8 +43,13 @@ function median(values) {
   return sorted.length % 2 === 1 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
 }
 
-async function runSingle(binaryPath, workspaceRoot) {
-  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-coldstart-'));
+async function runSingle(binaryPath) {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-coldstart-cfg-'));
+  const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-coldstart-ws-'));
+  fs.writeFileSync(
+    path.join(workspaceRoot, 'index.ts'),
+    'export const hello = "dev-commander-cold-start";\n',
+  );
   const token = crypto.randomBytes(16).toString('hex');
   const env = {
     ...process.env,
@@ -85,9 +92,9 @@ async function runSingle(binaryPath, workspaceRoot) {
     const bridgeReadyMs = Math.round(performance.now() - t0);
     const baseUrl = `http://127.0.0.1:${port}`;
     const probeScript = `
+      const explorerText = document.querySelector('dc-project-explorer')?.textContent || '';
       const ready = Boolean(
-        document.querySelector('.workbench') &&
-          (document.querySelector('dc-super-editor') || document.querySelector('.welcome-screen'))
+        document.querySelector('.workbench') && explorerText.includes('index.ts')
       );
       if (!ready) return null;
       const nav = performance.getEntriesByType('navigation')[0];
@@ -120,7 +127,7 @@ async function runSingle(binaryPath, workspaceRoot) {
     }
 
     if (!metrics) {
-      throw new Error('Timed out waiting for interactive workbench shell in WebView');
+      throw new Error('Timed out waiting for interactive workbench + index.ts in project explorer');
     }
 
     const interactiveMs = Math.round(performance.now() - t0);
@@ -155,6 +162,7 @@ async function runSingle(binaryPath, workspaceRoot) {
       });
     });
     fs.rmSync(configDir, { recursive: true, force: true });
+    fs.rmSync(workspaceRoot, { recursive: true, force: true });
   }
 }
 
@@ -165,7 +173,7 @@ async function main() {
   const results = [];
 
   for (let i = 1; i <= runs; i += 1) {
-    const r = await runSingle(binaryPath, REPO_ROOT);
+    const r = await runSingle(binaryPath);
     results.push(r);
     console.log(
       `[cold-start] Run ${i}/${runs}: interactive=${r.interactiveMs}ms bridgeReady=${r.bridgeReadyMs}ms loadEventEnd=${r.loadEventEndMs}ms perfNow=${r.perfNowMs}ms`,

@@ -3,6 +3,7 @@
 
 mod engine;
 mod ignore_redact;
+#[cfg(test)]
 mod mock_runner;
 mod patch;
 mod policy;

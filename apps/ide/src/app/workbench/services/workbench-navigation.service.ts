@@ -50,11 +50,11 @@ export class WorkbenchNavigationService {
       this.wb.toastService.show('Split editor pane down', { severity: 'info' });
     });
     catalog.registerHandler('view.zenMode', () => {
-      this.wb.productivityService.toggleViewMode('zenMode');
-      this.wb.toastService.show(
-        this.wb.productivityService.viewModes().zenMode ? 'Zen Mode enabled' : 'Zen Mode exited',
-        { severity: 'info' },
-      );
+      void this.wb.productivityService.toggleViewMode('zenMode').then((enabled) => {
+        this.wb.toastService.show(enabled ? 'Zen Mode enabled' : 'Zen Mode exited', {
+          severity: 'info',
+        });
+      });
     });
     catalog.registerHandler('view.presentationMode', () => {
       this.wb.productivityService.toggleViewMode('presentationMode');

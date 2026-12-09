@@ -90,7 +90,6 @@ export {
   toRelativeRepoPath,
 } from './services/workbench-helpers';
 export const WORKBENCH_DOMAIN_SERVICES = [
-  LazyWorkbenchServices,
   WorkbenchComputedService,
   WorkbenchProjectService,
   WorkbenchProjectFilesService,
