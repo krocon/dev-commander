@@ -155,3 +155,47 @@ async fn mittel15_all_five_dangerous_remote_commands_fail_closed_in_restricted_m
     assert!(require_trusted_remote_session(&state).await.is_ok());
     assert!(require_trusted_workspace_or_active(Some("/tmp/not-trusted"), &state).is_err());
 }
+
+/// Mittel-14 Part 2: RemoteEditorMirror keeps local dirty text synchronized strictly in-memory
+/// across edits/selections/rehydrate so `editor_apply_edit` requires 0 `editor.get_text` calls.
+#[test]
+fn mittel14_remote_editor_mirror_tracks_edits_in_memory_without_full_text_transfers() {
+    use crate::editor_commands::{EditorEditRequest, EditorSelectionRequest};
+    use crate::remote_editor_mirror::RemoteEditorMirror;
+    use dc_editor_core::{EditorPosition, LanguageId};
+
+    let mirror = RemoteEditorMirror::new();
+    mirror.seed_buffer(
+        "rbuf-1",
+        Some("/srv/app/main.ts".to_string()),
+        LanguageId::TypeScript,
+        "const a = 1;\n",
+        false,
+    );
+    assert!(mirror.has_buffer("rbuf-1"));
+
+    mirror.apply_selection_local(
+        "rbuf-1",
+        &EditorSelectionRequest::SetSelection {
+            anchor: EditorPosition::new(1, 11),
+            head: EditorPosition::new(1, 12),
+        },
+        None,
+    );
+    mirror.apply_edit_local(
+        "rbuf-1",
+        &EditorEditRequest::InsertText {
+            text: "42".to_string(),
+        },
+        None,
+    );
+
+    let mirrored = mirror
+        .store()
+        .with_session("rbuf-1", |s| Ok(s.text()))
+        .expect("mirrored text");
+    assert_eq!(mirrored, "const a = 42;\n");
+
+    mirror.remove_buffer("rbuf-1");
+    assert!(!mirror.has_buffer("rbuf-1"));
+}

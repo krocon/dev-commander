@@ -367,6 +367,15 @@ impl RemotePortForwardManager {
         client: Option<Arc<RemoteWorkspaceClient>>,
     ) -> usize {
         let previous = self.list_forwards();
+        let handles: Vec<tokio::task::JoinHandle<()>> = self
+            .proxy_tasks
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g).into_values().collect())
+            .unwrap_or_default();
+        for handle in handles {
+            handle.abort();
+            let _ = handle.await;
+        }
         self.stop_all();
         let mut restored = 0usize;
         for entry in previous {

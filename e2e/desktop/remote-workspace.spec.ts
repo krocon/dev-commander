@@ -83,7 +83,15 @@ test.describe('Prompt 026: Real Remote Workspaces (dc-server, Trust, UI, Lossles
       expect(pillReady).toBe(true);
 
       const initialPillText = await app.evalAsync<string>(
-        `return (document.querySelector('#dc-remote-status-pill')?.textContent || '').trim();`,
+        `
+        window.__dcE2eConsoleErrors = [];
+        const origErr = console.error.bind(console);
+        console.error = (...args) => {
+          window.__dcE2eConsoleErrors.push(args.map((a) => String(a)).join(' '));
+          origErr(...args);
+        };
+        return (document.querySelector('#dc-remote-status-pill')?.textContent || '').trim();
+        `,
         {},
         10_000,
       );
@@ -338,6 +346,110 @@ test.describe('Prompt 026: Real Remote Workspaces (dc-server, Trust, UI, Lossles
       expect(connectResult.searchHitCount).toBeGreaterThanOrEqual(1);
       expect(connectResult.gitRepoOk).toBe(true);
 
+      // 3b. Verify Blocker-1 (local untrusted path NOT bypassed by trusted remote),
+      //     Blocker-2 (open_project runs remotely), and Blocker-3 (editor selections/search/multi-edit/derived on rbuf-*)!
+      const untrustedLocalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-e2e-p026-untrusted-'));
+      try {
+        const routingChecks = await app.evalAsync<
+          {
+            readonly openProjectRoot: string;
+            readonly selectedText: string;
+            readonly searchMatchCount: number;
+            readonly derivedSubId: number;
+            readonly multiEditLines: number;
+            readonly localTrustCheckTrusted: boolean;
+            readonly localDangerousRejected: boolean;
+          },
+          { remotePath: string; filePath: string; untrustedLocal: string }
+        >(
+          `
+          const invoke = window.__TAURI_INTERNALS__.invoke;
+          const wsState = await invoke('open_project', { rootPath: args.remotePath, attach: false });
+          const openProjectRoot = wsState.openProjects?.[0]?.rootPath ?? '';
+
+          // Blocker-1: verify untrusted local folder remains untrusted while trusted remote is active
+          // AND a local dangerous command against that untrusted local path is rejected!
+          const localTrust = await invoke('security_check_path_trusted', {
+            folderPath: args.untrustedLocal,
+          });
+          let localDangerousErr = '';
+          try {
+            await invoke('git_clone', {
+              url: 'https://example.invalid/repo.git',
+              destination: args.untrustedLocal + '/clone-target',
+              onProgress: '__CHANNEL__:' + window.__TAURI_INTERNALS__.transformCallback(() => {}),
+            });
+          } catch (err) {
+            localDangerousErr = typeof err === 'string' ? err : JSON.stringify(err);
+          }
+          const localDangerousRejected = /trust|restricted|permission/i.test(localDangerousErr);
+
+          // Blocker-3: create/open buffer + subscribe derived + set selections + get selected text + search + multi-edit
+          const scratch = await invoke('editor_create_buffer', {
+            title: 'routing-check.ts',
+            path: null,
+            text: 'const hello = "world";\\n',
+            language: 'typeScript',
+            readOnly: false,
+          });
+          const derivedCbId = window.__TAURI_INTERNALS__.transformCallback(() => {});
+          const derivedSubId = await invoke('editor_subscribe_derived', {
+            bufferId: scratch.id,
+            window: { firstLine: 1, visibleRows: 20, viewId: 'audit-pane' },
+            channel: '__CHANNEL__:' + derivedCbId,
+          });
+          await invoke('editor_set_selections', {
+            bufferId: scratch.id,
+            selection: {
+              kind: 'setSelection',
+              anchor: { line: 1, column: 7 },
+              head: { line: 1, column: 12 },
+            },
+            window: { firstLine: 1, visibleRows: 20, viewId: 'audit-pane' },
+          });
+          const sel = await invoke('editor_get_selected_text', {
+            bufferId: scratch.id,
+            viewId: 'audit-pane',
+          });
+          const dupFrame = await invoke('editor_apply_multi_edit', {
+            bufferId: scratch.id,
+            operation: 'duplicateLine',
+            window: { firstLine: 1, visibleRows: 20, viewId: 'audit-pane' },
+          });
+          const matches = await invoke('editor_search', {
+            bufferId: scratch.id,
+            query: 'hello',
+            options: { caseSensitive: true, wholeWord: false, regex: false },
+          });
+          await invoke('editor_close_buffer', { bufferId: scratch.id });
+          return {
+            openProjectRoot,
+            selectedText: sel.text ?? '',
+            searchMatchCount: matches.length,
+            derivedSubId,
+            multiEditLines: dupFrame.totalLines ?? 0,
+            localTrustCheckTrusted: Boolean(localTrust),
+            localDangerousRejected,
+          };
+          `,
+          {
+            remotePath: remoteFixture.rootDir,
+            filePath: remoteFixture.remoteNotePath,
+            untrustedLocal: untrustedLocalDir,
+          },
+          15_000,
+        );
+        expect(routingChecks.openProjectRoot).toBe(remoteFixture.rootDir);
+        expect(routingChecks.localTrustCheckTrusted).toBe(false);
+        expect(routingChecks.localDangerousRejected).toBe(true);
+        expect(routingChecks.derivedSubId).toBeGreaterThan(0);
+        expect(routingChecks.selectedText).toBe('hello');
+        expect(routingChecks.searchMatchCount).toBe(2);
+        expect(routingChecks.multiEditLines).toBeGreaterThanOrEqual(2);
+      } finally {
+        fs.rmSync(untrustedLocalDir, { recursive: true, force: true });
+      }
+
       // 4. Open remote file, apply an UNSAVED edit (journaled locally), SIGKILL the live dc-server
       //    PID, verify lossless reconnect preserves the unsaved edit, then save to remote disk!
       const editPrep = await app.evalAsync<
@@ -483,6 +595,10 @@ test.describe('Prompt 026: Real Remote Workspaces (dc-server, Trust, UI, Lossles
         return { statusKind: st.kind, pillText };
       `);
 
+      const consoleErrors = await app.evalAsync<string[]>(
+        `return Array.isArray(window.__dcE2eConsoleErrors) ? window.__dcE2eConsoleErrors : [];`,
+      );
+      expect(consoleErrors).toEqual([]);
       expect(afterDisconnect.statusKind).toBe('local');
       expect(afterDisconnect.pillText).toBe('Local');
     } finally {

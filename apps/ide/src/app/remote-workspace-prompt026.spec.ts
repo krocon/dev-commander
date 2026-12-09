@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   LOCAL_REMOTE_CONNECTION_STATUS,
   REMOTE_K8S_BACKEND_API,
+  RemoteConnectWorkspaceRequest,
   RemoteConnectionStatus,
   RemoteK8sBackendApi,
   RemoteReconnectResultItem,
@@ -10,7 +11,10 @@ import {
   buildRemoteTrustUriPreview,
 } from '@dev-commander/ide-workbench/tokens';
 import { RemoteSessionService } from '@dev-commander/ide-workbench/remote-service';
-import { RemoteK8sPanelComponent } from '@dev-commander/ide-workbench/remote';
+import {
+  RemoteK8sPanelComponent,
+  RemoteWorkspaceService,
+} from '@dev-commander/ide-workbench/remote';
 import {
   RemoteFolderPickerDialogComponent,
   RemoteReconnectDialogComponent,
@@ -287,5 +291,151 @@ describe('Prompt 026: Real Remote Workspaces UI & Lifecycle', () => {
 
     svc.resetToLocal();
     expect(svc.statusLabel()).toBe('Local');
+  });
+
+  it('[Hoch-7] SSH Connect opens Remote Folder Picker without faking SshRemote, and Reopen in Container triggers real connect', async () => {
+    const startDevContainer = vi.fn(async () => ({ started: true, containerId: 'ctr-live-99' }));
+    const backend = createStubRemoteBackend({
+      listSshHosts: vi.fn(async () => [
+        {
+          id: 'h1',
+          alias: 'prod-eu',
+          hostName: '10.0.0.5',
+          user: 'dev',
+          port: 22,
+          identityFile: '~/.ssh/id_ed25519',
+          proxyJump: null,
+          authMethod: 'ssh-agent' as const,
+          remoteWorkspacePath: '/srv/prod',
+          status: 'disconnected' as const,
+        },
+      ]),
+      discoverDevContainers: vi.fn(async () => [
+        {
+          id: 'dc1',
+          name: 'Rust Dev',
+          configPath: '.devcontainer/devcontainer.json',
+          sourceKind: 'image' as const,
+          imageOrService: 'rust:1-bookworm',
+          workspaceFolder: '/workspaces/app',
+          forwardPorts: [3000],
+          postCreateCommand: null,
+          status: 'stopped' as const,
+        },
+      ]),
+      startDevContainer,
+    });
+
+    TestBed.configureTestingModule({
+      providers: [{ provide: REMOTE_K8S_BACKEND_API, useValue: backend }],
+    });
+    const remote = TestBed.inject(RemoteWorkspaceService);
+    const session = TestBed.inject(RemoteSessionService);
+    await remote.hydrateWorkspace('/tmp/local-ws');
+
+    // SSH Connect opens picker with prefilled host & path, NEVER faking connected SshRemote!
+    remote.connectSshHost('h1');
+    expect(remote.transportMode()).toBe('Local');
+    expect(session.folderPickerOpen()).toBe(true);
+    expect(session.folderPickerInitialTarget()).toMatchObject({
+      kind: 'ssh',
+      hostAlias: 'prod-eu',
+    });
+    expect(session.folderPickerInitialPath()).toBe('/srv/prod');
+
+    // Reopen in Container starts container and forwards real containerId to session connect listener!
+    const connectRequests: RemoteConnectWorkspaceRequest[] = [];
+    session.onConnectRequest((req) => connectRequests.push(req));
+    remote.setWorkspaceTrusted(true);
+    const res = remote.reopenInContainer('dc1');
+    expect(res.ok).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(startDevContainer).toHaveBeenCalledTimes(1);
+    expect(connectRequests.length).toBe(1);
+    expect(connectRequests[0]).toMatchObject({
+      remotePath: '/workspaces/app',
+      target: {
+        kind: 'devContainer',
+        name: 'Rust Dev',
+        containerId: 'ctr-live-99',
+        configPath: '.devcontainer/devcontainer.json',
+      },
+    });
+  });
+
+  it('[Hoch-9] emits zero undefined legacy --dc-* CSS tokens in rendered Remote UI component styles', () => {
+    TestBed.configureTestingModule({
+      imports: [
+        RemoteK8sPanelComponent,
+        RemoteFolderPickerDialogComponent,
+        RemoteReconnectDialogComponent,
+      ],
+      providers: [{ provide: REMOTE_K8S_BACKEND_API, useValue: createStubRemoteBackend() }],
+    });
+    TestBed.createComponent(RemoteK8sPanelComponent).detectChanges();
+    TestBed.createComponent(RemoteFolderPickerDialogComponent).detectChanges();
+    TestBed.createComponent(RemoteReconnectDialogComponent).detectChanges();
+
+    const cssText = Array.from(document.head.querySelectorAll('style'))
+      .map((s) => s.textContent ?? '')
+      .join('\n');
+    const forbiddenUndefinedTokens = [
+      '--dc-text-on-accent',
+      '--dc-text-primary',
+      '--dc-text-secondary',
+      '--dc-border-default',
+      '--dc-border-strong',
+      '--dc-bg-input',
+      '--dc-shadow-lg',
+      '--dc-status-warning',
+    ];
+    for (const token of forbiddenUndefinedTokens) {
+      expect(cssText, `Undefined token ${token} must not appear in rendered CSS`).not.toContain(
+        `var(${token})`,
+      );
+    }
+    expect(cssText).toContain('var(--dc-accent-fg)');
+    expect(cssText).toContain('var(--dc-shadow-popover)');
+  });
+
+  it('[Mittel-15 & Niedrig-18] preserves recent remotePath in folder picker and shows remote workspace trust badge', () => {
+    TestBed.configureTestingModule({
+      imports: [RemoteK8sPanelComponent, RemoteFolderPickerDialogComponent],
+      providers: [{ provide: REMOTE_K8S_BACKEND_API, useValue: createStubRemoteBackend() }],
+    });
+    const session = TestBed.inject(RemoteSessionService);
+    const remote = TestBed.inject(RemoteWorkspaceService);
+
+    // Mittel-15: openFolderPicker(target, remotePath) pre-fills RemoteFolderPickerDialogComponent
+    session.openFolderPicker({ kind: 'ssh', hostAlias: 'staging' }, '/srv/custom-app');
+    const pickerFix = TestBed.createComponent(RemoteFolderPickerDialogComponent);
+    pickerFix.componentRef.setInput('open', true);
+    pickerFix.detectChanges();
+    expect(pickerFix.componentInstance.sshHostAlias()).toBe('staging');
+    expect(pickerFix.componentInstance.remotePath()).toBe('/srv/custom-app');
+
+    // Niedrig-18: Trust badge in RemoteK8sPanelComponent follows remoteSession.status().workspaceTrusted
+    remote.setWorkspaceTrusted(false);
+    session.status.set({
+      ...LOCAL_REMOTE_CONNECTION_STATUS,
+      kind: 'ssh',
+      phase: 'connected',
+      label: 'SSH: staging',
+      workspaceTrusted: true,
+    });
+    const panelFix = TestBed.createComponent(RemoteK8sPanelComponent);
+    panelFix.detectChanges();
+    expect(panelFix.componentInstance.effectiveWorkspaceTrusted()).toBe(true);
+    expect(panelFix.nativeElement.textContent).toContain('Trusted');
+
+    session.status.set({
+      ...session.status(),
+      workspaceTrusted: false,
+    });
+    panelFix.detectChanges();
+    expect(panelFix.componentInstance.effectiveWorkspaceTrusted()).toBe(false);
+    expect(panelFix.nativeElement.textContent).toContain('Restricted');
   });
 });
