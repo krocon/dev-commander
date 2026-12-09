@@ -1,0 +1,434 @@
+use super::*;
+
+impl GitRepo {
+    /// Discards uncommitted working-tree changes for `path` (or removes an untracked file safely).
+    pub fn rollback_file(&self, path: &str) -> DcResult<()> {
+        validate_path_arg(path)?;
+        let normalized = path.trim().replace('\\', "/");
+        let is_tracked = self
+            .run_git_raw(&["ls-files", "--error-unmatch", "--", &normalized])?
+            .success;
+        if is_tracked {
+            let has_head = self
+                .run_git_raw(&["rev-parse", "--verify", "HEAD"])?
+                .success;
+            if has_head {
+                self.run_git(&["checkout", "HEAD", "--", &normalized])?;
+            } else {
+                self.run_git(&["checkout", "--", &normalized])?;
+            }
+            return Ok(());
+        }
+
+        // Untracked file: remove only inside confined repository root.
+        let abs = resolve_confined_relative_path(&self.root, Path::new(&normalized))?;
+        if abs.exists() {
+            let meta = std::fs::symlink_metadata(&abs).map_err(|e| DcError::from_io(e, &abs))?;
+            if meta.file_type().is_dir() {
+                std::fs::remove_dir_all(&abs).map_err(|e| DcError::from_io(e, &abs))?;
+            } else {
+                std::fs::remove_file(&abs).map_err(|e| DcError::from_io(e, &abs))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies a unified diff patch to the working tree (`git apply`, or `--check` when `check_only`).
+    pub fn apply_patch(&self, patch: &str, check_only: bool) -> DcResult<String> {
+        if patch.trim().is_empty() {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "Patch must not be empty",
+            ));
+        }
+        let args: &[&str] = if check_only {
+            &["apply", "--check", "--whitespace=nowarn", "-"]
+        } else {
+            &["apply", "--whitespace=nowarn", "-"]
+        };
+        self.run_git_with_stdin(args, patch)
+    }
+
+    /// Applies stash entry `stash@{index}` without removing it from the stash stack.
+    pub fn stash_apply(&self, index: usize) -> DcResult<()> {
+        let spec = format!("stash@{{{index}}}");
+        self.run_git(&["stash", "apply", &spec])?;
+        Ok(())
+    }
+
+    /// Drops stash entry `stash@{index}` from the stash stack.
+    pub fn stash_drop(&self, index: usize) -> DcResult<()> {
+        let spec = format!("stash@{{{index}}}");
+        self.run_git(&["stash", "drop", &spec])?;
+        Ok(())
+    }
+
+    /// Returns the raw unified diff for `path` (staged when `cached` is true, working tree otherwise).
+    pub fn diff_file_unified(&self, path: &str, cached: bool) -> DcResult<String> {
+        validate_path_arg(path)?;
+        let normalized = path.trim().replace('\\', "/");
+        if cached {
+            self.run_git(&["diff", "--cached", "--no-color", "--", &normalized])
+        } else {
+            self.run_git(&["diff", "--no-color", "--", &normalized])
+        }
+    }
+
+    /// Returns the full unified diff of currently staged changes (`git diff --cached`).
+    pub fn diff_staged_unified(&self) -> DcResult<String> {
+        self.run_git(&["diff", "--cached", "--no-color", "--no-ext-diff"])
+    }
+
+    /// Returns the unified diff between `base_rev` and `head_rev` (prefers merge-base `...` diff,
+    /// falling back to `..` when repos have unrelated histories).
+    pub fn diff_between_revs_unified(&self, base_rev: &str, head_rev: &str) -> DcResult<String> {
+        validate_ref_arg(base_rev)?;
+        validate_ref_arg(head_rev)?;
+        let triple = format!("{}...{}", base_rev.trim(), head_rev.trim());
+        match self.run_git(&["diff", "--no-color", "--no-ext-diff", &triple]) {
+            Ok(diff) => Ok(diff),
+            Err(_) => {
+                let double = format!("{}..{}", base_rev.trim(), head_rev.trim());
+                self.run_git(&["diff", "--no-color", "--no-ext-diff", &double])
+            }
+        }
+    }
+
+    /// Returns the unified diff for either a single commit hash (`git show`) or a commit range
+    /// (`a..b` / `a...b` via `git diff`).
+    pub fn diff_commit_or_range_unified(&self, target: &str) -> DcResult<String> {
+        let trimmed = target.trim();
+        validate_ref_arg(trimmed)?;
+        if trimmed.contains("..") {
+            self.run_git(&["diff", "--no-color", "--no-ext-diff", trimmed])
+        } else {
+            self.run_git(&[
+                "show",
+                "--no-color",
+                "--no-ext-diff",
+                "--patch",
+                "--stat",
+                trimmed,
+            ])
+        }
+    }
+
+    pub fn stage_all_and_commit(&self, message: &str) -> DcResult<Option<String>> {
+        let status = self.status()?;
+        if status.files.is_empty() {
+            return Ok(None);
+        }
+        let trimmed_msg = message.trim();
+        if trimmed_msg.is_empty() {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "commit message must not be empty",
+            ));
+        }
+        self.run_git(&["add", "-A"])?;
+        let has_name = self
+            .run_git_raw(&["config", "--get", "user.name"])
+            .is_ok_and(|o| o.success && !String::from_utf8_lossy(&o.stdout).trim().is_empty());
+        let has_email = self
+            .run_git_raw(&["config", "--get", "user.email"])
+            .is_ok_and(|o| o.success && !String::from_utf8_lossy(&o.stdout).trim().is_empty());
+
+        if has_name && has_email {
+            self.run_git(&["commit", "-m", trimmed_msg])?;
+        } else {
+            self.run_git(&[
+                "-c",
+                "user.name=Dev Commander Agent",
+                "-c",
+                "user.email=agent@dev-commander.local",
+                "commit",
+                "-m",
+                trimmed_msg,
+            ])?;
+        }
+        let hash = self.head_commit()?;
+        Ok(Some(hash))
+    }
+
+    pub fn create_stash_snapshot(&self) -> DcResult<Option<String>> {
+        let out = self.run_git(&["stash", "create"])?;
+        let trimmed = out.trim();
+        if trimmed.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(trimmed.to_string()))
+        }
+    }
+
+    /// Produces a binary-safe unified diff from `base_rev` to `target_rev`.
+    pub fn diff_binary_between_revs(&self, base_rev: &str, target_rev: &str) -> DcResult<String> {
+        let base_trimmed = base_rev.trim();
+        let target_trimmed = target_rev.trim();
+        validate_ref_arg(base_trimmed)?;
+        validate_ref_arg(target_trimmed)?;
+        self.run_git(&[
+            "diff",
+            "--binary",
+            "--no-color",
+            base_trimmed,
+            target_trimmed,
+        ])
+    }
+
+    /// Lists all untracked, non-ignored file paths relative to the repository root.
+    pub fn list_untracked_files(&self) -> DcResult<Vec<String>> {
+        let out = self.run_git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        Ok(out
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(|p| p.replace('\\', "/"))
+            .collect())
+    }
+
+    /// Lists all file paths that differ between `base_rev` and the current working tree
+    /// (covering both committed changes since `base_rev`, uncommitted tracked changes, and
+    /// untracked non-ignored files), sorted and deduplicated.
+    pub fn list_changed_paths_against_rev(&self, base_rev: &str) -> DcResult<Vec<String>> {
+        let trimmed = base_rev.trim();
+        validate_ref_arg(trimmed)?;
+        let tracked_out = self.run_git(&["diff", "--name-only", "-z", trimmed])?;
+        let mut set = std::collections::BTreeSet::new();
+        for path in tracked_out.split('\0').filter(|p| !p.is_empty()) {
+            set.insert(path.replace('\\', "/"));
+        }
+        for path in self.list_untracked_files()? {
+            set.insert(path);
+        }
+        Ok(set.into_iter().collect())
+    }
+
+    /// Stages a file path into the Git index.
+    pub fn stage_file(&self, path: &str) -> DcResult<()> {
+        validate_path_arg(path)?;
+        self.run_git(&["add", "--", path])?;
+        Ok(())
+    }
+
+    /// Unstages a file path from the Git index (handling both normal and unborn HEAD).
+    pub fn unstage_file(&self, path: &str) -> DcResult<()> {
+        validate_path_arg(path)?;
+        let has_head = self
+            .run_git_raw(&["rev-parse", "--verify", "HEAD"])?
+            .success;
+        if has_head {
+            self.run_git(&["reset", "HEAD", "--", path])?;
+        } else {
+            self.run_git(&["rm", "--cached", "--", path])?;
+        }
+        Ok(())
+    }
+
+    /// Creates a commit with `message` (or amends HEAD when `amend` is true) and returns the new
+    /// full commit hash.
+    pub fn commit(&self, message: &str, amend: bool) -> DcResult<String> {
+        self.commit_with_options(message, amend, false)
+    }
+
+    /// Creates a commit with `message`, optional `--amend`, and optional GPG/SSH signing (`-S`).
+    pub fn commit_with_options(&self, message: &str, amend: bool, sign: bool) -> DcResult<String> {
+        if message.trim().is_empty() {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "commit message must not be empty",
+            ));
+        }
+
+        let mut args = vec!["commit"];
+        if amend {
+            args.push("--amend");
+        }
+        if sign {
+            args.push("-S");
+        }
+        args.push("-m");
+        args.push(message);
+        self.run_git(&args)?;
+
+        let hash = self.run_git(&["rev-parse", "HEAD"])?;
+        Ok(hash.trim().to_string())
+    }
+
+    /// Lists all worktrees associated with this repository.
+    pub fn list_worktrees(&self) -> DcResult<Vec<WorktreeInfo>> {
+        let out = self.run_git(&["worktree", "list", "--porcelain"])?;
+        Ok(parse_worktrees_porcelain(&out))
+    }
+
+    /// Adds a new linked worktree at `path` for `branch` (creating the branch if `create_branch`).
+    pub fn add_worktree(
+        &self,
+        path: impl AsRef<Path>,
+        branch: &str,
+        create_branch: bool,
+    ) -> DcResult<WorktreeInfo> {
+        self.add_worktree_internal(path, branch, create_branch, None)
+    }
+
+    /// Adds a new linked worktree at `path` creating `branch` anchored explicitly at `start_rev`.
+    pub fn add_worktree_from_rev(
+        &self,
+        path: impl AsRef<Path>,
+        branch: &str,
+        start_rev: &str,
+    ) -> DcResult<WorktreeInfo> {
+        let rev = start_rev.trim();
+        validate_ref_arg(rev)?;
+        self.add_worktree_internal(path, branch, true, Some(rev))
+    }
+
+    fn add_worktree_internal(
+        &self,
+        path: impl AsRef<Path>,
+        branch: &str,
+        create_branch: bool,
+        start_rev: Option<&str>,
+    ) -> DcResult<WorktreeInfo> {
+        let trimmed_branch = branch.trim();
+        if create_branch {
+            validate_branch_name(trimmed_branch)?;
+        } else {
+            validate_ref_arg(trimmed_branch)?;
+        }
+
+        let path_str = path.as_ref().to_string_lossy().into_owned();
+        if path_str.trim().is_empty() || path_str.starts_with('-') {
+            return Err(DcError::new(
+                DcErrorCode::InvalidPath,
+                "invalid worktree path",
+            ));
+        }
+
+        if create_branch {
+            if let Some(rev) = start_rev {
+                self.run_git(&["worktree", "add", "-b", trimmed_branch, &path_str, rev])?;
+            } else {
+                self.run_git(&["worktree", "add", "-b", trimmed_branch, &path_str])?;
+            }
+        } else {
+            self.run_git(&["worktree", "add", &path_str, trimmed_branch])?;
+        }
+
+        let canonical_target = std::fs::canonicalize(path.as_ref()).ok();
+        let list = self.list_worktrees()?;
+        if let Some(found) = list.iter().find(|wt| {
+            let wt_path = Path::new(&wt.path);
+            wt_path == path.as_ref()
+                || canonical_target
+                    .as_ref()
+                    .is_some_and(|c| std::fs::canonicalize(wt_path).ok().as_ref() == Some(c))
+        }) {
+            return Ok(found.clone());
+        }
+
+        Ok(WorktreeInfo {
+            path: path_str,
+            head_hash: self
+                .run_git(&["rev-parse", "HEAD"])
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+            branch: Some(trimmed_branch.to_string()),
+            is_bare: false,
+            is_main: false,
+            is_detached: false,
+        })
+    }
+
+    /// Prunes stale linked worktree administrative metadata (`git worktree prune`).
+    pub fn prune_worktrees(&self) -> DcResult<()> {
+        self.run_git(&["worktree", "prune"])?;
+        Ok(())
+    }
+
+    /// Removes a linked worktree at `path`.
+    pub fn remove_worktree(&self, path: impl AsRef<Path>, force: bool) -> DcResult<()> {
+        let path_str = path.as_ref().to_string_lossy().into_owned();
+        if path_str.trim().is_empty() || path_str.starts_with('-') {
+            return Err(DcError::new(
+                DcErrorCode::InvalidPath,
+                "invalid worktree path",
+            ));
+        }
+        if force {
+            self.run_git(&["worktree", "remove", "--force", &path_str])?;
+        } else {
+            self.run_git(&["worktree", "remove", &path_str])?;
+        }
+        Ok(())
+    }
+
+    /// Pushes current working-tree changes onto the stash stack.
+    pub fn stash_push(&self, message: Option<&str>, include_untracked: bool) -> DcResult<()> {
+        let mut args = vec!["stash", "push"];
+        if include_untracked {
+            args.push("-u");
+        }
+        if let Some(msg) = message.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("-m");
+            args.push(msg);
+        }
+        self.run_git(&args)?;
+        Ok(())
+    }
+
+    /// Lists all entries currently stored on the stash stack.
+    pub fn stash_list(&self) -> DcResult<Vec<StashEntry>> {
+        let out = self.run_git(&["stash", "list", "--format=%gd%x1f%aI%x1f%gs"])?;
+        let mut entries = Vec::new();
+        for (idx, line) in out.lines().enumerate() {
+            let line = line.trim_end_matches('\r');
+            if line.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = line.splitn(3, FIELD_SEP).collect();
+            if parts.len() < 3 {
+                continue;
+            }
+            let reference = parts[0].to_string();
+            let timestamp = parts[1].to_string();
+            let raw_subject = parts[2];
+            let (branch, message) = parse_stash_subject(raw_subject);
+            entries.push(StashEntry {
+                index: idx,
+                reference,
+                branch,
+                message,
+                timestamp,
+            });
+        }
+        Ok(entries)
+    }
+
+    /// Pops stash entry `stash@{index}` back into the working tree.
+    pub fn stash_pop(&self, index: usize) -> DcResult<()> {
+        let spec = format!("stash@{{{index}}}");
+        self.run_git(&["stash", "pop", &spec])?;
+        Ok(())
+    }
+
+    /// Generates a patch string for a specific commit/range, or working-tree diff when `None`.
+    pub fn create_patch(&self, commit_or_range: Option<&str>) -> DcResult<String> {
+        if let Some(rev) = commit_or_range.map(str::trim).filter(|s| !s.is_empty()) {
+            validate_ref_arg(rev)?;
+            if rev.contains("..") {
+                self.run_git(&["format-patch", "--stdout", rev])
+            } else {
+                self.run_git(&["format-patch", "-1", "--stdout", rev])
+            }
+        } else {
+            let has_head = self
+                .run_git_raw(&["rev-parse", "--verify", "HEAD"])?
+                .success;
+            if has_head {
+                self.run_git(&["diff", "HEAD"])
+            } else {
+                self.run_git(&["diff"])
+            }
+        }
+    }
+}
