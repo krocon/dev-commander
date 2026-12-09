@@ -91,4 +91,9 @@ pub const APP_COMMANDS: &[&str] = &[
     "git_pr_approve",
     "git_pr_merge",
     "git_create_gist",
+    "ai_git_generate_commit_message",
+    "ai_git_generate_pr_description",
+    "ai_git_explain_changes",
+    "ai_git_suggest_merge_resolution",
+    "ai_git_review_branch_diff",
 ];

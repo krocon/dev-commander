@@ -11,15 +11,15 @@ use dc_core::{
 };
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, CompletionCandidate, CompletionCaseSensitivity, Decoration,
-    DecorationKind, Document, DocumentMutationEvent, EditorPosition, EditorSession, EncodingKind,
-    ExpectedTypeHint, FoldKind, FoldRange, HippieCompletionResult, IndentStyle, LanguageId,
-    LineEnding, LiveTemplateEntry, MoveDirection, MoveGranularity, ParsedSnippet,
-    PathCompletionItem, ScoredCompletion, SearchMatch, SearchOptions, SemanticTokenModifier,
-    SemanticTokenSpan, SemanticTokenType, SnippetContext, StatementCompletionEdit, StickyLine,
-    SymbolNode, ViewportFrame, analyze_expected_type, collect_hippie_candidates,
-    complete_current_statement, complete_words, compute_sticky_lines, extract_structure_outline,
-    load_user_live_templates, parse_snippet, parse_syntax_tree, resolve_path_completions,
-    save_user_live_templates, search_document,
+    DecorationKind, Document, DocumentMutationEvent, EditorPosition, EditorSession,
+    EnclosingBlockRange, EncodingKind, ExpectedTypeHint, FoldKind, FoldRange,
+    HippieCompletionResult, IndentStyle, LanguageId, LineEnding, LiveTemplateEntry, MoveDirection,
+    MoveGranularity, ParsedSnippet, PathCompletionItem, RecentEditEntry, ScoredCompletion,
+    SearchMatch, SearchOptions, SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType,
+    SnippetContext, StatementCompletionEdit, StickyLine, SymbolNode, ViewportFrame,
+    analyze_expected_type, collect_hippie_candidates, complete_current_statement, complete_words,
+    compute_sticky_lines, extract_structure_outline, load_user_live_templates, parse_snippet,
+    parse_syntax_tree, resolve_path_completions, save_user_live_templates, search_document,
 };
 use dc_lsp::{
     FileChangeType, LspAppliedWorkspaceEdit, LspDecodedSemanticToken, LspFileEvent,
@@ -1948,6 +1948,53 @@ pub async fn editor_path_completions(
             language,
             position,
         )
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_get_enclosing_block(
+    buffer_id: String,
+    position: EditorPosition,
+    state: State<'_, BackendState>,
+) -> DcResult<Option<EnclosingBlockRange>> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "Editor lock poisoned"))?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(
+                DcErrorCode::NotFound,
+                format!("Buffer not found: {buffer_id}"),
+            )
+        })?;
+        Ok(session.enclosing_block_at(position))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_get_recent_edits(
+    buffer_id: String,
+    limit: Option<usize>,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<RecentEditEntry>> {
+    let editors = Arc::clone(&state.editors);
+    let max_items = limit.unwrap_or(8).clamp(1, 16);
+    tokio::task::spawn_blocking(move || {
+        let guard = editors
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "Editor lock poisoned"))?;
+        let session = guard.get(&buffer_id).ok_or_else(|| {
+            DcError::new(
+                DcErrorCode::NotFound,
+                format!("Buffer not found: {buffer_id}"),
+            )
+        })?;
+        Ok(session.recent_edits(max_items))
     })
     .await
     .map_err(join_err)?

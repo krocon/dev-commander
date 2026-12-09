@@ -486,6 +486,116 @@ mod tests {
             .expect_err("ai_detect_local_fim_models must fail in Restricted Mode");
         assert_eq!(ai_fim_err.code, DcErrorCode::PermissionDenied);
 
+        let ic_status_err = crate::ai_commands::ai_inline_completion_status(
+            dc_ai::InlineCompletionMode::LocalFim,
+            false,
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_inline_completion_status must fail in Restricted Mode");
+        assert_eq!(ic_status_err.code, DcErrorCode::PermissionDenied);
+
+        let ne_err = crate::ai_commands::ai_next_edit_predict(
+            dc_ai::NextEditRequest {
+                request_id: "r-trust".to_string(),
+                buffer_id: "b1".to_string(),
+                file_path: "src/app.ts".to_string(),
+                language: "typescript".to_string(),
+                document_version: 1,
+                caret_line: 1,
+                caret_column: 1,
+                window_start_line: 1,
+                document_window: "const a = 1;".to_string(),
+                recent_edits: Vec::new(),
+                open_files: Vec::new(),
+                mode: dc_ai::NextEditMode::LocalEditModel,
+                model: None,
+                provider_id: None,
+                base_url: None,
+                workspace_root: Some(ws_str.clone()),
+            },
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_next_edit_predict must fail in Restricted Mode");
+        assert_eq!(ne_err.code, DcErrorCode::PermissionDenied);
+
+        let git_commit_err = crate::ai_commands::ai_git_generate_commit_message(
+            ws_str.clone(),
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_git_generate_commit_message must fail in Restricted Mode");
+        assert_eq!(git_commit_err.code, DcErrorCode::PermissionDenied);
+
+        let git_pr_err = crate::ai_commands::ai_git_generate_pr_description(
+            ws_str.clone(),
+            "main".to_string(),
+            None,
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_git_generate_pr_description must fail in Restricted Mode");
+        assert_eq!(git_pr_err.code, DcErrorCode::PermissionDenied);
+
+        let git_explain_err = crate::ai_commands::ai_git_explain_changes(
+            ws_str.clone(),
+            "HEAD".to_string(),
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_git_explain_changes must fail in Restricted Mode");
+        assert_eq!(git_explain_err.code, DcErrorCode::PermissionDenied);
+
+        let git_merge_err = crate::ai_commands::ai_git_suggest_merge_resolution(
+            Some(ws_str.clone()),
+            "src/a.ts".to_string(),
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_git_suggest_merge_resolution must fail in Restricted Mode");
+        assert_eq!(git_merge_err.code, DcErrorCode::PermissionDenied);
+
+        let git_review_err = crate::ai_commands::ai_git_review_branch_diff(
+            ws_str.clone(),
+            "main".to_string(),
+            None,
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_git_review_branch_diff must fail in Restricted Mode");
+        assert_eq!(git_review_err.code, DcErrorCode::PermissionDenied);
+
+        let term_fix_err = crate::ai_commands::ai_terminal_explain_and_fix(
+            "Error: EACCES".to_string(),
+            Some("pnpm test".to_string()),
+            Some(1),
+            "zsh".to_string(),
+            "macos".to_string(),
+            Some(ws_str.clone()),
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_terminal_explain_and_fix must fail in Restricted Mode");
+        assert_eq!(term_fix_err.code, DcErrorCode::PermissionDenied);
+
         let mcp_start_err = crate::ai_commands::mcp_start_server(
             "srv-1".to_string(),
             ws_str.clone(),

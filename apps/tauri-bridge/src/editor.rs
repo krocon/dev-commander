@@ -8,10 +8,10 @@ use crate::{StandaloneBridgeState, require_trusted_workspace};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, Decoration, DecorationKind, Document, EditorPosition,
-    EditorSession, EncodingKind, FoldRange, IndentStyle, LanguageId, LineEnding, MoveDirection,
-    MoveGranularity, SearchMatch, SearchOptions, StickyLine, SymbolNode, ViewportFrame,
-    complete_words, compute_fold_ranges, compute_sticky_lines, extract_structure_outline,
-    parse_syntax_tree, search_document,
+    EditorSession, EnclosingBlockRange, EncodingKind, FoldRange, IndentStyle, LanguageId,
+    LineEnding, MoveDirection, MoveGranularity, RecentEditEntry, SearchMatch, SearchOptions,
+    StickyLine, SymbolNode, ViewportFrame, complete_words, compute_fold_ranges,
+    compute_sticky_lines, extract_structure_outline, parse_syntax_tree, search_document,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -1157,4 +1157,46 @@ pub async fn editor_get_sticky_lines(
     })
     .await
     .map_err(join_err)
+}
+
+#[tauri::command]
+pub async fn editor_get_enclosing_block(
+    state: State<'_, StandaloneBridgeState>,
+    buffer_id: String,
+    position: EditorPosition,
+) -> DcResult<Option<EnclosingBlockRange>> {
+    let sessions = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = sessions.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(
+                DcErrorCode::NotFound,
+                format!("unknown buffer: {buffer_id}"),
+            )
+        })?;
+        Ok(session.enclosing_block_at(position))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_get_recent_edits(
+    state: State<'_, StandaloneBridgeState>,
+    buffer_id: String,
+    limit: Option<usize>,
+) -> DcResult<Vec<RecentEditEntry>> {
+    let sessions = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let guard = sessions.lock().map_err(|_| lock_err())?;
+        let session = guard.get(&buffer_id).ok_or_else(|| {
+            DcError::new(
+                DcErrorCode::NotFound,
+                format!("unknown buffer: {buffer_id}"),
+            )
+        })?;
+        Ok(session.recent_edits(limit.unwrap_or(8)))
+    })
+    .await
+    .map_err(join_err)?
 }

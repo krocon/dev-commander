@@ -8,6 +8,7 @@ import {
   EditorBackendApi,
   EditorPosition,
   EditorViewId,
+  EnclosingBlockRange,
   EncodingKind,
   FoldRange,
   ImageAssetData,
@@ -17,6 +18,7 @@ import {
   LineEnding,
   MoveDirection,
   MoveGranularity,
+  RecentEditEntry,
   SearchMatch,
   SearchOptions,
   SelectionCopyPayload,
@@ -592,6 +594,23 @@ export class TauriEditorBackend implements EditorBackendApi {
     return invokeCommand<string[]>('editor_complete_words', {
       bufferId,
       prefix,
+      limit,
+    });
+  }
+
+  async getEnclosingBlock(
+    bufferId: string,
+    position: EditorPosition,
+  ): Promise<EnclosingBlockRange | null> {
+    return invokeCommand<EnclosingBlockRange | null>('editor_get_enclosing_block', {
+      bufferId,
+      position,
+    });
+  }
+
+  async getRecentEdits(bufferId: string, limit = 8): Promise<readonly RecentEditEntry[]> {
+    return invokeCommand<RecentEditEntry[]>('editor_get_recent_edits', {
+      bufferId,
       limit,
     });
   }

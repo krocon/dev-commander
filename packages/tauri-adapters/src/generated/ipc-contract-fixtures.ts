@@ -58,8 +58,20 @@ import type {
   IdeMcpServerStatus,
   IndexProgressEvent,
   InstalledExtension,
+  EnclosingBlockRange,
+  GitBranchReviewResult,
+  GitCommitMessageResult,
+  GitExplainChangesResult,
+  GitMergeSuggestionResult,
+  GitPrDescriptionResult,
+  InlineCompletionStatusDto,
+  InlineEditStreamEvent,
   InstalledPackageLock,
   InstalledVsixResult,
+  NextEditRequest,
+  NextEditResponse,
+  RecentEditEntry,
+  TerminalErrorFixResult,
   K8sPodInfo,
   K8sSecretEntry,
   K8sServiceInfo,
@@ -254,6 +266,20 @@ export interface RustIpcContractFixtures {
     memoryNote: ProjectMemoryNote;
     chatSummary: PersistedChatSessionSummary;
     resolveMentionRequest: ResolveMentionRequest;
+  };
+  nextEditGitAi: {
+    enclosingBlock: EnclosingBlockRange;
+    recentEdit: RecentEditEntry;
+    inlineStatus: InlineCompletionStatusDto;
+    nextEditRequest: NextEditRequest;
+    nextEditResponse: NextEditResponse;
+    inlineEditStreamEvent: InlineEditStreamEvent;
+    commitMessage: GitCommitMessageResult;
+    prDescription: GitPrDescriptionResult;
+    explainChanges: GitExplainChangesResult;
+    mergeSuggestion: GitMergeSuggestionResult;
+    branchReview: GitBranchReviewResult;
+    terminalFix: TerminalErrorFixResult;
   };
   requests: {
     launchConfiguration: LaunchConfiguration;
@@ -2384,6 +2410,169 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
     resolveMentionRequest: {
       kind: 'file',
       target: 'src/math.ts',
+    },
+  },
+  nextEditGitAi: {
+    enclosingBlock: {
+      nodeKind: 'function_declaration',
+      startLine: 3,
+      startColumn: 1,
+      endLine: 6,
+      endColumn: 2,
+      startByte: 14,
+      endByte: 98,
+      text: 'function add(a: number, b: number) {\n  return a + b;\n}',
+      bufferVersion: 2,
+    },
+    recentEdit: {
+      version: 2,
+      startLine: 4,
+      endLine: 4,
+      oldText: 'a + b',
+      newText: 'a + b + c',
+      timestampMs: 1765000010000,
+    },
+    inlineStatus: {
+      state: 'noModel',
+      configuredMode: 'localFim',
+      activeModel: null,
+      activeProviderLabel: null,
+      localModelsCount: 0,
+      cloudProviderAvailable: true,
+      cloudProviderLabel: 'Anthropic Claude',
+      cloudOptInRecommended: true,
+      telemetry: {
+        sampleCount: 3,
+        cacheHits: 1,
+        lastLatencyMs: 12,
+        p50LatencyMs: 12,
+        p95LatencyMs: 24,
+        targetLocalMs: 300,
+        targetCloudMs: 600,
+      },
+    },
+    nextEditRequest: {
+      requestId: 'ne-contract-1',
+      bufferId: 'buf-1',
+      filePath: 'src/math.ts',
+      language: 'typescript',
+      documentVersion: 4,
+      caretLine: 1,
+      caretColumn: 20,
+      windowStartLine: 1,
+      documentWindow: 'export function add(a: number, b: number) {\n  return a + b;\n}',
+      recentEdits: [
+        {
+          filePath: 'src/math.ts',
+          version: 4,
+          startLine: 1,
+          endLine: 1,
+          oldText: 'b: number)',
+          newText: 'b: number, c: number)',
+        },
+      ],
+      openFiles: [],
+      mode: 'cloudFastModel',
+      model: null,
+      providerId: null,
+      baseUrl: null,
+      workspaceRoot: '/workspace',
+    },
+    nextEditResponse: {
+      requestId: 'ne-contract-1',
+      proposal: {
+        proposalId: 'ne-contract-1-v4',
+        targetBufferId: 'buf-1',
+        targetFilePath: 'src/math.ts',
+        expectedVersion: 4,
+        startLine: 2,
+        startColumn: 3,
+        endLine: 2,
+        endColumn: 16,
+        originalText: 'return a + b;',
+        replacementText: 'return a + b + c;',
+        rationale: 'Include new parameter c',
+        providerLabel: 'Anthropic Claude',
+        model: 'claude-sonnet-5-5',
+        latencyMs: 42,
+      },
+      cancelled: false,
+      stale: false,
+      excludedByIgnore: false,
+      redactedSecrets: 0,
+      latencyMs: 42,
+    },
+    inlineEditStreamEvent: {
+      streamId: 'ie-1',
+      deltaText: 'return a + b;',
+      fullText: 'return a + b;',
+      done: true,
+      error: null,
+      providerLabel: 'Anthropic Claude',
+      model: 'claude-sonnet-5-5',
+      activeRulesCount: 2,
+      usage: null,
+    },
+    commitMessage: {
+      message: 'feat(editor): anchor inline edits to rope positions',
+      styleDetected: 'conventional',
+      excludedFiles: 0,
+      redactedSecrets: 0,
+      truncated: false,
+      providerLabel: 'Anthropic Claude',
+      model: 'claude-sonnet-5-5',
+    },
+    prDescription: {
+      title: 'Add Rope-anchored inline edits',
+      description: '## Summary\nRemoves indexOf replacement.',
+      baseBranch: 'main',
+      headBranch: 'feature/inline-edit',
+      commitCount: 2,
+      excludedFiles: 0,
+      redactedSecrets: 0,
+      truncated: false,
+      providerLabel: 'Anthropic Claude',
+      model: 'claude-sonnet-5-5',
+    },
+    explainChanges: {
+      target: 'main..HEAD',
+      summary: 'Adds Next-Edit and streamed Inline-Edit.',
+      keyChanges: ['Replaced indexOf with Rope anchors'],
+      risks: [],
+      excludedFiles: 0,
+      redactedSecrets: 0,
+      truncated: false,
+      providerLabel: 'Anthropic Claude',
+      model: 'claude-sonnet-5-5',
+    },
+    mergeSuggestion: {
+      filePath: 'src/config.ts',
+      resolvedContent: 'export const retries = 3;',
+      explanation: 'Keeps retry bump alongside timeout change.',
+      redactedSecrets: 0,
+      providerLabel: 'Anthropic Claude',
+      model: 'claude-sonnet-5-5',
+    },
+    branchReview: {
+      baseBranch: 'main',
+      headBranch: 'feature/inline-edit',
+      findings: [],
+      excludedFiles: 0,
+      redactedSecrets: 0,
+      truncated: false,
+      providerLabel: 'Anthropic Claude',
+      model: 'claude-sonnet-5-5',
+    },
+    terminalFix: {
+      explanation: 'Port 1460 is already bound.',
+      rootCause: 'EADDRINUSE',
+      suggestedCommand: 'lsof -i :1460',
+      risk: 'readOnly',
+      requiresConfirmation: true,
+      shell: 'zsh',
+      redactedSecrets: 0,
+      providerLabel: 'Anthropic Claude',
+      model: 'claude-sonnet-5-5',
     },
   },
   requests: {

@@ -1034,3 +1034,233 @@ pub async fn git_list_pull_requests(repo_path: String) -> DcResult<Vec<PullReque
     .await
     .map_err(join_err)?
 }
+
+fn resolve_standalone_git_ai_provider(
+    config_dir: &std::path::Path,
+    provider_id: Option<&str>,
+    workflow: dc_ai::AiWorkflow,
+) -> DcResult<(dc_ai::ApiProviderConfig, Option<String>)> {
+    let store = dc_ai::OsKeyringStore;
+    let providers = dc_ai::load_api_providers(config_dir)?;
+    let chosen = if let Some(pid) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
+        providers
+            .iter()
+            .find(|p| p.id == pid)
+            .cloned()
+            .ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::NotFound,
+                    format!("Configured AI provider not found: {pid}"),
+                )
+            })?
+    } else {
+        providers
+            .iter()
+            .find(|p| {
+                p.enabled
+                    && p.kind.supports_workflow(workflow)
+                    && p.kind.capabilities().supports_http_chat
+                    && p.kind != dc_ai::AiProviderKind::LocalOpenAi
+                    && dc_ai::resolve_provider_api_key_with_store(p, &store).is_some()
+            })
+            .or_else(|| {
+                providers.iter().find(|p| {
+                    p.enabled
+                        && p.kind.supports_workflow(workflow)
+                        && p.kind == dc_ai::AiProviderKind::LocalOpenAi
+                })
+            })
+            .cloned()
+            .ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::InvalidInput,
+                    "No configured AI provider available. Configure an AI provider in Settings.",
+                )
+            })?
+    };
+    let key = dc_ai::resolve_provider_api_key_with_store(&chosen, &store).map(|(k, _)| k);
+    Ok((chosen, key))
+}
+
+#[tauri::command]
+pub async fn ai_git_generate_commit_message(
+    repo_path: String,
+    provider_id: Option<String>,
+    model: Option<String>,
+) -> DcResult<dc_ai::GitCommitMessageResult> {
+    let root = PathBuf::from(&repo_path);
+    let cfg_dir = app_config_dir();
+    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&root)?;
+        resolve_standalone_git_ai_provider(
+            &cfg_dir,
+            provider_id.as_deref(),
+            dc_ai::AiWorkflow::GitWorkflow,
+        )
+    })
+    .await
+    .map_err(join_err)??;
+    let transport = dc_ai::AiHttpTransport::default();
+    let cancel = dc_ai::CancellationHandle::new();
+    dc_ai::generate_commit_message_live(
+        std::path::Path::new(&repo_path),
+        &provider_cfg,
+        model.as_deref().unwrap_or(""),
+        api_key.as_deref(),
+        dc_ai::DEFAULT_GIT_DIFF_MAX_TOKENS,
+        &transport,
+        &cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_git_generate_pr_description(
+    repo_path: String,
+    base_branch: String,
+    head_branch: Option<String>,
+    provider_id: Option<String>,
+    model: Option<String>,
+) -> DcResult<dc_ai::GitPrDescriptionResult> {
+    let root = PathBuf::from(&repo_path);
+    let cfg_dir = app_config_dir();
+    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&root)?;
+        resolve_standalone_git_ai_provider(
+            &cfg_dir,
+            provider_id.as_deref(),
+            dc_ai::AiWorkflow::GitWorkflow,
+        )
+    })
+    .await
+    .map_err(join_err)??;
+    let transport = dc_ai::AiHttpTransport::default();
+    let cancel = dc_ai::CancellationHandle::new();
+    dc_ai::generate_pr_description_live(
+        std::path::Path::new(&repo_path),
+        &base_branch,
+        head_branch.as_deref(),
+        &provider_cfg,
+        model.as_deref().unwrap_or(""),
+        api_key.as_deref(),
+        dc_ai::DEFAULT_GIT_DIFF_MAX_TOKENS,
+        &transport,
+        &cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_git_explain_changes(
+    repo_path: String,
+    commit_or_range: String,
+    provider_id: Option<String>,
+    model: Option<String>,
+) -> DcResult<dc_ai::GitExplainChangesResult> {
+    let root = PathBuf::from(&repo_path);
+    let cfg_dir = app_config_dir();
+    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&root)?;
+        resolve_standalone_git_ai_provider(
+            &cfg_dir,
+            provider_id.as_deref(),
+            dc_ai::AiWorkflow::GitWorkflow,
+        )
+    })
+    .await
+    .map_err(join_err)??;
+    let transport = dc_ai::AiHttpTransport::default();
+    let cancel = dc_ai::CancellationHandle::new();
+    dc_ai::explain_git_changes_live(
+        std::path::Path::new(&repo_path),
+        &commit_or_range,
+        &provider_cfg,
+        model.as_deref().unwrap_or(""),
+        api_key.as_deref(),
+        dc_ai::DEFAULT_GIT_DIFF_MAX_TOKENS,
+        &transport,
+        &cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_git_suggest_merge_resolution(
+    repo_path: Option<String>,
+    file_path: String,
+    base_content: String,
+    left_content: String,
+    right_content: String,
+    provider_id: Option<String>,
+    model: Option<String>,
+) -> DcResult<dc_ai::GitMergeSuggestionResult> {
+    let root_opt = repo_path.clone();
+    let cfg_dir = app_config_dir();
+    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
+        if let Some(ref root_str) = root_opt {
+            require_trusted_workspace(&PathBuf::from(root_str))?;
+        }
+        resolve_standalone_git_ai_provider(
+            &cfg_dir,
+            provider_id.as_deref(),
+            dc_ai::AiWorkflow::GitWorkflow,
+        )
+    })
+    .await
+    .map_err(join_err)??;
+    let transport = dc_ai::AiHttpTransport::default();
+    let cancel = dc_ai::CancellationHandle::new();
+    dc_ai::suggest_merge_conflict_resolution_live(
+        repo_path.as_deref().map(std::path::Path::new),
+        &file_path,
+        &base_content,
+        &left_content,
+        &right_content,
+        &provider_cfg,
+        model.as_deref().unwrap_or(""),
+        api_key.as_deref(),
+        &transport,
+        &cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_git_review_branch_diff(
+    repo_path: String,
+    base_branch: String,
+    head_branch: Option<String>,
+    provider_id: Option<String>,
+    model: Option<String>,
+) -> DcResult<dc_ai::GitBranchReviewResult> {
+    let root = PathBuf::from(&repo_path);
+    let cfg_dir = app_config_dir();
+    let (provider_cfg, api_key, user_rules) = tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&root)?;
+        let (cfg, key) = resolve_standalone_git_ai_provider(
+            &cfg_dir,
+            provider_id.as_deref(),
+            dc_ai::AiWorkflow::CodeReview,
+        )?;
+        let rules = dc_ai::load_user_rules(&cfg_dir).unwrap_or_default();
+        Ok::<_, DcError>((cfg, key, rules))
+    })
+    .await
+    .map_err(join_err)??;
+    let transport = dc_ai::AiHttpTransport::default();
+    let cancel = dc_ai::CancellationHandle::new();
+    dc_ai::review_git_branch_diff_live(
+        std::path::Path::new(&repo_path),
+        &base_branch,
+        head_branch.as_deref(),
+        &provider_cfg,
+        model.as_deref().unwrap_or(""),
+        api_key.as_deref(),
+        &user_rules,
+        dc_ai::DEFAULT_GIT_DIFF_MAX_TOKENS,
+        &transport,
+        &cancel,
+    )
+    .await
+}

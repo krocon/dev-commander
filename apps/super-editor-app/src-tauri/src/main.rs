@@ -142,6 +142,8 @@ fn main() {
             dc_tauri_bridge::editor::editor_get_outline,
             dc_tauri_bridge::editor::editor_get_folds,
             dc_tauri_bridge::editor::editor_get_sticky_lines,
+            dc_tauri_bridge::editor::editor_get_enclosing_block,
+            dc_tauri_bridge::editor::editor_get_recent_edits,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| eprintln!("error while running Super-Editor: {err}"));

@@ -5,13 +5,18 @@ import {
   CommitFilter,
   CommitGraphRow,
   GitBackendApi,
+  GitBranchReviewResult,
   GitChangelistState,
+  GitCommitMessageResult,
   GitConflictThreeWayPayload,
+  GitExplainChangesResult,
   GitFileDiffPair,
   GitFileHistoryOptions,
   GitFileRevisionDiffOptions,
   GitHunkPatchRequest,
   GitInteractiveRebaseResult,
+  GitMergeSuggestionResult,
+  GitPrDescriptionResult,
   GitPullRequestDetail,
   GitPullRequestSummary,
   GitRebasePlanItem,
@@ -324,25 +329,98 @@ export class TauriGitBackend implements GitBackendApi {
   }
 
   async suggestCommitMessage(
-    _repoPath: string,
+    repoPath: string,
     stagedFiles: readonly WorkingTreeFile[],
   ): Promise<string> {
     if (stagedFiles.length === 0) {
-      return 'chore: update workspace files';
+      throw new Error('Stage at least one file before generating an AI commit message.');
     }
-    const paths = stagedFiles.map((f) => f.path);
-    const scopes = await invokeCommand<string[]>('git_suggest_conventional_scopes', {
-      changedPaths: paths,
-    }).catch(() => []);
-    const scope = scopes[0] ?? (paths[0].includes('/') ? paths[0].split('/')[0] : 'core');
-    const allDocs = paths.every((p) => p.endsWith('.md') || p.startsWith('docs/'));
-    const allTests = paths.every((p) => p.includes('.spec.') || p.includes('test'));
-    const prefix = allDocs ? 'docs' : allTests ? 'test' : 'feat';
-    const summary =
-      stagedFiles.length === 1
-        ? `update ${paths[0].split('/').pop() ?? paths[0]}`
-        : `update ${stagedFiles.length} files`;
-    return `${prefix}(${scope}): ${summary}`;
+    const result = await this.generateCommitMessageAi(repoPath);
+    return result.message;
+  }
+
+  async suggestConventionalScopes(changedPaths: readonly string[]): Promise<readonly string[]> {
+    return invokeCommand<string[]>('git_suggest_conventional_scopes', {
+      changedPaths: [...changedPaths],
+    });
+  }
+
+  async generateCommitMessageAi(
+    repoPath: string,
+    providerId?: string | null,
+    model?: string | null,
+  ): Promise<GitCommitMessageResult> {
+    return invokeCommand<GitCommitMessageResult>('ai_git_generate_commit_message', {
+      repoPath,
+      providerId: providerId ?? null,
+      model: model ?? null,
+    });
+  }
+
+  async generatePrDescriptionAi(
+    repoPath: string,
+    baseBranch: string,
+    headBranch?: string | null,
+    providerId?: string | null,
+    model?: string | null,
+  ): Promise<GitPrDescriptionResult> {
+    return invokeCommand<GitPrDescriptionResult>('ai_git_generate_pr_description', {
+      repoPath,
+      baseBranch,
+      headBranch: headBranch ?? null,
+      providerId: providerId ?? null,
+      model: model ?? null,
+    });
+  }
+
+  async explainChangesAi(
+    repoPath: string,
+    commitOrRange: string,
+    providerId?: string | null,
+    model?: string | null,
+  ): Promise<GitExplainChangesResult> {
+    return invokeCommand<GitExplainChangesResult>('ai_git_explain_changes', {
+      repoPath,
+      commitOrRange,
+      providerId: providerId ?? null,
+      model: model ?? null,
+    });
+  }
+
+  async suggestMergeResolutionAi(
+    repoPath: string | null,
+    filePath: string,
+    baseContent: string,
+    leftContent: string,
+    rightContent: string,
+    providerId?: string | null,
+    model?: string | null,
+  ): Promise<GitMergeSuggestionResult> {
+    return invokeCommand<GitMergeSuggestionResult>('ai_git_suggest_merge_resolution', {
+      repoPath: repoPath ?? null,
+      filePath,
+      baseContent,
+      leftContent,
+      rightContent,
+      providerId: providerId ?? null,
+      model: model ?? null,
+    });
+  }
+
+  async reviewBranchDiffAi(
+    repoPath: string,
+    baseBranch: string,
+    headBranch?: string | null,
+    providerId?: string | null,
+    model?: string | null,
+  ): Promise<GitBranchReviewResult> {
+    return invokeCommand<GitBranchReviewResult>('ai_git_review_branch_diff', {
+      repoPath,
+      baseBranch,
+      headBranch: headBranch ?? null,
+      providerId: providerId ?? null,
+      model: model ?? null,
+    });
   }
 
   async diffFileUnified(repoPath: string, filePath: string, cached = false): Promise<string> {

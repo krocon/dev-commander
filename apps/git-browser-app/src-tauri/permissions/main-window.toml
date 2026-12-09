@@ -93,4 +93,9 @@ permissions = [
   "allow-git-pr-approve",
   "allow-git-pr-merge",
   "allow-git-create-gist",
+  "allow-ai-git-generate-commit-message",
+  "allow-ai-git-generate-pr-description",
+  "allow-ai-git-explain-changes",
+  "allow-ai-git-suggest-merge-resolution",
+  "allow-ai-git-review-branch-diff",
 ]

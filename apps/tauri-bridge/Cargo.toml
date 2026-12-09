@@ -12,10 +12,11 @@ repository.workspace = true
 default = []
 editor = ["dep:dc-editor-core"]
 diff = ["dep:dc-diff"]
-git = ["dep:dc-git"]
+git = ["dep:dc-git", "dep:dc-ai"]
 shell = ["dep:dc-shell"]
 
 [dependencies]
+dc-ai = { workspace = true, optional = true }
 dc-core.workspace = true
 dc-diff = { workspace = true, optional = true }
 dc-editor-core = { workspace = true, optional = true }

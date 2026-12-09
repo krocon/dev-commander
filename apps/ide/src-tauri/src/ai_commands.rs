@@ -12,16 +12,24 @@ use dc_ai::{
     AiStreamChunk, AiStreamResult, AiWorkflow, ApiProviderConfig, AsyncBudgetApprover,
     AsyncPlanApprover, AsyncToolApprover, CachedSecretStore, CancellationHandle, ChatMessage,
     ClaudeLoginMode, CliAgentKind, CliAuthStatus, CodebaseQaAnswer, ContextBundle,
-    DiscoveredModelsResult, HostFileEdit, HostFuture, InlineCodeResult,
-    InlineCompletionCoordinator, InlineCompletionMode, InlineCompletionRequest,
-    InlineCompletionResponse, LiveAgentSessionResult, LocalFimModelInfo, McpClientManager,
-    McpResourceContent, McpResourceInfo, McpServerStatus, McpToolCallResult, McpToolInfo,
-    ModelDiscoveryCache, OsKeyringStore, PersistedAgentSession, ProviderCredentialStatus,
-    SandboxStatus, SecretStore, SecretStoreMcpAdapter, TerminalAiSuggestion, ThinkingConfig,
-    answer_codebase_question_live, check_claude_auth_status, detect_local_fim_models,
-    detect_sandbox_status, generate_doc_comment_live, load_api_providers, load_mcp_servers,
+    DEFAULT_GIT_DIFF_MAX_TOKENS, DiscoveredModelsResult, GitBranchReviewResult,
+    GitCommitMessageResult, GitExplainChangesResult, GitMergeSuggestionResult,
+    GitPrDescriptionResult, HostFileEdit, HostFuture, InlineCodeResult,
+    InlineCompletionCoordinator, InlineCompletionMode, InlineCompletionRecentEdit,
+    InlineCompletionRequest, InlineCompletionResponse, InlineCompletionStatusDto,
+    InlineEditScopeMode, InlineEditStreamEvent, InlineEditTurn, LiveAgentSessionResult,
+    LocalFimModelInfo, McpClientManager, McpResourceContent, McpResourceInfo, McpServerStatus,
+    McpToolCallResult, McpToolInfo, ModelDiscoveryCache, NextEditCoordinator, NextEditHistoryEntry,
+    NextEditMode, NextEditRequest, NextEditResponse, OsKeyringStore, PersistedAgentSession,
+    ProviderCredentialStatus, SandboxStatus, SecretStore, SecretStoreMcpAdapter,
+    TerminalAiSuggestion, TerminalErrorFixResult, ThinkingConfig, answer_codebase_question_live,
+    check_claude_auth_status, collect_index_signatures_for_completion, detect_local_fim_models,
+    detect_sandbox_status, evaluate_inline_completion_status, explain_and_fix_terminal_output_live,
+    explain_git_changes_live, extract_imports_from_source, generate_commit_message_live,
+    generate_doc_comment_live, generate_pr_description_live, load_api_providers, load_mcp_servers,
     provider_credential_statuses_with_store, resolve_provider_api_key_with_store,
-    run_agent_loop_v2, run_claude_auth_login, run_claude_auth_logout, save_api_providers,
+    review_git_branch_diff_live, run_agent_loop_v2, run_claude_auth_login, run_claude_auth_logout,
+    save_api_providers, stream_inline_edit_live, suggest_merge_conflict_resolution_live,
     suggest_terminal_command_live, unsupported_workflow_error,
 };
 use dc_core::{DcError, DcErrorCode, DcResult, resolve_confined_path};
@@ -57,6 +65,7 @@ pub struct AiRuntimeRegistry {
     pub mcp_manager: Arc<McpClientManager>,
     pub secret_store: Arc<CachedSecretStore<OsKeyringStore>>,
     pub inline_completion: Arc<InlineCompletionCoordinator>,
+    pub next_edit: Arc<NextEditCoordinator>,
     pub model_discovery: Arc<ModelDiscoveryCache>,
     active_streams: AsyncMutex<HashMap<String, CancellationHandle>>,
     pub(crate) active_agents: Arc<AsyncMutex<HashMap<String, ActiveAgentControl>>>,
@@ -74,6 +83,7 @@ impl Default for AiRuntimeRegistry {
             mcp_manager: Arc::new(McpClientManager::with_secret_store(mcp_secret_adapter)),
             secret_store,
             inline_completion: Arc::new(InlineCompletionCoordinator::default()),
+            next_edit: Arc::new(NextEditCoordinator::default()),
             model_discovery: Arc::new(ModelDiscoveryCache::default()),
             active_streams: AsyncMutex::new(HashMap::new()),
             active_agents: Arc::new(AsyncMutex::new(HashMap::new())),
@@ -2009,14 +2019,114 @@ pub async fn mcp_read_resource(
 
 #[tauri::command]
 pub async fn ai_inline_completion(
-    request: InlineCompletionRequest,
+    mut request: InlineCompletionRequest,
     state: State<'_, BackendState>,
 ) -> DcResult<InlineCompletionResponse> {
     require_trusted_workspace_or_active(request.workspace_root.as_deref(), &state)?;
+    let dir = app_config_dir();
+
+    // Enrich extended context (imports, dc-index symbol signatures, recent buffer edits) in spawn_blocking.
+    let editors = Arc::clone(&state.editors);
+    let ws_for_ctx = request.workspace_root.clone();
+    let dir_for_ctx = dir.clone();
+    let file_for_ctx = request.file_path.clone();
+    let lang_for_ctx = request.language.clone();
+    let buf_for_ctx = request.buffer_id.clone();
+    let prefix_tail: String = request
+        .prefix
+        .chars()
+        .rev()
+        .take(320)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let need_imports = request.imports.is_empty();
+    let need_sigs = request.index_signatures.is_empty();
+    let need_recent = request.recent_edits.is_empty();
+    let existing_imports = request.imports.clone();
+
+    if need_imports || need_sigs || need_recent {
+        let enriched = tokio::task::spawn_blocking(move || {
+            let mut imports = existing_imports;
+            let mut recent_edits = Vec::new();
+            if let Ok(guard) = editors.lock() {
+                if let Some(session) = guard.get(&buf_for_ctx)
+                    && need_imports
+                {
+                    let doc_head = session
+                        .document()
+                        .slice_chars(0, session.document().len_chars().min(4_000));
+                    imports = extract_imports_from_source(&doc_head, &lang_for_ctx);
+                }
+                if need_recent {
+                    for sess in guard.values() {
+                        let p = sess
+                            .document()
+                            .path()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        if p.is_empty() {
+                            continue;
+                        }
+                        for entry in sess.recent_edits(2) {
+                            let snippet = if !entry.new_text.trim().is_empty() {
+                                entry.new_text
+                            } else {
+                                entry.old_text
+                            };
+                            if !snippet.trim().is_empty() {
+                                recent_edits.push(InlineCompletionRecentEdit {
+                                    file_path: p.clone(),
+                                    line: entry.start_line,
+                                    snippet,
+                                });
+                            }
+                        }
+                    }
+                    recent_edits.truncate(4);
+                }
+            }
+            let mut sigs = Vec::new();
+            if need_sigs
+                && let Some(ws) = ws_for_ctx
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let ws_path = PathBuf::from(ws);
+                let db_path =
+                    crate::indexer_arch_commands::workspace_index_db_path(&dir_for_ctx, &ws_path);
+                let ignore_rules = AiIgnoreRules::load_from_workspace(&ws_path).ok();
+                sigs = collect_index_signatures_for_completion(
+                    &ws_path,
+                    Some(&db_path),
+                    &file_for_ctx,
+                    &imports,
+                    &prefix_tail,
+                    ignore_rules.as_ref(),
+                );
+            }
+            (imports, sigs, recent_edits)
+        })
+        .await
+        .ok();
+        if let Some((imports, sigs, recent_edits)) = enriched {
+            if request.imports.is_empty() {
+                request.imports = imports;
+            }
+            if request.index_signatures.is_empty() {
+                request.index_signatures = sigs;
+            }
+            if request.recent_edits.is_empty() {
+                request.recent_edits = recent_edits;
+            }
+        }
+    }
+
     let cloud_creds: Option<(ApiProviderConfig, Option<String>)> = if request.mode
         == InlineCompletionMode::CloudFim
     {
-        let dir = app_config_dir();
         let secret_store = Arc::clone(&state.ai_registry.secret_store);
         let provider_id = request.provider_id.clone();
         let resolved = tokio::task::spawn_blocking(move || {
@@ -2062,6 +2172,450 @@ pub async fn ai_detect_local_fim_models(
 ) -> DcResult<Vec<LocalFimModelInfo>> {
     require_trusted_workspace_or_active(None, &state)?;
     detect_local_fim_models(base_url.as_deref(), &state.ai_registry.transport).await
+}
+
+#[tauri::command]
+pub async fn ai_inline_completion_status(
+    configured_mode: InlineCompletionMode,
+    cloud_opt_in_accepted: bool,
+    local_base_url: Option<String>,
+    configured_local_model: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<InlineCompletionStatusDto> {
+    require_trusted_workspace_or_active(None, &state)?;
+    let local_models = if configured_mode == InlineCompletionMode::Disabled {
+        Vec::new()
+    } else {
+        detect_local_fim_models(local_base_url.as_deref(), &state.ai_registry.transport)
+            .await
+            .unwrap_or_default()
+    };
+
+    let dir = app_config_dir();
+    let secret_store = Arc::clone(&state.ai_registry.secret_store);
+    let cloud_info: Option<(String, String)> = tokio::task::spawn_blocking(move || {
+        let providers = load_api_providers(&dir).ok()?;
+        providers.into_iter().find_map(|p| {
+            if p.enabled
+                && p.kind.supports_workflow(AiWorkflow::InlineFim)
+                && p.kind != AiProviderKind::LocalOpenAi
+                && resolve_provider_api_key_with_store(&p, secret_store.as_ref()).is_some()
+            {
+                Some((p.label, p.model))
+            } else {
+                None
+            }
+        })
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let telemetry = state.ai_registry.inline_completion.telemetry_snapshot();
+    Ok(evaluate_inline_completion_status(
+        configured_mode,
+        cloud_opt_in_accepted,
+        &local_models,
+        configured_local_model.as_deref(),
+        cloud_info.as_ref().map(|(l, _)| l.as_str()),
+        cloud_info.as_ref().map(|(_, m)| m.as_str()),
+        telemetry,
+    ))
+}
+
+#[tauri::command]
+pub async fn ai_next_edit_predict(
+    mut request: NextEditRequest,
+    state: State<'_, BackendState>,
+) -> DcResult<NextEditResponse> {
+    require_trusted_workspace_or_active(request.workspace_root.as_deref(), &state)?;
+
+    // Pull live buffer edit history if the caller did not already include it.
+    if request.recent_edits.is_empty() && !request.buffer_id.trim().is_empty() {
+        let editors = Arc::clone(&state.editors);
+        let buf_id = request.buffer_id.clone();
+        let file_path = request.file_path.clone();
+        if let Ok(entries) = tokio::task::spawn_blocking(move || {
+            let guard = editors.lock().ok()?;
+            let sess = guard.get(&buf_id)?;
+            Some(
+                sess.recent_edits(8)
+                    .into_iter()
+                    .map(|e| NextEditHistoryEntry {
+                        file_path: file_path.clone(),
+                        version: e.version,
+                        start_line: e.start_line,
+                        end_line: e.end_line,
+                        old_text: e.old_text,
+                        new_text: e.new_text,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .await
+            && let Some(hist) = entries
+        {
+            request.recent_edits = hist;
+        }
+    }
+
+    let cloud_creds: Option<(ApiProviderConfig, Option<String>)> = if request.mode
+        == NextEditMode::CloudFastModel
+    {
+        let dir = app_config_dir();
+        let secret_store = Arc::clone(&state.ai_registry.secret_store);
+        let provider_id = request.provider_id.clone();
+        let resolved = tokio::task::spawn_blocking(move || {
+            resolve_provider_and_key(
+                &dir,
+                provider_id.as_deref(),
+                AiWorkflow::NextEdit,
+                secret_store.as_ref(),
+            )
+        })
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?;
+        resolved.ok()
+    } else {
+        None
+    };
+
+    let editors_for_ver = Arc::clone(&state.editors);
+    let cloud_ref = cloud_creds.as_ref().map(|(cfg, key)| (cfg, key.as_deref()));
+
+    state
+        .ai_registry
+        .next_edit
+        .predict(&request, cloud_ref, &state.ai_registry.transport, |bid| {
+            editors_for_ver
+                .lock()
+                .ok()
+                .and_then(|guard| guard.get(bid).map(|s| s.document().revision()))
+        })
+        .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_stream_inline_edit(
+    stream_id: String,
+    provider_id: Option<String>,
+    model: Option<String>,
+    file_path: String,
+    language: String,
+    original_code: String,
+    prompt: String,
+    scope_mode: Option<InlineEditScopeMode>,
+    enclosing_node_kind: Option<String>,
+    surrounding_prefix: Option<String>,
+    surrounding_suffix: Option<String>,
+    conversation_history: Option<Vec<InlineEditTurn>>,
+    extra_context: Option<ContextBundle>,
+    workspace_root: Option<String>,
+    on_event: Channel<InlineEditStreamEvent>,
+    state: State<'_, BackendState>,
+) -> DcResult<InlineCodeResult> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
+    let dir = app_config_dir();
+    let secret_store = Arc::clone(&state.ai_registry.secret_store);
+    let pid_clone = provider_id.clone();
+    let ws_clone = workspace_root.clone();
+    let (provider_cfg, api_key, user_rules, ignore_rules) =
+        tokio::task::spawn_blocking(move || {
+            let (provider_cfg, api_key) = resolve_provider_and_key(
+                &dir,
+                pid_clone.as_deref(),
+                AiWorkflow::InlineCode,
+                secret_store.as_ref(),
+            )?;
+            let user_rules = dc_ai::load_user_rules(&dir).unwrap_or_default();
+            let ignore_rules = load_workspace_ignore(ws_clone.as_deref());
+            Ok::<_, DcError>((provider_cfg, api_key, user_rules, ignore_rules))
+        })
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+
+    let cancel = CancellationHandle::new();
+    state
+        .ai_registry
+        .active_streams
+        .lock()
+        .await
+        .insert(stream_id.clone(), cancel.clone());
+
+    let history = conversation_history.unwrap_or_default();
+    let res = stream_inline_edit_live(
+        &stream_id,
+        &provider_cfg,
+        model.as_deref().unwrap_or(""),
+        api_key.as_deref(),
+        &file_path,
+        &language,
+        &original_code,
+        &prompt,
+        scope_mode.unwrap_or_default(),
+        enclosing_node_kind.as_deref(),
+        surrounding_prefix.as_deref(),
+        surrounding_suffix.as_deref(),
+        &history,
+        extra_context,
+        workspace_root.as_deref().map(Path::new),
+        &user_rules,
+        ignore_rules.as_ref(),
+        &state.ai_registry.transport,
+        &cancel,
+        |ev| {
+            let _ = on_event.send(ev);
+        },
+    )
+    .await;
+
+    state
+        .ai_registry
+        .active_streams
+        .lock()
+        .await
+        .remove(&stream_id);
+    res
+}
+
+// ---------------------------------------------------------------------------
+// Live LLM-backed Git Workflows & Terminal Explain/Fix (Prompt 017)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn ai_git_generate_commit_message(
+    repo_path: String,
+    provider_id: Option<String>,
+    model: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<GitCommitMessageResult> {
+    require_trusted_workspace_or_active(Some(&repo_path), &state)?;
+    let dir = app_config_dir();
+    let secret_store = Arc::clone(&state.ai_registry.secret_store);
+    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
+        resolve_provider_and_key(
+            &dir,
+            provider_id.as_deref(),
+            AiWorkflow::GitWorkflow,
+            secret_store.as_ref(),
+        )
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let cancel = CancellationHandle::new();
+
+    generate_commit_message_live(
+        Path::new(&repo_path),
+        &provider_cfg,
+        model.as_deref().unwrap_or(""),
+        api_key.as_deref(),
+        DEFAULT_GIT_DIFF_MAX_TOKENS,
+        &state.ai_registry.transport,
+        &cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_git_generate_pr_description(
+    repo_path: String,
+    base_branch: String,
+    head_branch: Option<String>,
+    provider_id: Option<String>,
+    model: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<GitPrDescriptionResult> {
+    require_trusted_workspace_or_active(Some(&repo_path), &state)?;
+    let dir = app_config_dir();
+    let secret_store = Arc::clone(&state.ai_registry.secret_store);
+    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
+        resolve_provider_and_key(
+            &dir,
+            provider_id.as_deref(),
+            AiWorkflow::GitWorkflow,
+            secret_store.as_ref(),
+        )
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let cancel = CancellationHandle::new();
+
+    generate_pr_description_live(
+        Path::new(&repo_path),
+        &base_branch,
+        head_branch.as_deref(),
+        &provider_cfg,
+        model.as_deref().unwrap_or(""),
+        api_key.as_deref(),
+        DEFAULT_GIT_DIFF_MAX_TOKENS,
+        &state.ai_registry.transport,
+        &cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_git_explain_changes(
+    repo_path: String,
+    commit_or_range: String,
+    provider_id: Option<String>,
+    model: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<GitExplainChangesResult> {
+    require_trusted_workspace_or_active(Some(&repo_path), &state)?;
+    let dir = app_config_dir();
+    let secret_store = Arc::clone(&state.ai_registry.secret_store);
+    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
+        resolve_provider_and_key(
+            &dir,
+            provider_id.as_deref(),
+            AiWorkflow::GitWorkflow,
+            secret_store.as_ref(),
+        )
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let cancel = CancellationHandle::new();
+
+    explain_git_changes_live(
+        Path::new(&repo_path),
+        &commit_or_range,
+        &provider_cfg,
+        model.as_deref().unwrap_or(""),
+        api_key.as_deref(),
+        DEFAULT_GIT_DIFF_MAX_TOKENS,
+        &state.ai_registry.transport,
+        &cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_git_suggest_merge_resolution(
+    repo_path: Option<String>,
+    file_path: String,
+    base_content: String,
+    left_content: String,
+    right_content: String,
+    provider_id: Option<String>,
+    model: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<GitMergeSuggestionResult> {
+    require_trusted_workspace_or_active(repo_path.as_deref(), &state)?;
+    let dir = app_config_dir();
+    let secret_store = Arc::clone(&state.ai_registry.secret_store);
+    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
+        resolve_provider_and_key(
+            &dir,
+            provider_id.as_deref(),
+            AiWorkflow::GitWorkflow,
+            secret_store.as_ref(),
+        )
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let cancel = CancellationHandle::new();
+
+    suggest_merge_conflict_resolution_live(
+        repo_path.as_deref().map(Path::new),
+        &file_path,
+        &base_content,
+        &left_content,
+        &right_content,
+        &provider_cfg,
+        model.as_deref().unwrap_or(""),
+        api_key.as_deref(),
+        &state.ai_registry.transport,
+        &cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_git_review_branch_diff(
+    repo_path: String,
+    base_branch: String,
+    head_branch: Option<String>,
+    provider_id: Option<String>,
+    model: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<GitBranchReviewResult> {
+    require_trusted_workspace_or_active(Some(&repo_path), &state)?;
+    let dir = app_config_dir();
+    let secret_store = Arc::clone(&state.ai_registry.secret_store);
+    let (provider_cfg, api_key, user_rules) = tokio::task::spawn_blocking(move || {
+        let (cfg, key) = resolve_provider_and_key(
+            &dir,
+            provider_id.as_deref(),
+            AiWorkflow::CodeReview,
+            secret_store.as_ref(),
+        )?;
+        let rules = dc_ai::load_user_rules(&dir).unwrap_or_default();
+        Ok::<_, DcError>((cfg, key, rules))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let cancel = CancellationHandle::new();
+
+    review_git_branch_diff_live(
+        Path::new(&repo_path),
+        &base_branch,
+        head_branch.as_deref(),
+        &provider_cfg,
+        model.as_deref().unwrap_or(""),
+        api_key.as_deref(),
+        &user_rules,
+        DEFAULT_GIT_DIFF_MAX_TOKENS,
+        &state.ai_registry.transport,
+        &cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_terminal_explain_and_fix(
+    selected_output: String,
+    last_command: Option<String>,
+    exit_code: Option<i32>,
+    shell: String,
+    os: String,
+    cwd: Option<String>,
+    provider_id: Option<String>,
+    model: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<TerminalErrorFixResult> {
+    require_trusted_workspace_or_active(cwd.as_deref(), &state)?;
+    let dir = app_config_dir();
+    let secret_store = Arc::clone(&state.ai_registry.secret_store);
+    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
+        resolve_provider_and_key(
+            &dir,
+            provider_id.as_deref(),
+            AiWorkflow::TerminalSuggest,
+            secret_store.as_ref(),
+        )
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let cancel = CancellationHandle::new();
+
+    explain_and_fix_terminal_output_live(
+        &provider_cfg,
+        model.as_deref().unwrap_or(""),
+        api_key.as_deref(),
+        &selected_output,
+        last_command.as_deref(),
+        exit_code,
+        &shell,
+        &os,
+        cwd.as_deref(),
+        &state.ai_registry.transport,
+        &cancel,
+    )
+    .await
 }
 
 #[cfg(test)]

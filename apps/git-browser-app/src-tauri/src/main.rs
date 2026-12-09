@@ -158,6 +158,11 @@ fn main() {
             dc_tauri_bridge::git::git_pr_approve,
             dc_tauri_bridge::git::git_pr_merge,
             dc_tauri_bridge::git::git_create_gist,
+            dc_tauri_bridge::git::ai_git_generate_commit_message,
+            dc_tauri_bridge::git::ai_git_generate_pr_description,
+            dc_tauri_bridge::git::ai_git_explain_changes,
+            dc_tauri_bridge::git::ai_git_suggest_merge_resolution,
+            dc_tauri_bridge::git::ai_git_review_branch_diff,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| eprintln!("error while running Git-Browser: {err}"));

@@ -102,6 +102,8 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
 
     // 2. Super-Editor
     c.register::<BufferSummaryDto>();
+    c.register::<dc_editor_core::EnclosingBlockRange>();
+    c.register::<dc_editor_core::RecentEditEntry>();
     c.register::<dc_editor_core::SearchMatch>();
     c.register::<dc_editor_core::SsrMatch>();
 
@@ -301,6 +303,35 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_ai::ProjectMemoryNote>();
     c.register::<dc_ai::SaveProjectMemoryRequest>();
     c.register::<dc_ai::MemoryProposal>();
+    // Next-Edit, Streamed Inline-Edit, Inline-Completion Status & AI Git Workflows (Prompt 017)
+    c.register::<dc_ai::InlineCompletionMode>();
+    c.register::<dc_ai::InlineCompletionStatusKind>();
+    c.register::<dc_ai::InlineCompletionTelemetry>();
+    c.register::<dc_ai::InlineCompletionStatusDto>();
+    c.register::<dc_ai::InlineCompletionRecentEdit>();
+    c.register::<dc_ai::InlineCompletionOpenTabContext>();
+    c.register::<dc_ai::InlineCompletionRequest>();
+    c.register::<dc_ai::InlineCompletionCandidate>();
+    c.register::<dc_ai::InlineCompletionResponse>();
+    c.register::<dc_ai::LocalFimModelInfo>();
+    c.register::<dc_ai::NextEditMode>();
+    c.register::<dc_ai::NextEditHistoryEntry>();
+    c.register::<dc_ai::NextEditOpenFileWindow>();
+    c.register::<dc_ai::NextEditRequest>();
+    c.register::<dc_ai::NextEditProposal>();
+    c.register::<dc_ai::NextEditResponse>();
+    c.register::<dc_ai::InlineEditScopeMode>();
+    c.register::<dc_ai::InlineEditTurn>();
+    c.register::<dc_ai::InlineEditStreamEvent>();
+    c.register::<dc_ai::GitCommitStyle>();
+    c.register::<dc_ai::GitCommitMessageResult>();
+    c.register::<dc_ai::GitPrDescriptionResult>();
+    c.register::<dc_ai::GitExplainChangesResult>();
+    c.register::<dc_ai::GitMergeSuggestionResult>();
+    c.register::<dc_ai::GitBranchReviewResult>();
+    c.register::<dc_ai::CommandRiskLevel>();
+    c.register::<dc_ai::TerminalAiSuggestion>();
+    c.register::<dc_ai::TerminalErrorFixResult>();
 
     // 10. Debug
     c.register::<dc_debug::AdapterTransportKind>();
@@ -2010,6 +2041,166 @@ fn build_contract_fixtures() -> Result<Value, String> {
         target: Some("src/math.ts".to_string()),
         ..Default::default()
     };
+    let p17_enclosing_block = dc_editor_core::EnclosingBlockRange {
+        node_kind: "function_declaration".to_string(),
+        start_line: 3,
+        start_column: 1,
+        end_line: 6,
+        end_column: 2,
+        start_byte: 14,
+        end_byte: 98,
+        text: "function add(a: number, b: number) {\n  return a + b;\n}".to_string(),
+        buffer_version: 2,
+    };
+    let p17_recent_edit = dc_editor_core::RecentEditEntry {
+        version: 2,
+        start_line: 4,
+        end_line: 4,
+        old_text: "a + b".to_string(),
+        new_text: "a + b + c".to_string(),
+        timestamp_ms: 1_765_000_010_000,
+    };
+    let p17_inline_status = dc_ai::InlineCompletionStatusDto {
+        state: dc_ai::InlineCompletionStatusKind::NoModel,
+        configured_mode: dc_ai::InlineCompletionMode::LocalFim,
+        active_model: None,
+        active_provider_label: None,
+        local_models_count: 0,
+        cloud_provider_available: true,
+        cloud_provider_label: Some("Anthropic Claude".to_string()),
+        cloud_opt_in_recommended: true,
+        telemetry: dc_ai::InlineCompletionTelemetry {
+            sample_count: 3,
+            cache_hits: 1,
+            last_latency_ms: Some(12),
+            p50_latency_ms: Some(12),
+            p95_latency_ms: Some(24),
+            target_local_ms: 300,
+            target_cloud_ms: 600,
+        },
+    };
+    let p17_next_edit_req = dc_ai::NextEditRequest {
+        request_id: "ne-contract-1".to_string(),
+        buffer_id: "buf-1".to_string(),
+        file_path: "src/math.ts".to_string(),
+        language: "typescript".to_string(),
+        document_version: 4,
+        caret_line: 1,
+        caret_column: 20,
+        window_start_line: 1,
+        document_window: "export function add(a: number, b: number) {\n  return a + b;\n}"
+            .to_string(),
+        recent_edits: vec![dc_ai::NextEditHistoryEntry {
+            file_path: "src/math.ts".to_string(),
+            version: 4,
+            start_line: 1,
+            end_line: 1,
+            old_text: "b: number)".to_string(),
+            new_text: "b: number, c: number)".to_string(),
+        }],
+        open_files: Vec::new(),
+        mode: dc_ai::NextEditMode::CloudFastModel,
+        model: None,
+        provider_id: None,
+        base_url: None,
+        workspace_root: Some("/workspace".to_string()),
+    };
+    let p17_next_edit_resp = dc_ai::NextEditResponse {
+        request_id: "ne-contract-1".to_string(),
+        proposal: Some(dc_ai::NextEditProposal {
+            proposal_id: "ne-contract-1-v4".to_string(),
+            target_buffer_id: "buf-1".to_string(),
+            target_file_path: "src/math.ts".to_string(),
+            expected_version: 4,
+            start_line: 2,
+            start_column: 3,
+            end_line: 2,
+            end_column: 16,
+            original_text: "return a + b;".to_string(),
+            replacement_text: "return a + b + c;".to_string(),
+            rationale: "Include new parameter c".to_string(),
+            provider_label: "Anthropic Claude".to_string(),
+            model: "claude-sonnet-5-5".to_string(),
+            latency_ms: 42,
+        }),
+        cancelled: false,
+        stale: false,
+        excluded_by_ignore: false,
+        redacted_secrets: 0,
+        latency_ms: 42,
+    };
+    let p17_inline_stream_event = dc_ai::InlineEditStreamEvent {
+        stream_id: "ie-1".to_string(),
+        delta_text: "return a + b;".to_string(),
+        full_text: "return a + b;".to_string(),
+        done: true,
+        error: None,
+        provider_label: Some("Anthropic Claude".to_string()),
+        model: Some("claude-sonnet-5-5".to_string()),
+        active_rules_count: 2,
+        usage: None,
+    };
+    let p17_commit_msg = dc_ai::GitCommitMessageResult {
+        message: "feat(editor): anchor inline edits to rope positions".to_string(),
+        style_detected: dc_ai::GitCommitStyle::Conventional,
+        excluded_files: 0,
+        redacted_secrets: 0,
+        truncated: false,
+        provider_label: "Anthropic Claude".to_string(),
+        model: "claude-sonnet-5-5".to_string(),
+    };
+    let p17_pr_desc = dc_ai::GitPrDescriptionResult {
+        title: "Add Rope-anchored inline edits".to_string(),
+        description: "## Summary\nRemoves indexOf replacement.".to_string(),
+        base_branch: "main".to_string(),
+        head_branch: "feature/inline-edit".to_string(),
+        commit_count: 2,
+        excluded_files: 0,
+        redacted_secrets: 0,
+        truncated: false,
+        provider_label: "Anthropic Claude".to_string(),
+        model: "claude-sonnet-5-5".to_string(),
+    };
+    let p17_explain = dc_ai::GitExplainChangesResult {
+        target: "main..HEAD".to_string(),
+        summary: "Adds Next-Edit and streamed Inline-Edit.".to_string(),
+        key_changes: vec!["Replaced indexOf with Rope anchors".to_string()],
+        risks: Vec::new(),
+        excluded_files: 0,
+        redacted_secrets: 0,
+        truncated: false,
+        provider_label: "Anthropic Claude".to_string(),
+        model: "claude-sonnet-5-5".to_string(),
+    };
+    let p17_merge_sug = dc_ai::GitMergeSuggestionResult {
+        file_path: "src/config.ts".to_string(),
+        resolved_content: "export const retries = 3;".to_string(),
+        explanation: "Keeps retry bump alongside timeout change.".to_string(),
+        redacted_secrets: 0,
+        provider_label: "Anthropic Claude".to_string(),
+        model: "claude-sonnet-5-5".to_string(),
+    };
+    let p17_branch_review = dc_ai::GitBranchReviewResult {
+        base_branch: "main".to_string(),
+        head_branch: "feature/inline-edit".to_string(),
+        findings: Vec::new(),
+        excluded_files: 0,
+        redacted_secrets: 0,
+        truncated: false,
+        provider_label: "Anthropic Claude".to_string(),
+        model: "claude-sonnet-5-5".to_string(),
+    };
+    let p17_terminal_fix = dc_ai::TerminalErrorFixResult {
+        explanation: "Port 1460 is already bound.".to_string(),
+        root_cause: "EADDRINUSE".to_string(),
+        suggested_command: Some("lsof -i :1460".to_string()),
+        risk: dc_ai::CommandRiskLevel::ReadOnly,
+        requires_confirmation: true,
+        shell: "zsh".to_string(),
+        redacted_secrets: 0,
+        provider_label: "Anthropic Claude".to_string(),
+        model: "claude-sonnet-5-5".to_string(),
+    };
 
     Ok(json!({
         "ideBackend": {
@@ -2183,6 +2374,20 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "chatSummary": ser(&ctx_chat_summary)?,
             "resolveMentionRequest": ser(&req_resolve_mention)?,
         },
+        "nextEditGitAi": {
+            "enclosingBlock": ser(&p17_enclosing_block)?,
+            "recentEdit": ser(&p17_recent_edit)?,
+            "inlineStatus": ser(&p17_inline_status)?,
+            "nextEditRequest": ser(&p17_next_edit_req)?,
+            "nextEditResponse": ser(&p17_next_edit_resp)?,
+            "inlineEditStreamEvent": ser(&p17_inline_stream_event)?,
+            "commitMessage": ser(&p17_commit_msg)?,
+            "prDescription": ser(&p17_pr_desc)?,
+            "explainChanges": ser(&p17_explain)?,
+            "mergeSuggestion": ser(&p17_merge_sug)?,
+            "branchReview": ser(&p17_branch_review)?,
+            "terminalFix": ser(&p17_terminal_fix)?,
+        },
         "requests": {
             "launchConfiguration": ser(&req_launch_config)?,
             "breakpoint": ser(&debug_breakpoint)?,
@@ -2307,8 +2512,20 @@ fn run() -> Result<(), String> {
                IdeMcpServerStatus,\n\
                IndexProgressEvent,\n\
                InstalledExtension,\n\
+               EnclosingBlockRange,\n\
+               GitBranchReviewResult,\n\
+               GitCommitMessageResult,\n\
+               GitExplainChangesResult,\n\
+               GitMergeSuggestionResult,\n\
+               GitPrDescriptionResult,\n\
+               InlineCompletionStatusDto,\n\
+               InlineEditStreamEvent,\n\
                InstalledPackageLock,\n\
                InstalledVsixResult,\n\
+               NextEditRequest,\n\
+               NextEditResponse,\n\
+               RecentEditEntry,\n\
+               TerminalErrorFixResult,\n\
                K8sPodInfo,\n\
                K8sSecretEntry,\n\
                K8sServiceInfo,\n\
@@ -2494,6 +2711,20 @@ fn run() -> Result<(), String> {
                  memoryNote: ProjectMemoryNote;\n\
                  chatSummary: PersistedChatSessionSummary;\n\
                  resolveMentionRequest: ResolveMentionRequest;\n\
+               }};\n\
+               nextEditGitAi: {{\n\
+                 enclosingBlock: EnclosingBlockRange;\n\
+                 recentEdit: RecentEditEntry;\n\
+                 inlineStatus: InlineCompletionStatusDto;\n\
+                 nextEditRequest: NextEditRequest;\n\
+                 nextEditResponse: NextEditResponse;\n\
+                 inlineEditStreamEvent: InlineEditStreamEvent;\n\
+                 commitMessage: GitCommitMessageResult;\n\
+                 prDescription: GitPrDescriptionResult;\n\
+                 explainChanges: GitExplainChangesResult;\n\
+                 mergeSuggestion: GitMergeSuggestionResult;\n\
+                 branchReview: GitBranchReviewResult;\n\
+                 terminalFix: TerminalErrorFixResult;\n\
                }};\n\
                requests: {{\n\
                  launchConfiguration: LaunchConfiguration;\n\

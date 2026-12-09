@@ -86,6 +86,8 @@ export const IDE_IPC_COMMANDS = [
   'editor_complete_statement',
   'editor_hippie_candidates',
   'editor_path_completions',
+  'editor_get_enclosing_block',
+  'editor_get_recent_edits',
   'editor_get_buffer_outline',
   'editor_get_buffer_folds',
   'editor_get_buffer_sticky_lines',
@@ -212,6 +214,15 @@ export const IDE_IPC_COMMANDS = [
   'ai_inline_completion',
   'ai_cancel_inline_completion',
   'ai_detect_local_fim_models',
+  'ai_inline_completion_status',
+  'ai_next_edit_predict',
+  'ai_stream_inline_edit',
+  'ai_git_generate_commit_message',
+  'ai_git_generate_pr_description',
+  'ai_git_explain_changes',
+  'ai_git_suggest_merge_resolution',
+  'ai_git_review_branch_diff',
+  'ai_terminal_explain_and_fix',
   'ai_sandbox_status',
   'ai_agent_run',
   'ai_agent_respond_approval',
@@ -1548,6 +1559,8 @@ export interface CommandContribution {
   when?: string | null;
 }
 
+export type CommandRiskLevel = 'readOnly' | 'modifiesFiles' | 'destructive';
+
 export interface CommitEntry {
   hash: string;
   shortHash: string;
@@ -2314,6 +2327,18 @@ export interface EmbeddingConfig {
 
 export type EmbeddingProviderKind = 'disabled' | 'ollama' | 'openAi' | 'gemini';
 
+export interface EnclosingBlockRange {
+  nodeKind: string;
+  startLine: number;
+  startColumn: number;
+  endLine: number;
+  endColumn: number;
+  startByte: number;
+  endByte: number;
+  text: string;
+  bufferVersion: number;
+}
+
 export type EncodingKind =
   | 'utf8'
   | 'utf8Bom'
@@ -2516,6 +2541,63 @@ export interface GeneratedFile {
 export type GistProvider = 'gitHubGist' | 'gitLabSnippet';
 
 export type GistVisibility = 'secret' | 'public';
+
+export interface GitBranchReviewResult {
+  baseBranch: string;
+  headBranch: string;
+  findings: AiCodeReviewFinding[];
+  excludedFiles: number;
+  redactedSecrets: number;
+  truncated: boolean;
+  providerLabel: string;
+  model: string;
+}
+
+export interface GitCommitMessageResult {
+  message: string;
+  styleDetected: GitCommitStyle;
+  excludedFiles: number;
+  redactedSecrets: number;
+  truncated: boolean;
+  providerLabel: string;
+  model: string;
+}
+
+export type GitCommitStyle = 'conventional' | 'freeform';
+
+export interface GitExplainChangesResult {
+  target: string;
+  summary: string;
+  keyChanges: string[];
+  risks: string[];
+  excludedFiles: number;
+  redactedSecrets: number;
+  truncated: boolean;
+  providerLabel: string;
+  model: string;
+}
+
+export interface GitMergeSuggestionResult {
+  filePath: string;
+  resolvedContent: string;
+  explanation: string;
+  redactedSecrets: number;
+  providerLabel: string;
+  model: string;
+}
+
+export interface GitPrDescriptionResult {
+  title: string;
+  description: string;
+  baseBranch: string;
+  headBranch: string;
+  commitCount: number;
+  excludedFiles: number;
+  redactedSecrets: number;
+  truncated: boolean;
+  providerLabel: string;
+  model: string;
+}
 
 export interface GitStatusSummary {
   branch?: string | null;
@@ -2955,6 +3037,86 @@ export interface InlineCodeResult {
   usage: AiUsageMetrics;
 }
 
+export interface InlineCompletionCandidate {
+  text: string;
+  displayText: string;
+  providerLabel: string;
+  model: string;
+  fromCache: boolean;
+}
+
+export type InlineCompletionMode = 'disabled' | 'localFim' | 'cloudFim';
+
+export interface InlineCompletionOpenTabContext {
+  path: string;
+  language: string;
+  header: string;
+}
+
+export interface InlineCompletionRecentEdit {
+  filePath: string;
+  line: number;
+  snippet: string;
+}
+
+export interface InlineCompletionRequest {
+  requestId: string;
+  bufferId: string;
+  filePath: string;
+  language: string;
+  prefix: string;
+  suffix: string;
+  mode: InlineCompletionMode;
+  multiline: boolean;
+  maxCandidates: number;
+  model?: string | null;
+  providerId?: string | null;
+  baseUrl?: string | null;
+  workspaceRoot?: string | null;
+  openTabs: InlineCompletionOpenTabContext[];
+  recentEdits: InlineCompletionRecentEdit[];
+  imports: string[];
+  indexSignatures: string[];
+}
+
+export interface InlineCompletionResponse {
+  requestId: string;
+  candidates: InlineCompletionCandidate[];
+  cancelled: boolean;
+  fromCache: boolean;
+  excludedByIgnore: boolean;
+  redactedSecrets: number;
+  latencyMs: number;
+}
+
+export interface InlineCompletionStatusDto {
+  state: InlineCompletionStatusKind;
+  configuredMode: InlineCompletionMode;
+  activeModel?: string | null;
+  activeProviderLabel?: string | null;
+  localModelsCount: number;
+  cloudProviderAvailable: boolean;
+  cloudProviderLabel?: string | null;
+  /**
+   * `true` ONLY when local FIM has no reachable model AND a cloud provider is configured
+   * AND the user has not yet explicitly opted in. Never silently enables cloud mode.
+   */
+  cloudOptInRecommended: boolean;
+  telemetry: InlineCompletionTelemetry;
+}
+
+export type InlineCompletionStatusKind = 'local' | 'cloud' | 'off' | 'noModel';
+
+export interface InlineCompletionTelemetry {
+  sampleCount: number;
+  cacheHits: number;
+  lastLatencyMs?: number | null;
+  p50LatencyMs?: number | null;
+  p95LatencyMs?: number | null;
+  targetLocalMs: number;
+  targetCloudMs: number;
+}
+
 export interface InlineDebugValue {
   filePath: string;
   /**
@@ -2965,6 +3127,25 @@ export interface InlineDebugValue {
   value: string;
   varType?: string | null;
   changed: boolean;
+}
+
+export type InlineEditScopeMode = 'selection' | 'enclosingBlock' | 'insertAtCaret';
+
+export interface InlineEditStreamEvent {
+  streamId: string;
+  deltaText: string;
+  fullText: string;
+  done: boolean;
+  error?: string | null;
+  providerLabel?: string | null;
+  model?: string | null;
+  activeRulesCount: number;
+  usage?: AiUsageMetrics | null;
+}
+
+export interface InlineEditTurn {
+  instruction: string;
+  proposedCode: string;
 }
 
 export interface InlineReviewCommentRequest {
@@ -3234,6 +3415,14 @@ export interface LiveAgentSessionResult {
   assistantSummary: string;
   transcript: AgentTranscriptEntry[];
   checkpoints: AgentCheckpoint[];
+}
+
+export interface LocalFimModelInfo {
+  name: string;
+  family: string;
+  sizeBytes: number;
+  supportsNativeFim: boolean;
+  recommended: boolean;
 }
 
 export interface LogEntry {
@@ -4023,6 +4212,78 @@ export interface NetworkTiming {
   totalMs: number;
 }
 
+export interface NextEditHistoryEntry {
+  filePath: string;
+  version: number;
+  startLine: number;
+  endLine: number;
+  oldText: string;
+  newText: string;
+}
+
+export type NextEditMode = 'disabled' | 'localEditModel' | 'cloudFastModel';
+
+export interface NextEditOpenFileWindow {
+  bufferId: string;
+  filePath: string;
+  language: string;
+  documentVersion: number;
+  startLine: number;
+  content: string;
+}
+
+export interface NextEditProposal {
+  proposalId: string;
+  targetBufferId: string;
+  targetFilePath: string;
+  expectedVersion: number;
+  startLine: number;
+  startColumn: number;
+  endLine: number;
+  endColumn: number;
+  originalText: string;
+  replacementText: string;
+  rationale: string;
+  providerLabel: string;
+  model: string;
+  latencyMs: number;
+}
+
+export interface NextEditRequest {
+  requestId: string;
+  bufferId: string;
+  filePath: string;
+  language: string;
+  documentVersion: number;
+  caretLine: number;
+  caretColumn: number;
+  /**
+   * 1-based start line of `document_window` in the active buffer.
+   */
+  windowStartLine: number;
+  /**
+   * Bounded window of the active buffer around the caret.
+   */
+  documentWindow: string;
+  recentEdits: NextEditHistoryEntry[];
+  openFiles: NextEditOpenFileWindow[];
+  mode: NextEditMode;
+  model?: string | null;
+  providerId?: string | null;
+  baseUrl?: string | null;
+  workspaceRoot?: string | null;
+}
+
+export interface NextEditResponse {
+  requestId: string;
+  proposal?: NextEditProposal | null;
+  cancelled: boolean;
+  stale: boolean;
+  excludedByIgnore: boolean;
+  redactedSecrets: number;
+  latencyMs: number;
+}
+
 export interface OpId {
   clock: number;
   site: number;
@@ -4233,6 +4494,15 @@ export interface QueryResult {
   truncated: boolean;
   elapsedMs: number;
   affectedRows: number;
+}
+
+export interface RecentEditEntry {
+  version: number;
+  startLine: number;
+  endLine: number;
+  oldText: string;
+  newText: string;
+  timestampMs: number;
 }
 
 export interface RecoveryBufferEntry {
@@ -4717,6 +4987,27 @@ export interface TableSchema {
   kind: string;
   columns: ColumnSchema[];
   indexes: IndexSchema[];
+}
+
+export interface TerminalAiSuggestion {
+  command: string;
+  explanation: string;
+  risk: CommandRiskLevel;
+  requiresConfirmation: boolean;
+  shell: string;
+  os: string;
+}
+
+export interface TerminalErrorFixResult {
+  explanation: string;
+  rootCause: string;
+  suggestedCommand?: string | null;
+  risk: CommandRiskLevel;
+  requiresConfirmation: boolean;
+  shell: string;
+  redactedSecrets: number;
+  providerLabel: string;
+  model: string;
 }
 
 export interface TestDiscoveryResult {

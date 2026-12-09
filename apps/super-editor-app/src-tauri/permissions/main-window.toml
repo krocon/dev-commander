@@ -53,4 +53,6 @@ permissions = [
   "allow-editor-get-outline",
   "allow-editor-get-folds",
   "allow-editor-get-sticky-lines",
+  "allow-editor-get-enclosing-block",
+  "allow-editor-get-recent-edits",
 ]
