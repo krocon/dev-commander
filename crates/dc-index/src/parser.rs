@@ -52,16 +52,35 @@ pub fn to_rel_path(workspace_root: &Path, abs_path: &Path) -> Option<String> {
 /// Detects a canonical language identifier from a file path or extension.
 pub fn detect_language(rel_path: &str) -> &'static str {
     let lower = rel_path.to_ascii_lowercase();
-    let ext = Path::new(&lower)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("");
+    let path = Path::new(&lower);
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        if name == "dockerfile"
+            || name.starts_with("dockerfile.")
+            || name == "containerfile"
+            || name.starts_with("containerfile.")
+        {
+            return "dockerfile";
+        }
+        if matches!(name, "gemfile" | "rakefile" | "guardfile" | "vagrantfile") {
+            return "ruby";
+        }
+        if matches!(name, "go.mod" | "go.work") {
+            return "go";
+        }
+        if name == "package.swift" {
+            return "swift";
+        }
+        if name == "build.zig" || name == "build.zig.zon" {
+            return "zig";
+        }
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     match ext {
         "ts" | "tsx" | "mts" | "cts" => "typescript",
         "js" | "jsx" | "mjs" | "cjs" => "javascript",
         "rs" => "rust",
         "java" => "java",
-        "sql" => "sql",
+        "sql" | "ddl" | "dml" => "sql",
         "css" => "css",
         "scss" | "sass" | "less" => "scss",
         "html" | "htm" => "html",
@@ -69,10 +88,25 @@ pub fn detect_language(rel_path: &str) -> &'static str {
         "toml" => "toml",
         "yaml" | "yml" => "yaml",
         "xml" | "svg" => "xml",
-        "md" | "markdown" => "markdown",
-        "sh" | "bash" | "zsh" => "shell",
+        "md" | "markdown" | "mdx" => "markdown",
+        "sh" | "bash" | "zsh" | "ksh" => "bash",
         "py" | "pyi" | "pyw" => "python",
         "go" => "go",
+        "c" | "h" => "c",
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
+        "cs" | "csx" => "csharp",
+        "php" | "phtml" => "php",
+        "rb" | "rake" | "gemspec" => "ruby",
+        "kt" | "kts" => "kotlin",
+        "swift" => "swift",
+        "dockerfile" | "containerfile" => "dockerfile",
+        "vue" => "vue",
+        "svelte" => "svelte",
+        "graphql" | "gql" => "graphql",
+        "lua" => "lua",
+        "zig" | "zon" => "zig",
+        "tf" | "tfvars" | "hcl" => "hcl",
+        "proto" => "protobuf",
         _ => "text",
     }
 }

@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 dc-core.workspace = true
+dc-editor-core.workspace = true
 ignore.workspace = true
 notify.workspace = true
 regex.workspace = true

@@ -2,6 +2,7 @@
 
 pub mod host;
 pub mod importer;
+pub mod language_packs;
 pub mod marketplace;
 pub mod models;
 pub mod open_vsx;
@@ -20,6 +21,13 @@ pub use importer::{
     import_vscode_snippets_json, import_vscode_tasks_json, import_vscode_theme_json,
     import_webstorm_live_templates_xml, normalize_hex_color, preview_vscode_migration,
     run_migration_import, strip_jsonc,
+};
+pub use language_packs::{
+    InstalledLanguagePackResult, LANGUAGE_PACK_FALLBACK_MANIFEST_FILE, LANGUAGE_PACK_MANIFEST_FILE,
+    LANGUAGE_PACKS_STATE_FILE, LanguagePacksStateFile, install_language_pack_extension,
+    is_valid_language_pack_id, language_packs_root, language_packs_state_path,
+    set_language_pack_enabled, sync_language_packs_into_registry,
+    uninstall_language_pack_extension,
 };
 pub use marketplace::{
     InstallPackageRequest, InstalledPackageLock, MARKETPLACE_LOCK_FILE_NAME, MarketplaceCategory,

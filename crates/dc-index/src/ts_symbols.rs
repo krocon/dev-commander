@@ -1,48 +1,112 @@
-//! Tree-sitter AST-based symbol extraction for TypeScript/TSX, JavaScript/JSX, Rust, Python, Java, SQL, and CSS (`crates/dc-index`).
+//! Tree-sitter AST-based symbol extraction (`crates/dc-index`).
+//!
+//! Uses compiled-in native Tree-sitter walkers for the 7 core native languages and
+//! generically extracts symbols via the loaded language pack's `outline.scm` query
+//! for all 19 bundled WASM language packs and any `dc-ext` installed language packs.
 
 use crate::models::IndexedSymbol;
+use std::path::Path;
 use tree_sitter::{Language, Node, Parser};
 
 const MAX_SIGNATURE_CHARS: usize = 160;
 
-/// Extracts AST-accurate symbols using `tree-sitter` grammars.
+/// Extracts AST-accurate symbols using `tree-sitter` grammars (native walkers for core
+/// languages, generic `outline.scm` query extraction for all WASM & extension language packs).
 ///
-/// Returns `Some(symbols)` when a Tree-sitter grammar handles `language`, or `None`
-/// for unsupported languages so callers can fall back cleanly.
+/// Returns `Some(symbols)` when a grammar or language pack handles `(rel_path, language)`,
+/// or `None` for unsupported languages so callers can fall back cleanly.
 pub fn extract_symbols_treesitter(
     rel_path: &str,
     language: &str,
     text: &str,
 ) -> Option<Vec<IndexedSymbol>> {
-    let ts_lang = resolve_language(rel_path, language)?;
-    let mut parser = Parser::new();
-    parser.set_language(&ts_lang).ok()?;
-    let tree = parser.parse(text, None)?;
-    let root = tree.root_node();
+    if let Some(ts_lang) = resolve_language(rel_path, language) {
+        let mut parser = Parser::new();
+        parser.set_language(&ts_lang).ok()?;
+        let tree = parser.parse(text, None)?;
+        let root = tree.root_node();
 
-    let mut symbols = Vec::new();
-    match language {
-        "typescript" | "javascript" => {
-            walk_ts_js(rel_path, text, root, None, false, &mut symbols);
+        let mut symbols = Vec::new();
+        match language {
+            "typescript" | "javascript" => {
+                walk_ts_js(rel_path, text, root, None, false, &mut symbols);
+            }
+            "java" => {
+                walk_java(rel_path, text, root, None, &mut symbols);
+            }
+            "rust" => {
+                walk_rust(rel_path, text, root, None, &mut symbols);
+            }
+            "python" => {
+                walk_python(rel_path, text, root, None, &mut symbols);
+            }
+            "sql" => {
+                walk_sql(rel_path, text, root, &mut symbols);
+            }
+            "css" | "scss" => {
+                walk_css(rel_path, text, root, &mut symbols);
+            }
+            _ => return None,
         }
-        "java" => {
-            walk_java(rel_path, text, root, None, &mut symbols);
-        }
-        "rust" => {
-            walk_rust(rel_path, text, root, None, &mut symbols);
-        }
-        "python" => {
-            walk_python(rel_path, text, root, None, &mut symbols);
-        }
-        "sql" => {
-            walk_sql(rel_path, text, root, &mut symbols);
-        }
-        "css" | "scss" => {
-            walk_css(rel_path, text, root, &mut symbols);
-        }
-        _ => return None,
+        return Some(symbols);
     }
+
+    // Generic language-pack outline.scm extraction (covers all 19 WASM packs + dc-ext packs).
+    let pack_id = resolve_pack_id(rel_path, language)?;
+    let outline_symbols = dc_editor_core::extract_outline_symbols_for_pack(&pack_id, text)?;
+    let symbols = outline_symbols
+        .into_iter()
+        .map(|sym| {
+            let exported = is_pack_symbol_exported(&pack_id, &sym.name, &sym.signature);
+            IndexedSymbol {
+                rel_path: rel_path.to_owned(),
+                name: sym.name,
+                kind: sym.kind,
+                container: None,
+                signature: sym.signature,
+                line: u32::try_from(sym.start_line).unwrap_or(u32::MAX),
+                column: u32::try_from(sym.start_col + 1).unwrap_or(u32::MAX),
+                exported,
+            }
+        })
+        .collect();
     Some(symbols)
+}
+
+fn resolve_pack_id(rel_path: &str, language: &str) -> Option<String> {
+    if let Some(detected) =
+        dc_editor_core::detect_language_pack_id_for_path(Some(Path::new(rel_path)), None)
+    {
+        return Some(detected);
+    }
+    let lower = language.to_ascii_lowercase();
+    let normalized = match lower.as_str() {
+        "shell" | "sh" | "zsh" => "bash",
+        "c_sharp" | "cs" => "csharp",
+        "c++" | "cxx" => "cpp",
+        "terraform" | "tf" => "hcl",
+        "proto" => "protobuf",
+        "gql" => "graphql",
+        "yml" => "yaml",
+        other => other,
+    };
+    if normalized.is_empty() || normalized == "text" || normalized == "plaintext" {
+        None
+    } else {
+        Some(normalized.to_owned())
+    }
+}
+
+fn is_pack_symbol_exported(pack_id: &str, name: &str, signature: &str) -> bool {
+    match pack_id {
+        "go" => name.chars().next().is_some_and(char::is_uppercase),
+        "zig" | "kotlin" | "swift" | "csharp" | "php" => {
+            signature.starts_with("pub ")
+                || signature.starts_with("public ")
+                || !signature.starts_with("private ")
+        }
+        _ => true,
+    }
 }
 
 fn resolve_language(rel_path: &str, language: &str) -> Option<Language> {
@@ -1013,5 +1077,73 @@ public class UserService {
         assert_eq!(imports[0].kind, "import");
         assert_eq!(imports[1].specifier, "java.util.Objects.requireNonNull");
         assert_eq!(imports[1].kind, "import-static");
+    }
+
+    #[test]
+    fn extracts_symbols_generically_via_outline_scm_for_wasm_language_packs() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            (
+                "cmd/server/main.go",
+                "package main\ntype Server struct { Port int }\nfunc StartServer(s Server) {}\n",
+                &["Server", "StartServer"],
+            ),
+            (
+                "app/Service.php",
+                "<?php\nnamespace App;\nclass PaymentService {\n  public function charge(): void {}\n}\n",
+                &["PaymentService", "charge"],
+            ),
+            (
+                "lib/billing.rb",
+                "module Billing\n  class Ledger\n    def balance\n      0\n    end\n  end\nend\n",
+                &["Billing", "Ledger", "balance"],
+            ),
+            (
+                "src/Engine.kt",
+                "package acme\nclass Engine {\n  fun boot() {}\n}\n",
+                &["Engine", "boot"],
+            ),
+            (
+                "include/widget.cpp",
+                "namespace ui { class Widget { void render() {} }; }\n",
+                &["Widget", "render"],
+            ),
+            (
+                "src/Worker.cs",
+                "namespace App { public class Worker { public void Execute() {} } }\n",
+                &["Worker", "Execute"],
+            ),
+            (
+                "schema/api.proto",
+                "syntax = \"proto3\";\npackage acme.v1;\nmessage Order { string id = 1; }\nservice OrderApi { rpc GetOrder (Order) returns (Order); }\n",
+                &["Order", "OrderApi", "GetOrder"],
+            ),
+            (
+                "infra/main.tf",
+                "resource \"aws_s3_bucket\" \"data\" {\n  bucket = \"acme\"\n}\n",
+                &["resource", "bucket"],
+            ),
+            (
+                "src/math.zig",
+                "pub fn multiply(a: i32, b: i32) i32 { return a * b; }\n",
+                &["multiply"],
+            ),
+            (
+                "scripts/init.lua",
+                "local function setup_env()\n  return true\nend\n",
+                &["setup_env"],
+            ),
+        ];
+
+        for &(rel_path, source, expected_names) in cases {
+            let lang = detect_language(rel_path);
+            let symbols = crate::parser::extract_symbols(rel_path, lang, source);
+            for expected in expected_names {
+                assert!(
+                    symbols.iter().any(|s| s.name == *expected),
+                    "expected symbol '{expected}' in {rel_path} (lang={lang}), got: {:?}",
+                    symbols.iter().map(|s| &s.name).collect::<Vec<_>>()
+                );
+            }
+        }
     }
 }
