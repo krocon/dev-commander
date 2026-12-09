@@ -159,6 +159,7 @@ import {
   InlineEditMentionOption,
   InlineEditSubmitEvent,
 } from './editor-inline-edit-zone.component';
+import { EditorNextEditBannerComponent } from './editor-next-edit-banner.component';
 import {
   InlineEditAnchor,
   InlineEditHunk,
@@ -224,6 +225,7 @@ const IS_MAC =
     EditorHunkPeekComponent,
     EditorPeekZoneComponent,
     EditorInlineEditZoneComponent,
+    EditorNextEditBannerComponent,
     EditorClipboardPopupComponent,
     EditorImageViewerComponent,
     EditorSvgPreviewComponent,
@@ -513,6 +515,14 @@ const IS_MAC =
                     [style.left.px]="verticalRulerLeftPx()"
                     aria-hidden="true"
                   ></div>
+                }
+
+                @if (crossFileNextEditProposal(); as cfProp) {
+                  <dc-editor-next-edit-banner
+                    [proposal]="cfProp"
+                    (jumpRequested)="handleNextEditTab()"
+                    (dismissRequested)="clearNextEditProposal()"
+                  />
                 }
 
                 @for (line of primaryLines(); track line.lineNumber) {
@@ -3562,6 +3572,15 @@ export class SuperEditorComponent {
     return isNextEditProposalFresh(prop, bufId, ver) ? prop : null;
   });
 
+  readonly crossFileNextEditProposal = computed<EditorNextEditProposal | null>(() => {
+    const prop = this.activeNextEditProposal();
+    const bufId = this.activeBufferId();
+    if (!prop || !bufId || prop.targetBufferId === bufId) {
+      return null;
+    }
+    return prop;
+  });
+
   readonly nextEditHintLabel = computed<string>(() => {
     const prop = this.activeNextEditProposal();
     const frame = this.primaryFrame();
@@ -3905,7 +3924,19 @@ export class SuperEditorComponent {
       }
     });
     effect(() => {
-      this.activeFrameChange.emit(this.primaryFrame());
+      const frame = this.primaryFrame();
+      const bufId = this.activeBufferId();
+      if (frame && bufId && frame.documentRevision !== undefined) {
+        this.syncBufferRevisionFromFrame(bufId, frame);
+      }
+      this.activeFrameChange.emit(frame);
+    });
+    effect(() => {
+      const secFrame = this.secondaryFrame();
+      const secId = this.secondaryBufferId();
+      if (secFrame && secId && secFrame.documentRevision !== undefined) {
+        this.syncBufferRevisionFromFrame(secId, secFrame);
+      }
     });
     effect(() => {
       if (!this.isImageActiveBuffer()) {
@@ -4930,10 +4961,34 @@ export class SuperEditorComponent {
   }
 
   /**
-   * Returns the monotonic client-tracked revision of `bufferId` (incremented on every mutation).
+   * Returns the authoritative document revision for `bufferId` synchronized from Rust
+   * `ViewportFrame.documentRevision` (eliminating client-counter drift across undo/redo/reformat).
    */
   getBufferVersion(bufferId: string): number {
+    if (bufferId === this.activeBufferId()) {
+      const rev = this.primaryFrame()?.documentRevision;
+      if (rev !== undefined) {
+        return rev;
+      }
+    }
+    if (bufferId === this.secondaryBufferId()) {
+      const rev = this.secondaryFrame()?.documentRevision;
+      if (rev !== undefined) {
+        return rev;
+      }
+    }
     return this.bufferVersions.get(bufferId) ?? 0;
+  }
+
+  private syncBufferRevisionFromFrame(bufferId: string, frame: ViewportFrame): number {
+    const prev = this.bufferVersions.get(bufferId) ?? 0;
+    const rev = frame.documentRevision !== undefined ? frame.documentRevision : prev;
+    this.bufferVersions.set(bufferId, rev);
+    const activeNe = this.nextEditProposal();
+    if (activeNe && activeNe.targetBufferId === bufferId && activeNe.expectedVersion !== rev) {
+      this.clearNextEditProposal();
+    }
+    return rev;
   }
 
   /**
@@ -5318,17 +5373,27 @@ export class SuperEditorComponent {
   }
 
   protected async onInlineEditApplied(ev: InlineEditApplyEvent): Promise<void> {
-    await this.applyInlineAnchoredEdit(ev.anchor, ev.finalCode);
-    this.closeInlineEdit();
+    const applied = await this.applyInlineAnchoredEdit(ev.anchor, ev.finalCode);
+    if (applied) {
+      this.closeInlineEdit();
+    }
   }
 
   /**
    * Replaces the exact Rope-anchored span `(startLine, startColumn)..(endLine, endColumn)`
    * in a single atomic Undo step. Never searches full document text (`indexOf` removed).
+   * Rejects stale anchors when the buffer revision changed since the inline edit was anchored.
    */
   async applyInlineAnchoredEdit(anchor: InlineEditAnchor, replacement: string): Promise<boolean> {
     const id = anchor.bufferId || this.activeBufferId();
     if (!id || !this.guardWritable()) {
+      return false;
+    }
+    const currentVersion = this.getBufferVersion(id);
+    if (anchor.bufferVersion !== currentVersion) {
+      this.inlineEditError.set(
+        `Buffer changed since this inline edit was anchored (expected rev ${anchor.bufferVersion}, current rev ${currentVersion}). Re-open inline edit to avoid overwriting shifted lines.`,
+      );
       return false;
     }
     const frame = await this.backend.replaceRange(
@@ -9357,7 +9422,10 @@ export class SuperEditorComponent {
   }
 
   private applyMutatedFrame(pane: EditorViewId, bufferId: string, frame: ViewportFrame): void {
-    const nextVer = (this.bufferVersions.get(bufferId) ?? 0) + 1;
+    const nextVer =
+      frame.documentRevision !== undefined
+        ? frame.documentRevision
+        : (this.bufferVersions.get(bufferId) ?? 0) + 1;
     this.bufferVersions.set(bufferId, nextVer);
     const activeNe = this.nextEditProposal();
     if (activeNe && activeNe.targetBufferId === bufferId && activeNe.expectedVersion !== nextVer) {

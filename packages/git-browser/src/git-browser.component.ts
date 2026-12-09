@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import {
   DIFF_BACKEND_API,
+  DiffInlineReviewComment,
   FileCompareComponent,
   FileCompareSaveEvent,
 } from '@dev-commander/file-compare';
@@ -1360,6 +1361,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
                       [rightLabel]="diffPair.rightLabel"
                       [leftContent]="diffPair.leftContent"
                       [rightContent]="diffPair.rightContent"
+                      [inlineReviewComments]="reviewCommentsForFile(diffPair.path)"
+                      (fixReviewCommentRequested)="onInlineDiffReviewFixWithAgent($event)"
                     />
                   </div>
                 </div>
@@ -1720,9 +1723,11 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     [rightPath]="resolveWorkingFileFullPath(pair.path)"
                     [leftContent]="pair.leftContent"
                     [rightContent]="pair.rightContent"
+                    [inlineReviewComments]="reviewCommentsForFile(pair.path)"
                     (leftContentChange)="onWorkingCompareLeftChange($event)"
                     (rightContentChange)="onWorkingCompareRightChange($event)"
                     (saveFileRequested)="onWorkingCompareSave($event)"
+                    (fixReviewCommentRequested)="onInlineDiffReviewFixWithAgent($event)"
                   />
                 </div>
               }
@@ -5376,6 +5381,43 @@ export class GitBrowserComponent {
 
   fixReviewFindingWithAgent(finding: GitBranchReviewFinding): void {
     this.fixReviewFindingWithAgentRequested.emit(finding);
+  }
+
+  reviewCommentsForFile(filePath: string | null | undefined): readonly DiffInlineReviewComment[] {
+    const rev = this.aiReviewResult();
+    if (!rev || !filePath) {
+      return [];
+    }
+    const target = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+    return rev.findings.filter((f) => {
+      const fNorm = f.filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+      return fNorm === target || target.endsWith(`/${fNorm}`) || fNorm.endsWith(`/${target}`);
+    });
+  }
+
+  onInlineDiffReviewFixWithAgent(comment: DiffInlineReviewComment): void {
+    const match = this.aiReviewResult()?.findings.find((f) => f.id === comment.id);
+    if (match) {
+      this.fixReviewFindingWithAgent(match);
+      return;
+    }
+    this.fixReviewFindingWithAgent({
+      id: comment.id,
+      filePath: comment.filePath,
+      line: comment.line,
+      category:
+        comment.category === 'bug' ||
+        comment.category === 'security' ||
+        comment.category === 'performance' ||
+        comment.category === 'maintainability' ||
+        comment.category === 'missingTest'
+          ? comment.category
+          : 'bug',
+      severity: comment.severity,
+      title: comment.title,
+      message: comment.message,
+      suggestedFix: comment.suggestedFix ?? null,
+    });
   }
 
   onAiBaseBranchInput(event: Event): void {

@@ -500,4 +500,311 @@ describe('Prompt 017: Next-Edit, Streamed Inline-Edit (Rope Anchors), AI Git & T
     expect(wb.inlineCompletionStatusBarState()).toBe('off');
     expect(pill?.textContent).toContain('AI: Off');
   });
+
+  it('Finding 3: Buffer version stays synchronized with authoritative ViewportFrame.documentRevision across undo, empty undo, and reformat', async () => {
+    const editorBackend = new InMemoryEditorBackend();
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [{ provide: EDITOR_BACKEND_API, useValue: editorBackend }],
+    });
+
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    fixture.componentRef.setInput('initialBuffers', [
+      {
+        title: 'rev.ts',
+        path: '/ws/rev.ts',
+        language: 'typescript',
+        text: 'const a = 1;\n',
+      },
+    ]);
+    fixture.componentRef.setInput('nextEditEnabled', true);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 40));
+    fixture.detectChanges();
+
+    const editor = fixture.componentInstance;
+    const bufId = editor.activeBufferId()!;
+    const v0 = editor.getBufferVersion(bufId);
+    expect(v0).toBe(0);
+
+    // Empty undo must NOT drift client bufferVersion away from authoritative frame.documentRevision!
+    const emptyUndoFrame = await editorBackend.undo(bufId);
+    editor.primaryFrame.set(emptyUndoFrame);
+    fixture.detectChanges();
+    expect(emptyUndoFrame.documentRevision).toBe(0);
+    expect(editor.getBufferVersion(bufId)).toBe(0);
+
+    // Real edit increments authoritative documentRevision
+    const editedFrame = await editorBackend.replaceRange(
+      bufId,
+      { line: 1, column: 1 },
+      { line: 1, column: 13 },
+      'const a = 2;',
+    );
+    editor.primaryFrame.set(editedFrame);
+    fixture.detectChanges();
+    expect(editedFrame.documentRevision).toBe(1);
+    expect(editor.getBufferVersion(bufId)).toBe(1);
+
+    // Undo updates authoritative documentRevision to 2
+    const undoFrame = await editorBackend.undo(bufId);
+    editor.primaryFrame.set(undoFrame);
+    fixture.detectChanges();
+    expect(undoFrame.documentRevision).toBe(2);
+    expect(editor.getBufferVersion(bufId)).toBe(2);
+
+    // A Next-Edit proposal anchored to the exact post-undo revision MUST be accepted (not discarded as stale!)
+    editor.setNextEditProposal({
+      proposalId: 'ne-post-undo',
+      targetBufferId: bufId,
+      targetFilePath: '/ws/rev.ts',
+      expectedVersion: undoFrame.documentRevision!,
+      startLine: 1,
+      startColumn: 1,
+      endLine: 1,
+      endColumn: 13,
+      originalText: 'const a = 1;',
+      replacementText: 'const a = 42;',
+      rationale: 'Update constant',
+      providerLabel: 'Local',
+      model: 'fast',
+      latencyMs: 10,
+    });
+    expect(editor.activeNextEditProposal()?.proposalId).toBe('ne-post-undo');
+  });
+
+  it('Finding 4: Cross-file Next-Edit proposal renders visible banner in DOM and Tab jumps to target file', async () => {
+    const editorBackend = new InMemoryEditorBackend();
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [{ provide: EDITOR_BACKEND_API, useValue: editorBackend }],
+    });
+
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    fixture.componentRef.setInput('initialBuffers', [
+      {
+        id: 'buf-a',
+        title: 'caller.ts',
+        path: '/ws/caller.ts',
+        language: 'typescript',
+        text: 'import { sum } from "./math";\nconsole.log(sum(1, 2));\n',
+      },
+      {
+        id: 'buf-b',
+        title: 'math.ts',
+        path: '/ws/math.ts',
+        language: 'typescript',
+        text: 'export function sum(a: number, b: number) {\n  return a + b;\n}\n',
+      },
+    ]);
+    fixture.componentRef.setInput('nextEditEnabled', true);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 40));
+    fixture.detectChanges();
+
+    const editor = fixture.componentInstance;
+    const jumpedTo: EditorNextEditProposal[] = [];
+    editor.nextEditCrossFileJumpRequested.subscribe((p) => jumpedTo.push(p));
+
+    // Active buffer is buf-a; proposal targets buf-b!
+    const crossProp: EditorNextEditProposal = {
+      proposalId: 'ne-cross-1',
+      targetBufferId: 'buf-b',
+      targetFilePath: '/ws/math.ts',
+      expectedVersion: 0,
+      startLine: 2,
+      startColumn: 3,
+      endLine: 2,
+      endColumn: 16,
+      originalText: 'return a + b;',
+      replacementText: 'return a + b + c;',
+      rationale: 'Sync math.ts with caller',
+      providerLabel: 'Cloud',
+      model: 'fast',
+      latencyMs: 25,
+    };
+    editor.setNextEditProposal(crossProp);
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const banner = el.querySelector('[data-testid="next-edit-cross-file-banner"]');
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain('/ws/math.ts:2');
+    expect(banner?.textContent).toContain('return a + b + c;');
+
+    const handled = await editor.handleNextEditTab();
+    expect(handled).toBe(true);
+    expect(jumpedTo.length).toBe(1);
+    expect(jumpedTo[0]?.targetFilePath).toBe('/ws/math.ts');
+  });
+
+  it('Finding 5: Inline-Edit forwards mention path and enclosingNodeKind to streamInlineEdit', async () => {
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [IdeWorkbenchController],
+    });
+    const wb = TestBed.inject(IdeWorkbenchController);
+    const editorFixture = TestBed.createComponent(SuperEditorComponent);
+    editorFixture.componentRef.setInput('initialBuffers', [
+      {
+        title: 'fn.ts',
+        path: '/ws/src/fn.ts',
+        language: 'typescript',
+        text: 'export function greet() {\n  return "hi";\n}\n',
+      },
+    ]);
+    editorFixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 30));
+    wb.editorRef.set(editorFixture.componentInstance);
+
+    const streamSpy = vi.spyOn(wb.aiAssistantService, 'streamInlineEdit').mockResolvedValue({
+      originalCode: 'export function greet() {\n  return "hi";\n}',
+      proposedCode: 'export function greet() {\n  return "hello";\n}',
+      summary: 'Updated greeting',
+      providerLabel: 'Test',
+      model: 'test-model',
+    });
+
+    await wb.onInlineEditStreamRequested({
+      anchor: {
+        bufferId: editorFixture.componentInstance.activeBufferId()!,
+        bufferVersion: 0,
+        startLine: 1,
+        startColumn: 1,
+        endLine: 3,
+        endColumn: 2,
+        mode: 'enclosingBlock',
+        nodeKind: 'function_declaration',
+      },
+      filePath: '/ws/src/fn.ts',
+      language: 'typeScript',
+      originalCode: 'export function greet() {\n  return "hi";\n}',
+      surroundingPrefix: '',
+      surroundingSuffix: '',
+      instruction: 'return hello',
+      isFollowUp: false,
+      mentions: [
+        {
+          id: 'm-1',
+          kind: 'file',
+          label: '@file:rules.ts',
+          path: 'src/rules.ts',
+          content: 'export const GREETING = "hello";',
+          tokenEstimate: 10,
+        },
+      ],
+    });
+
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    const callArg = streamSpy.mock.calls[0]?.[0];
+    expect(callArg?.enclosingNodeKind).toBe('function_declaration');
+    expect(callArg?.extraContext?.items[0]?.path).toBe('src/rules.ts');
+  });
+
+  it('Finding 6: Git-Browser Branch-Diff Review renders findings as inline comments at the matching diff line with Fix with Agent', async () => {
+    const gitBackend = new InMemoryGitBackend();
+    const diffBackend = new InMemoryDiffBackend();
+    TestBed.configureTestingModule({
+      imports: [GitBrowserComponent],
+      providers: [
+        { provide: GIT_BACKEND_API, useValue: gitBackend },
+        { provide: DIFF_BACKEND_API, useValue: diffBackend },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(GitBrowserComponent);
+    fixture.componentRef.setInput('aiAvailable', true);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 40));
+
+    const gb = fixture.componentInstance;
+    gb.setTab('commit');
+    gb.activeWorkingDiff.set({
+      path: 'src/auth.ts',
+      leftLabel: 'HEAD',
+      rightLabel: 'Working Tree',
+      leftContent: 'export function login(u: string) {\n  return u;\n}\n',
+      rightContent: 'export function login(u: string) {\n  eval(u);\n  return u;\n}\n',
+    });
+    gb.aiReviewResult.set({
+      baseBranch: 'main',
+      headBranch: 'feature/auth',
+      excludedFiles: 0,
+      redactedSecrets: 0,
+      truncated: false,
+      providerLabel: 'Test LLM',
+      model: 'test-model',
+      findings: [
+        {
+          id: 'rev-1',
+          filePath: 'src/auth.ts',
+          line: 2,
+          category: 'security',
+          severity: 'critical',
+          title: 'Avoid eval on user input',
+          message: 'Direct eval() introduces code injection risk.',
+          suggestedFix: 'Remove eval(u) and parse input safely.',
+        },
+      ],
+    });
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 40));
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const inlineComment = el.querySelector('[data-testid="git-diff-inline-review-comment"]');
+    expect(inlineComment).not.toBeNull();
+    expect(inlineComment?.getAttribute('data-line')).toBe('2');
+    expect(inlineComment?.textContent).toContain('Avoid eval on user input');
+
+    const agentRequested: unknown[] = [];
+    gb.fixReviewFindingWithAgentRequested.subscribe((f) => agentRequested.push(f));
+    (
+      el.querySelector('[data-testid="git-diff-inline-fix-agent-btn"]') as HTMLButtonElement
+    ).click();
+    expect(agentRequested.length).toBe(1);
+  });
+
+  it('Finding 9: applyInlineAnchoredEdit rejects stale anchor when buffer revision changed and refuses to overwrite shifted lines', async () => {
+    const editorBackend = new InMemoryEditorBackend();
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [{ provide: EDITOR_BACKEND_API, useValue: editorBackend }],
+    });
+
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    fixture.componentRef.setInput('initialBuffers', [
+      {
+        title: 'conflict.ts',
+        path: '/ws/conflict.ts',
+        language: 'typescript',
+        text: 'const a = 1;\nconst b = 2;\n',
+      },
+    ]);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 40));
+    fixture.detectChanges();
+
+    const editor = fixture.componentInstance;
+    const bufId = editor.activeBufferId()!;
+    const anchor = await editor.openInlineEdit();
+    expect(anchor).not.toBeNull();
+
+    // Mutate buffer AFTER inline edit was anchored (simulating concurrent edit shifting lines)
+    const mutated = await editorBackend.replaceRange(
+      bufId,
+      { line: 1, column: 1 },
+      { line: 1, column: 1 },
+      '// inserted header\n',
+    );
+    editor.primaryFrame.set(mutated);
+    fixture.detectChanges();
+
+    const applied = await editor.applyInlineAnchoredEdit(anchor!, 'const OVERWRITTEN = true;');
+    expect(applied).toBe(false);
+    expect(editor.inlineEditError()).toContain(
+      'Buffer changed since this inline edit was anchored',
+    );
+    expect(await editorBackend.getBufferText(bufId)).toContain('// inserted header\nconst a = 1;');
+  });
 });

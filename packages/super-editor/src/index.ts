@@ -22,6 +22,7 @@ export * from './editor-overlays.component';
 export * from './editor-pickers.component';
 export * from './editor-image-viewer.component';
 export * from './editor-inline-edit-zone.component';
+export * from './editor-next-edit-banner.component';
 export * from './editor-svg-preview.component';
 export * from './super-editor.component';
 export * from './ide-features';

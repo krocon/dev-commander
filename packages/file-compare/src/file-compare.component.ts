@@ -66,6 +66,17 @@ export interface FileCompareSaveEvent {
   readonly content: string;
 }
 
+export interface DiffInlineReviewComment {
+  readonly id: string;
+  readonly filePath: string;
+  readonly line: number;
+  readonly severity: 'critical' | 'high' | 'medium' | 'low';
+  readonly category: string;
+  readonly title: string;
+  readonly message: string;
+  readonly suggestedFix?: string | null;
+}
+
 interface CompareUndoSnapshot {
   readonly leftContent: string;
   readonly rightContent: string;
@@ -919,6 +930,41 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                           }
                         </div>
                       </div>
+                      @if (row.rightLine !== null) {
+                        @for (
+                          comment of inlineReviewCommentsForLine(row.rightLine);
+                          track comment.id
+                        ) {
+                          <div
+                            class="dc-fc-inline-review-comment"
+                            data-testid="git-diff-inline-review-comment"
+                            [attr.data-line]="comment.line"
+                            [attr.data-severity]="comment.severity"
+                            role="note"
+                          >
+                            <div class="dc-fc-irc-head">
+                              <span class="dc-fc-irc-sev" [attr.data-severity]="comment.severity">{{
+                                comment.severity
+                              }}</span>
+                              <span class="dc-fc-irc-cat">{{ comment.category }}</span>
+                              <strong class="dc-fc-irc-title">{{ comment.title }}</strong>
+                              <button
+                                type="button"
+                                class="dc-fc-mini-btn ai"
+                                data-testid="git-diff-inline-fix-agent-btn"
+                                (click)="fixReviewCommentRequested.emit(comment)"
+                              >
+                                <dc-icon name="sparkles" [size]="11" tone="accent" />
+                                <span>Fix with Agent</span>
+                              </button>
+                            </div>
+                            <p class="dc-fc-irc-msg">{{ comment.message }}</p>
+                            @if (comment.suggestedFix) {
+                              <pre class="dc-fc-irc-fix">{{ comment.suggestedFix }}</pre>
+                            }
+                          </div>
+                        }
+                      }
                     }
                   }
                 </div>
@@ -1078,6 +1124,41 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                           }
                         </div>
                       </div>
+                      @if (row.rightLine !== null) {
+                        @for (
+                          comment of inlineReviewCommentsForLine(row.rightLine);
+                          track comment.id
+                        ) {
+                          <div
+                            class="dc-fc-inline-review-comment"
+                            data-testid="git-diff-inline-review-comment"
+                            [attr.data-line]="comment.line"
+                            [attr.data-severity]="comment.severity"
+                            role="note"
+                          >
+                            <div class="dc-fc-irc-head">
+                              <span class="dc-fc-irc-sev" [attr.data-severity]="comment.severity">{{
+                                comment.severity
+                              }}</span>
+                              <span class="dc-fc-irc-cat">{{ comment.category }}</span>
+                              <strong class="dc-fc-irc-title">{{ comment.title }}</strong>
+                              <button
+                                type="button"
+                                class="dc-fc-mini-btn ai"
+                                data-testid="git-diff-inline-fix-agent-btn"
+                                (click)="fixReviewCommentRequested.emit(comment)"
+                              >
+                                <dc-icon name="sparkles" [size]="11" tone="accent" />
+                                <span>Fix with Agent</span>
+                              </button>
+                            </div>
+                            <p class="dc-fc-irc-msg">{{ comment.message }}</p>
+                            @if (comment.suggestedFix) {
+                              <pre class="dc-fc-irc-fix">{{ comment.suggestedFix }}</pre>
+                            }
+                          </div>
+                        }
+                      }
                     }
                   }
                 </div>
@@ -1147,6 +1228,41 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                       }
                     </span>
                   </div>
+                  @if (line.rightLine !== null) {
+                    @for (
+                      comment of inlineReviewCommentsForLine(line.rightLine);
+                      track comment.id
+                    ) {
+                      <div
+                        class="dc-fc-inline-review-comment"
+                        data-testid="git-diff-inline-review-comment"
+                        [attr.data-line]="comment.line"
+                        [attr.data-severity]="comment.severity"
+                        role="note"
+                      >
+                        <div class="dc-fc-irc-head">
+                          <span class="dc-fc-irc-sev" [attr.data-severity]="comment.severity">{{
+                            comment.severity
+                          }}</span>
+                          <span class="dc-fc-irc-cat">{{ comment.category }}</span>
+                          <strong class="dc-fc-irc-title">{{ comment.title }}</strong>
+                          <button
+                            type="button"
+                            class="dc-fc-mini-btn ai"
+                            data-testid="git-diff-inline-fix-agent-btn"
+                            (click)="fixReviewCommentRequested.emit(comment)"
+                          >
+                            <dc-icon name="sparkles" [size]="11" tone="accent" />
+                            <span>Fix with Agent</span>
+                          </button>
+                        </div>
+                        <p class="dc-fc-irc-msg">{{ comment.message }}</p>
+                        @if (comment.suggestedFix) {
+                          <pre class="dc-fc-irc-fix">{{ comment.suggestedFix }}</pre>
+                        }
+                      </div>
+                    }
+                  }
                 }
               }
             </div>
@@ -2530,6 +2646,79 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       color: var(--dc-danger);
       font-size: 11px;
     }
+
+    .dc-fc-inline-review-comment {
+      margin: 4px 10px 6px 46px;
+      padding: 6px 10px;
+      border-left: 3px solid var(--dc-accent);
+      border-top: 1px solid var(--dc-border-subtle);
+      border-right: 1px solid var(--dc-border-subtle);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-elevated, var(--dc-bg-surface));
+      color: var(--dc-text);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-family: var(--dc-font-ui);
+      font-size: 12px;
+      white-space: normal;
+    }
+
+    .dc-fc-inline-review-comment[data-severity='critical'],
+    .dc-fc-inline-review-comment[data-severity='high'] {
+      border-left-color: var(--dc-danger);
+    }
+
+    .dc-fc-irc-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .dc-fc-irc-sev {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 1px 6px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-hover);
+      color: var(--dc-text);
+    }
+
+    .dc-fc-irc-sev[data-severity='critical'],
+    .dc-fc-irc-sev[data-severity='high'] {
+      color: var(--dc-danger);
+    }
+
+    .dc-fc-irc-cat {
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-fc-irc-title {
+      font-size: 12px;
+      color: var(--dc-text);
+    }
+
+    .dc-fc-irc-msg {
+      margin: 0;
+      color: var(--dc-text-muted);
+      line-height: 1.4;
+    }
+
+    .dc-fc-irc-fix {
+      margin: 0;
+      padding: 4px 6px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      white-space: pre-wrap;
+    }
   `,
 })
 export class FileCompareComponent {
@@ -2551,6 +2740,7 @@ export class FileCompareComponent {
   readonly mergeTargetPath = model<string>('');
   readonly aiAvailable = input<boolean>(false);
   readonly aiDisabledHint = input<string>('Configure an AI provider in Settings');
+  readonly inlineReviewComments = input<readonly DiffInlineReviewComment[]>([]);
   readonly mergeAiSuggester = input<
     | ((req: {
         readonly filePath: string;
@@ -2590,6 +2780,27 @@ export class FileCompareComponent {
   readonly fileOpened = output<FileComparePair>();
   readonly saveFileRequested = output<FileCompareSaveEvent>();
   readonly rightApplyRequested = output<string>();
+  readonly fixReviewCommentRequested = output<DiffInlineReviewComment>();
+
+  readonly inlineReviewCommentsByLine = computed<
+    ReadonlyMap<number, readonly DiffInlineReviewComment[]>
+  >(() => {
+    const map = new Map<number, DiffInlineReviewComment[]>();
+    for (const c of this.inlineReviewComments()) {
+      const line = Math.max(1, Math.floor(c.line));
+      const existing = map.get(line);
+      if (existing) {
+        existing.push(c);
+      } else {
+        map.set(line, [c]);
+      }
+    }
+    return map;
+  });
+
+  inlineReviewCommentsForLine(line: number): readonly DiffInlineReviewComment[] {
+    return this.inlineReviewCommentsByLine().get(line) ?? [];
+  }
 
   private readonly expandedSkipStarts = signal<ReadonlySet<number>>(new Set());
 
