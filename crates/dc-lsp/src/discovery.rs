@@ -2,7 +2,8 @@
 
 use crate::protocol::LspServerKind;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +22,7 @@ pub enum ServerDiscoverySource {
 }
 
 /// A discovered language server binary and its stdio launch arguments.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedServer {
     pub kind: LspServerKind,
@@ -32,6 +33,59 @@ pub struct DetectedServer {
     pub command: PathBuf,
     pub args: Vec<String>,
     pub source: ServerDiscoverySource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub initialization_options: Option<Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+/// Computes required runtime environment variables for an IDE-managed isolated installation
+/// (e.g. `GEM_HOME`/`GEM_PATH` for isolated Ruby gems, `VIRTUAL_ENV` for isolated Python venvs).
+#[must_use]
+pub fn build_ide_managed_server_env(
+    strategy: crate::registry::LspInstallStrategy,
+    install_dir: &Path,
+) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    match strategy {
+        crate::registry::LspInstallStrategy::Gem => {
+            let gem_dir = install_dir.join("gem");
+            let gem_str = gem_dir.to_string_lossy().into_owned();
+            env.insert("GEM_HOME".to_owned(), gem_str.clone());
+            let sep = if cfg!(windows) { ";" } else { ":" };
+            let gem_path = match std::env::var("GEM_PATH") {
+                Ok(existing) if !existing.trim().is_empty() => format!("{gem_str}{sep}{existing}"),
+                _ => gem_str,
+            };
+            env.insert("GEM_PATH".to_owned(), gem_path);
+        }
+        crate::registry::LspInstallStrategy::Pip | crate::registry::LspInstallStrategy::Uv => {
+            let venv_dir = install_dir.join("venv");
+            env.insert(
+                "VIRTUAL_ENV".to_owned(),
+                venv_dir.to_string_lossy().into_owned(),
+            );
+        }
+        _ => {}
+    }
+    env
+}
+
+fn non_empty_init_options(val: &Value) -> Option<Value> {
+    match val {
+        Value::Null => None,
+        Value::Object(map) if map.is_empty() => None,
+        other => Some(other.clone()),
+    }
+}
+
+fn registry_init_options_for_kind(kind: LspServerKind) -> Option<Value> {
+    let entries = crate::registry::lsp_registry_entries().ok()?;
+    entries
+        .iter()
+        .find(|e| e.server_kind == kind)
+        .and_then(|e| non_empty_init_options(&e.initialization_options))
 }
 
 /// Kind of runnable Cargo target discovered in a Rust source file.
@@ -365,6 +419,11 @@ pub fn detect_language_servers_for_trust_with_dir(
                     command: installed.entrypoint.clone(),
                     args: entry.args.clone(),
                     source: ServerDiscoverySource::IdeManaged,
+                    initialization_options: non_empty_init_options(&entry.initialization_options),
+                    env: build_ide_managed_server_env(
+                        entry.install_strategy,
+                        &installed.install_dir,
+                    ),
                 });
             }
         }
@@ -404,6 +463,10 @@ pub fn detect_language_servers_for_trust_with_dir(
                         command: cmd,
                         args: entry.args.clone(),
                         source: ServerDiscoverySource::SystemPath,
+                        initialization_options: non_empty_init_options(
+                            &entry.initialization_options,
+                        ),
+                        env: BTreeMap::new(),
                     });
                     break;
                 }
@@ -419,6 +482,10 @@ pub fn detect_language_servers_for_trust_with_dir(
                         command: cmd,
                         args: entry.args.clone(),
                         source: ServerDiscoverySource::GoBin,
+                        initialization_options: non_empty_init_options(
+                            &entry.initialization_options,
+                        ),
+                        env: BTreeMap::new(),
                     });
                     break;
                 }
@@ -437,6 +504,10 @@ pub fn detect_language_servers_for_trust_with_dir(
                         command: cmd,
                         args: entry.args.clone(),
                         source: ServerDiscoverySource::Rustup,
+                        initialization_options: non_empty_init_options(
+                            &entry.initialization_options,
+                        ),
+                        env: BTreeMap::new(),
                     });
                     break;
                 }
@@ -456,6 +527,8 @@ pub fn detect_language_servers_for_trust_with_dir(
                 command: cmd,
                 args,
                 source: ServerDiscoverySource::JavaEnv,
+                initialization_options: registry_init_options_for_kind(LspServerKind::Java),
+                env: BTreeMap::new(),
             });
         }
     }
@@ -498,6 +571,8 @@ pub fn detect_language_servers_with_env_and_trust(
                     command: cmd,
                     args: candidate.args.iter().map(|s| (*s).to_owned()).collect(),
                     source: ServerDiscoverySource::WorkspaceNodeModules,
+                    initialization_options: registry_init_options_for_kind(candidate.kind),
+                    env: BTreeMap::new(),
                 });
             }
         }
@@ -519,6 +594,8 @@ pub fn detect_language_servers_with_env_and_trust(
                         command: cmd,
                         args: candidate.args.iter().map(|s| (*s).to_owned()).collect(),
                         source: ServerDiscoverySource::WorkspaceVenv,
+                        initialization_options: registry_init_options_for_kind(candidate.kind),
+                        env: BTreeMap::new(),
                     });
                 }
             }
@@ -547,6 +624,8 @@ pub fn detect_language_servers_with_env_and_trust(
                     command: cmd,
                     args,
                     source: ServerDiscoverySource::SystemPath,
+                    initialization_options: registry_init_options_for_kind(candidate.kind),
+                    env: BTreeMap::new(),
                 });
             }
         }
@@ -565,6 +644,8 @@ pub fn detect_language_servers_with_env_and_trust(
                 command: cmd,
                 args: Vec::new(),
                 source: ServerDiscoverySource::Rustup,
+                initialization_options: registry_init_options_for_kind(LspServerKind::RustAnalyzer),
+                env: BTreeMap::new(),
             });
         }
     }
@@ -751,9 +832,44 @@ pub fn server_kinds_for_language_id(language_id: &str) -> Option<DocumentServerP
     Some(plan)
 }
 
-/// Maps a file path extension to its primary and supplementary LSP server kinds.
+/// Maps a file path (including extensionless well-known filenames like `Dockerfile`,
+/// `Containerfile`, `Gemfile`, `Rakefile`) to its primary and supplementary LSP server kinds.
 #[must_use]
 pub fn server_kinds_for_path(path: &Path) -> Option<DocumentServerPlan> {
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        let lower = name.to_ascii_lowercase();
+        if lower == "dockerfile"
+            || lower.starts_with("dockerfile.")
+            || lower == "containerfile"
+            || lower.starts_with("containerfile.")
+        {
+            return Some(DocumentServerPlan {
+                primary: LspServerKind::Dockerfile,
+                supplementary: Vec::new(),
+            });
+        }
+        if matches!(
+            lower.as_str(),
+            "gemfile" | "rakefile" | "guardfile" | "vagrantfile"
+        ) {
+            return Some(DocumentServerPlan {
+                primary: LspServerKind::Ruby,
+                supplementary: Vec::new(),
+            });
+        }
+        if matches!(lower.as_str(), "go.mod" | "go.work") {
+            return Some(DocumentServerPlan {
+                primary: LspServerKind::Go,
+                supplementary: Vec::new(),
+            });
+        }
+        if lower == "package.swift" {
+            return Some(DocumentServerPlan {
+                primary: LspServerKind::Swift,
+                supplementary: Vec::new(),
+            });
+        }
+    }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let plan = match ext.as_str() {
         "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => DocumentServerPlan {
@@ -896,6 +1012,43 @@ fn find_nearest_marker_within(
         }
     }
     None
+}
+
+/// Resolves the most specific project root directory for a custom LSP server using its
+/// declared `root_markers` (matching either files or directories such as `.git`).
+#[must_use]
+pub fn detect_project_root_for_custom_markers(
+    file_path: &Path,
+    root_markers: &[String],
+    workspace_folders: &[PathBuf],
+) -> PathBuf {
+    let start_dir = if file_path.is_dir() {
+        file_path
+    } else {
+        file_path.parent().unwrap_or(file_path)
+    };
+    let boundary = find_containing_workspace_folder(file_path, workspace_folders);
+    let fallback = boundary
+        .map(Path::to_path_buf)
+        .or_else(|| workspace_folders.first().cloned())
+        .unwrap_or_else(|| start_dir.to_path_buf());
+    if root_markers.is_empty() {
+        return fallback;
+    }
+    for ancestor in start_dir.ancestors() {
+        if root_markers
+            .iter()
+            .any(|m| !m.trim().is_empty() && ancestor.join(m).exists())
+        {
+            return ancestor.to_path_buf();
+        }
+        if let Some(bound) = boundary
+            && ancestor == bound
+        {
+            break;
+        }
+    }
+    fallback
 }
 
 /// Resolves the most specific project root directory for `file_path` and `kind` within
@@ -1744,5 +1897,55 @@ fn real_test_after_raw_string() {}"##;
                 .contains("basedpyright")
         );
         assert!(LspServerKind::PythonRuff.install_hint().contains("ruff"));
+    }
+
+    #[test]
+    fn recognizes_extensionless_filenames_for_dockerfile_and_ruby() {
+        assert_eq!(
+            server_kinds_for_path(Path::new("/repo/Dockerfile")).map(|p| p.primary),
+            Some(LspServerKind::Dockerfile)
+        );
+        assert_eq!(
+            server_kinds_for_path(Path::new("/repo/Dockerfile.prod")).map(|p| p.primary),
+            Some(LspServerKind::Dockerfile)
+        );
+        assert_eq!(
+            server_kinds_for_path(Path::new("/repo/Containerfile")).map(|p| p.primary),
+            Some(LspServerKind::Dockerfile)
+        );
+        assert_eq!(
+            server_kinds_for_path(Path::new("/repo/Gemfile")).map(|p| p.primary),
+            Some(LspServerKind::Ruby)
+        );
+        assert_eq!(
+            server_kinds_for_path(Path::new("/repo/Rakefile")).map(|p| p.primary),
+            Some(LspServerKind::Ruby)
+        );
+    }
+
+    #[test]
+    fn builds_isolated_env_for_gem_and_python_ide_managed_servers() {
+        let dir = Path::new("/ide-cfg/lsp-servers/ruby-lsp/0.23.16");
+        let gem_env = build_ide_managed_server_env(crate::registry::LspInstallStrategy::Gem, dir);
+        let expected_gem = dir.join("gem").to_string_lossy().into_owned();
+        assert_eq!(gem_env.get("GEM_HOME"), Some(&expected_gem));
+        assert!(
+            gem_env
+                .get("GEM_PATH")
+                .is_some_and(|p| p.starts_with(&expected_gem)),
+            "GEM_PATH must include isolated gem dir: {gem_env:?}"
+        );
+
+        let py_dir = Path::new("/ide-cfg/lsp-servers/basedpyright/1.28.2");
+        let py_env = build_ide_managed_server_env(crate::registry::LspInstallStrategy::Uv, py_dir);
+        assert_eq!(
+            py_env.get("VIRTUAL_ENV"),
+            Some(&py_dir.join("venv").to_string_lossy().into_owned())
+        );
+
+        let go_opts = registry_init_options_for_kind(LspServerKind::Go)
+            .expect("gopls should have registry initializationOptions");
+        assert_eq!(go_opts.get("staticcheck"), Some(&Value::Bool(true)));
+        assert_eq!(go_opts.get("usePlaceholders"), Some(&Value::Bool(true)));
     }
 }

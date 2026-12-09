@@ -4,9 +4,10 @@
 //! column) and LSP wire coordinates (0-based line, negotiated `utf-8` / `utf-16` / `utf-32`)
 //! happen exclusively here against [`DocumentRopeStore`].
 
+use crate::custom::{CustomLspServerSpec, effective_custom_servers_for_workspace};
 use crate::discovery::{
-    DetectedServer, detect_project_root_for_file, server_kinds_for_language_id,
-    server_kinds_for_path,
+    DetectedServer, detect_project_root_for_custom_markers, detect_project_root_for_file,
+    server_kinds_for_language_id, server_kinds_for_path,
 };
 use crate::position::{
     DocumentRopeStore, LspSyncMutation, PositionEncoding, apply_wire_change_to_rope,
@@ -211,6 +212,7 @@ pub struct LspClient {
     logs: Arc<RwLock<VecDeque<String>>>,
     python_path: Arc<RwLock<Option<String>>>,
     java_bundles: Arc<RwLock<Vec<String>>>,
+    initialization_options: Arc<RwLock<Option<Value>>>,
     shutting_down: Arc<AtomicBool>,
     events: broadcast::Sender<LspEvent>,
     request_timeout: Duration,
@@ -406,6 +408,7 @@ impl LspClient {
             logs,
             python_path,
             java_bundles: Arc::new(RwLock::new(Vec::new())),
+            initialization_options: Arc::new(RwLock::new(None)),
             shutting_down,
             events,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
@@ -468,6 +471,10 @@ impl LspClient {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        if !server.env.is_empty() {
+            cmd.envs(&server.env);
+        }
+
         if server.kind == LspServerKind::Java
             && std::env::var_os("JAVA_HOME").is_none_or(|v| v.is_empty())
         {
@@ -513,6 +520,8 @@ impl LspClient {
             workspace_trusted,
             ropes,
         );
+        client.set_server_id(server.server_id.clone());
+        client.set_initialization_options(server.initialization_options.clone());
 
         if let Some(err_stream) = stderr {
             let log_buf = Arc::clone(&client.logs);
@@ -564,6 +573,26 @@ impl LspClient {
             Err(poisoned) => poisoned.into_inner(),
         };
         *guard = bundles;
+    }
+
+    /// Configures the logical server identifier (from `lsp-registry.json` or custom `lsp.json`)
+    /// surfaced in [`LspServerStatus::server_id`].
+    pub fn set_server_id(&self, server_id: Option<String>) {
+        let mut guard = match self.status.write() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.server_id = server_id;
+    }
+
+    /// Configures JSON `initializationOptions` from `lsp-registry.json` or `CustomLspServerSpec`
+    /// to merge into the LSP `initialize` request.
+    pub fn set_initialization_options(&self, options: Option<Value>) {
+        let mut guard = match self.initialization_options.write() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = options;
     }
 
     /// Invokes LSP `workspace/executeCommand` on this language server.
@@ -887,6 +916,23 @@ impl LspClient {
                     }
                 }),
             );
+        }
+
+        let extra_init_options = match self.initialization_options.read() {
+            Ok(g) => g.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        if let Some(extra) = extra_init_options
+            && !extra.is_null()
+            && !matches!(&extra, Value::Object(map) if map.is_empty())
+            && let Some(obj) = params.as_object_mut()
+        {
+            match obj.get_mut("initializationOptions") {
+                Some(existing) => merge_json_value(existing, extra),
+                None => {
+                    obj.insert("initializationOptions".to_owned(), extra);
+                }
+            }
         }
 
         let result = self.send_request("initialize", params).await?;
@@ -2877,11 +2923,32 @@ fn normalize_root_key(path: &Path) -> String {
         .to_owned()
 }
 
+fn merge_json_value(target: &mut Value, overlay: Value) {
+    match (target, overlay) {
+        (Value::Object(t_map), Value::Object(o_map)) => {
+            for (k, v) in o_map {
+                match t_map.get_mut(&k) {
+                    Some(existing) => merge_json_value(existing, v),
+                    None => {
+                        t_map.insert(k, v);
+                    }
+                }
+            }
+        }
+        (slot, replacement) => {
+            *slot = replacement;
+        }
+    }
+}
+
+type CustomClientMap = BTreeMap<(String, String), (CustomLspServerSpec, Arc<LspClient>)>;
+
 /// Manages multiple active language servers across single- and multi-root workspaces
 /// (multiple servers per document + per-project-root monorepo instances), owning the
 /// shared [`DocumentRopeStore`] and monotonic document sync versions.
 pub struct LspOrchestrator {
     clients: RwLock<BTreeMap<LspServerInstanceKey, Arc<LspClient>>>,
+    custom_clients: RwLock<CustomClientMap>,
     restart_counts: RwLock<BTreeMap<LspServerInstanceKey, u32>>,
     launch_configs: RwLock<BTreeMap<LspServerInstanceKey, (PathBuf, bool)>>,
     ropes: Arc<DocumentRopeStore>,
@@ -2898,6 +2965,7 @@ impl Default for LspOrchestrator {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY * 2);
         Self {
             clients: RwLock::new(BTreeMap::new()),
+            custom_clients: RwLock::new(BTreeMap::new()),
             restart_counts: RwLock::new(BTreeMap::new()),
             launch_configs: RwLock::new(BTreeMap::new()),
             ropes: Arc::new(DocumentRopeStore::new()),
@@ -2926,14 +2994,20 @@ impl LspOrchestrator {
         *guard = Some(dir);
     }
 
-    /// Returns `<config_dir>/lsp-servers` if configured.
+    /// Returns the configured IDE application config directory, if set.
     #[must_use]
-    pub fn lsp_servers_dir(&self) -> Option<PathBuf> {
+    pub fn config_dir(&self) -> Option<PathBuf> {
         let guard = match self.config_dir.read() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.as_ref().map(|d| d.join("lsp-servers"))
+        guard.clone()
+    }
+
+    /// Returns `<config_dir>/lsp-servers` if configured.
+    #[must_use]
+    pub fn lsp_servers_dir(&self) -> Option<PathBuf> {
+        self.config_dir().map(|d| d.join("lsp-servers"))
     }
 
     /// Returns the shared [`DocumentRopeStore`] used by all managed clients.
@@ -3076,31 +3150,58 @@ impl LspOrchestrator {
             .unwrap_or_default()
     }
 
-    /// Returns all currently registered active clients.
+    /// Returns all currently registered active clients (built-in + custom).
     #[must_use]
     pub fn all_clients(&self) -> Vec<Arc<LspClient>> {
-        let guard = match self.clients.read() {
+        let mut all: Vec<Arc<LspClient>> = {
+            let guard = match self.clients.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.values().cloned().collect()
+        };
+        let custom_guard = match self.custom_clients.read() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.values().cloned().collect()
+        all.extend(custom_guard.values().map(|(_, c)| Arc::clone(c)));
+        all
     }
 
     /// Returns recent stderr / log lines captured for `kind` (merged across roots).
     pub fn recent_logs(&self, kind: LspServerKind) -> Vec<String> {
-        let guard = match self.clients.read() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
+        let mut logs: Vec<String> = {
+            let guard = match self.clients.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard
+                .iter()
+                .filter(|(k, _)| k.kind == kind)
+                .flat_map(|(_, c)| c.recent_logs())
+                .collect()
         };
-        guard
-            .iter()
-            .filter(|(k, _)| k.kind == kind)
-            .flat_map(|(_, c)| c.recent_logs())
-            .collect()
+        if kind == LspServerKind::Custom {
+            let custom_guard = match self.custom_clients.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            logs.extend(custom_guard.values().flat_map(|(_, c)| c.recent_logs()));
+        }
+        logs
     }
 
     /// Returns the first active client matching `kind`, if started.
     pub fn client(&self, kind: LspServerKind) -> Option<Arc<LspClient>> {
+        if kind == LspServerKind::Custom {
+            let custom_guard = match self.custom_clients.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if let Some((_, client)) = custom_guard.values().next() {
+                return Some(Arc::clone(client));
+            }
+        }
         let guard = match self.clients.read() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -3109,6 +3210,16 @@ impl LspOrchestrator {
             .iter()
             .find(|(k, _)| k.kind == kind)
             .map(|(_, c)| Arc::clone(c))
+    }
+
+    /// Returns the active custom client matching exact `(server_id, root)`.
+    pub fn custom_client_for_root(&self, server_id: &str, root: &Path) -> Option<Arc<LspClient>> {
+        let key = (server_id.to_owned(), normalize_root_key(root));
+        let guard = match self.custom_clients.read() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.get(&key).map(|(_, c)| Arc::clone(c))
     }
 
     /// Returns the active client matching exact `(kind, root)`.
@@ -3121,8 +3232,8 @@ impl LspOrchestrator {
         guard.get(&key).cloned()
     }
 
-    /// Resolves all active clients applicable to `uri` (primary first, then supplementary),
-    /// routing each server kind to its nearest monorepo project root!
+    /// Resolves all active clients applicable to `uri` (primary first, then supplementary,
+    /// followed by matching custom servers), routing each server to its nearest project root!
     #[must_use]
     pub fn clients_for_uri(&self, uri: &str, language_id: Option<&str>) -> Vec<Arc<LspClient>> {
         let file_path = file_uri_to_path(uri);
@@ -3130,22 +3241,49 @@ impl LspOrchestrator {
             .and_then(server_kinds_for_language_id)
             .or_else(|| file_path.as_deref().and_then(server_kinds_for_path));
 
-        let Some(plan) = plan else {
-            return Vec::new();
-        };
         let folders = self.workspace_folders();
-        let guard = match self.clients.read() {
+        let mut matched = Vec::new();
+        if let Some(plan) = plan {
+            let guard = match self.clients.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            for kind in plan.all_kinds() {
+                if let Some(client) =
+                    select_best_client_for_kind(&guard, kind, file_path.as_deref(), &folders)
+                {
+                    matched.push(client);
+                }
+            }
+        }
+
+        // Route matching active custom servers (selecting the most specific root per custom server ID)
+        let custom_guard = match self.custom_clients.read() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-
-        let mut matched = Vec::new();
-        for kind in plan.all_kinds() {
-            if let Some(client) =
-                select_best_client_for_kind(&guard, kind, file_path.as_deref(), &folders)
-            {
-                matched.push(client);
+        let norm_file = file_path.as_deref().map(normalize_root_key);
+        let mut best_custom: BTreeMap<&str, (usize, Arc<LspClient>)> = BTreeMap::new();
+        for ((server_id, root_key), (spec, client)) in custom_guard.iter() {
+            if !spec.matches_document(file_path.as_deref(), language_id) {
+                continue;
             }
+            let score = match norm_file.as_deref() {
+                Some(fp) if fp == root_key || fp.starts_with(&format!("{root_key}/")) => {
+                    root_key.len() + 1
+                }
+                Some(_) if !root_key.is_empty() => continue,
+                _ => 0,
+            };
+            match best_custom.get(server_id.as_str()) {
+                Some((prev_score, _)) if *prev_score >= score => {}
+                _ => {
+                    best_custom.insert(server_id.as_str(), (score, Arc::clone(client)));
+                }
+            }
+        }
+        for (_, (_, client)) in best_custom {
+            matched.push(client);
         }
         matched
     }
@@ -3327,6 +3465,33 @@ impl LspOrchestrator {
         kind: LspServerKind,
         workspace_trusted: bool,
     ) -> DcResult<LspServerStatus> {
+        if kind == LspServerKind::Custom {
+            let Some(cfg_dir) = self.config_dir() else {
+                return Err(DcError::new(
+                    DcErrorCode::NotFound,
+                    "No config directory configured for custom LSP servers",
+                ));
+            };
+            let specs =
+                effective_custom_servers_for_workspace(&cfg_dir, project_root, workspace_trusted)?;
+            let mut first_status: Option<LspServerStatus> = None;
+            for spec in specs {
+                if let Ok(st) = self
+                    .start_custom_server_with_trust(&spec, project_root, workspace_trusted)
+                    .await
+                    && first_status.is_none()
+                {
+                    first_status = Some(st);
+                }
+            }
+            return first_status.ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::NotFound,
+                    "No enabled/approved custom LSP server configured for this workspace",
+                )
+            });
+        }
+
         let root_key = normalize_root_key(project_root);
         let instance_key = LspServerInstanceKey::new(kind, root_key);
 
@@ -3451,41 +3616,176 @@ impl LspOrchestrator {
         Ok(status)
     }
 
-    /// Starts all detected primary + supplementary servers for `file_path` at their nearest
-    /// monorepo project roots (silently skipping uninstalled optional servers).
+    /// Spawns, initializes, and registers a specific custom LSP server (`lsp.json` or approved
+    /// `.dc/lsp.json`) keyed by `(spec.id, normalized_project_root)`.
+    pub async fn start_custom_server_with_trust(
+        &self,
+        spec: &CustomLspServerSpec,
+        project_root: &Path,
+        workspace_trusted: bool,
+    ) -> DcResult<LspServerStatus> {
+        let root_key = normalize_root_key(project_root);
+        let key = (spec.id.clone(), root_key.clone());
+
+        if let Some(existing) = self.custom_client_for_root(&spec.id, project_root) {
+            let st = existing.status();
+            if matches!(
+                st.state,
+                LspServerState::Ready | LspServerState::Indexing | LspServerState::Starting
+            ) {
+                return Ok(st);
+            }
+        }
+
+        let detected = spec.to_detected_server();
+        let client = Arc::new(LspClient::spawn_with_ropes(
+            &detected,
+            project_root,
+            0,
+            workspace_trusted,
+            Arc::clone(&self.ropes),
+        )?);
+        let mut init_folders = self.workspace_folders();
+        if !init_folders
+            .iter()
+            .any(|f| normalize_root_key(f) == root_key)
+        {
+            init_folders.insert(0, project_root.to_path_buf());
+        }
+        client
+            .initialize_with_folders(project_root, &init_folders)
+            .await?;
+        let status = client.status();
+
+        // Relay custom client events into orchestrator bus
+        let mut rx = client.subscribe();
+        let bus = self.events.clone();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let _ = bus.send(ev);
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+
+        {
+            let mut guard = match self.custom_clients.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.insert(key, (spec.clone(), Arc::clone(&client)));
+        }
+
+        let _ = self.events.send(LspEvent::StatusChanged {
+            status: status.clone(),
+        });
+        self.sync_tracked_docs_to_custom_client(&client, spec, project_root);
+        Ok(status)
+    }
+
+    /// Starts all detected primary + supplementary servers AND matching user/approved-project
+    /// custom servers for `file_path` at their nearest project roots.
     pub async fn ensure_servers_for_document(
         &self,
         file_path: &Path,
         language_id: &str,
         workspace_trusted: bool,
     ) -> Vec<LspServerStatus> {
-        let plan =
-            server_kinds_for_language_id(language_id).or_else(|| server_kinds_for_path(file_path));
-        let Some(plan) = plan else {
-            return Vec::new();
-        };
         let folders = self.workspace_folders();
         let mut started = Vec::new();
-        for kind in plan.all_kinds() {
-            let project_root = detect_project_root_for_file(file_path, kind, &folders);
-            if let Some(existing) = self.client_for_root(kind, &project_root) {
-                let st = existing.status();
-                if matches!(
-                    st.state,
-                    LspServerState::Ready | LspServerState::Indexing | LspServerState::Starting
-                ) {
+        if let Some(plan) =
+            server_kinds_for_language_id(language_id).or_else(|| server_kinds_for_path(file_path))
+        {
+            for kind in plan.all_kinds() {
+                let project_root = detect_project_root_for_file(file_path, kind, &folders);
+                if let Some(existing) = self.client_for_root(kind, &project_root) {
+                    let st = existing.status();
+                    if matches!(
+                        st.state,
+                        LspServerState::Ready | LspServerState::Indexing | LspServerState::Starting
+                    ) {
+                        started.push(st);
+                        continue;
+                    }
+                }
+                if let Ok(st) = self
+                    .start_server_with_trust(&project_root, kind, workspace_trusted)
+                    .await
+                {
                     started.push(st);
-                    continue;
                 }
             }
-            if let Ok(st) = self
-                .start_server_with_trust(&project_root, kind, workspace_trusted)
-                .await
+        }
+
+        // Load user (`lsp.json`) + approved project (`.dc/lsp.json`, strictly gated by workspace_trusted)
+        if let Some(cfg_dir) = self.config_dir() {
+            let ws_root = folders
+                .iter()
+                .filter(|f| file_path.starts_with(f.as_path()))
+                .max_by_key(|f| f.components().count())
+                .cloned()
+                .or_else(|| folders.first().cloned())
+                .or_else(|| file_path.parent().map(Path::to_path_buf));
+            if let Some(ws_root) = ws_root
+                && let Ok(custom_specs) =
+                    effective_custom_servers_for_workspace(&cfg_dir, &ws_root, workspace_trusted)
             {
-                started.push(st);
+                for spec in custom_specs {
+                    if !spec.matches_document(Some(file_path), Some(language_id)) {
+                        continue;
+                    }
+                    let custom_root = detect_project_root_for_custom_markers(
+                        file_path,
+                        &spec.root_markers,
+                        &folders,
+                    );
+                    if let Ok(st) = self
+                        .start_custom_server_with_trust(&spec, &custom_root, workspace_trusted)
+                        .await
+                    {
+                        started.push(st);
+                    }
+                }
             }
         }
         started
+    }
+
+    fn sync_tracked_docs_to_custom_client(
+        &self,
+        client: &LspClient,
+        spec: &CustomLspServerSpec,
+        project_root: &Path,
+    ) {
+        let tracked: Vec<TrackedDocumentState> = {
+            let guard = match self.tracked_docs.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.values().cloned().collect()
+        };
+        let root_norm = normalize_root_key(project_root);
+        for doc in tracked {
+            let doc_path = file_uri_to_path(&doc.uri);
+            if !spec.matches_document(doc_path.as_deref(), Some(&doc.language_id)) {
+                continue;
+            }
+            if let Some(ref path) = doc_path {
+                let norm_path = normalize_root_key(path);
+                if norm_path != root_norm && !norm_path.starts_with(&format!("{root_norm}/")) {
+                    continue;
+                }
+            }
+            if !client.is_document_open(&doc.uri)
+                && let Some(rope) = self.ropes.get_open(&doc.uri)
+            {
+                let _ = client.did_open(&doc.uri, &doc.language_id, doc.version, &rope.to_string());
+            }
+        }
     }
 
     fn sync_tracked_docs_to_client(&self, client: &LspClient, project_root: &Path) {
@@ -3629,7 +3929,7 @@ impl LspOrchestrator {
 
     /// Stops and removes all active language servers of `kind`.
     pub async fn stop_server(&self, kind: LspServerKind) -> DcResult<()> {
-        let matched: Vec<Arc<LspClient>> = {
+        let mut matched: Vec<Arc<LspClient>> = {
             let mut guard = match self.clients.write() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
@@ -3638,45 +3938,59 @@ impl LspOrchestrator {
                 guard.keys().filter(|k| k.kind == kind).cloned().collect();
             keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
         };
+        if kind == LspServerKind::Custom {
+            let mut custom_guard = match self.custom_clients.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            matched.extend(
+                std::mem::take(&mut *custom_guard)
+                    .into_values()
+                    .map(|(_, c)| c),
+            );
+        }
         for client in matched {
             let _ = client.shutdown().await;
         }
         Ok(())
     }
 
-    /// Shuts down all managed language servers cleanly.
+    /// Shuts down all managed language servers cleanly (built-in + custom).
     pub async fn shutdown_all(&self) -> DcResult<()> {
-        let active: Vec<Arc<LspClient>> = {
+        let mut active: Vec<Arc<LspClient>> = {
             let mut guard = match self.clients.write() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
             std::mem::take(&mut *guard).into_values().collect()
         };
+        {
+            let mut custom_guard = match self.custom_clients.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            active.extend(
+                std::mem::take(&mut *custom_guard)
+                    .into_values()
+                    .map(|(_, c)| c),
+            );
+        }
         for client in active {
             let _ = client.shutdown().await;
         }
         Ok(())
     }
 
-    /// Returns status snapshots for all active language servers.
+    /// Returns status snapshots for all active language servers (built-in + custom).
     pub fn statuses(&self) -> Vec<LspServerStatus> {
-        let guard = match self.clients.read() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.values().map(|c| c.status()).collect()
+        self.all_clients().into_iter().map(|c| c.status()).collect()
     }
 
     /// Returns merged, deduplicated diagnostics for a single document URI across all active servers.
     pub fn diagnostics_for_uri(&self, uri: &str) -> Vec<LspDiagnostic> {
-        let guard = match self.clients.read() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
         deduplicate_diagnostics(
-            guard
-                .values()
+            self.all_clients()
+                .into_iter()
                 .flat_map(|c| c.diagnostics_for_uri(uri))
                 .collect(),
         )
@@ -3684,11 +3998,12 @@ impl LspOrchestrator {
 
     /// Returns all merged, deduplicated diagnostics across every active language server.
     pub fn all_diagnostics(&self) -> Vec<LspDiagnostic> {
-        let guard = match self.clients.read() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        deduplicate_diagnostics(guard.values().flat_map(|c| c.all_diagnostics()).collect())
+        deduplicate_diagnostics(
+            self.all_clients()
+                .into_iter()
+                .flat_map(|c| c.all_diagnostics())
+                .collect(),
+        )
     }
 
     /// Delivers a `workspace/applyEdit` confirmation or rejection to the server owning `edit_id`.

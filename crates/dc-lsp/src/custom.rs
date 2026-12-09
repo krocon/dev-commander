@@ -52,6 +52,72 @@ fn default_true() -> bool {
     true
 }
 
+impl CustomLspServerSpec {
+    /// Returns `true` if this custom server is enabled and matches either `language_id` or
+    /// `file_path`'s extension/filename.
+    #[must_use]
+    pub fn matches_document(&self, file_path: Option<&Path>, language_id: Option<&str>) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if let Some(lang) = language_id
+            && !lang.trim().is_empty()
+            && self
+                .languages
+                .iter()
+                .any(|l| l.trim().eq_ignore_ascii_case(lang.trim()))
+        {
+            return true;
+        }
+        if let Some(path) = file_path {
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                let ext_norm = ext.trim_start_matches('.').to_ascii_lowercase();
+                if self.file_extensions.iter().any(|e| {
+                    e.trim()
+                        .trim_start_matches('.')
+                        .eq_ignore_ascii_case(&ext_norm)
+                }) {
+                    return true;
+                }
+            }
+            if let Some(fname) = path.file_name().and_then(|n| n.to_str())
+                && self
+                    .file_extensions
+                    .iter()
+                    .any(|e| e.trim().eq_ignore_ascii_case(fname))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Converts this custom server specification into a [`crate::discovery::DetectedServer`]
+    /// ready to be spawned by [`crate::client::LspClient`].
+    #[must_use]
+    pub fn to_detected_server(&self) -> crate::discovery::DetectedServer {
+        let init_opts = match &self.initialization_options {
+            Value::Null => None,
+            Value::Object(map) if map.is_empty() => None,
+            other => Some(other.clone()),
+        };
+        crate::discovery::DetectedServer {
+            kind: crate::protocol::LspServerKind::Custom,
+            server_id: Some(self.id.clone()),
+            name: if self.name.trim().is_empty() {
+                self.id.clone()
+            } else {
+                self.name.clone()
+            },
+            command: PathBuf::from(&self.command),
+            args: self.args.clone(),
+            source: crate::discovery::ServerDiscoverySource::CustomConfig,
+            initialization_options: init_opts,
+            env: self.env.clone(),
+        }
+    }
+}
+
 /// On-disk JSON format for `<config_dir>/lsp.json` and `<workspace>/.dc/lsp.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

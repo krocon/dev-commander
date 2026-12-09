@@ -26,6 +26,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tar::Archive;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use zip::ZipArchive;
 
@@ -164,10 +165,13 @@ impl LspServerInstaller {
         validate_safe_server_id(&entry.id)?;
         self.validate_download_url(&artifact.url)?;
 
-        fs::create_dir_all(&self.lsp_servers_dir)
+        tokio::fs::create_dir_all(&self.lsp_servers_dir)
+            .await
             .map_err(|err| DcError::from_io(err, &self.lsp_servers_dir))?;
         let tmp_dir = self.lsp_servers_dir.join(".tmp");
-        fs::create_dir_all(&tmp_dir).map_err(|err| DcError::from_io(err, &tmp_dir))?;
+        tokio::fs::create_dir_all(&tmp_dir)
+            .await
+            .map_err(|err| DcError::from_io(err, &tmp_dir))?;
 
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -187,8 +191,8 @@ impl LspServerInstaller {
             )
             .await;
 
-        let _ = fs::remove_file(&archive_path);
-        let _ = fs::remove_dir_all(&staging_dir);
+        let _ = tokio::fs::remove_file(&archive_path).await;
+        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
 
         if let Err(ref err) = result {
             on_progress(LspInstallProgress {
@@ -347,8 +351,9 @@ impl LspServerInstaller {
             ));
         }
 
-        let mut out_file =
-            File::create(archive_path).map_err(|err| DcError::from_io(err, archive_path))?;
+        let mut out_file = tokio::fs::File::create(archive_path)
+            .await
+            .map_err(|err| DcError::from_io(err, archive_path))?;
         let mut hasher = Sha256::new();
         let mut downloaded = 0_u64;
         let mut stream = response.bytes_stream();
@@ -373,6 +378,7 @@ impl LspServerInstaller {
             hasher.update(&chunk);
             out_file
                 .write_all(&chunk)
+                .await
                 .map_err(|err| DcError::from_io(err, archive_path))?;
             on_progress(LspInstallProgress {
                 server_id: entry.id.clone(),
@@ -384,6 +390,7 @@ impl LspServerInstaller {
         }
         out_file
             .flush()
+            .await
             .map_err(|err| DcError::from_io(err, archive_path))?;
         drop(out_file);
 
@@ -421,37 +428,45 @@ impl LspServerInstaller {
         let archive_kind = artifact.archive_kind;
         let entrypoint_rel = artifact.entrypoint_rel_path.clone();
 
-        tokio::task::spawn_blocking(move || match archive_kind {
-            LspArchiveKind::Zip => extract_zip_safely(&archive_path_owned, &staging_dir_owned),
-            LspArchiveKind::TarGz => extract_tar_gz_safely(&archive_path_owned, &staging_dir_owned),
-            LspArchiveKind::Binary => {
-                let rel = validate_relative_path(&entrypoint_rel)?;
-                let dst = staging_dir_owned.join(rel);
-                if let Some(parent) = dst.parent() {
-                    fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
+        let rel_entry = validate_relative_path(&artifact.entrypoint_rel_path)?;
+        let rel_entry_for_extract = rel_entry.clone();
+        tokio::task::spawn_blocking(move || -> DcResult<()> {
+            match archive_kind {
+                LspArchiveKind::Zip => extract_zip_safely(&archive_path_owned, &staging_dir_owned)?,
+                LspArchiveKind::TarGz => {
+                    extract_tar_gz_safely(&archive_path_owned, &staging_dir_owned)?
                 }
-                fs::copy(&archive_path_owned, &dst).map_err(|err| DcError::from_io(err, &dst))?;
-                Ok(())
+                LspArchiveKind::TarXz => {
+                    extract_tar_xz_safely(&archive_path_owned, &staging_dir_owned)?
+                }
+                LspArchiveKind::Binary => {
+                    let rel = validate_relative_path(&entrypoint_rel)?;
+                    let dst = staging_dir_owned.join(rel);
+                    if let Some(parent) = dst.parent() {
+                        fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
+                    }
+                    fs::copy(&archive_path_owned, &dst)
+                        .map_err(|err| DcError::from_io(err, &dst))?;
+                }
             }
+            let staged_entrypoint = staging_dir_owned.join(&rel_entry_for_extract);
+            if !staged_entrypoint.is_file() {
+                return Err(DcError::with_path(
+                    DcErrorCode::NotFound,
+                    format!(
+                        "expected LSP entrypoint '{}' missing after extraction",
+                        rel_entry_for_extract.display()
+                    ),
+                    &staged_entrypoint,
+                ));
+            }
+            ensure_executable(&staged_entrypoint)?;
+            Ok(())
         })
         .await
         .map_err(|err| {
             DcError::new(DcErrorCode::Internal, format!("extract task join: {err}"))
         })??;
-
-        let rel_entry = validate_relative_path(&artifact.entrypoint_rel_path)?;
-        let staged_entrypoint = staging_dir.join(&rel_entry);
-        if !staged_entrypoint.is_file() {
-            return Err(DcError::with_path(
-                DcErrorCode::NotFound,
-                format!(
-                    "expected LSP entrypoint '{}' missing after extraction",
-                    artifact.entrypoint_rel_path
-                ),
-                &staged_entrypoint,
-            ));
-        }
-        ensure_executable(&staged_entrypoint)?;
 
         self.commit_staged_install(
             entry,
@@ -462,6 +477,7 @@ impl LspServerInstaller {
             downloaded,
             on_progress,
         )
+        .await
     }
 
     async fn install_via_package_manager<F>(
@@ -487,16 +503,23 @@ impl LspServerInstaller {
             )
         })?;
 
-        fs::create_dir_all(&self.lsp_servers_dir)
+        tokio::fs::create_dir_all(&self.lsp_servers_dir)
+            .await
             .map_err(|err| DcError::from_io(err, &self.lsp_servers_dir))?;
         let tmp_dir = self.lsp_servers_dir.join(".tmp");
-        fs::create_dir_all(&tmp_dir).map_err(|err| DcError::from_io(err, &tmp_dir))?;
+        tokio::fs::create_dir_all(&tmp_dir)
+            .await
+            .map_err(|err| DcError::from_io(err, &tmp_dir))?;
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let staging_dir = tmp_dir.join(format!("{}-{}-{nonce}.staging", entry.id, entry.version));
-        fs::create_dir_all(&staging_dir).map_err(|err| DcError::from_io(err, &staging_dir))?;
+        tokio::fs::create_dir_all(&staging_dir)
+            .await
+            .map_err(|err| DcError::from_io(err, &staging_dir))?;
+
+        let final_dir = self.lsp_servers_dir.join(&entry.id).join(&entry.version);
 
         on_progress(LspInstallProgress {
             server_id: entry.id.clone(),
@@ -510,13 +533,13 @@ impl LspServerInstaller {
         });
 
         let exec_result = self
-            .run_isolated_package_manager(entry, pkg, primary_bin, &staging_dir)
+            .run_isolated_package_manager(entry, pkg, primary_bin, &staging_dir, &final_dir)
             .await;
 
         let rel_entrypoint = match exec_result {
             Ok(rel) => rel,
             Err(err) => {
-                let _ = fs::remove_dir_all(&staging_dir);
+                let _ = tokio::fs::remove_dir_all(&staging_dir).await;
                 on_progress(LspInstallProgress {
                     server_id: entry.id.clone(),
                     stage: LspInstallStage::Failed,
@@ -529,20 +552,23 @@ impl LspServerInstaller {
         };
 
         let staged_bin = staging_dir.join(&rel_entrypoint);
-        let bin_sha = fs::read(&staged_bin)
+        let bin_sha = tokio::fs::read(&staged_bin)
+            .await
             .map(|b| hex_encode_sha256(Sha256::digest(&b).as_slice()))
             .unwrap_or_default();
 
-        let commit = self.commit_staged_install(
-            entry,
-            &staging_dir,
-            &rel_entrypoint,
-            bin_sha,
-            workspace_root,
-            0,
-            on_progress,
-        );
-        let _ = fs::remove_dir_all(&staging_dir);
+        let commit = self
+            .commit_staged_install(
+                entry,
+                &staging_dir,
+                &rel_entrypoint,
+                bin_sha,
+                workspace_root,
+                0,
+                on_progress,
+            )
+            .await;
+        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
         commit
     }
 
@@ -552,6 +578,7 @@ impl LspServerInstaller {
         pkg: &str,
         primary_bin: &str,
         staging_dir: &Path,
+        final_dir: &Path,
     ) -> DcResult<PathBuf> {
         let mut cmd = match entry.install_strategy {
             LspInstallStrategy::Npm => {
@@ -571,7 +598,9 @@ impl LspServerInstaller {
             }
             LspInstallStrategy::GoInstall => {
                 let bin_dir = staging_dir.join("bin");
-                fs::create_dir_all(&bin_dir).map_err(|err| DcError::from_io(err, &bin_dir))?;
+                tokio::fs::create_dir_all(&bin_dir)
+                    .await
+                    .map_err(|err| DcError::from_io(err, &bin_dir))?;
                 let mut c = Command::new("go");
                 c.env("GOBIN", &bin_dir)
                     .arg("install")
@@ -594,44 +623,81 @@ impl LspServerInstaller {
             }
             LspInstallStrategy::Pip | LspInstallStrategy::Uv => {
                 let venv_dir = staging_dir.join("venv");
-                let python = if crate::discovery::find_executable_in_path("python3").is_some() {
-                    "python3"
-                } else {
-                    "python"
-                };
-                let venv_status = Command::new(python)
-                    .args(["-m", "venv"])
-                    .arg(&venv_dir)
-                    .output()
-                    .await
-                    .map_err(|err| {
-                        DcError::new(
+                let use_uv = entry.install_strategy == LspInstallStrategy::Uv
+                    && crate::discovery::find_executable_in_path("uv").is_some();
+                if use_uv {
+                    let venv_status = Command::new("uv")
+                        .arg("venv")
+                        .arg(&venv_dir)
+                        .output()
+                        .await
+                        .map_err(|err| {
+                            DcError::new(
+                                DcErrorCode::IoError,
+                                format!("failed to create isolated Python venv via uv: {err}"),
+                            )
+                        })?;
+                    if !venv_status.status.success() {
+                        return Err(DcError::new(
                             DcErrorCode::IoError,
-                            format!("failed to create isolated Python venv: {err}"),
-                        )
-                    })?;
-                if !venv_status.status.success() {
-                    return Err(DcError::new(
-                        DcErrorCode::IoError,
-                        format!(
-                            "python -m venv failed: {}",
-                            String::from_utf8_lossy(&venv_status.stderr)
-                        ),
-                    ));
-                }
-                #[cfg(windows)]
-                let pip_path = venv_dir.join("Scripts").join("pip.exe");
-                #[cfg(not(windows))]
-                let pip_path = venv_dir.join("bin").join("pip");
+                            format!(
+                                "uv venv failed: {}",
+                                String::from_utf8_lossy(&venv_status.stderr)
+                            ),
+                        ));
+                    }
+                    #[cfg(windows)]
+                    let venv_python = venv_dir.join("Scripts").join("python.exe");
+                    #[cfg(not(windows))]
+                    let venv_python = venv_dir.join("bin").join("python");
 
-                let mut c = Command::new(pip_path);
-                c.args(["install", "--disable-pip-version-check"])
-                    .arg(format!("{pkg}=={}", entry.version));
-                c
+                    let mut c = Command::new("uv");
+                    c.args(["pip", "install", "--python"])
+                        .arg(&venv_python)
+                        .arg(format!("{pkg}=={}", entry.version));
+                    c
+                } else {
+                    let python = if crate::discovery::find_executable_in_path("python3").is_some() {
+                        "python3"
+                    } else {
+                        "python"
+                    };
+                    let venv_status = Command::new(python)
+                        .args(["-m", "venv"])
+                        .arg(&venv_dir)
+                        .output()
+                        .await
+                        .map_err(|err| {
+                            DcError::new(
+                                DcErrorCode::IoError,
+                                format!("failed to create isolated Python venv: {err}"),
+                            )
+                        })?;
+                    if !venv_status.status.success() {
+                        return Err(DcError::new(
+                            DcErrorCode::IoError,
+                            format!(
+                                "python -m venv failed: {}",
+                                String::from_utf8_lossy(&venv_status.stderr)
+                            ),
+                        ));
+                    }
+                    #[cfg(windows)]
+                    let pip_path = venv_dir.join("Scripts").join("pip.exe");
+                    #[cfg(not(windows))]
+                    let pip_path = venv_dir.join("bin").join("pip");
+
+                    let mut c = Command::new(pip_path);
+                    c.args(["install", "--disable-pip-version-check"])
+                        .arg(format!("{pkg}=={}", entry.version));
+                    c
+                }
             }
             LspInstallStrategy::DotnetTool => {
                 let bin_dir = staging_dir.join("bin");
-                fs::create_dir_all(&bin_dir).map_err(|err| DcError::from_io(err, &bin_dir))?;
+                tokio::fs::create_dir_all(&bin_dir)
+                    .await
+                    .map_err(|err| DcError::from_io(err, &bin_dir))?;
                 let mut c = Command::new("dotnet");
                 c.args(["tool", "install", "--tool-path"])
                     .arg(&bin_dir)
@@ -643,7 +709,9 @@ impl LspServerInstaller {
             LspInstallStrategy::Gem => {
                 let gem_dir = staging_dir.join("gem");
                 let bin_dir = staging_dir.join("bin");
-                fs::create_dir_all(&bin_dir).map_err(|err| DcError::from_io(err, &bin_dir))?;
+                tokio::fs::create_dir_all(&bin_dir)
+                    .await
+                    .map_err(|err| DcError::from_io(err, &bin_dir))?;
                 let mut c = Command::new("gem");
                 c.args(["install", "--no-document", "--install-dir"])
                     .arg(&gem_dir)
@@ -682,6 +750,40 @@ impl LspServerInstaller {
             ));
         }
 
+        if matches!(
+            entry.install_strategy,
+            LspInstallStrategy::Pip | LspInstallStrategy::Uv
+        ) {
+            #[cfg(windows)]
+            let venv_script = staging_dir
+                .join("venv")
+                .join("Scripts")
+                .join(format!("{primary_bin}.exe"));
+            #[cfg(not(windows))]
+            let venv_script = staging_dir.join("venv").join("bin").join(primary_bin);
+
+            if tokio::fs::metadata(&venv_script).await.is_err() {
+                return Err(DcError::with_path(
+                    DcErrorCode::NotFound,
+                    format!(
+                        "expected Python LSP binary '{}' not found after isolated install",
+                        venv_script.display()
+                    ),
+                    &venv_script,
+                ));
+            }
+            let staging_owned = staging_dir.to_path_buf();
+            let final_owned = final_dir.to_path_buf();
+            let bin_owned = primary_bin.to_owned();
+            return tokio::task::spawn_blocking(move || {
+                write_isolated_python_wrapper(&staging_owned, &final_owned, &bin_owned)
+            })
+            .await
+            .map_err(|err| {
+                DcError::new(DcErrorCode::Internal, format!("wrapper task join: {err}"))
+            })?;
+        }
+
         let rel = match entry.install_strategy {
             LspInstallStrategy::Npm => {
                 #[cfg(windows)]
@@ -693,18 +795,6 @@ impl LspServerInstaller {
                 #[cfg(not(windows))]
                 {
                     PathBuf::from("node_modules").join(".bin").join(primary_bin)
-                }
-            }
-            LspInstallStrategy::Pip | LspInstallStrategy::Uv => {
-                #[cfg(windows)]
-                {
-                    PathBuf::from("venv")
-                        .join("Scripts")
-                        .join(format!("{primary_bin}.exe"))
-                }
-                #[cfg(not(windows))]
-                {
-                    PathBuf::from("venv").join("bin").join(primary_bin)
                 }
             }
             _ => {
@@ -719,7 +809,7 @@ impl LspServerInstaller {
             }
         };
         let full = staging_dir.join(&rel);
-        if !full.is_file() {
+        if tokio::fs::metadata(&full).await.is_err() {
             return Err(DcError::with_path(
                 DcErrorCode::NotFound,
                 format!(
@@ -733,7 +823,7 @@ impl LspServerInstaller {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn commit_staged_install<F>(
+    async fn commit_staged_install<F>(
         &self,
         entry: &LspRegistryEntry,
         staging_dir: &Path,
@@ -746,67 +836,142 @@ impl LspServerInstaller {
     where
         F: FnMut(LspInstallProgress),
     {
-        let server_root = self.lsp_servers_dir.join(&entry.id);
-        fs::create_dir_all(&server_root).map_err(|err| DcError::from_io(err, &server_root))?;
-        let final_dir = server_root.join(&entry.version);
-        if final_dir.exists() {
-            fs::remove_dir_all(&final_dir).map_err(|err| DcError::from_io(err, &final_dir))?;
-        }
-        fs::rename(staging_dir, &final_dir).map_err(|err| DcError::from_io(err, &final_dir))?;
+        let lsp_servers_dir = self.lsp_servers_dir.clone();
+        let entry_id = entry.id.clone();
+        let entry_display_name = entry.display_name.clone();
+        let entry_version = entry.version.clone();
+        let staging_dir_owned = staging_dir.to_path_buf();
+        let rel_entrypoint_owned = rel_entrypoint.to_path_buf();
+        let workspace_root_owned = workspace_root.to_path_buf();
 
-        let final_entrypoint = final_dir.join(rel_entrypoint);
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let install_res = tokio::task::spawn_blocking(move || -> DcResult<LspInstallResult> {
+            let server_root = lsp_servers_dir.join(&entry_id);
+            fs::create_dir_all(&server_root).map_err(|err| DcError::from_io(err, &server_root))?;
+            let final_dir = server_root.join(&entry_version);
+            if final_dir.exists() {
+                fs::remove_dir_all(&final_dir).map_err(|err| DcError::from_io(err, &final_dir))?;
+            }
+            fs::rename(&staging_dir_owned, &final_dir)
+                .map_err(|err| DcError::from_io(err, &final_dir))?;
 
-        let mut lock = load_installed_servers_lock(&self.lsp_servers_dir)?;
-        lock.schema_version = 1;
-        lock.servers.insert(
-            entry.id.clone(),
-            InstalledLspServerLock {
-                server_id: entry.id.clone(),
-                version: entry.version.clone(),
-                sha256: sha256.clone(),
-                installed_at_epoch_secs: now_secs,
-                install_dir: final_dir.clone(),
-                entrypoint: final_entrypoint.clone(),
-            },
-        );
-        save_installed_servers_lock(&self.lsp_servers_dir, &lock)?;
+            let final_entrypoint = final_dir.join(&rel_entrypoint_owned);
+            let now_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
 
-        let statuses =
-            list_lsp_registry_statuses(&self.lsp_servers_dir, workspace_root, true, None)?;
-        let status = statuses
-            .into_iter()
-            .find(|s| s.id == entry.id)
-            .ok_or_else(|| {
-                DcError::new(
-                    DcErrorCode::Internal,
-                    format!(
-                        "installed LSP server '{}' missing from status list",
-                        entry.id
-                    ),
-                )
-            })?;
+            let mut lock = load_installed_servers_lock(&lsp_servers_dir)?;
+            lock.schema_version = 1;
+            lock.servers.insert(
+                entry_id.clone(),
+                InstalledLspServerLock {
+                    server_id: entry_id.clone(),
+                    version: entry_version.clone(),
+                    sha256: sha256.clone(),
+                    installed_at_epoch_secs: now_secs,
+                    install_dir: final_dir.clone(),
+                    entrypoint: final_entrypoint.clone(),
+                },
+            );
+            save_installed_servers_lock(&lsp_servers_dir, &lock)?;
+
+            let statuses =
+                list_lsp_registry_statuses(&lsp_servers_dir, &workspace_root_owned, true, None)?;
+            let status = statuses
+                .into_iter()
+                .find(|s| s.id == entry_id)
+                .ok_or_else(|| {
+                    DcError::new(
+                        DcErrorCode::Internal,
+                        format!("installed LSP server '{entry_id}' missing from status list"),
+                    )
+                })?;
+
+            Ok(LspInstallResult {
+                server_id: entry_id,
+                version: entry_version,
+                sha256,
+                install_dir: final_dir.to_string_lossy().into_owned(),
+                entrypoint: final_entrypoint.to_string_lossy().into_owned(),
+                status,
+            })
+        })
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("commit task join: {err}")))??;
 
         on_progress(LspInstallProgress {
             server_id: entry.id.clone(),
             stage: LspInstallStage::Completed,
             bytes_downloaded,
             total_bytes: Some(bytes_downloaded),
-            message: format!("Installed {} v{}.", entry.display_name, entry.version),
+            message: format!("Installed {} v{}.", entry_display_name, entry.version),
         });
 
-        Ok(LspInstallResult {
-            server_id: entry.id.clone(),
-            version: entry.version.clone(),
-            sha256,
-            install_dir: final_dir.to_string_lossy().into_owned(),
-            entrypoint: final_entrypoint.to_string_lossy().into_owned(),
-            status,
-        })
+        Ok(install_res)
     }
+}
+
+/// Writes a portable wrapper script in `<staging_dir>/bin/<primary_bin>` that invokes the
+/// Python interpreter at its FINAL post-swap location (`<final_dir>/venv/bin/python`), preventing
+/// broken `#!<staging_dir>/...` shebangs after the atomic staging -> final directory rename.
+pub fn write_isolated_python_wrapper(
+    staging_dir: &Path,
+    final_dir: &Path,
+    primary_bin: &str,
+) -> DcResult<PathBuf> {
+    let bin_dir = staging_dir.join("bin");
+    fs::create_dir_all(&bin_dir).map_err(|err| DcError::from_io(err, &bin_dir))?;
+
+    #[cfg(windows)]
+    {
+        let rel = PathBuf::from("bin").join(format!("{primary_bin}.cmd"));
+        let wrapper_path = staging_dir.join(&rel);
+        let final_target = final_dir
+            .join("venv")
+            .join("Scripts")
+            .join(format!("{primary_bin}.exe"));
+        let script = format!(
+            "@echo off\r\nset \"VIRTUAL_ENV={}\"\r\n\"{}\" %*\r\n",
+            final_dir.join("venv").display(),
+            final_target.display()
+        );
+        fs::write(&wrapper_path, script).map_err(|err| DcError::from_io(err, &wrapper_path))?;
+        Ok(rel)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let rel = PathBuf::from("bin").join(primary_bin);
+        let wrapper_path = staging_dir.join(&rel);
+        let final_venv = final_dir.join("venv");
+        let final_python = final_venv.join("bin").join("python");
+        let final_script = final_venv.join("bin").join(primary_bin);
+        // Check if the installed entrypoint is a native binary (e.g. `ruff`) or a Python script:
+        // ELF / Mach-O binaries are exec'd directly, whereas `#!` Python console scripts are
+        // invoked via `<final_venv>/bin/python` so the staging-dir shebang is bypassed!
+        let staged_target = staging_dir.join("venv").join("bin").join(primary_bin);
+        let is_python_script = fs::read(&staged_target)
+            .map(|bytes| bytes.starts_with(b"#!"))
+            .unwrap_or(true);
+        let venv_escaped = shell_single_quote(&final_venv.to_string_lossy());
+        let target_escaped = shell_single_quote(&final_script.to_string_lossy());
+        let script = if is_python_script {
+            let py_escaped = shell_single_quote(&final_python.to_string_lossy());
+            format!(
+                "#!/bin/sh\nexport VIRTUAL_ENV={venv_escaped}\nexec {py_escaped} {target_escaped} \"$@\"\n"
+            )
+        } else {
+            format!("#!/bin/sh\nexport VIRTUAL_ENV={venv_escaped}\nexec {target_escaped} \"$@\"\n")
+        };
+        fs::write(&wrapper_path, script).map_err(|err| DcError::from_io(err, &wrapper_path))?;
+        ensure_executable(&wrapper_path)?;
+        Ok(rel)
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_single_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\"'\"'"))
 }
 
 #[cfg(windows)]
@@ -942,7 +1107,17 @@ fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> DcResult<()> {
 fn extract_tar_gz_safely(tar_gz_path: &Path, dest_dir: &Path) -> DcResult<()> {
     let file = File::open(tar_gz_path).map_err(|err| DcError::from_io(err, tar_gz_path))?;
     let gz = GzDecoder::new(file);
-    let mut archive = Archive::new(gz);
+    extract_tar_reader_safely(gz, dest_dir)
+}
+
+fn extract_tar_xz_safely(tar_xz_path: &Path, dest_dir: &Path) -> DcResult<()> {
+    let file = File::open(tar_xz_path).map_err(|err| DcError::from_io(err, tar_xz_path))?;
+    let xz = lzma_rust2::XzReader::new(file, false);
+    extract_tar_reader_safely(xz, dest_dir)
+}
+
+fn extract_tar_reader_safely<R: Read>(reader: R, dest_dir: &Path) -> DcResult<()> {
+    let mut archive = Archive::new(reader);
     fs::create_dir_all(dest_dir).map_err(|err| DcError::from_io(err, dest_dir))?;
 
     let mut entry_count = 0_usize;
@@ -951,7 +1126,7 @@ fn extract_tar_gz_safely(tar_gz_path: &Path, dest_dir: &Path) -> DcResult<()> {
     let entries = archive.entries().map_err(|err| {
         DcError::new(
             DcErrorCode::InvalidInput,
-            format!("failed reading tar.gz entries: {err}"),
+            format!("failed reading tar entries: {err}"),
         )
     })?;
     for entry_res in entries {
@@ -1282,5 +1457,69 @@ mod tests {
             .await
             .expect_err("symlink inside zip must be blocked");
         assert_eq!(err.code, DcErrorCode::PermissionDenied);
+    }
+
+    #[test]
+    fn python_wrapper_references_final_dir_without_staging_path_leak() {
+        let tmp = TempDir::new().expect("tempdir");
+        let staging = tmp.path().join(".tmp").join("basedpyright-1.28.2.staging");
+        let final_dir = tmp.path().join("basedpyright").join("1.28.2");
+        let staged_script = staging
+            .join("venv")
+            .join("bin")
+            .join("basedpyright-langserver");
+        fs::create_dir_all(staged_script.parent().expect("parent")).expect("mkdir");
+        fs::write(
+            &staged_script,
+            format!("#!{}/venv/bin/python\nprint('ok')\n", staging.display()),
+        )
+        .expect("write script");
+
+        let rel = write_isolated_python_wrapper(&staging, &final_dir, "basedpyright-langserver")
+            .expect("write wrapper");
+        let wrapper_text = fs::read_to_string(staging.join(&rel)).expect("read wrapper");
+        assert!(
+            !wrapper_text.contains(&staging.to_string_lossy().into_owned())
+                && !wrapper_text.contains(".staging"),
+            "wrapper must never leak staging path: {wrapper_text}"
+        );
+        assert!(
+            wrapper_text.contains(&final_dir.to_string_lossy().into_owned()),
+            "wrapper must reference final install dir: {wrapper_text}"
+        );
+    }
+
+    #[test]
+    fn extracts_tar_xz_archive_safely() {
+        let tmp = TempDir::new().expect("tempdir");
+        let tar_xz_path = tmp.path().join("zls.tar.xz");
+        let dest = tmp.path().join("out");
+
+        // Build a real in-memory tar archive and XZ-compress it using lzma-rust2
+        let mut tar_bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_bytes);
+            let data = b"#!/bin/sh\necho zls\n";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "zls", &data[..])
+                .expect("append zls");
+            builder.finish().expect("finish tar");
+        }
+        {
+            let file = File::create(&tar_xz_path).expect("create tar.xz");
+            let mut xz_writer =
+                lzma_rust2::XzWriter::new(file, lzma_rust2::XzOptions::with_preset(1))
+                    .expect("xz writer");
+            xz_writer.write_all(&tar_bytes).expect("write xz");
+            xz_writer.finish().expect("finish xz");
+        }
+
+        extract_tar_xz_safely(&tar_xz_path, &dest).expect("extract tar.xz");
+        let extracted = fs::read_to_string(dest.join("zls")).expect("read extracted zls");
+        assert!(extracted.contains("echo zls"));
     }
 }
