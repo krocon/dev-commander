@@ -54,7 +54,7 @@ jobs:
       - name: Verify versions and third-party notices
         run: pnpm version:check && pnpm notices:check
 
-      - name: Run full verification gate (IPC wiring, generated IPC type drift, all 5 apps, dc-cli, Rust workspace)
+      - name: Run full verification gate (IPC wiring, generated IPC type drift, all 5 apps, dc-cli, Rust workspace, perf budget & conformance gate)
         run: pnpm check
 
       - name: Verify release build excludes desktop-e2e harness

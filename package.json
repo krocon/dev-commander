@@ -25,6 +25,7 @@
     "version:check": "node scripts/check-version.mjs",
     "notices:check": "node scripts/check-notices.mjs",
     "bench:rust": "cargo test --release -- --ignored measure_ --nocapture",
+    "perf:gate": "cargo test -p dc-editor-core --test perf_budget_gate --test engine_conformance",
     "test": "pnpm --filter @dev-commander/ide test",
     "test:e2e": "playwright test --project=web",
     "test:e2e:desktop": "node scripts/run-desktop-e2e.mjs",
@@ -35,7 +36,7 @@
     "rust:fmt": "cargo fmt --all -- --check",
     "rust:lint": "cargo clippy --workspace --all-targets -- -D warnings",
     "rust:test": "cargo test --workspace --no-fail-fast",
-    "check": "pnpm boundaries:check && pnpm ipc:check && pnpm ipc:types:check && pnpm icons:check && pnpm version:check && pnpm notices:check && pnpm format:check && pnpm lint && pnpm test && pnpm build:all && pnpm rust:fmt && pnpm rust:lint && pnpm rust:test"
+    "check": "pnpm boundaries:check && pnpm ipc:check && pnpm ipc:types:check && pnpm icons:check && pnpm version:check && pnpm notices:check && pnpm format:check && pnpm lint && pnpm test && pnpm build:all && pnpm rust:fmt && pnpm rust:lint && pnpm rust:test && pnpm perf:gate"
   },
   "devDependencies": {
     "@angular-eslint/builder": "^22.6.0",

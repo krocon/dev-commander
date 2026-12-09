@@ -1,0 +1,298 @@
+{
+  "schemaVersion": 1,
+  "description": "Shared behavioral conformance vectors executed against both Rust dc_editor_core::EditorSession and TypeScript InMemoryEditorBackend (Prompt 021 Requirement E).",
+  "largeFileProfileVectors": [
+    {
+      "name": "small-ts-standard",
+      "byteLen": 18000,
+      "lineCount": 200,
+      "maxLineChars": 120,
+      "expected": {
+        "tier": "standard",
+        "active": false,
+        "asyncTreesitter": false,
+        "disableTreesitter": false,
+        "disableFullTextSync": false,
+        "disableLspSync": false,
+        "disableSemanticTokens": false,
+        "disableFolding": false,
+        "disableBrackets": false,
+        "disableMinimap": false,
+        "disableWordWrap": false,
+        "disableLiveLinting": false,
+        "viewportFoldsOnly": false
+      }
+    },
+    {
+      "name": "medium-500kb-async-treesitter-standard",
+      "byteLen": 512000,
+      "lineCount": 8000,
+      "maxLineChars": 120,
+      "expected": {
+        "tier": "standard",
+        "active": false,
+        "asyncTreesitter": true,
+        "disableTreesitter": false,
+        "disableFullTextSync": false,
+        "disableLspSync": false,
+        "disableSemanticTokens": false,
+        "disableFolding": false,
+        "disableBrackets": false,
+        "disableMinimap": false,
+        "disableWordWrap": false,
+        "disableLiveLinting": false,
+        "viewportFoldsOnly": false
+      }
+    },
+    {
+      "name": "elevated-20k-ts-1-8mb-keeps-folding-and-brackets",
+      "byteLen": 1860000,
+      "lineCount": 20000,
+      "maxLineChars": 140,
+      "expected": {
+        "tier": "elevated",
+        "active": true,
+        "asyncTreesitter": true,
+        "disableTreesitter": false,
+        "disableFullTextSync": true,
+        "disableLspSync": false,
+        "disableSemanticTokens": false,
+        "disableFolding": false,
+        "disableBrackets": false,
+        "disableMinimap": false,
+        "disableWordWrap": false,
+        "disableLiveLinting": false,
+        "viewportFoldsOnly": true
+      }
+    },
+    {
+      "name": "elevated-long-line-30k-disables-word-wrap-only",
+      "byteLen": 30000,
+      "lineCount": 1,
+      "maxLineChars": 30000,
+      "expected": {
+        "tier": "elevated",
+        "active": true,
+        "asyncTreesitter": false,
+        "disableTreesitter": false,
+        "disableFullTextSync": true,
+        "disableLspSync": false,
+        "disableSemanticTokens": false,
+        "disableFolding": false,
+        "disableBrackets": false,
+        "disableMinimap": false,
+        "disableWordWrap": true,
+        "disableLiveLinting": false,
+        "viewportFoldsOnly": true
+      }
+    },
+    {
+      "name": "large-25mb-log",
+      "byteLen": 26214400,
+      "lineCount": 250000,
+      "maxLineChars": 200,
+      "expected": {
+        "tier": "large",
+        "active": true,
+        "asyncTreesitter": false,
+        "disableTreesitter": true,
+        "disableFullTextSync": true,
+        "disableLspSync": true,
+        "disableSemanticTokens": true,
+        "disableFolding": false,
+        "disableBrackets": false,
+        "disableMinimap": false,
+        "disableWordWrap": true,
+        "disableLiveLinting": true,
+        "viewportFoldsOnly": true
+      }
+    },
+    {
+      "name": "large-50mb-single-line-virtualized",
+      "byteLen": 52428800,
+      "lineCount": 1,
+      "maxLineChars": 52428800,
+      "expected": {
+        "tier": "large",
+        "active": true,
+        "asyncTreesitter": false,
+        "disableTreesitter": true,
+        "disableFullTextSync": true,
+        "disableLspSync": true,
+        "disableSemanticTokens": true,
+        "disableFolding": true,
+        "disableBrackets": true,
+        "disableMinimap": true,
+        "disableWordWrap": true,
+        "disableLiveLinting": true,
+        "viewportFoldsOnly": false
+      }
+    },
+    {
+      "name": "extreme-100mb-log",
+      "byteLen": 104857600,
+      "lineCount": 950000,
+      "maxLineChars": 250,
+      "expected": {
+        "tier": "extreme",
+        "active": true,
+        "asyncTreesitter": false,
+        "disableTreesitter": true,
+        "disableFullTextSync": true,
+        "disableLspSync": true,
+        "disableSemanticTokens": true,
+        "disableFolding": true,
+        "disableBrackets": true,
+        "disableMinimap": true,
+        "disableWordWrap": true,
+        "disableLiveLinting": true,
+        "viewportFoldsOnly": false
+      }
+    }
+  ],
+  "sessionCases": [
+    {
+      "name": "insert-newline-delete-and-revision",
+      "path": "sample.ts",
+      "initialText": "const x = 1;",
+      "steps": [
+        { "op": "setCaret", "line": 1, "column": 13 },
+        { "op": "insertNewline" },
+        { "op": "insertText", "text": "const y = 2;" },
+        { "op": "deleteBackward" },
+        { "op": "insertText", "text": "3;" }
+      ],
+      "expect": {
+        "text": "const x = 1;\nconst y = 23;",
+        "caret": { "line": 2, "column": 14 },
+        "dirty": true,
+        "totalLines": 2,
+        "minRevision": 1,
+        "tier": "standard"
+      }
+    },
+    {
+      "name": "unicode-emoji-scalar-columns-and-bytes",
+      "path": "emoji.ts",
+      "initialText": "a🚀b",
+      "steps": [
+        { "op": "setCaret", "line": 1, "column": 3 },
+        { "op": "insertText", "text": "!" },
+        { "op": "deleteBackward" },
+        { "op": "deleteBackward" }
+      ],
+      "expect": {
+        "text": "ab",
+        "caret": { "line": 1, "column": 2 },
+        "dirty": true,
+        "totalLines": 1,
+        "totalBytes": 2,
+        "minRevision": 1
+      }
+    },
+    {
+      "name": "auto-close-and-skip-closing-paren",
+      "path": "parens.ts",
+      "initialText": "call",
+      "steps": [
+        { "op": "setCaret", "line": 1, "column": 5 },
+        { "op": "insertWithAutoClose", "text": "(" },
+        { "op": "insertText", "text": "arg" },
+        { "op": "insertWithAutoClose", "text": ")" }
+      ],
+      "expect": {
+        "text": "call(arg)",
+        "caret": { "line": 1, "column": 10 },
+        "dirty": true,
+        "totalLines": 1
+      }
+    },
+    {
+      "name": "multi-cursor-parallel-insert",
+      "path": "multi.ts",
+      "initialText": "alpha\nbeta\ngamma",
+      "steps": [
+        { "op": "setCaret", "line": 1, "column": 1 },
+        { "op": "addCaret", "line": 2, "column": 1 },
+        { "op": "addCaret", "line": 3, "column": 1 },
+        { "op": "insertText", "text": "let " }
+      ],
+      "expect": {
+        "text": "let alpha\nlet beta\nlet gamma",
+        "caretCount": 3,
+        "caret": { "line": 1, "column": 5 },
+        "dirty": true,
+        "totalLines": 3
+      }
+    },
+    {
+      "name": "undo-redo-roundtrip",
+      "path": "undo.ts",
+      "initialText": "base",
+      "steps": [
+        { "op": "setCaret", "line": 1, "column": 5 },
+        { "op": "insertText", "text": "_one" },
+        { "op": "insertNewline" },
+        { "op": "insertText", "text": "two" },
+        { "op": "undo" },
+        { "op": "undo" },
+        { "op": "redo" }
+      ],
+      "expect": {
+        "text": "base_one\n",
+        "caret": { "line": 2, "column": 1 },
+        "dirty": true,
+        "totalLines": 2
+      }
+    },
+    {
+      "name": "matching-bracket-ignores-strings-and-comments",
+      "path": "brackets.ts",
+      "initialText": "function demo(x: number) {\n  const s = \"{\"; // (\n  return (x + 1);\n}",
+      "steps": [
+        { "op": "setCaret", "line": 1, "column": 26 }
+      ],
+      "expect": {
+        "caret": { "line": 1, "column": 26 },
+        "matchingBracket": {
+          "open": { "line": 1, "column": 26 },
+          "close": { "line": 4, "column": 1 }
+        },
+        "minViewportBrackets": 4
+      }
+    },
+    {
+      "name": "horizontal-viewport-slice-long-line",
+      "path": "long.log",
+      "repeatChar": "A",
+      "repeatCount": 2000,
+      "steps": [],
+      "frameRequest": {
+        "firstLine": 1,
+        "visibleRows": 10,
+        "firstCol": 500,
+        "visibleCols": 80
+      },
+      "expect": {
+        "firstCol": 500,
+        "firstLineTextLen": 80,
+        "firstLineRawLen": 2000,
+        "maxLineCols": 2000,
+        "totalBytes": 2000
+      }
+    },
+    {
+      "name": "fold-toggle-hides-and-restores-lines",
+      "path": "fold.ts",
+      "initialText": "export function f() {\n  const a = 1;\n  const b = 2;\n  return a + b;\n}\nconst after = 0;",
+      "steps": [
+        { "op": "toggleFold", "startLine": 1 }
+      ],
+      "expect": {
+        "foldedLineStarts": [1],
+        "maxVisibleLines": 2,
+        "totalLines": 6
+      }
+    }
+  ]
+}
