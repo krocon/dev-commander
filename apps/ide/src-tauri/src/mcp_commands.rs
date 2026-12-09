@@ -92,6 +92,7 @@ pub(crate) struct IdeMcpHostImpl {
     lsp: Arc<LspOrchestrator>,
     debug_manager: Arc<DebugSessionManager>,
     active_workspace_root: Arc<StdMutex<Option<PathBuf>>>,
+    secret_store: Arc<dc_ai::credentials::CachedSecretStore<dc_ai::credentials::OsKeyringStore>>,
 }
 
 impl IdeMcpHostImpl {
@@ -103,6 +104,7 @@ impl IdeMcpHostImpl {
             lsp: Arc::clone(&state.lsp),
             debug_manager: Arc::clone(&state.debug_registry.manager),
             active_workspace_root: state.active_workspace_root_handle(),
+            secret_store: Arc::clone(&state.ai_registry.secret_store),
         }
     }
 
@@ -939,26 +941,33 @@ impl IdeMcpHostImpl {
             .unwrap_or_default();
 
         let cfg_dir = app_config_dir();
-        let db_path = crate::indexer_arch_commands::workspace_index_db_path(&cfg_dir, &ws_root);
         let ws_init = ws_root.clone();
-        let db_init = db_path.clone();
-        tokio::task::spawn_blocking(move || -> DcResult<()> {
-            let mut store = WorkspaceIndexStore::open(&db_init)?;
-            if store.stats().map(|s| s.indexed_files).unwrap_or(0) == 0 {
-                let _ = store.index_workspace(&ws_init, None);
-            }
-            Ok(())
-        })
-        .await
-        .map_err(join_err)??;
+        let secret_store = Arc::clone(&self.secret_store);
+        let (db_path, embed_cfg, embed_api_key, rules) =
+            tokio::task::spawn_blocking(move || -> DcResult<_> {
+                let db = crate::indexer_arch_commands::workspace_index_db_path(&cfg_dir, &ws_init);
+                let mut store = WorkspaceIndexStore::open(&db)?;
+                if store.stats().map(|s| s.indexed_files).unwrap_or(0) == 0 {
+                    let _ = store.index_workspace(&ws_init, None);
+                }
+                let trusted = crate::trust::is_workspace_trusted(&ws_init);
+                let (embed_cfg, embed_api_key) =
+                    crate::context_commands::load_effective_embedding_runtime_sync(
+                        &cfg_dir,
+                        trusted,
+                        secret_store.as_ref(),
+                    );
+                let rules = load_ai_ignore(&ws_init);
+                Ok((db, embed_cfg, embed_api_key, rules))
+            })
+            .await
+            .map_err(join_err)??;
 
-        let embed_cfg = dc_index::load_embedding_config(&cfg_dir).unwrap_or_default();
-        let rules = load_ai_ignore(&ws_root);
         let mut res = dc_index::hybrid_search_async(
             &db_path,
             &query,
             &embed_cfg,
-            None,
+            embed_api_key.as_deref(),
             dc_index::HybridSearchOptions {
                 limit,
                 context_files,

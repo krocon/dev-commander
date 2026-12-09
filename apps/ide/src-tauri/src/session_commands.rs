@@ -868,11 +868,38 @@ async fn spawn_builtin_background_task(
             } else {
                 None
             };
-            Ok::<_, DcError>((provider_cfg, api_key, engine, resume_session))
+            let index_db =
+                crate::indexer_arch_commands::workspace_index_db_path(&cfg_setup, &eff_setup);
+            let user_rules = dc_ai::load_user_rules(&cfg_setup).unwrap_or_default();
+            let (embed_cfg, embed_api_key) =
+                crate::context_commands::load_effective_embedding_runtime_sync(
+                    &cfg_setup,
+                    true,
+                    secret_store.as_ref(),
+                );
+            Ok::<_, DcError>((
+                provider_cfg,
+                api_key,
+                engine,
+                resume_session,
+                index_db,
+                user_rules,
+                embed_cfg,
+                embed_api_key,
+            ))
         })
         .await;
 
-        let (mut provider_cfg, api_key, engine, resume_session) = match setup_res {
+        let (
+            mut provider_cfg,
+            api_key,
+            engine,
+            resume_session,
+            index_db,
+            user_rules,
+            embed_cfg,
+            embed_api_key,
+        ) = match setup_res {
             Ok(Ok(tuple)) => tuple,
             Ok(Err(err)) => {
                 session.status = ManagedSessionStatus::Error;
@@ -1002,14 +1029,11 @@ async fn spawn_builtin_background_task(
             })
         });
 
-        let index_db =
-            crate::indexer_arch_commands::workspace_index_db_path(&config_dir, &eff_path);
         let v2_store = AgentSessionStore::new(&v2_sessions_dir);
         let (mode, budget_config) = {
             let guard = session_shared.lock().unwrap_or_else(|e| e.into_inner());
             (guard.mode, guard.budget_config.clone())
         };
-        let user_rules = dc_ai::load_user_rules(&config_dir).unwrap_or_default();
         let req = AgentLoopV2Request {
             session_id: session_id.clone(),
             goal: prompt_text,
@@ -1021,6 +1045,8 @@ async fn spawn_builtin_background_task(
             read_only_subagent: false,
             user_rules,
             extra_context: dc_ai::ContextBundle::default(),
+            embed_config: Some(embed_cfg),
+            embed_api_key,
         };
         let ctx = AgentLoopV2Context {
             engine: &engine,

@@ -207,7 +207,13 @@ fn collect_test_failure_snapshots(state: &BackendState) -> Vec<TestFailureSnapsh
         .collect()
 }
 
-fn resolve_embedding_api_key(config: &EmbeddingConfig, state: &BackendState) -> Option<String> {
+pub(crate) fn resolve_embedding_api_key_from_store(
+    config: &EmbeddingConfig,
+    secret_store: &dyn SecretStore,
+) -> Option<String> {
+    if config.provider.is_cloud() && !config.cloud_embeddings_consent {
+        return None;
+    }
     let env_name = match config.provider {
         EmbeddingProviderKind::OpenAi => "OPENAI_API_KEY",
         EmbeddingProviderKind::Gemini => "GEMINI_API_KEY",
@@ -223,12 +229,31 @@ fn resolve_embedding_api_key(config: &EmbeddingConfig, state: &BackendState) -> 
         EmbeddingProviderKind::Gemini => "google-gemini",
         _ => return None,
     };
-    state
-        .ai_registry
-        .secret_store
+    secret_store
         .get_secret(provider_id)
         .ok()
         .flatten()
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// Loads the effective `(EmbeddingConfig, Option<api_key>)` synchronously (call inside `spawn_blocking`).
+///
+/// Security guarantee:
+/// - In Restricted Mode (`!trusted`), forces `EmbeddingProviderKind::Disabled` and `None` API key
+///   so ZERO outbound network embedding requests (neither Cloud nor Ollama) ever fire.
+/// - Cloud embeddings require `cloud_embeddings_consent == true`; otherwise downgraded to `Disabled`.
+pub(crate) fn load_effective_embedding_runtime_sync(
+    cfg_dir: &Path,
+    trusted: bool,
+    secret_store: &dyn SecretStore,
+) -> (EmbeddingConfig, Option<String>) {
+    let mut embed = load_embedding_config(cfg_dir).unwrap_or_default();
+    if !trusted || (embed.provider.is_cloud() && !embed.cloud_embeddings_consent) {
+        embed.provider = EmbeddingProviderKind::Disabled;
+        return (embed, None);
+    }
+    let api_key = resolve_embedding_api_key_from_store(&embed, secret_store);
+    (embed, api_key)
 }
 
 // ---------------------------------------------------------------------------
@@ -320,6 +345,11 @@ pub async fn ai_list_mention_candidates(
     let cap = limit.unwrap_or(20).clamp(1, 50);
 
     if kind == MentionKind::McpResource {
+        // Security: Never query or enumerate external MCP resources in Restricted Mode.
+        let trusted = ws_root.as_deref().is_some_and(is_workspace_trusted);
+        if !trusted {
+            return Ok(Vec::new());
+        }
         let statuses = state.ai_registry.mcp_manager.list_all_statuses().await;
         let q_lower = query.trim().to_ascii_lowercase();
         let mut out = Vec::new();
@@ -460,16 +490,26 @@ pub async fn index_rebuild_semantic(
     }
     let cfg_dir = app_config_dir();
     let cfg_read = cfg_dir.clone();
-    let embed_cfg = tokio::task::spawn_blocking(move || load_embedding_config(&cfg_read))
+    let root_for_setup = root.clone();
+    let secret_store = std::sync::Arc::clone(&state.ai_registry.secret_store);
+    let (raw_embed_cfg, effective_embed_cfg, embed_api_key, db_path, trusted) =
+        tokio::task::spawn_blocking(move || -> DcResult<_> {
+            let trusted = is_workspace_trusted(&root_for_setup);
+            let raw = load_embedding_config(&cfg_read)?;
+            let (eff, key) =
+                load_effective_embedding_runtime_sync(&cfg_read, trusted, secret_store.as_ref());
+            let db = workspace_index_db_path(&cfg_read, &root_for_setup);
+            Ok((raw, eff, key, db, trusted))
+        })
         .await
         .map_err(join_err)??;
 
-    // Cloud/network embeddings require a trusted workspace AND explicit consent.
-    if embed_cfg.provider.is_cloud() {
+    // Cloud embeddings require explicit consent and a trusted workspace; in Restricted Mode
+    // ALL network embeddings (both Cloud and Ollama) fall back to pure local FTS5 indexing.
+    if raw_embed_cfg.provider.is_cloud() && !trusted {
         require_trusted_workspace(&root)?;
     }
 
-    let db_path = workspace_index_db_path(&cfg_dir, &root);
     let db_for_idx = db_path.clone();
     let root_for_idx = root.clone();
     let progress_cb = on_progress.clone();
@@ -485,16 +525,30 @@ pub async fn index_rebuild_semantic(
     .await
     .map_err(join_err)??;
 
-    let mut embed_error: Option<String> = None;
-    if embed_cfg.provider != EmbeddingProviderKind::Disabled {
-        let api_key = resolve_embedding_api_key(&embed_cfg, &state);
-        match embed_pending_chunks_async(&db_path, &embed_cfg, api_key.as_deref(), None).await {
+    let mut embed_error: Option<String> =
+        if !trusted && raw_embed_cfg.provider != EmbeddingProviderKind::Disabled {
+            Some(
+            "Restricted Mode: outbound network embeddings disabled; using local FTS5-only index."
+                .to_string(),
+        )
+        } else {
+            None
+        };
+    if effective_embed_cfg.provider != EmbeddingProviderKind::Disabled {
+        match embed_pending_chunks_async(
+            &db_path,
+            &effective_embed_cfg,
+            embed_api_key.as_deref(),
+            None,
+        )
+        .await
+        {
             Ok((embedded_new, _)) => {
                 let _ = on_progress.send(IndexProgressEvent {
                     phase: "embedding".to_string(),
                     processed_files: u64::try_from(embedded_new).unwrap_or(u64::MAX),
                     total_files: u64::try_from(embedded_new).unwrap_or(u64::MAX),
-                    current_file: Some(embed_cfg.model.clone()),
+                    current_file: Some(effective_embed_cfg.model.clone()),
                     elapsed_ms: 0,
                 });
             }
@@ -506,7 +560,7 @@ pub async fn index_rebuild_semantic(
 
     tokio::task::spawn_blocking(move || {
         let store = WorkspaceIndexStore::open(&db_path)?;
-        store.semantic_status(&embed_cfg, embed_error.as_deref())
+        store.semantic_status(&effective_embed_cfg, embed_error.as_deref())
     })
     .await
     .map_err(join_err)?
@@ -523,24 +577,25 @@ pub async fn index_hybrid_search(
 ) -> DcResult<HybridSearchResult> {
     let root = PathBuf::from(&workspace_root);
     let cfg_dir = app_config_dir();
-    let db_path = workspace_index_db_path(&cfg_dir, &root);
-
+    let secret_store = std::sync::Arc::clone(&state.ai_registry.secret_store);
     let cfg_read = cfg_dir.clone();
     let root_init = root.clone();
-    let db_init = db_path.clone();
-    let (embed_cfg, ignore_rules) = tokio::task::spawn_blocking(move || -> DcResult<_> {
-        let embed = load_embedding_config(&cfg_read).unwrap_or_default();
-        let mut store = WorkspaceIndexStore::open(&db_init)?;
-        if store.stats().map(|s| s.indexed_files).unwrap_or(0) == 0 && root_init.is_dir() {
-            let _ = store.index_workspace(&root_init, None);
-        }
-        let ignore = AiIgnoreRules::load_from_workspace(&root_init).unwrap_or_default();
-        Ok((embed, ignore))
-    })
-    .await
-    .map_err(join_err)??;
+    let (db_path, embed_cfg, api_key, ignore_rules) =
+        tokio::task::spawn_blocking(move || -> DcResult<_> {
+            let trusted = is_workspace_trusted(&root_init);
+            let (embed, key) =
+                load_effective_embedding_runtime_sync(&cfg_read, trusted, secret_store.as_ref());
+            let db = workspace_index_db_path(&cfg_read, &root_init);
+            let mut store = WorkspaceIndexStore::open(&db)?;
+            if store.stats().map(|s| s.indexed_files).unwrap_or(0) == 0 && root_init.is_dir() {
+                let _ = store.index_workspace(&root_init, None);
+            }
+            let ignore = AiIgnoreRules::load_from_workspace(&root_init).unwrap_or_default();
+            Ok((db, embed, key, ignore))
+        })
+        .await
+        .map_err(join_err)??;
 
-    let api_key = resolve_embedding_api_key(&embed_cfg, &state);
     let mut res = hybrid_search_async(
         &db_path,
         &query,

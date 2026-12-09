@@ -1506,9 +1506,61 @@ mod tests {
         assert_eq!(err_mem_save.code, DcErrorCode::PermissionDenied);
 
         let err_mem_del =
-            crate::context_commands::ai_memory_delete(untrusted_str, "note".to_string())
+            crate::context_commands::ai_memory_delete(untrusted_str.clone(), "note".to_string())
                 .await
                 .expect_err("ai_memory_delete must fail in Restricted Mode");
         assert_eq!(err_mem_del.code, DcErrorCode::PermissionDenied);
+
+        // Prompt 016 Finding #5: Restricted Mode MUST return zero MCP candidates and disable ALL network embeddings
+        let mcp_cands = crate::context_commands::ai_list_mention_candidates(
+            Some(untrusted_str.clone()),
+            dc_ai::MentionKind::McpResource,
+            String::new(),
+            Some(20),
+            state.clone(),
+        )
+        .await
+        .expect("ai_list_mention_candidates(McpResource) should succeed with empty list in Restricted Mode");
+        assert!(
+            mcp_cands.is_empty(),
+            "Restricted Mode must never enumerate external MCP resources"
+        );
+
+        let temp_cfg = TempDir::new().expect("temp cfg");
+        let _ = dc_index::save_embedding_config(
+            temp_cfg.path(),
+            &dc_index::EmbeddingConfig {
+                provider: dc_index::EmbeddingProviderKind::Ollama,
+                endpoint: "http://127.0.0.1:11434".to_string(),
+                model: "nomic-embed-text".to_string(),
+                cloud_embeddings_consent: false,
+                batch_size: 16,
+            },
+        );
+        let mem_store = dc_ai::credentials::InMemorySecretStore::default();
+        let (eff_untrusted, key_untrusted) =
+            crate::context_commands::load_effective_embedding_runtime_sync(
+                temp_cfg.path(),
+                false,
+                &mem_store,
+            );
+        assert_eq!(
+            eff_untrusted.provider,
+            dc_index::EmbeddingProviderKind::Disabled,
+            "Restricted Mode must force Disabled embeddings even for Ollama"
+        );
+        assert!(key_untrusted.is_none());
+
+        let hybrid_untrusted = crate::context_commands::index_hybrid_search(
+            untrusted_str,
+            "hello".to_string(),
+            Some(5),
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect("index_hybrid_search must succeed locally in Restricted Mode");
+        assert_eq!(hybrid_untrusted.mode, dc_index::SemanticIndexMode::Fts5Only);
     }
 }

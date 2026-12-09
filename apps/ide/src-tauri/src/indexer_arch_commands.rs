@@ -15,7 +15,7 @@ use dc_editor_core::{SsrMatch, structural_search};
 use dc_index::{
     BackgroundIndexerHandle, CodeCloneGroup, DeadCodeIssue, FullTextQueryHit, IndexProgressEvent,
     IndexStats, WorkspaceIndexStore, collect_workspace_text_files, detect_code_clones,
-    detect_dead_code, load_embedding_config, start_background_indexer_with_embeddings,
+    detect_dead_code, start_background_indexer_with_embeddings,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -121,18 +121,29 @@ pub async fn index_start_background(
     }
     let root = PathBuf::from(&workspace_root);
     let cfg = app_config_dir();
-    let db_path = workspace_index_db_path(&cfg, &root);
-    let embed_cfg = load_embedding_config(&cfg).ok().filter(|c| {
-        c.provider == dc_index::EmbeddingProviderKind::Ollama
-            || (c.provider.is_cloud() && c.cloud_embeddings_consent)
-    });
+    let root_setup = root.clone();
+    let secret_store = Arc::clone(&state.ai_registry.secret_store);
+    let (db_path, embed_cfg, embed_api_key) = tokio::task::spawn_blocking(move || {
+        let trusted = crate::trust::is_workspace_trusted(&root_setup);
+        let db = workspace_index_db_path(&cfg, &root_setup);
+        let (eff_cfg, api_key) = crate::context_commands::load_effective_embedding_runtime_sync(
+            &cfg,
+            trusted,
+            secret_store.as_ref(),
+        );
+        let active_cfg =
+            (eff_cfg.provider != dc_index::EmbeddingProviderKind::Disabled).then_some(eff_cfg);
+        (db, active_cfg, api_key)
+    })
+    .await
+    .map_err(join_err)?;
 
     let handle = start_background_indexer_with_embeddings(
         root,
         db_path,
         true,
         embed_cfg,
-        None,
+        embed_api_key,
         Arc::new(move |event| {
             let _ = on_progress.send(event);
         }),

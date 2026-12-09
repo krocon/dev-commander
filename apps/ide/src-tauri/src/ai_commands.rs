@@ -21,9 +21,8 @@ use dc_ai::{
     answer_codebase_question_live, check_claude_auth_status, detect_local_fim_models,
     detect_sandbox_status, generate_doc_comment_live, load_api_providers, load_mcp_servers,
     provider_credential_statuses_with_store, resolve_provider_api_key_with_store,
-    run_agent_loop_v2, run_claude_auth_login, run_claude_auth_logout,
-    run_streaming_chat_with_read_tools, save_api_providers, suggest_terminal_command_live,
-    unsupported_workflow_error,
+    run_agent_loop_v2, run_claude_auth_login, run_claude_auth_logout, save_api_providers,
+    suggest_terminal_command_live, unsupported_workflow_error,
 };
 use dc_core::{DcError, DcErrorCode, DcResult, resolve_confined_path};
 use dc_editor_core::EditorSession;
@@ -1012,48 +1011,47 @@ pub async fn ai_stream_chat(
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let pid_clone = provider_id.clone();
     let dir_clone = dir.clone();
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        resolve_provider_and_key(
-            &dir_clone,
-            Some(&pid_clone),
-            AiWorkflow::Chat,
-            secret_store.as_ref(),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
-
-    let ignore_rules = load_workspace_ignore(workspace_root.as_deref());
-    let index_db = workspace_root
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|ws| crate::indexer_arch_commands::workspace_index_db_path(&dir, Path::new(ws)));
-    let user_rules = dc_ai::load_user_rules(&dir).unwrap_or_default();
-    let mut context = context;
-    if !context
-        .items
-        .iter()
-        .any(|i| i.kind == dc_ai::ContextItemKind::ProjectRules)
-    {
-        let ref_paths: Vec<String> = context
-            .items
-            .iter()
-            .filter_map(|i| i.path.clone())
-            .collect();
-        if let Ok(report) = dc_ai::resolve_effective_rules(
-            workspace_root
+    let ws_clone = workspace_root.clone();
+    let (provider_cfg, api_key, ignore_rules, index_db, user_rules, embed_cfg, embed_api_key) =
+        tokio::task::spawn_blocking(move || {
+            let (provider_cfg, api_key) = resolve_provider_and_key(
+                &dir_clone,
+                Some(&pid_clone),
+                AiWorkflow::Chat,
+                secret_store.as_ref(),
+            )?;
+            let ignore_rules = load_workspace_ignore(ws_clone.as_deref());
+            let ws_path_opt = ws_clone
                 .as_deref()
-                .map(Path::new)
-                .filter(|p| p.is_dir()),
-            &ref_paths,
-            &user_rules,
-        ) {
-            for item in report.to_context_items() {
-                context.add_item(item);
-            }
-        }
-    }
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let index_db = ws_path_opt
+                .as_deref()
+                .map(|ws| crate::indexer_arch_commands::workspace_index_db_path(&dir_clone, ws));
+            let trusted = ws_path_opt
+                .as_deref()
+                .is_some_and(crate::trust::is_workspace_trusted);
+            let (embed_cfg, embed_api_key) =
+                crate::context_commands::load_effective_embedding_runtime_sync(
+                    &dir_clone,
+                    trusted,
+                    secret_store.as_ref(),
+                );
+            let user_rules = dc_ai::load_user_rules(&dir_clone).unwrap_or_default();
+            Ok::<_, DcError>((
+                provider_cfg,
+                api_key,
+                ignore_rules,
+                index_db,
+                user_rules,
+                embed_cfg,
+                embed_api_key,
+            ))
+        })
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+
     let cancel = CancellationHandle::new();
 
     state
@@ -1063,7 +1061,7 @@ pub async fn ai_stream_chat(
         .await
         .insert(stream_id.clone(), cancel.clone());
 
-    let result = run_streaming_chat_with_read_tools(
+    let result = dc_ai::run_streaming_chat_with_context_options(
         &provider_cfg,
         &model,
         api_key.as_deref(),
@@ -1075,6 +1073,9 @@ pub async fn ai_stream_chat(
         workspace_root.as_deref().map(Path::new),
         index_db.as_deref(),
         ignore_rules.as_ref(),
+        &user_rules,
+        Some(&embed_cfg),
+        embed_api_key.as_deref(),
         &state.ai_registry.transport,
         &cancel,
         |chunk| {
@@ -1124,18 +1125,21 @@ pub async fn ai_generate_inline_code(
     let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let pid_clone = provider_id.clone();
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        resolve_provider_and_key(
-            &dir,
-            Some(&pid_clone),
-            AiWorkflow::InlineCode,
-            secret_store.as_ref(),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
-    let user_rules = dc_ai::load_user_rules(&app_config_dir()).unwrap_or_default();
-    let ignore_rules = load_workspace_ignore(workspace_root.as_deref());
+    let ws_clone = workspace_root.clone();
+    let (provider_cfg, api_key, user_rules, ignore_rules) =
+        tokio::task::spawn_blocking(move || {
+            let (provider_cfg, api_key) = resolve_provider_and_key(
+                &dir,
+                Some(&pid_clone),
+                AiWorkflow::InlineCode,
+                secret_store.as_ref(),
+            )?;
+            let user_rules = dc_ai::load_user_rules(&dir).unwrap_or_default();
+            let ignore_rules = load_workspace_ignore(ws_clone.as_deref());
+            Ok::<_, DcError>((provider_cfg, api_key, user_rules, ignore_rules))
+        })
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
     let cancel = CancellationHandle::new();
 
     dc_ai::generate_inline_code_live_with_rules(
@@ -1291,8 +1295,23 @@ pub async fn ai_agent_run(
         })
     });
 
-    let index_db = crate::indexer_arch_commands::workspace_index_db_path(&dir, &ws_path);
-    let user_rules = dc_ai::load_user_rules(&dir).unwrap_or_default();
+    let dir_setup = dir.clone();
+    let ws_setup = ws_path.clone();
+    let secret_store_embed = Arc::clone(&state.ai_registry.secret_store);
+    let trusted_agent = engine.workspace_trusted();
+    let (index_db, user_rules, embed_cfg, embed_api_key) = tokio::task::spawn_blocking(move || {
+        let index_db = crate::indexer_arch_commands::workspace_index_db_path(&dir_setup, &ws_setup);
+        let user_rules = dc_ai::load_user_rules(&dir_setup).unwrap_or_default();
+        let (embed_cfg, embed_api_key) =
+            crate::context_commands::load_effective_embedding_runtime_sync(
+                &dir_setup,
+                trusted_agent,
+                secret_store_embed.as_ref(),
+            );
+        (index_db, user_rules, embed_cfg, embed_api_key)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?;
     let session_store = AgentSessionStore::new(agent_sessions_dir(&dir));
     let tool_host = IdeAgentToolHost::from_state(&state);
 
@@ -1317,6 +1336,8 @@ pub async fn ai_agent_run(
         read_only_subagent: false,
         user_rules,
         extra_context: extra_context.unwrap_or_default(),
+        embed_config: Some(embed_cfg),
+        embed_api_key,
     };
 
     let ctx = AgentLoopV2Context {
@@ -1735,7 +1756,12 @@ pub async fn ai_code_review_live(
         return Ok(Vec::new());
     }
 
-    let user_rules = dc_ai::load_user_rules(&app_config_dir()).unwrap_or_default();
+    let cfg_review = app_config_dir();
+    let user_rules = tokio::task::spawn_blocking(move || {
+        dc_ai::load_user_rules(&cfg_review).unwrap_or_default()
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("User rules join: {err}")))?;
     let cancel = CancellationHandle::new();
     dc_ai::run_ai_code_review_live_with_rules(
         &provider_cfg,

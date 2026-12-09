@@ -903,6 +903,7 @@ export type AgentEvent =
   | { kind: 'toolCallCompleted'; call: AgentToolCall }
   | { kind: 'toolCallBlocked'; callId: string; tool: AgentToolKind; reason: string }
   | { kind: 'changeSetProposed'; changeSet: AiChangeSet }
+  | { kind: 'memoryProposed'; proposal: MemoryProposal }
   | { kind: 'checkpointCreated'; checkpoint: AgentCheckpoint }
   | { kind: 'messageDelta'; text: string }
   | { kind: 'thinkingDelta'; text: string }
@@ -1021,6 +1022,7 @@ export type AgentToolKind =
   | 'stopCommand'
   | 'subagentTask'
   | 'submitPlan'
+  | 'proposeMemory'
   | 'mcpTool';
 
 export interface AgentTranscriptEntry {
