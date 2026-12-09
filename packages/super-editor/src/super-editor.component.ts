@@ -856,7 +856,11 @@ const IS_MAC =
                           }
                         </span>
                       }
-                      @if (line.isActiveLine && activeGhostBlockLines().length > 0) {
+                      @if (
+                        !effectiveScreenReaderMode() &&
+                        line.isActiveLine &&
+                        activeGhostBlockLines().length > 0
+                      ) {
                         <div class="se-ghost-block" aria-hidden="true">
                           @for (ghostExtra of activeGhostBlockLines(); track $index) {
                             <div class="se-ghost-block-line">{{ ghostExtra || ' ' }}</div>
@@ -1203,7 +1207,11 @@ const IS_MAC =
                           <div
                             class="se-code-line"
                             [class.se-code-wrapped]="effectiveWordWrap()"
+                            [class.se-line-rtl]="line.hasRtl"
+                            [attr.dir]="line.hasRtl ? 'auto' : null"
+                            [style.tab-size]="secondaryTabSize()"
                             [attr.data-line]="line.lineNumber"
+                            aria-hidden="true"
                             (pointerdown)="onCodeLinePointerDown($event, line, 'secondary')"
                           >
                             @for (rect of line.selectionRects; track $index) {
@@ -1230,6 +1238,20 @@ const IS_MAC =
                                 }
                                 @if (wrapRow.segments.length === 0) {
                                   <span class="se-empty-line">&nbsp;</span>
+                                }
+                                @if ($last) {
+                                  @for (
+                                    finding of line.safetyFindings;
+                                    track finding.startCol + finding.codePoint
+                                  ) {
+                                    <span
+                                      class="se-safety-badge"
+                                      [attr.data-safety-kind]="finding.kind"
+                                      [attr.title]="finding.message"
+                                    >
+                                      [{{ finding.codePoint }} {{ finding.label }}]
+                                    </span>
+                                  }
                                 }
                               </span>
                             }
@@ -3048,7 +3070,7 @@ export class SuperEditorComponent {
   readonly blockCaret = model<boolean>(false);
   readonly colorCodedTabs = model<boolean>(true);
   readonly showStatusBar = input<boolean>(true);
-  readonly showLineNumbers = input<boolean>(true);
+  readonly showLineNumbers = model<boolean>(true);
   readonly caretBlinkEnabled = input<boolean>(true);
   readonly caretBlinkMs = input<number>(1050);
   readonly fullLineHeightCaret = input<boolean>(false);
@@ -3079,6 +3101,7 @@ export class SuperEditorComponent {
   readonly tabFocusMode = model<boolean>(false);
   readonly defaultTabSize = input<number>(2);
   readonly insertSpaces = input<boolean>(true);
+  readonly detectEditorConfig = input<boolean>(true);
   readonly spellcheckEnabled = input<boolean>(false);
   readonly vimEnabled = input<boolean>(false);
   readonly vimUseCtrlKeys = input<boolean>(true);
@@ -3262,6 +3285,17 @@ export class SuperEditorComponent {
         this.primaryFrame()?.tabSize ??
           this.primaryFrame()?.indentStyle.size ??
           this.defaultTabSize(),
+      ),
+    ),
+  );
+  readonly secondaryTabSize = computed(() =>
+    Math.max(
+      1,
+      Math.min(
+        16,
+        this.secondaryFrame()?.tabSize ??
+          this.secondaryFrame()?.indentStyle.size ??
+          this.activeTabSize(),
       ),
     ),
   );
@@ -3517,7 +3551,7 @@ export class SuperEditorComponent {
       this.charWidthPx(),
       this.lineHeightPx(),
       this.gutterWidthPx() + 4,
-      Math.max(1, frame.indentStyle.size),
+      this.activeTabSize(),
       (ln) => {
         const l = lines.find((x) => x.lineNumber === ln);
         return l && l.codeLenses.length > 0 ? 18 : 0;
@@ -3548,7 +3582,7 @@ export class SuperEditorComponent {
       this.charWidthPx(),
       this.lineHeightPx(),
       this.gutterWidthPx() + 4,
-      Math.max(1, frame.indentStyle.size),
+      this.secondaryTabSize(),
     );
     return { leftPx: Math.round(off.leftPx), topPx: Math.round(4 + off.topPx) };
   });
@@ -3737,6 +3771,7 @@ export class SuperEditorComponent {
   readonly activeGhostCandidate = computed<EditorInlineCompletion | null>(() => {
     if (
       !this.inlineCompletionEnabled() ||
+      this.effectiveScreenReaderMode() ||
       this.largeFileMode() ||
       !this.editorFocused() ||
       this.readOnly() ||
@@ -4647,7 +4682,7 @@ export class SuperEditorComponent {
         await this.backend.closeBuffer(prevPreview);
       }
     }
-    const summary = await this.backend.openBuffer(path, initialText);
+    const summary = await this.openBackendBuffer(path, initialText);
     this.previewBufferId.set(summary.id);
     await this.refreshBufferList();
     await this.selectBuffer(summary.id);
@@ -4667,7 +4702,7 @@ export class SuperEditorComponent {
     if (!rec) return;
     const summary =
       rec.path && isRasterImagePath(rec.path)
-        ? await this.backend.openBuffer(rec.path)
+        ? await this.openBackendBuffer(rec.path, undefined, false)
         : await this.backend.createBuffer({
             title: rec.title,
             path: rec.path,
@@ -4678,8 +4713,21 @@ export class SuperEditorComponent {
     await this.selectBuffer(summary.id);
   }
 
+  private openBackendBuffer(
+    path: string,
+    initialText?: string,
+    includeInitialText = true,
+  ): Promise<BufferSummary> {
+    if (!this.detectEditorConfig()) {
+      return this.backend.openBuffer(path, initialText, false);
+    }
+    return includeInitialText
+      ? this.backend.openBuffer(path, initialText)
+      : this.backend.openBuffer(path);
+  }
+
   async openBuffer(path: string, initialText = ''): Promise<void> {
-    const summary = await this.backend.openBuffer(path, initialText);
+    const summary = await this.openBackendBuffer(path, initialText);
     await this.refreshBufferList();
     await this.selectBuffer(summary.id);
   }
@@ -4699,7 +4747,7 @@ export class SuperEditorComponent {
       targetId = existing.id;
       await this.selectBuffer(targetId);
     } else {
-      const summary = await this.backend.openBuffer(path, initialText);
+      const summary = await this.openBackendBuffer(path, initialText);
       await this.refreshBufferList();
       targetId = summary.id;
       await this.selectBuffer(targetId);
@@ -4750,7 +4798,7 @@ export class SuperEditorComponent {
     if (existing) {
       targetId = existing.id;
     } else {
-      const summary = await this.backend.openBuffer(path, initialText);
+      const summary = await this.openBackendBuffer(path, initialText);
       await this.refreshBufferList();
       targetId = summary.id;
     }
@@ -9536,10 +9584,31 @@ export class SuperEditorComponent {
       };
       let pendingHostAction: VimHostAction | null = null;
       void this.enqueueEdit(async () => {
-        let res = await this.backend.handleVimKey!(id, vimInput, viewId);
+        const st = this.vimStatus();
+        const wantsSystemClipboard =
+          ((st.activeRegister === '+' || st.activeRegister === '*') &&
+            (key === 'p' || key === 'P') &&
+            !event.ctrlKey &&
+            !event.altKey &&
+            !event.metaKey) ||
+          (st.mode === 'insert' && (key === '+' || key === '*') && st.pendingKeys.includes('C-r'));
+        let clipboardText: string | undefined;
+        if (wantsSystemClipboard) {
+          try {
+            const clip = await this.clipboard.readText();
+            if (clip.text) {
+              clipboardText = clip.text;
+            }
+          } catch {
+            clipboardText = undefined;
+          }
+        }
+        const effectiveInput: VimKeyInput =
+          clipboardText !== undefined ? { ...vimInput, clipboardText } : vimInput;
+        let res = await this.backend.handleVimKey!(id, effectiveInput, viewId);
         if (!res.status.enabled && this.vimEnabled() && this.backend.setVimEnabled) {
           await this.backend.setVimEnabled(id, true);
-          res = await this.backend.handleVimKey!(id, vimInput, viewId);
+          res = await this.backend.handleVimKey!(id, effectiveInput, viewId);
         }
         const prevMode = this.vimStatus().mode;
         this.vimStatus.set(res.status);
@@ -10247,9 +10316,14 @@ export class SuperEditorComponent {
       if (!this.vimUseCtrlKeys()) {
         return true;
       }
-      const chord = `ctrl+${event.key.toLowerCase()}`;
+      const lowerKey = event.key.toLowerCase();
+      const chord = event.shiftKey ? `ctrl+shift+${lowerKey}` : `ctrl+${lowerKey}`;
       const passthrough = this.vimPassthroughKeys();
-      if (passthrough.some((p) => p.trim().toLowerCase() === chord)) {
+      if (passthrough.some((p) => p.trim().toLowerCase().replace(/\s+/g, '') === chord)) {
+        return true;
+      }
+      // Never intercept Ctrl+Shift+* IDE chords (e.g. Ctrl+Shift+F/R/V/C/W/M).
+      if (event.shiftKey) {
         return true;
       }
       // Allow Ctrl+Space (completion) and standard non-Vim Ctrl chords to pass through.
@@ -10257,7 +10331,7 @@ export class SuperEditorComponent {
         return true;
       }
       const vimCtrlKeys = new Set(['r', 'v', 'd', 'u', 'f', 'b', 'a', 'x', '[', 'c', 'h', 'w']);
-      if (!vimCtrlKeys.has(event.key.toLowerCase())) {
+      if (!vimCtrlKeys.has(lowerKey)) {
         return true;
       }
     }
@@ -10284,7 +10358,10 @@ export class SuperEditorComponent {
         await this.closeTab(bufferId, { force: true });
         break;
       case 'setLineNumbers':
-        this.lineNumberMode.set(action.relative ? 'relative' : 'absolute');
+        this.showLineNumbers.set(action.enabled);
+        if (action.enabled) {
+          this.lineNumberMode.set(action.relative ? 'relative' : 'absolute');
+        }
         break;
       case 'setWordWrap':
         this.wordWrap.set(action.enabled);
@@ -10417,7 +10494,7 @@ export class SuperEditorComponent {
         }
         this.openedInitialPaths.add(trimmed);
         try {
-          await this.backend.openBuffer(trimmed);
+          await this.openBackendBuffer(trimmed, undefined, false);
         } catch {
           // Skip unreadable or binary files during initial bootstrap.
         }
@@ -10463,7 +10540,7 @@ export class SuperEditorComponent {
       }
       this.openedInitialPaths.add(trimmed);
       try {
-        lastOpened = await this.backend.openBuffer(trimmed);
+        lastOpened = await this.openBackendBuffer(trimmed, undefined, false);
       } catch {
         // Skip unreadable or binary files passed via deferred paths.
       }

@@ -75,10 +75,15 @@ export class TauriEditorBackend implements EditorBackendApi {
     });
   }
 
-  async openBuffer(path: string, initialText?: string): Promise<BufferSummary> {
+  async openBuffer(
+    path: string,
+    initialText?: string,
+    detectEditorConfig?: boolean,
+  ): Promise<BufferSummary> {
     return invokeCommand<BufferSummary>('editor_open_file', {
       path,
       initialText: initialText ?? null,
+      detectEditorConfig: detectEditorConfig ?? true,
     });
   }
 

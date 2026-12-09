@@ -718,5 +718,170 @@ describe('Prompt 022: Editor Accessibility, Bidi/Text Correctness, Font Metrics,
       expect(indentSpy).toHaveBeenCalled();
       expect(editor!.activeTabSize()).toBe(6);
     });
+
+    it('forwards detectEditorConfig=false to backend.openBuffer when disabled', async () => {
+      const backend = new InMemoryEditorBackend();
+      const openSpy = vi.spyOn(backend, 'openBuffer');
+      TestBed.configureTestingModule({
+        imports: [SuperEditorComponent],
+        providers: [{ provide: EDITOR_BACKEND_API, useValue: backend }],
+      });
+      const fixture = TestBed.createComponent(SuperEditorComponent);
+      fixture.componentRef.setInput('allowEmpty', true);
+      fixture.componentRef.setInput('detectEditorConfig', false);
+      fixture.detectChanges();
+      await fixture.componentInstance.ready;
+
+      await fixture.componentInstance.openBuffer('/workspace/sample.ts', 'const a = 1;\n');
+      expect(openSpy).toHaveBeenCalledWith('/workspace/sample.ts', 'const a = 1;\n', false);
+
+      fixture.componentRef.setInput('detectEditorConfig', true);
+      fixture.detectChanges();
+      await fixture.componentInstance.openBuffer('/workspace/other.ts', 'const b = 2;\n');
+      expect(openSpy).toHaveBeenCalledWith('/workspace/other.ts', 'const b = 2;\n');
+    });
+
+    it('never intercepts Ctrl+Shift+* IDE shortcuts in Vim mode while keeping plain Vim Ctrl chords', async () => {
+      const backend = new InMemoryEditorBackend();
+      const vimKeySpy = vi.spyOn(backend, 'handleVimKey');
+      TestBed.configureTestingModule({
+        imports: [SuperEditorComponent],
+        providers: [{ provide: EDITOR_BACKEND_API, useValue: backend }],
+      });
+      const fixture = TestBed.createComponent(SuperEditorComponent);
+      fixture.componentRef.setInput('initialBuffers', [
+        { title: 'vim.ts', text: 'const x = 1;\n', language: 'typescript' },
+      ]);
+      fixture.componentRef.setInput('vimEnabled', true);
+      fixture.componentRef.setInput('vimUseCtrlKeys', true);
+      fixture.componentRef.setInput('vimPassthroughKeys', ['Ctrl+F', 'Ctrl+Shift+F']);
+      fixture.detectChanges();
+      await fixture.componentInstance.ready;
+      fixture.detectChanges();
+      await flushMicrotasks(8);
+      vimKeySpy.mockClear();
+
+      const textarea = fixture.nativeElement.querySelector(
+        'textarea.se-ime-capture',
+      ) as HTMLTextAreaElement;
+
+      // Ctrl+Shift+F/R/V/C/W must ALL pass through to IDE and never call handleVimKey.
+      for (const ch of ['F', 'R', 'V', 'C', 'W']) {
+        textarea.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: ch,
+            ctrlKey: true,
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }
+      // Configured Ctrl+F passthrough must also bypass Vim.
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'f',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flushMicrotasks(8);
+      expect(vimKeySpy).not.toHaveBeenCalled();
+
+      // Plain Ctrl+V (Visual Block) without Shift MUST still be handled by Vim.
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'v',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flushMicrotasks(8);
+      expect(vimKeySpy).toHaveBeenCalledTimes(1);
+      expect(vimKeySpy.mock.calls[0]?.[1]).toMatchObject({ key: 'v', ctrl: true, shift: false });
+    });
+
+    it('reads OS clipboard text and passes VimKeyInput.clipboardText for "+p paste', async () => {
+      const backend = new InMemoryEditorBackend();
+      const vimKeySpy = vi.spyOn(backend, 'handleVimKey');
+      TestBed.configureTestingModule({
+        imports: [SuperEditorComponent],
+        providers: [{ provide: EDITOR_BACKEND_API, useValue: backend }],
+      });
+      const fixture = TestBed.createComponent(SuperEditorComponent);
+      fixture.componentRef.setInput('initialBuffers', [
+        { title: 'clip.ts', text: 'hello ', language: 'typescript' },
+      ]);
+      fixture.componentRef.setInput('vimEnabled', true);
+      fixture.detectChanges();
+      await fixture.componentInstance.ready;
+      await flushMicrotasks(8);
+
+      await fixture.componentInstance.clipboard.copyText('FROM_CLIPBOARD');
+      vimKeySpy.mockClear();
+
+      const textarea = fixture.nativeElement.querySelector(
+        'textarea.se-ime-capture',
+      ) as HTMLTextAreaElement;
+      for (const key of ['"', '+', 'p']) {
+        textarea.dispatchEvent(
+          new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+        );
+        await flushMicrotasks(6);
+      }
+      await flushMicrotasks(8);
+
+      const pasteCall = vimKeySpy.mock.calls.find((c) => c[1].key === 'p');
+      expect(pasteCall).toBeTruthy();
+      expect(pasteCall?.[1].clipboardText).toBe('FROM_CLIPBOARD');
+      const id = fixture.componentInstance.activeBufferId()!;
+      expect(await backend.getBufferText(id)).toContain('FROM_CLIPBOARD');
+    });
+
+    it('supports Ex :set nonu / :set rnu and suppresses ghost text in Screen Reader Mode', async () => {
+      const backend = new InMemoryEditorBackend();
+      TestBed.configureTestingModule({
+        imports: [SuperEditorComponent],
+        providers: [{ provide: EDITOR_BACKEND_API, useValue: backend }],
+      });
+      const fixture = TestBed.createComponent(SuperEditorComponent);
+      fixture.componentRef.setInput('initialBuffers', [
+        { title: 'ex.ts', text: 'const a = 1;\nconst b = 2;\n', language: 'typescript' },
+      ]);
+      fixture.componentRef.setInput('vimEnabled', true);
+      fixture.detectChanges();
+      await fixture.componentInstance.ready;
+      await flushMicrotasks(8);
+
+      const textarea = fixture.nativeElement.querySelector(
+        'textarea.se-ime-capture',
+      ) as HTMLTextAreaElement;
+      for (const key of [':', 's', 'e', 't', ' ', 'n', 'o', 'n', 'u', 'Enter']) {
+        textarea.dispatchEvent(
+          new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+        );
+        await flushMicrotasks(4);
+      }
+      await flushMicrotasks(8);
+      expect(fixture.componentInstance.showLineNumbers()).toBe(false);
+
+      for (const key of [':', 's', 'e', 't', ' ', 'r', 'n', 'u', 'Enter']) {
+        textarea.dispatchEvent(
+          new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+        );
+        await flushMicrotasks(4);
+      }
+      await flushMicrotasks(8);
+      expect(fixture.componentInstance.showLineNumbers()).toBe(true);
+      expect(fixture.componentInstance.lineNumberMode()).toBe('relative');
+
+      // Screen Reader Mode suppresses activeGhostCandidate (single-line and multi-line ghost blocks).
+      fixture.componentInstance.editorFocused.set(true);
+      fixture.componentRef.setInput('screenReaderMode', true);
+      fixture.detectChanges();
+      expect(fixture.componentInstance.activeGhostCandidate()).toBeNull();
+    });
   });
 });

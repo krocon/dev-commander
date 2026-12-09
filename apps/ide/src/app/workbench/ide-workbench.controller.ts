@@ -158,6 +158,7 @@ import {
   ViewportFrame,
   VimStatusDto,
   binaryFileCategoryLabel,
+  detectSystemScreenReaderPreference,
   detectLanguageFromPath,
   extractBinaryErrorMessage,
   extractOutlineClient,
@@ -837,7 +838,11 @@ export class IdeWorkbenchController {
 
   readonly isScreenReaderModeActive = computed(() => {
     const app = this.settingsStore.committed().appearance;
-    return app.screenReaderMode === 'on' || app.supportScreenReaders;
+    return (
+      app.supportScreenReaders ||
+      app.screenReaderMode === 'on' ||
+      (app.screenReaderMode === 'auto' && detectSystemScreenReaderPreference())
+    );
   });
 
   readonly statusVimLabel = computed(() => {

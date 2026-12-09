@@ -509,7 +509,11 @@ export interface RecentEditEntry {
 export interface EditorBackendApi {
   listBuffers(): Promise<BufferSummary[]>;
   createBuffer(options: CreateBufferOptions): Promise<BufferSummary>;
-  openBuffer(path: string, initialText?: string): Promise<BufferSummary>;
+  openBuffer(
+    path: string,
+    initialText?: string,
+    detectEditorConfig?: boolean,
+  ): Promise<BufferSummary>;
   closeBuffer(bufferId: string): Promise<void>;
   saveBuffer(bufferId: string, targetPath?: string): Promise<BufferSummary>;
   reloadBuffer?(bufferId: string, diskText: string): Promise<BufferSummary>;
@@ -731,6 +735,7 @@ interface MemoryBuffer {
   vimEnabled: boolean;
   vimMode: VimMode;
   vimPendingKeys: string;
+  vimActiveRegister: string | null;
   vimCommandPrefix: string;
   vimCommandLine: string;
   ignoredSpellWords: Set<string>;
@@ -1728,6 +1733,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       vimEnabled: false,
       vimMode: 'normal',
       vimPendingKeys: '',
+      vimActiveRegister: null,
       vimCommandPrefix: '',
       vimCommandLine: '',
       ignoredSpellWords: new Set<string>(),
@@ -1736,7 +1742,11 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     return this.toSummary(buf);
   }
 
-  async openBuffer(path: string, initialText = ''): Promise<BufferSummary> {
+  async openBuffer(
+    path: string,
+    initialText = '',
+    _detectEditorConfig = true,
+  ): Promise<BufferSummary> {
     const normalized = path.replace(/\\/g, '/');
     const title = normalized.slice(normalized.lastIndexOf('/') + 1) || path;
     if (isUnsupportedBinaryPath(path)) {
@@ -3527,6 +3537,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     buf.vimEnabled = enabled;
     buf.vimMode = 'normal';
     buf.vimPendingKeys = '';
+    buf.vimActiveRegister = null;
     buf.vimCommandPrefix = '';
     buf.vimCommandLine = '';
     return this.frameFromLastViewport(buf);
@@ -3572,16 +3583,39 @@ export class InMemoryEditorBackend implements EditorBackendApi {
         else if (cmd === 'q') hostAction = { kind: 'close' };
         else if (cmd === 'wq') hostAction = { kind: 'saveAndClose' };
         else if (cmd === 'q!') hostAction = { kind: 'forceClose' };
+        else if (cmd === 'set nonu' || cmd === 'set nonumber') {
+          hostAction = { kind: 'setLineNumbers', enabled: false, relative: false };
+        } else if (cmd === 'set nu' || cmd === 'set number') {
+          hostAction = { kind: 'setLineNumbers', enabled: true, relative: false };
+        } else if (cmd === 'set rnu' || cmd === 'set relativenumber') {
+          hostAction = { kind: 'setLineNumbers', enabled: true, relative: true };
+        }
       } else if (input.key.length === 1) {
         buf.vimCommandLine += input.key;
       }
     } else {
-      if (input.key === 'i') {
+      if (buf.vimPendingKeys === '"' && input.key.length === 1 && !input.ctrl && !input.alt) {
+        buf.vimActiveRegister = input.key;
+        buf.vimPendingKeys = `"${input.key}`;
+      } else if (input.key === '"' && !input.ctrl && !input.alt && !input.meta) {
+        buf.vimPendingKeys = '"';
+      } else if (input.key === 'p' || input.key === 'P') {
+        const reg = buf.vimActiveRegister;
+        if ((reg === '+' || reg === '*') && input.clipboardText) {
+          await this.insertText(bufferId, input.clipboardText, viewId);
+        }
+        buf.vimPendingKeys = '';
+        buf.vimActiveRegister = null;
+      } else if (input.key === 'i') {
         buf.vimMode = 'insert';
+        buf.vimPendingKeys = '';
+        buf.vimActiveRegister = null;
       } else if (input.key === ':') {
         buf.vimMode = 'commandLine';
         buf.vimCommandPrefix = ':';
         buf.vimCommandLine = '';
+        buf.vimPendingKeys = '';
+        buf.vimActiveRegister = null;
       } else if (input.key === 'v') {
         buf.vimMode = buf.vimMode === 'visual' ? 'normal' : 'visual';
       } else if (input.key === 'V') {
@@ -3601,6 +3635,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       } else if (input.key === 'Escape') {
         buf.vimMode = 'normal';
         buf.vimPendingKeys = '';
+        buf.vimActiveRegister = null;
       }
     }
     return {
@@ -3680,7 +3715,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       commandPrefix: buf.vimCommandPrefix,
       commandLine: buf.vimCommandLine,
       recordingRegister: null,
-      activeRegister: null,
+      activeRegister: buf.vimActiveRegister,
       searchPattern: null,
       statusMessage: null,
     };
