@@ -118,6 +118,7 @@ fn paths_match_host(a: &Path, b: &Path) -> bool {
 pub(crate) struct IdeAgentToolHost {
     lsp: Arc<LspOrchestrator>,
     editors: Arc<dc_editor_core::EditorSessionStore>,
+    connection: Arc<crate::backend_connection::BackendConnectionManager>,
 }
 
 impl IdeAgentToolHost {
@@ -125,6 +126,7 @@ impl IdeAgentToolHost {
         Self {
             lsp: Arc::clone(&state.lsp),
             editors: Arc::clone(&state.editors),
+            connection: Arc::clone(&state.connection),
         }
     }
 
@@ -175,6 +177,18 @@ impl AgentToolHost for IdeAgentToolHost {
         workspace_root: &'a Path,
         rel_path: Option<&'a str>,
     ) -> HostFuture<'a, Result<String, String>> {
+        if self.connection.is_remote() {
+            let conn = Arc::clone(&self.connection);
+            let rel_owned = rel_path.map(String::from);
+            let ws_owned = workspace_root.to_path_buf();
+            return Box::pin(async move {
+                let client = conn.active_client().await.map_err(|e| e.message)?;
+                let remote = crate::remote_routing::RemoteAgentToolHost::new(client);
+                remote
+                    .get_diagnostics(&ws_owned, rel_owned.as_deref())
+                    .await
+            });
+        }
         Box::pin(async move {
             let mut diagnostics =
                 if let Some(rel) = rel_path.map(str::trim).filter(|s| !s.is_empty()) {
@@ -516,6 +530,29 @@ impl AgentToolHost for IdeAgentToolHost {
             .await
             .map_err(|e| format!("git_diff task join error: {e}"))?
         })
+    }
+
+    fn execute_remote_tool<'a>(
+        &'a self,
+        tool_name: &'a str,
+        arguments: &'a serde_json::Value,
+        staged_patches: &'a BTreeMap<String, dc_ai::AiFilePatch>,
+    ) -> Option<HostFuture<'a, Result<dc_ai::remote_tools::RemoteToolOutput, String>>> {
+        if !self.connection.is_remote() {
+            return None;
+        }
+        let conn = Arc::clone(&self.connection);
+        let tool_owned = tool_name.to_string();
+        let args_owned = arguments.clone();
+        let patches_owned = staged_patches.clone();
+        Some(Box::pin(async move {
+            let client = conn.active_client().await.map_err(|e| e.message)?;
+            let remote = crate::remote_routing::RemoteAgentToolHost::new(client);
+            match remote.execute_remote_tool(&tool_owned, &args_owned, &patches_owned) {
+                Some(fut) => fut.await,
+                None => Err(format!("Remote tool '{tool_owned}' unavailable")),
+            }
+        }))
     }
 }
 

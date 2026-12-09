@@ -58,6 +58,14 @@ pub async fn read_directory_tree(
     dir_path: String,
     marks: Option<BTreeMap<String, DirectoryMark>>,
 ) -> DcResult<Vec<ProjectTreeNode>> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "fs.read_directory_tree",
+            serde_json::json!({ "dirPath": dir_path, "marks": marks }),
+        )
+        .await;
+    }
     let root = PathBuf::from(project_root);
     let target = PathBuf::from(dir_path);
     let mark_map = marks.unwrap_or_default();
@@ -74,6 +82,16 @@ pub async fn create_fs_entry(
     is_dir: bool,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    if state.connection.is_remote() {
+        require_trusted_workspace_or_active(None, &state)?;
+        let _: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "fs.create_entry",
+            serde_json::json!({ "path": path, "isDir": is_dir }),
+        )
+        .await?;
+        return Ok(());
+    }
     let target = PathBuf::from(path);
     let lsp_target = target.clone();
     let history_dir = app_config_dir().join("local-history");
@@ -105,6 +123,16 @@ pub async fn rename_fs_entry(
     to: String,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    if state.connection.is_remote() {
+        require_trusted_workspace_or_active(None, &state)?;
+        let _: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "fs.rename_entry",
+            serde_json::json!({ "from": from, "to": to }),
+        )
+        .await?;
+        return Ok(());
+    }
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
     let lsp_src = src.clone();
@@ -160,6 +188,15 @@ pub async fn delete_fs_entry(
     permanent: bool,
     state: State<'_, BackendState>,
 ) -> DcResult<DeleteResult> {
+    if state.connection.is_remote() {
+        require_trusted_workspace_or_active(None, &state)?;
+        return crate::remote_routing::remote_call(
+            &state,
+            "fs.delete_entry",
+            serde_json::json!({ "path": path, "permanent": permanent }),
+        )
+        .await;
+    }
     let target = PathBuf::from(path);
     let lsp_target = target.clone();
     let root = PathBuf::from(workspace_root);
@@ -268,6 +305,14 @@ pub(super) const LARGE_FILE_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
 
 #[tauri::command]
 pub async fn read_text_file(path: String) -> DcResult<String> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "fs.read_text_file",
+            serde_json::json!({ "path": path }),
+        )
+        .await;
+    }
     let file_path = PathBuf::from(path);
     tokio::task::spawn_blocking(move || {
         let meta = std::fs::metadata(&file_path).map_err(|err| {
@@ -318,6 +363,29 @@ pub async fn read_image_file(path: String) -> DcResult<dc_core::PreviewImage> {
 
 #[tauri::command]
 pub async fn read_text_file_safe(path: String) -> DcResult<SafeTextFileRead> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        let preview: dc_core::FilePreview = crate::remote_routing::remote_call_conn(
+            &conn,
+            "fs.read_text_file_safe",
+            serde_json::json!({ "path": path, "maxBytes": LARGE_FILE_PREVIEW_BYTES }),
+        )
+        .await?;
+        return Ok(SafeTextFileRead {
+            path: preview.path,
+            content: preview.content,
+            truncated: preview.truncated,
+            read_only: preview.truncated || preview.is_binary,
+            is_binary: preview.is_binary,
+            byte_len: preview.byte_len,
+            warning: if preview.is_binary {
+                Some("Binary file detected; opened in read-only mode.".to_string())
+            } else if preview.truncated {
+                Some("Large remote file opened as read-only preview.".to_string())
+            } else {
+                None
+            },
+        });
+    }
     let file_path = PathBuf::from(path);
     tokio::task::spawn_blocking(move || {
         let meta = std::fs::metadata(&file_path).map_err(|err| {
@@ -385,6 +453,16 @@ pub async fn write_text_file(
     content: String,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    if state.connection.is_remote() {
+        require_trusted_workspace_or_active(None, &state)?;
+        let _: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "fs.write_text_file",
+            serde_json::json!({ "path": path, "content": content }),
+        )
+        .await?;
+        return Ok(());
+    }
     let file_path = PathBuf::from(path);
     let lsp_path = file_path.clone();
     let history_dir = app_config_dir().join("local-history");

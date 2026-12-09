@@ -185,6 +185,8 @@ impl Default for BackendState {
         let lsp = Arc::new(dc_lsp::LspOrchestrator::new());
         crate::debug_test_http_commands::sync_java_debug_bundles_to_lsp(&lsp);
         let debug_registry = DebugSessionRegistry::with_pty(Arc::clone(&pty));
+        let connection = Arc::new(crate::backend_connection::BackendConnectionManager::new_local());
+        crate::backend_connection::register_active_connection(Arc::clone(&connection));
         Self {
             editors: Arc::new(dc_editor_core::EditorSessionStore::new()),
             derived_hub: Arc::new(crate::editor_commands::EditorDerivedHub::default()),
@@ -209,7 +211,7 @@ impl Default for BackendState {
             index_registry: IndexRuntimeRegistry::default(),
             devtools_registry: DevToolsRuntimeRegistry::default(),
             ssh_tunnel_manager: dc_remote::SshTunnelManager::new(),
-            connection: Arc::new(crate::backend_connection::BackendConnectionManager::new_local()),
+            connection,
             k8s_runtime_manager: dc_k8s::K8sRuntimeManager::new(),
             collab_registry: CollabRuntimeRegistry::default(),
             self_profiler: Arc::new(Mutex::new(dc_profile::IdeSelfProfiler::new())),

@@ -18,6 +18,7 @@ pub mod mentions;
 pub mod models;
 pub mod next_edit;
 pub mod providers;
+pub mod remote_tools;
 pub mod rules;
 pub mod sandbox;
 pub mod sessions;

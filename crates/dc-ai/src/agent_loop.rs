@@ -17,10 +17,9 @@ use crate::agent_session::{
 use crate::agent_tools::{
     AgentToolHost, NoopAgentToolHost, builtin_agent_tool_specs_v2, execute_codebase_search,
     execute_get_command_output, execute_glob_in_workspace, execute_grep_in_workspace,
-    execute_list_files_in_workspace, execute_read_file_in_workspace, execute_sandboxed_command_v2,
-    execute_search_workspace, execute_stop_command, format_command_approval_preview,
-    format_unified_diff_preview, map_tool_name_to_kind, normalize_rel_path, parse_line_col_args,
-    prepare_edit_file, prepare_write_file, truncate_tool_output,
+    execute_list_files_in_workspace, execute_read_file_in_workspace, execute_search_workspace,
+    format_command_approval_preview, format_unified_diff_preview, map_tool_name_to_kind,
+    normalize_rel_path, parse_line_col_args, truncate_tool_output,
 };
 use crate::catalog::embedded_model_catalog;
 use crate::live_workflows::{AsyncToolApprover, LiveAgentSessionResult};
@@ -38,7 +37,6 @@ use dc_core::{DcError, DcErrorCode, DcResult};
 use futures_util::future::join_all;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -1379,7 +1377,14 @@ where
             let mut prepared_edit_patches: Option<(Vec<AiFilePatch>, String)> = None;
             let approval_preview: Option<String> = match call_req.name.as_str() {
                 "edit_file" => {
-                    match prepare_edit_file(ctx.engine, &staged_patches, &call_req.arguments) {
+                    match crate::remote_tools::prepare_edit_file_or_remote(
+                        tool_host,
+                        ctx.engine,
+                        &staged_patches,
+                        &call_req.arguments,
+                    )
+                    .await
+                    {
                         Ok(prep) => {
                             let preview = prep.diff_preview.clone();
                             prepared_edit_patches = Some((vec![prep.patch], prep.summary_msg));
@@ -1402,7 +1407,14 @@ where
                     }
                 }
                 "write_file" => {
-                    match prepare_write_file(ctx.engine, &staged_patches, &call_req.arguments) {
+                    match crate::remote_tools::prepare_write_file_or_remote(
+                        tool_host,
+                        ctx.engine,
+                        &staged_patches,
+                        &call_req.arguments,
+                    )
+                    .await
+                    {
                         Ok(prep) => {
                             let preview = prep.diff_preview.clone();
                             prepared_edit_patches = Some((vec![prep.patch], prep.summary_msg));
@@ -1425,7 +1437,10 @@ where
                     }
                 }
                 "propose_edit" => {
-                    match prepare_legacy_propose_edit(ctx.engine, &call_req.arguments) {
+                    match crate::remote_tools::prepare_legacy_propose_edit(
+                        ctx.engine,
+                        &call_req.arguments,
+                    ) {
                         Ok((patch, diff_preview, summary_msg)) => {
                             prepared_edit_patches = Some((vec![patch], summary_msg));
                             Some(diff_preview)
@@ -1780,11 +1795,16 @@ where
                     Ok(summary_msg)
                 } else {
                     match call_req.name.as_str() {
-                        "run_command" => {
-                            execute_sandboxed_command_v2(ctx.engine, &bg_jobs, &call_req.arguments)
-                                .await
+                        "run_command" | "stop_command" => {
+                            crate::remote_tools::execute_command_or_remote(
+                                tool_host,
+                                ctx.engine,
+                                &bg_jobs,
+                                &call_req.name,
+                                &call_req.arguments,
+                            )
+                            .await
                         }
-                        "stop_command" => execute_stop_command(&bg_jobs, &call_req.arguments).await,
                         "run_tests" => {
                             let parsed = crate::agent_test_args::parse_run_tests_tool_args(
                                 &call_req.arguments,
@@ -2176,12 +2196,12 @@ where
     })
 }
 
-struct ReadToolOutcome {
-    result: Result<String, String>,
-    ignored: usize,
-    redactions: usize,
-    touched_path: Option<String>,
-    subagent_usage: Option<AiUsageMetrics>,
+pub(crate) struct ReadToolOutcome {
+    pub(crate) result: Result<String, String>,
+    pub(crate) ignored: usize,
+    pub(crate) redactions: usize,
+    pub(crate) touched_path: Option<String>,
+    pub(crate) subagent_usage: Option<AiUsageMetrics>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2202,6 +2222,16 @@ async fn execute_read_only_tool_call(
     remaining_budget_tokens: u64,
     remaining_budget_cost: Option<f64>,
 ) -> ReadToolOutcome {
+    if let Some(out) = crate::remote_tools::try_execute_remote_read_tool(
+        tool_host,
+        &call_req.name,
+        &call_req.arguments,
+        staged_patches,
+    )
+    .await
+    {
+        return out;
+    }
     match call_req.name.as_str() {
         "read_file" => {
             let ws = engine.workspace_root().to_path_buf();
@@ -2963,46 +2993,6 @@ fn format_plan_approval_message(plan: &[AgentPlanStep]) -> String {
     format!(
         "Plan approved by user. You are now in Execute mode with write and command tools enabled. Proceed to execute the approved plan:\n{list}"
     )
-}
-
-fn prepare_legacy_propose_edit(
-    engine: &AgentSessionEngine,
-    args: &Value,
-) -> Result<(AiFilePatch, String, String), String> {
-    let file_path = args
-        .get("file_path")
-        .or_else(|| args.get("filePath"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    let proposed = args
-        .get("proposed_content")
-        .or_else(|| args.get("proposedContent"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if file_path.is_empty() {
-        return Err("propose_edit requires a non-empty file_path".to_string());
-    }
-    let rel = normalize_rel_path(file_path);
-    if engine.is_path_ignored(&rel) {
-        return Err("Refusing to edit file excluded by .dcaiignore / .aiignore".to_string());
-    }
-    let abs = engine.resolve_confined_path(&rel).map_err(|e| e.message)?;
-    let original = if abs.is_file() {
-        fs::read_to_string(&abs).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let patch = AiFilePatch::from_contents(rel, original, proposed.to_string());
-    let diff_preview = format_unified_diff_preview(&patch);
-    let msg = format!(
-        "Staged patch for {} (+{} / -{}, {} hunk(s))",
-        patch.file_path,
-        patch.added_lines,
-        patch.removed_lines,
-        patch.hunks.len()
-    );
-    Ok((patch, diff_preview, msg))
 }
 
 fn build_change_set(

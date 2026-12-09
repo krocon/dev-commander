@@ -24,6 +24,8 @@ mod mcp_commands;
 mod menu;
 mod platform_wave4_commands;
 mod release_commands;
+mod remote_commands;
+mod remote_routing;
 mod session_commands;
 mod sql_docker_commands;
 pub mod test_runner_helpers;
@@ -39,6 +41,7 @@ pub mod ipc_dtos {
     pub use crate::indexer_arch_commands::{ArchRulesCheckResult, WorkspaceSsrMatch};
     pub use crate::platform_wave4_commands::WasmSecurityProbeResult;
     pub use crate::release_commands::build_release_ipc_fixture;
+    pub use crate::remote_commands::{remote_ipc_golden_fixtures, remote_ipc_ts_declarations};
 }
 
 pub fn run() {
@@ -611,6 +614,19 @@ pub fn run() {
             platform_wave4_commands::remote_start_devcontainer_live,
             platform_wave4_commands::remote_generate_devcontainer_template,
             wave3_commands::remote_discover_devcontainers,
+            remote_commands::remote_connection_status,
+            remote_commands::remote_subscribe_events,
+            remote_commands::remote_list_recent_projects,
+            remote_commands::remote_remove_recent_project,
+            remote_commands::remote_list_wsl_distros,
+            remote_commands::remote_bootstrap_server,
+            remote_commands::remote_connect_workspace,
+            remote_commands::remote_disconnect_workspace,
+            remote_commands::remote_reconnect_workspace,
+            remote_commands::remote_browse_host_dirs,
+            remote_commands::remote_list_forwarded_ports,
+            remote_commands::remote_forward_port,
+            remote_commands::remote_stop_forwarded_port,
             platform_wave4_commands::k8s_load_kubeconfig,
             platform_wave4_commands::k8s_list_namespaces_live,
             platform_wave4_commands::k8s_list_pods_live,

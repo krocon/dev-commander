@@ -608,6 +608,19 @@ export const IDE_IPC_COMMANDS = [
   'crash_report_export',
   'crash_report_submit',
   'crash_report_delete',
+  'remote_connection_status',
+  'remote_subscribe_events',
+  'remote_list_recent_projects',
+  'remote_remove_recent_project',
+  'remote_list_wsl_distros',
+  'remote_bootstrap_server',
+  'remote_connect_workspace',
+  'remote_disconnect_workspace',
+  'remote_reconnect_workspace',
+  'remote_browse_host_dirs',
+  'remote_list_forwarded_ports',
+  'remote_forward_port',
+  'remote_stop_forwarded_port',
 ] as const;
 
 export type IdeIpcCommandName = (typeof IDE_IPC_COMMANDS)[number];
@@ -5039,6 +5052,84 @@ export interface ReleaseStatusSnapshot {
   policy: UpdaterPolicyStatus;
 }
 
+export interface RemoteBootstrapReport {
+  targetPlatform: string;
+  remoteBinaryPath: string;
+  clientVersion: string;
+  serverVersion: string;
+  sha256: string;
+  uploaded: boolean;
+  upgradedFromVersion?: string | null;
+}
+
+export interface RemoteConnectRequest {
+  target: RemoteTargetSpec;
+  remotePath: string;
+  autoBootstrap: boolean;
+  allowVersionUpgrade: boolean;
+  autoForwardPorts: boolean;
+}
+
+export type RemoteConnectionPhase =
+  'local' | 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
+
+export interface RemoteConnectionStatusDto {
+  kind: RemoteTargetKind;
+  phase: RemoteConnectionPhase;
+  label: string;
+  authority?: string | null;
+  remoteWorkspaceRoot?: string | null;
+  trustUri?: string | null;
+  target?: RemoteTargetSpec | null;
+  serverVersion?: string | null;
+  clientVersion: string;
+  targetPlatform?: string | null;
+  serverPid?: number | null;
+  lastError?: string | null;
+  protectedDirtyBuffers: number;
+  forwardedPortsCount: number;
+  workspaceTrusted: boolean;
+}
+
+export interface RemoteDirEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  sizeBytes: bigint;
+}
+
+export interface RemoteDirtyBufferSnapshot {
+  bufferId: string;
+  path?: string | null;
+  content: string;
+  language: string;
+  caretLine: number;
+  caretCol: number;
+  revision: bigint;
+}
+
+export type RemoteLifecycleEvent =
+  | { kind: 'stateChanged'; status: RemoteConnectionStatusDto }
+  | { kind: 'bootstrapProgress'; stage: string; message: string }
+  | { kind: 'disconnected'; reason: string; protected_dirty_buffers: number; dirty_paths: string[] }
+  | {
+      kind: 'reconnected';
+      status: RemoteConnectionStatusDto;
+      restored_buffers: number;
+      restored_ports: number;
+    }
+  | { kind: 'portsUpdated'; ports: RemotePortForwardInfo[] };
+
+export interface RemotePortForwardInfo {
+  remotePort: number;
+  localPort: number;
+  protocol: string;
+  processName: string;
+  localUrl: string;
+  autoForwarded: boolean;
+  active: boolean;
+}
+
 export interface RemotePresence {
   participantId: string;
   name: string;
@@ -5050,6 +5141,57 @@ export interface RemotePresence {
   selectionEndCol?: number | null;
   followingId?: string | null;
 }
+
+export interface RemoteRecentProject {
+  id: string;
+  name: string;
+  label: string;
+  trustUri: string;
+  remotePath: string;
+  target: RemoteTargetSpec;
+  lastOpenedMs: bigint;
+}
+
+export interface RemoteReconnectResult {
+  status: RemoteConnectionStatusDto;
+  restoredBuffers: number;
+  restoredBufferPaths: string[];
+  restoredPorts: number;
+  upgradedFromVersion?: string | null;
+}
+
+export type RemoteTargetKind = 'local' | 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
+
+export type RemoteTargetSpec =
+  | {
+      kind: 'ssh';
+      host_alias: string;
+      host_name?: string | null;
+      user?: string | null;
+      port?: number | null;
+      identity_file?: string | null;
+      proxy_jump?: string | null;
+      forward_agent: boolean;
+      ssh_config_file?: string | null;
+      remote_server_path?: string | null;
+    }
+  | {
+      kind: 'devContainer';
+      name: string;
+      container_id?: string | null;
+      config_path?: string | null;
+      local_workspace_root?: string | null;
+      image?: string | null;
+      remote_user?: string | null;
+      remote_server_path?: string | null;
+    }
+  | { kind: 'wsl'; distro: string; user?: string | null; remote_server_path?: string | null }
+  | {
+      kind: 'directStdio';
+      label?: string | null;
+      server_binary?: string | null;
+      extra_args: string[];
+    };
 
 export interface ReplacePreviewItem {
   filePath: string;
@@ -6126,6 +6268,13 @@ export interface WorktreeProvisionOutcome {
   stashCopied: boolean;
   copiedIgnoredFiles: string[];
   setupOutput?: string | null;
+}
+
+export interface WslDistroInfo {
+  name: string;
+  state: string;
+  wslVersion: number;
+  isDefault: boolean;
 }
 
 export type ZeroConfigLaunchRequest =

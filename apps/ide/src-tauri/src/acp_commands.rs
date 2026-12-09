@@ -194,6 +194,14 @@ pub async fn acp_list_agents(
     workspace_root: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<AcpAgentDescriptor>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "acp.list_agents",
+            serde_json::json!({}),
+        )
+        .await;
+    }
     let cfg_dir = app_config_dir();
     let effective_ws = workspace_root
         .map(|s| s.trim().to_string())
@@ -262,6 +270,18 @@ pub async fn acp_start_session(
     state: State<'_, BackendState>,
 ) -> DcResult<AcpSessionInfo> {
     require_trusted_workspace_or_active(Some(&request.workspace_root), &state)?;
+
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_acp_start_session(
+            &state,
+            session_id,
+            request.agent_id,
+            request.resume_acp_session_id,
+            request.extra_env,
+            on_event,
+        )
+        .await;
+    }
 
     let sid = session_id.trim().to_string();
     if sid.is_empty() {
@@ -336,6 +356,10 @@ pub async fn acp_send_prompt(
     let session_ws = session_workspace_root(&session_id, &state).await;
     require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     let list = attachments.unwrap_or_default();
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_acp_send_prompt(&state, &session_id, &prompt, &list)
+            .await;
+    }
     state
         .acp_manager
         .send_prompt(&session_id, &prompt, &list)
@@ -347,6 +371,14 @@ pub async fn acp_cancel_prompt(
     session_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<bool> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "acp.cancel_prompt",
+            serde_json::json!({ "sessionId": session_id }),
+        )
+        .await;
+    }
     state.acp_manager.cancel_prompt(&session_id).await
 }
 
@@ -370,6 +402,22 @@ pub async fn acp_respond_permission(
     } else {
         AcpPermissionDecision::Cancelled
     };
+    if state.connection.is_remote() {
+        let resolved: bool = crate::remote_routing::remote_call(
+            &state,
+            "acp.respond_permission",
+            serde_json::json!({
+                "sessionId": session_id,
+                "requestId": request_id,
+                "decision": decision,
+            }),
+        )
+        .await?;
+        if resolved {
+            state.session_hub.mark_approval_resolved(&session_id).await;
+        }
+        return Ok(resolved);
+    }
     let resolved = state
         .acp_manager
         .respond_permission(&session_id, &request_id, decision)
@@ -388,6 +436,14 @@ pub async fn acp_set_mode(
 ) -> DcResult<AcpSessionInfo> {
     let session_ws = session_workspace_root(&session_id, &state).await;
     require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "acp.set_mode",
+            serde_json::json!({ "sessionId": session_id, "modeId": mode_id }),
+        )
+        .await;
+    }
     state.acp_manager.set_mode(&session_id, mode_id).await
 }
 
@@ -401,6 +457,19 @@ pub async fn acp_set_config_option(
 ) -> DcResult<Vec<AcpConfigOption>> {
     let session_ws = session_workspace_root(&session_id, &state).await;
     require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "acp.set_config_option",
+            serde_json::json!({
+                "sessionId": session_id,
+                "configId": config_id,
+                "value": value,
+                "isBoolean": is_boolean,
+            }),
+        )
+        .await;
+    }
     state
         .acp_manager
         .set_config_option(&session_id, config_id, value, is_boolean)
@@ -412,6 +481,14 @@ pub async fn acp_stop_session(
     session_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<bool> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "acp.stop_session",
+            serde_json::json!({ "sessionId": session_id }),
+        )
+        .await;
+    }
     Ok(state.acp_manager.stop_session(&session_id).await)
 }
 

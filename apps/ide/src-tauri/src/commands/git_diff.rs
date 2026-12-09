@@ -26,6 +26,13 @@ pub async fn diff_merge_three_way(
 
 #[tauri::command]
 pub async fn git_status(repo_path: String) -> DcResult<GitStatusSummary> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        if let Some(uri) = conn.active_remote_trust_uri() {
+            require_trusted_workspace(std::path::Path::new(&uri))?;
+        }
+        return crate::remote_routing::remote_call_conn(&conn, "git.status", serde_json::json!({}))
+            .await;
+    }
     let path = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&path)?;
@@ -40,6 +47,17 @@ pub async fn git_log_graph(
     repo_path: String,
     filter: Option<CommitFilter>,
 ) -> DcResult<Vec<CommitGraphRow>> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        if let Some(uri) = conn.active_remote_trust_uri() {
+            require_trusted_workspace(std::path::Path::new(&uri))?;
+        }
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.log_graph",
+            serde_json::json!({ "filter": filter }),
+        )
+        .await;
+    }
     let path = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&path)?;
@@ -51,6 +69,17 @@ pub async fn git_log_graph(
 
 #[tauri::command]
 pub async fn git_branches(repo_path: String) -> DcResult<Vec<BranchRef>> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        if let Some(uri) = conn.active_remote_trust_uri() {
+            require_trusted_workspace(std::path::Path::new(&uri))?;
+        }
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.branches",
+            serde_json::json!({}),
+        )
+        .await;
+    }
     let path = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&path)?;
@@ -149,6 +178,18 @@ pub async fn git_merge_branch(repo_path: String, branch: String) -> DcResult<Mer
 
 #[tauri::command]
 pub async fn git_stage_file(repo_path: String, file_path: String) -> DcResult<()> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        if let Some(uri) = conn.active_remote_trust_uri() {
+            require_trusted_workspace(std::path::Path::new(&uri))?;
+        }
+        let _: serde_json::Value = crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.stage",
+            serde_json::json!({ "paths": [file_path] }),
+        )
+        .await?;
+        return Ok(());
+    }
     let path = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&path)?;
@@ -160,6 +201,18 @@ pub async fn git_stage_file(repo_path: String, file_path: String) -> DcResult<()
 
 #[tauri::command]
 pub async fn git_unstage_file(repo_path: String, file_path: String) -> DcResult<()> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        if let Some(uri) = conn.active_remote_trust_uri() {
+            require_trusted_workspace(std::path::Path::new(&uri))?;
+        }
+        let _: serde_json::Value = crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.unstage",
+            serde_json::json!({ "paths": [file_path] }),
+        )
+        .await?;
+        return Ok(());
+    }
     let path = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&path)?;
@@ -176,6 +229,21 @@ pub async fn git_commit(
     amend: Option<bool>,
     sign: Option<bool>,
 ) -> DcResult<String> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        if let Some(uri) = conn.active_remote_trust_uri() {
+            require_trusted_workspace(std::path::Path::new(&uri))?;
+        }
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.commit",
+            serde_json::json!({
+                "message": message,
+                "amend": amend.unwrap_or(false),
+                "sign": sign.unwrap_or(false),
+            }),
+        )
+        .await;
+    }
     let path = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&path)?;

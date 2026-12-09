@@ -88,6 +88,9 @@ pub async fn workspace_search(
     options: WorkspaceSearchOptions,
     on_hit: Channel<WorkspaceSearchHit>,
 ) -> DcResult<usize> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        return crate::remote_routing::remote_workspace_search_conn(&conn, &options, &on_hit).await;
+    }
     let root_path = PathBuf::from(root);
     tokio::task::spawn_blocking(move || {
         let stats = dc_core::search_workspace(&root_path, &options, None, |hit| {
@@ -106,6 +109,21 @@ pub async fn workspace_replace_in_files(
     replacement: String,
     selected_files: Option<Vec<String>>,
 ) -> DcResult<ReplaceSummary> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        if let Some(uri) = conn.active_remote_trust_uri() {
+            require_trusted_workspace(std::path::Path::new(&uri))?;
+        }
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "search.replace",
+            serde_json::json!({
+                "options": options,
+                "replacement": replacement,
+                "selectedFiles": selected_files,
+            }),
+        )
+        .await;
+    }
     let root_path = PathBuf::from(root);
     let history_dir = app_config_dir().join("local-history");
     tokio::task::spawn_blocking(move || {
@@ -130,6 +148,14 @@ pub async fn list_workspace_files(
     query: String,
     limit: Option<usize>,
 ) -> DcResult<Vec<WorkspaceFileEntry>> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "fs.list_workspace_files",
+            serde_json::json!({ "query": query, "limit": limit.unwrap_or(100) }),
+        )
+        .await;
+    }
     let root_path = PathBuf::from(root);
     tokio::task::spawn_blocking(move || {
         dc_core::list_workspace_files(&root_path, &query, limit.unwrap_or(100))

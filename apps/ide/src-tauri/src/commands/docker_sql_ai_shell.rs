@@ -153,6 +153,14 @@ pub async fn detect_shell_profiles(
     custom_profiles: Option<Vec<dc_shell::CustomProfileSpec>>,
     workspace_root: Option<String>,
 ) -> DcResult<Vec<ShellProfile>> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "shell.detect_profiles",
+            serde_json::json!({}),
+        )
+        .await;
+    }
     tokio::task::spawn_blocking(move || {
         let specs = custom_profiles.unwrap_or_default();
         if specs.is_empty() {
@@ -195,6 +203,9 @@ pub async fn shell_spawn_session(
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
     require_trusted_workspace_or_active(resolved_cwd_str.as_deref(), &state)?;
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_shell_spawn(&state, request, on_chunk).await;
+    }
     if let Some(cwd_str) = resolved_cwd_str {
         request.cwd = Some(cwd_str);
     }
@@ -243,6 +254,16 @@ pub async fn shell_write_input(
     data: String,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    if state.connection.is_remote() {
+        require_trusted_workspace_or_active(None, &state)?;
+        let _: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "shell.write",
+            serde_json::json!({ "sessionId": session_id, "data": data }),
+        )
+        .await?;
+        return Ok(());
+    }
     let pty = Arc::clone(&state.pty);
     tokio::task::spawn_blocking(move || pty.write_input(&session_id, data.as_bytes()))
         .await
@@ -256,6 +277,15 @@ pub async fn shell_resize(
     rows: u16,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    if state.connection.is_remote() {
+        let _: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "shell.resize",
+            serde_json::json!({ "sessionId": session_id, "cols": cols, "rows": rows }),
+        )
+        .await?;
+        return Ok(());
+    }
     let pty = Arc::clone(&state.pty);
     tokio::task::spawn_blocking(move || pty.resize(&session_id, cols, rows))
         .await
@@ -268,6 +298,16 @@ pub async fn shell_signal(
     signal: ShellSignal,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    if state.connection.is_remote() {
+        require_trusted_workspace_or_active(None, &state)?;
+        let _: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "shell.signal",
+            serde_json::json!({ "sessionId": session_id, "signal": signal }),
+        )
+        .await?;
+        return Ok(());
+    }
     let pty = Arc::clone(&state.pty);
     tokio::task::spawn_blocking(move || pty.send_signal(&session_id, signal))
         .await
@@ -279,6 +319,18 @@ pub async fn shell_close_session(
     session_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<Option<i32>> {
+    if state.connection.is_remote() {
+        let val: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "shell.close",
+            serde_json::json!({ "sessionId": session_id }),
+        )
+        .await?;
+        return Ok(val
+            .get("exitCode")
+            .and_then(|v| v.as_i64())
+            .map(|c| c as i32));
+    }
     let pty = Arc::clone(&state.pty);
     tokio::task::spawn_blocking(move || pty.close_session(&session_id))
         .await

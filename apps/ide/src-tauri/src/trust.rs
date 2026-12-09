@@ -80,20 +80,17 @@ pub(crate) fn require_trusted_workspace(target: &Path) -> DcResult<()> {
     dc_core::require_trusted_workspace_in(&dir, target)
 }
 
-/// Enforces Workspace Trust on both the active workspace (when one is open in [`BackendState`])
-/// and any caller-supplied `explicit_root`.
-///
-/// If an active workspace is open and untrusted, passing an unrelated trusted `explicit_root`
-/// cannot bypass Restricted Mode. If neither is set, fails closed with `PermissionDenied`.
+/// Enforces Workspace Trust on active workspace and caller-supplied `explicit_root` (fail-closed).
 pub(crate) fn require_trusted_workspace_or_active(
     explicit_root: Option<&str>,
     state: &BackendState,
 ) -> DcResult<()> {
-    let active = state.active_workspace_root();
-    let explicit = explicit_root
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
+    let active = state
+        .connection
+        .effective_trust_target(state.active_workspace_root());
+    let explicit = state
+        .connection
+        .effective_explicit_trust_target(explicit_root);
 
     if let Some(active_root) = active.as_ref() {
         require_trusted_workspace(active_root)?;

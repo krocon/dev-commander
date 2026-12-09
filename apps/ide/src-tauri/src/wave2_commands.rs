@@ -288,9 +288,13 @@ pub async fn core_load_tasks(workspace_root: String) -> DcResult<Vec<WorkspaceTa
 
 #[tauri::command]
 pub async fn core_detect_listening_ports() -> DcResult<Vec<ListeningPortInfo>> {
-    tokio::task::spawn_blocking(detect_listening_ports)
+    let mut ports = tokio::task::spawn_blocking(detect_listening_ports)
         .await
-        .map_err(join_err)?
+        .map_err(join_err)??;
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        ports.extend(conn.forwarded_ports_as_listening());
+    }
+    Ok(ports)
 }
 
 /// Process-level CLI arguments captured when `dev-commander` was launched (e.g. via `dc`).

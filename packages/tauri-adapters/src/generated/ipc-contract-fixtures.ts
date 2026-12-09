@@ -324,6 +324,12 @@ export interface RustIpcContractFixtures {
     crashSubmit: CrashReportSubmitResult;
   };
   polyglotTests: { runners: TestRunnerDescriptor[]; structuredReport: StructuredTestRunReport };
+  remoteWorkspace: {
+    remoteConnectionStatus: RemoteConnectionStatusDto;
+    remoteBootstrapReport: RemoteBootstrapReport;
+    remoteReconnectResult: RemoteReconnectResult;
+    wslDistro: WslDistroInfo;
+  };
   requests: {
     launchConfiguration: LaunchConfiguration;
     breakpoint: BreakpointSpec;
@@ -3356,6 +3362,45 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
         },
       ],
       omittedFailures: 0,
+    },
+  },
+  remoteWorkspace: {
+    remoteConnectionStatus: {
+      kind: 'local',
+      phase: 'local',
+      label: 'Local',
+      clientVersion: '1.0.0',
+      protectedDirtyBuffers: 0,
+      forwardedPortsCount: 0,
+      workspaceTrusted: false,
+    },
+    remoteBootstrapReport: {
+      targetPlatform: 'linux-x86_64',
+      remoteBinaryPath: '$HOME/.dev-commander/remote-server/1.0.0/dc-server',
+      clientVersion: '1.0.0',
+      serverVersion: '1.0.0',
+      sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      uploaded: true,
+    },
+    remoteReconnectResult: {
+      status: {
+        kind: 'local',
+        phase: 'local',
+        label: 'Local',
+        clientVersion: '1.0.0',
+        protectedDirtyBuffers: 0,
+        forwardedPortsCount: 0,
+        workspaceTrusted: false,
+      },
+      restoredBuffers: 1,
+      restoredBufferPaths: ['src/main.ts'],
+      restoredPorts: 1,
+    },
+    wslDistro: {
+      name: 'Ubuntu-24.04',
+      state: 'Running',
+      wslVersion: 2,
+      isDefault: true,
     },
   },
   requests: {

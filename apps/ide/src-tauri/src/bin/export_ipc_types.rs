@@ -1,16 +1,10 @@
 #![recursion_limit = "256"]
 //! Rust -> TypeScript IPC contract generator (`export_ipc_types`).
-//!
-//! Exports:
-//! 1. Versioned TypeScript definitions generated directly from Rust `#[derive(ts_rs::TS)]`
-//!    DTOs and `command_manifest::APP_COMMANDS` (`--out-ts`).
-//! 2. Real Rust `serde_json`-serialized request/response fixtures for every IDE domain
-//!    backend (`--out-fixtures`) so Vitest contract tests validate actual Rust wire JSON
-//!    against the generated TypeScript types and `Tauri*Backend` mappers.
 
 use dev_commander_ide_lib::ipc_dtos::{
     ArchRulesCheckResult, BufferSummaryDto, StaticServerInfo, WasmSecurityProbeResult,
-    WorkspaceSsrMatch, build_release_ipc_fixture,
+    WorkspaceSsrMatch, build_release_ipc_fixture, remote_ipc_golden_fixtures,
+    remote_ipc_ts_declarations,
 };
 use dev_commander_ide_lib::test_runner_helpers::build_prompt025_test_fixtures;
 use serde_json::{Value, json};
@@ -505,7 +499,9 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
         return Err(err);
     }
 
-    Ok(c.decls.into_iter().map(|(k, (_, v))| (k, v)).collect())
+    let mut out: BTreeMap<String, String> = c.decls.into_iter().map(|(k, (_, v))| (k, v)).collect();
+    out.extend(remote_ipc_ts_declarations());
+    Ok(out)
 }
 
 fn rewrite_simple_array_syntax(input: &str) -> String {
@@ -2573,8 +2569,8 @@ fn build_contract_fixtures() -> Result<Value, String> {
                 workspace_trusted: true,
             })?,
         },
-        "releaseTrust": build_release_ipc_fixture(),
-        "polyglotTests": build_prompt025_test_fixtures()?,
+        "releaseTrust": build_release_ipc_fixture(), "polyglotTests": build_prompt025_test_fixtures()?,
+        "remoteWorkspace": remote_ipc_golden_fixtures(),
         "requests": {
             "launchConfiguration": ser(&req_launch_config)?,
             "breakpoint": ser(&debug_breakpoint)?,
@@ -2923,6 +2919,7 @@ fn run() -> Result<(), String> {
                languagePacksLsp: {{ languagePackStatus: LanguagePackStatus; languagePackSuggestion: LanguagePackSuggestion; lspRegistryStatus: LspRegistryServerStatus; customServersSnapshot: CustomLspServersSnapshot; }};\n\
                releaseTrust: {{ statusSnapshot: ReleaseStatusSnapshot; checkOutcome: UpdateCheckOutcome; stageResult: UpdateStageResult; installRequest: UpdateInstallRequest; installOutcome: UpdateInstallOutcome; crashSummary: CrashReportSummary; crashPreview: CrashReportPreview; crashExport: CrashReportExportResult; crashSubmit: CrashReportSubmitResult; }};\n\
                polyglotTests: {{ runners: TestRunnerDescriptor[]; structuredReport: StructuredTestRunReport; }};\n\
+               remoteWorkspace: {{ remoteConnectionStatus: RemoteConnectionStatusDto; remoteBootstrapReport: RemoteBootstrapReport; remoteReconnectResult: RemoteReconnectResult; wslDistro: WslDistroInfo; }};\n\
                requests: {{ launchConfiguration: LaunchConfiguration; breakpoint: BreakpointSpec; spawnShell: SpawnShellRequest; testRun: TestRunRequest; containerRun: ContainerRunRequest; workspaceSearch: WorkspaceSearchOptions; createGist: CreateGistRequest; thinkingConfig: ThinkingConfig; acpStartSession: AcpStartSessionRequest; createAgentSession: CreateAgentSessionRequest; }};\n\
              }}\n\n\
              export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {pretty};\n"

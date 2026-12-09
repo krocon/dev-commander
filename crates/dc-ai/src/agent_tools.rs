@@ -124,6 +124,15 @@ pub trait AgentToolHost: Send + Sync {
             Err("IDE Git host (dc-git) is not connected in this environment.".to_string())
         })
     }
+
+    fn execute_remote_tool<'a>(
+        &'a self,
+        _tool_name: &'a str,
+        _arguments: &'a Value,
+        _staged_patches: &'a BTreeMap<String, AiFilePatch>,
+    ) -> Option<HostFuture<'a, Result<crate::remote_tools::RemoteToolOutput, String>>> {
+        None
+    }
 }
 
 /// Default no-op host used when no IDE runtime is attached.

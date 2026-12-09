@@ -290,21 +290,30 @@ pub async fn security_trust_folder(
     app: tauri::AppHandle,
     folder_path: String,
 ) -> DcResult<WorkspaceTrustState> {
-    let folder = PathBuf::from(folder_path);
+    let folder = PathBuf::from(&folder_path);
     confirm_trust_folder_natively(&app, &folder).await?;
     let cfg = trust_store_dir();
-    tokio::task::spawn_blocking(move || trust_folder(&cfg, &folder))
+    let folder_for_io = folder.clone();
+    let updated = tokio::task::spawn_blocking(move || trust_folder(&cfg, &folder_for_io))
         .await
-        .map_err(join_err)?
+        .map_err(join_err)??;
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        conn.sync_remote_trust(&folder_path, true).await;
+    }
+    Ok(updated)
 }
 
 #[tauri::command]
 pub async fn security_revoke_trust(folder_path: String) -> DcResult<WorkspaceTrustState> {
     let cfg = trust_store_dir();
-    let folder = PathBuf::from(folder_path);
-    tokio::task::spawn_blocking(move || revoke_trust(&cfg, &folder))
+    let folder = PathBuf::from(&folder_path);
+    let updated = tokio::task::spawn_blocking(move || revoke_trust(&cfg, &folder))
         .await
-        .map_err(join_err)?
+        .map_err(join_err)??;
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        conn.sync_remote_trust(&folder_path, false).await;
+    }
+    Ok(updated)
 }
 
 #[tauri::command]

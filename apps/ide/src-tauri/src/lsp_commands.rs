@@ -22,79 +22,14 @@ use dc_lsp::{
     LspSymbolInformation, LspTextEdit, LspTypeHierarchyResult, LspWorkspaceDiagnosticsResult,
     LspWorkspaceEdit, LspWorkspaceEditPreview, PositionEncoding, PythonEnvDiscoveryResult,
     clean_java_workspace_cache, detect_java_environment, detect_python_environment,
-    file_uri_to_path, preview_workspace_edit,
+    preview_workspace_edit,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::State;
 use tauri::ipc::Channel;
 
-fn infer_language_for_uri(uri: &str, editor_lang: Option<&'static str>) -> String {
-    if let Some(lang) = editor_lang {
-        return lang.to_owned();
-    }
-    if let Some(path) = file_uri_to_path(uri) {
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            let lower = name.to_ascii_lowercase();
-            if lower == "dockerfile"
-                || lower.starts_with("dockerfile.")
-                || lower == "containerfile"
-                || lower.starts_with("containerfile.")
-            {
-                return "dockerfile".to_owned();
-            }
-            if matches!(
-                lower.as_str(),
-                "gemfile" | "rakefile" | "guardfile" | "vagrantfile"
-            ) {
-                return "ruby".to_owned();
-            }
-            if matches!(lower.as_str(), "go.mod" | "go.work") {
-                return "go".to_owned();
-            }
-            if lower == "package.swift" {
-                return "swift".to_owned();
-            }
-        }
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            return match ext.to_ascii_lowercase().as_str() {
-                "ts" | "mts" | "cts" => "typescript",
-                "tsx" => "typescriptreact",
-                "js" | "mjs" | "cjs" => "javascript",
-                "jsx" => "javascriptreact",
-                "rs" => "rust",
-                "py" | "pyi" | "pyw" => "python",
-                "java" => "java",
-                "html" | "htm" => "html",
-                "css" | "scss" | "less" => "css",
-                "json" | "jsonc" => "json",
-                "vue" => "vue",
-                "svelte" => "svelte",
-                "sql" | "ddl" | "dml" => "sql",
-                "go" => "go",
-                "c" | "h" => "c",
-                "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
-                "cs" | "csx" => "csharp",
-                "php" | "phtml" => "php",
-                "rb" | "rake" | "gemspec" => "ruby",
-                "kt" | "kts" => "kotlin",
-                "swift" => "swift",
-                "sh" | "bash" | "zsh" => "bash",
-                "yaml" | "yml" => "yaml",
-                "toml" => "toml",
-                "dockerfile" | "containerfile" => "dockerfile",
-                "graphql" | "gql" => "graphql",
-                "lua" => "lua",
-                "zig" | "zon" => "zig",
-                "tf" | "tfvars" | "hcl" => "hcl",
-                "proto" => "protobuf",
-                _ => "plaintext",
-            }
-            .to_owned();
-        }
-    }
-    "plaintext".to_owned()
-}
+use crate::remote_routing::infer_language_for_uri;
 
 #[tauri::command]
 pub async fn lsp_list_statuses(
@@ -204,6 +139,14 @@ pub async fn lsp_start_server(
     state: State<'_, BackendState>,
 ) -> DcResult<LspServerStatus> {
     require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.start_server",
+            serde_json::json!({ "kind": kind }),
+        )
+        .await;
+    }
     let root_path = PathBuf::from(&workspace_root);
     state
         .lsp
@@ -213,6 +156,15 @@ pub async fn lsp_start_server(
 
 #[tauri::command]
 pub async fn lsp_stop_server(kind: LspServerKind, state: State<'_, BackendState>) -> DcResult<()> {
+    if state.connection.is_remote() {
+        let _: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "lsp.stop_server",
+            serde_json::json!({ "kind": kind }),
+        )
+        .await?;
+        return Ok(());
+    }
     state.lsp.stop_server(kind).await
 }
 
@@ -257,6 +209,14 @@ pub async fn lsp_get_diagnostics(
     uri: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspDiagnostic>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.diagnostics",
+            serde_json::json!({ "uri": uri }),
+        )
+        .await;
+    }
     Ok(match uri.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(target_uri) => state.lsp.diagnostics_for_uri(target_uri),
         None => state.lsp.all_diagnostics(),
@@ -319,6 +279,14 @@ pub async fn lsp_completion(
     context: Option<LspCompletionContext>,
     state: State<'_, BackendState>,
 ) -> DcResult<LspCompletionList> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.completion",
+            serde_json::json!({ "uri": uri, "position": position, "context": context }),
+        )
+        .await;
+    }
     let lang = ensure_uri_synced_from_editors(&state, &uri);
     state
         .lsp
@@ -352,6 +320,14 @@ pub async fn lsp_hover(
     position: LspPosition,
     state: State<'_, BackendState>,
 ) -> DcResult<Option<LspHover>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.hover",
+            serde_json::json!({ "uri": uri, "position": position }),
+        )
+        .await;
+    }
     let lang = ensure_uri_synced_from_editors(&state, &uri);
     state.lsp.merged_hover(&uri, lang, position).await
 }
@@ -372,6 +348,14 @@ pub async fn lsp_definition(
     position: LspPosition,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspLocation>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "lsp.definition",
+            serde_json::json!({ "uri": uri, "position": position }),
+        )
+        .await;
+    }
     let lang = ensure_uri_synced_from_editors(&state, &uri);
     state
         .lsp
@@ -425,6 +409,9 @@ pub async fn lsp_references(
     include_declaration: bool,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspLocation>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(&state, "lsp.references", serde_json::json!({ "uri": uri, "position": position, "includeDeclaration": include_declaration })).await;
+    }
     let lang = ensure_uri_synced_from_editors(&state, &uri);
     state
         .lsp

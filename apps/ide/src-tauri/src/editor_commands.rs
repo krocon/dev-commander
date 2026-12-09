@@ -14,10 +14,9 @@ use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, CompletionCandidate, CompletionCaseSensitivity, Decoration,
     DecorationKind, Document, DocumentMutationEvent, EditorDerivedEvent, EditorPosition,
     EditorSession, EditorSessionStore, EnclosingBlockRange, EncodingKind, ExpectedTypeHint,
-    FoldKind, FoldRange, HippieCompletionResult, IndentStyle, LanguageId, LargeFileProfile,
-    LineEnding, LiveTemplateEntry, MoveDirection, MoveGranularity, ParsedSnippet,
-    PathCompletionItem, RecentEditEntry, ScoredCompletion, SearchMatch, SearchOptions,
-    SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType, SnippetContext, SpellIssue,
+    FoldRange, HippieCompletionResult, IndentStyle, LanguageId, LargeFileProfile, LineEnding,
+    LiveTemplateEntry, MoveDirection, MoveGranularity, ParsedSnippet, PathCompletionItem,
+    RecentEditEntry, ScoredCompletion, SearchMatch, SearchOptions, SnippetContext, SpellIssue,
     StatementCompletionEdit, StickyLine, SymbolNode, ViewportFrame, VimKeyInput, VimKeyResponse,
     add_user_spell_word, analyze_expected_type, check_session_spelling, collect_hippie_candidates,
     complete_current_statement, complete_words, compute_fold_ranges, compute_fold_ranges_windowed,
@@ -27,10 +26,9 @@ use dc_editor_core::{
     save_user_live_templates, search_rope,
 };
 use dc_lsp::{
-    FileChangeType, LspAppliedWorkspaceEdit, LspDecodedSemanticToken, LspFileEvent,
-    LspFoldingRange, LspFoldingRangeKind, LspIncrementalChange, LspOrchestrator, LspSyncMutation,
-    LspWorkspaceEdit, ValidatedEditStep, apply_editor_text_edits, file_uri_to_path,
-    path_to_file_uri, validate_workspace_edit_steps,
+    FileChangeType, LspAppliedWorkspaceEdit, LspFileEvent, LspIncrementalChange, LspOrchestrator,
+    LspSyncMutation, LspWorkspaceEdit, ValidatedEditStep, apply_editor_text_edits,
+    file_uri_to_path, path_to_file_uri, validate_workspace_edit_steps,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -50,55 +48,7 @@ fn lock_err() -> DcError {
     DcError::new(DcErrorCode::Internal, "editor state lock poisoned")
 }
 
-pub(crate) fn lsp_language_id_for(lang: LanguageId, path: Option<&Path>) -> &'static str {
-    if let Some(p) = path
-        && let Some(ext) = p.extension().and_then(|e| e.to_str())
-    {
-        match ext.to_ascii_lowercase().as_str() {
-            "tsx" => return "typescriptreact",
-            "jsx" => return "javascriptreact",
-            "vue" => return "vue",
-            "scss" => return "scss",
-            "less" => return "less",
-            "jsonc" => return "jsonc",
-            _ => {}
-        }
-    }
-    match lang {
-        LanguageId::TypeScript => "typescript",
-        LanguageId::JavaScript => "javascript",
-        LanguageId::Rust => "rust",
-        LanguageId::Python => "python",
-        LanguageId::Java => "java",
-        LanguageId::Html => "html",
-        LanguageId::Css => "css",
-        LanguageId::Json => "json",
-        LanguageId::Svelte => "svelte",
-        LanguageId::Sql => "sql",
-        LanguageId::Xml => "xml",
-        LanguageId::Markdown => "markdown",
-        LanguageId::Dockerfile => "dockerfile",
-        LanguageId::Toml => "toml",
-        LanguageId::Yaml => "yaml",
-        LanguageId::Http => "http",
-        LanguageId::Go => "go",
-        LanguageId::C => "c",
-        LanguageId::Cpp => "cpp",
-        LanguageId::CSharp => "csharp",
-        LanguageId::Php => "php",
-        LanguageId::Ruby => "ruby",
-        LanguageId::Kotlin => "kotlin",
-        LanguageId::Swift => "swift",
-        LanguageId::Bash => "bash",
-        LanguageId::Vue => "vue",
-        LanguageId::GraphQl => "graphql",
-        LanguageId::Lua => "lua",
-        LanguageId::Zig => "zig",
-        LanguageId::Hcl => "hcl",
-        LanguageId::Protobuf => "protobuf",
-        LanguageId::PlainText => "plaintext",
-    }
-}
+pub(crate) use crate::remote_routing::lsp_language_id_for;
 
 /// RAII drop guard keeping `EditorDerivedHub::active_relay_count` exact even on abort/panic.
 struct RelayTaskGuard(Arc<AtomicUsize>);
@@ -551,94 +501,9 @@ pub(crate) fn ensure_uri_synced_from_editors(
     detected_lang
 }
 
-/// Installs Rope-decoded LSP semantic tokens onto any open `EditorSession` matching `uri` so
-/// subsequent `ViewportFrame` snapshots blend semantic highlighting over syntax spans.
-pub(crate) fn install_semantic_tokens_for_uri(
-    state: &BackendState,
-    uri: &str,
-    tokens: &[LspDecodedSemanticToken],
-) {
-    let Some(target) = file_uri_to_path(uri) else {
-        return;
-    };
-    let converted: Vec<SemanticTokenSpan> = tokens
-        .iter()
-        .map(|tok| SemanticTokenSpan {
-            line: tok.line as usize,
-            start_col: tok.start_char as usize,
-            length: tok.length as usize,
-            token_type: SemanticTokenType::from_lsp_name(&tok.token_type),
-            modifiers: tok
-                .modifiers
-                .iter()
-                .filter_map(|m| SemanticTokenModifier::from_lsp_name(m))
-                .collect(),
-        })
-        .collect();
-
-    state.editors.for_each_session(|_, session| {
-        if session
-            .document()
-            .path()
-            .is_some_and(|p| paths_match(p, &target))
-        {
-            session.set_semantic_tokens(converted.clone());
-        }
-    });
-}
-
-/// Installs server-provided LSP folding ranges onto every open `EditorSession` matching `uri` so
-/// `editor_toggle_fold`, `hidden_line_set`, and rendered `ViewportFrame` snapshots honor LSP-specific
-/// folds (such as `#region` markers and custom `end_line` spans).
-pub(crate) fn install_folding_ranges_for_uri(
-    state: &BackendState,
-    uri: &str,
-    ranges: &[LspFoldingRange],
-) {
-    let Some(target) = file_uri_to_path(uri) else {
-        return;
-    };
-    let converted: Vec<FoldRange> = ranges
-        .iter()
-        .filter(|r| r.end_line > r.start_line)
-        .map(|r| {
-            let kind = match r.kind {
-                Some(LspFoldingRangeKind::Comment) => FoldKind::Comment,
-                Some(LspFoldingRangeKind::Imports) => FoldKind::Imports,
-                Some(LspFoldingRangeKind::Region) => FoldKind::Region,
-                None => FoldKind::Block,
-            };
-            let span_lines = r.end_line.saturating_sub(r.start_line);
-            let label = r
-                .collapsed_text
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| match kind {
-                    FoldKind::Comment => format!("/* ... ({span_lines} lines) */"),
-                    FoldKind::Imports => format!("imports ({span_lines} lines)"),
-                    FoldKind::Region => format!("region ({span_lines} lines)"),
-                    _ => format!("... ({span_lines} lines)"),
-                });
-            FoldRange {
-                start_line: r.start_line as usize,
-                end_line: r.end_line as usize,
-                kind,
-                label,
-                collapsed: false,
-            }
-        })
-        .collect();
-
-    state.editors.for_each_session(|_, session| {
-        if session
-            .document()
-            .path()
-            .is_some_and(|p| paths_match(p, &target))
-        {
-            session.set_lsp_fold_ranges(converted.clone());
-        }
-    });
-}
+pub(crate) use crate::remote_routing::{
+    install_folding_ranges_for_uri, install_semantic_tokens_for_uri,
+};
 
 /// Applies an LSP [`LspWorkspaceEdit`] in exact `documentChanges` execution order while protecting
 /// open dirty `EditorSession` buffers from stale-disk corruption and data loss.
@@ -936,7 +801,7 @@ pub(crate) fn apply_workspace_edit_with_open_buffers(
 }
 
 /// Summary DTO matching frontend `BufferSummary`.
-#[derive(Debug, Clone, Serialize, ts_rs::TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BufferSummaryDto {
     pub id: String,
@@ -980,7 +845,7 @@ pub struct ReplaceAllResultDto {
     pub frame: ViewportFrame,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrameWindowArgs {
     pub first_line: Option<usize>,
@@ -1002,7 +867,7 @@ impl FrameWindowArgs {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -1196,6 +1061,14 @@ pub async fn editor_unsubscribe_derived(
 pub async fn editor_list_buffers(
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<BufferSummaryDto>> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "editor.list_buffers",
+            serde_json::json!({}),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     let order = Arc::clone(&state.editor_order);
     let titles = Arc::clone(&state.editor_titles);
@@ -1257,6 +1130,14 @@ pub async fn editor_open_file(
     detect_editor_config: Option<bool>,
     state: State<'_, BackendState>,
 ) -> DcResult<BufferSummaryDto> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "editor.open_file",
+            serde_json::json!({ "path": path }),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let order = Arc::clone(&state.editor_order);
@@ -1413,6 +1294,16 @@ pub async fn editor_close_buffer(
     buffer_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    if state.connection.is_remote() {
+        state.connection.clear_dirty_buffer(&buffer_id);
+        let _: serde_json::Value = crate::remote_routing::remote_call(
+            &state,
+            "editor.close_buffer",
+            serde_json::json!({ "bufferId": buffer_id }),
+        )
+        .await?;
+        return Ok(());
+    }
     let removed = state.editors.remove(&buffer_id)?;
     state.derived_hub.remove_buffer(&buffer_id);
     let closed_path = removed.and_then(|handle| {
@@ -1487,6 +1378,15 @@ pub async fn editor_save_file(
     target_path: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<BufferSummaryDto> {
+    if state.connection.is_remote() {
+        crate::trust::require_trusted_workspace_or_active(None, &state)?;
+        return crate::remote_routing::remote_editor_save_file(
+            &state,
+            &buffer_id,
+            target_path.as_deref(),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     let titles = Arc::clone(&state.editor_titles);
     let lsp = Arc::clone(&state.lsp);
@@ -1590,6 +1490,21 @@ pub async fn editor_get_frame(
     view_id: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
+    if state.connection.is_remote() {
+        let w = FrameWindowArgs {
+            first_line: Some(first_line),
+            visible_rows: Some(visible_rows),
+            first_col,
+            visible_cols,
+            view_id,
+        };
+        return crate::remote_routing::remote_call(
+            &state,
+            "editor.get_frame",
+            serde_json::json!({ "bufferId": buffer_id, "window": w }),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let prev_first_line = derived_hub.window_for(&buffer_id).0;
@@ -1630,6 +1545,14 @@ pub async fn editor_get_text(
     buffer_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<String> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(
+            &state,
+            "editor.get_text",
+            serde_json::json!({ "bufferId": buffer_id }),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
         let rope =
@@ -1647,6 +1570,15 @@ pub async fn editor_apply_edit(
     window: Option<FrameWindowArgs>,
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_editor_apply_edit(
+            &state,
+            &buffer_id,
+            &edit,
+            window.as_ref(),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
@@ -1757,6 +1689,15 @@ pub async fn editor_undo(
     window: Option<FrameWindowArgs>,
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_editor_undo_redo(
+            &state,
+            &buffer_id,
+            true,
+            window.as_ref(),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
@@ -1791,6 +1732,15 @@ pub async fn editor_redo(
     window: Option<FrameWindowArgs>,
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_editor_undo_redo(
+            &state,
+            &buffer_id,
+            false,
+            window.as_ref(),
+        )
+        .await;
+    }
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
@@ -1826,6 +1776,9 @@ pub async fn editor_set_caret(
     window: Option<FrameWindowArgs>,
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
+    if state.connection.is_remote() {
+        return crate::remote_routing::remote_call(&state, "editor.set_caret", serde_json::json!({ "bufferId": buffer_id, "line": position.line, "column": position.column, "window": window })).await;
+    }
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| {
