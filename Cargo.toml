@@ -19,6 +19,7 @@ members = [
     "crates/dc-devtools",
     "crates/dc-profile",
     "crates/dc-remote",
+    "crates/dc-remote-server",
     "crates/dc-k8s",
     "crates/dc-arch",
     "crates/dc-collab",

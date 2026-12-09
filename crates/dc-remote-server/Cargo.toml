@@ -1,0 +1,31 @@
+[package]
+name = "dc-remote-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "dc-server"
+path = "src/main.rs"
+
+[dependencies]
+dc-acp.workspace = true
+dc-ai.workspace = true
+dc-core.workspace = true
+dc-debug.workspace = true
+dc-editor-core.workspace = true
+dc-git.workspace = true
+dc-index.workspace = true
+dc-lsp.workspace = true
+dc-remote.workspace = true
+dc-shell.workspace = true
+dc-test.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,607 @@
+//! Remote RPC handlers for built-in AI Agent tool execution (`agent_tool.execute`) and
+//! remote ACP v1 agent sessions (`acp.*`).
+//!
+//! Security invariants:
+//! - LLM API keys NEVER touch `dc-server`; LLM HTTP calls stay on the local client.
+//! - Every file/search/command tool enforces confinement, `.dcaiignore`, secret redaction,
+//!   OS sandbox, and Workspace Trust.
+//! - ACP agent processes run directly on the target host and tunnel events over the single
+//!   multiplexed remote channel.
+
+use crate::handlers_fs_editor::required_str;
+use crate::state::RemoteServerState;
+use dc_acp::{
+    AcpAgentDescriptor, AcpDefaultMcpSettings, AcpEvent, AcpHost, AcpPermissionDecision,
+    AcpPermissionRequestDto, AcpPromptAttachment, AcpSessionLaunchConfig, HostFuture,
+    discover_agents,
+};
+use dc_ai::agent_tools::{
+    execute_codebase_search, execute_get_command_output, execute_glob_in_workspace,
+    execute_grep_in_workspace, execute_list_files_in_workspace, execute_read_file_in_workspace,
+    execute_sandboxed_command_v2, execute_search_workspace, execute_stop_command,
+    prepare_edit_file, prepare_write_file,
+};
+use dc_ai::{
+    AgentApprovalPolicy, AgentSessionEngine, AiFilePatch, AiIgnoreRules, redact_agent_secrets,
+};
+use dc_core::{DcError, DcErrorCode, DcResult};
+use dc_editor_core::{Document, EditorSession};
+use dc_git::GitRepo;
+use dc_lsp::{LocationQueryKind, LspPosition, path_to_file_uri};
+use dc_shell::PtyManager;
+use dc_test::{StructuredTestRunRequest, execute_structured_test_run};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::broadcast;
+
+fn join_err(err: tokio::task::JoinError) -> DcError {
+    DcError::new(
+        DcErrorCode::Internal,
+        format!("Remote agent worker task failed: {err}"),
+    )
+}
+
+/// Real [`AcpHost`] backed by `dc-server`'s remote editors, LSP, PTY, and trust state.
+struct RemoteServerAcpHost {
+    state: Arc<RemoteServerState>,
+}
+
+impl AcpHost for RemoteServerAcpHost {
+    fn is_workspace_trusted(&self, _workspace_root: &Path) -> bool {
+        self.state.is_trusted()
+    }
+
+    fn read_open_buffer(&self, canonical_path: &Path) -> Option<String> {
+        for (_, handle) in self.state.editors.snapshot_handles() {
+            if let Ok(session) = handle.lock()
+                && session
+                    .document()
+                    .path()
+                    .is_some_and(|p| p == canonical_path)
+            {
+                return Some(session.document().text());
+            }
+        }
+        None
+    }
+
+    fn on_file_written(&self, canonical_path: &Path, new_content: &str) {
+        self.state.editors.for_each_session(|_, session| {
+            if session
+                .document()
+                .path()
+                .is_some_and(|p| p == canonical_path)
+            {
+                let lang = session.language();
+                let doc = Document::from_text(new_content).with_path(canonical_path.to_path_buf());
+                let mut fresh = EditorSession::from_document(doc);
+                fresh.set_language(lang);
+                *session = fresh;
+                self.state.sync_session_open_to_lsp(session);
+            }
+        });
+    }
+
+    fn pty_manager(&self) -> Arc<PtyManager> {
+        Arc::clone(&self.state.pty)
+    }
+
+    fn request_permission<'a>(
+        &'a self,
+        _request: AcpPermissionRequestDto,
+    ) -> HostFuture<'a, AcpPermissionDecision> {
+        Box::pin(std::future::pending())
+    }
+}
+
+pub async fn dispatch_agents(
+    state: &Arc<RemoteServerState>,
+    method: &str,
+    params: Value,
+) -> DcResult<Option<Value>> {
+    match method {
+        "agent_tool.execute" => Ok(Some(handle_agent_tool_execute(state, params).await?)),
+        "acp.list_agents" => Ok(Some(handle_acp_list_agents(state).await?)),
+        "acp.start_session" => Ok(Some(handle_acp_start_session(state, params).await?)),
+        "acp.send_prompt" => Ok(Some(handle_acp_send_prompt(state, params).await?)),
+        "acp.cancel_prompt" => Ok(Some(handle_acp_cancel_prompt(state, params).await?)),
+        "acp.respond_permission" => Ok(Some(handle_acp_respond_permission(state, params).await?)),
+        "acp.set_mode" => Ok(Some(handle_acp_set_mode(state, params).await?)),
+        "acp.set_config_option" => Ok(Some(handle_acp_set_config_option(state, params).await?)),
+        "acp.stop_session" => Ok(Some(handle_acp_stop_session(state, params).await?)),
+        "acp.list_sessions" => Ok(Some(handle_acp_list_sessions(state).await?)),
+        _ => Ok(None),
+    }
+}
+
+/// Executes a single built-in Agent-Loop v2 tool on the remote workspace.
+///
+/// No LLM credentials or HTTP calls ever occur here: only workspace inspection, staged
+/// patch preparation, sandboxed shell execution, Git, LSP, and test execution.
+async fn handle_agent_tool_execute(
+    state: &Arc<RemoteServerState>,
+    params: Value,
+) -> DcResult<Value> {
+    let tool_name = required_str(&params, "toolName")?;
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let staged_patches: BTreeMap<String, AiFilePatch> = params
+        .get("stagedPatches")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+
+    let ws = state.workspace_root();
+    let ws_for_rules = ws.clone();
+    let ignore_rules =
+        tokio::task::spawn_blocking(move || AiIgnoreRules::load_from_workspace(&ws_for_rules))
+            .await
+            .map_err(join_err)??;
+
+    match tool_name.as_str() {
+        "read_file" => {
+            let res = tokio::task::spawn_blocking(move || {
+                execute_read_file_in_workspace(&ws, &ignore_rules, &staged_patches, &arguments)
+            })
+            .await
+            .map_err(join_err)?;
+            format_tool_result(res.map(|(out, ignored, red, touched)| {
+                json!({
+                    "output": out,
+                    "ignoredCount": ignored,
+                    "redactions": red,
+                    "touchedPath": touched,
+                })
+            }))
+        }
+        "grep" => {
+            let res = tokio::task::spawn_blocking(move || {
+                execute_grep_in_workspace(&ws, &ignore_rules, &arguments)
+            })
+            .await
+            .map_err(join_err)?;
+            format_tool_result(res.map(|(out, ignored, red)| {
+                json!({
+                    "output": out,
+                    "ignoredCount": ignored,
+                    "redactions": red,
+                })
+            }))
+        }
+        "glob" => {
+            let res = tokio::task::spawn_blocking(move || {
+                execute_glob_in_workspace(&ws, &ignore_rules, &arguments)
+            })
+            .await
+            .map_err(join_err)?;
+            format_tool_result(res.map(|(out, ignored)| {
+                json!({
+                    "output": out,
+                    "ignoredCount": ignored,
+                    "redactions": 0,
+                })
+            }))
+        }
+        "list_files" | "list_symbols" => {
+            let res = tokio::task::spawn_blocking(move || {
+                execute_list_files_in_workspace(&ws, &ignore_rules, &arguments)
+            })
+            .await
+            .map_err(join_err)?;
+            format_tool_result(res.map(|(out, ignored)| {
+                json!({
+                    "output": out,
+                    "ignoredCount": ignored,
+                    "redactions": 0,
+                })
+            }))
+        }
+        "search_workspace" => {
+            let res = tokio::task::spawn_blocking(move || {
+                execute_search_workspace(&ws, &ignore_rules, None, &arguments)
+            })
+            .await
+            .map_err(join_err)?;
+            format_tool_result(res.map(|(out, ignored, red)| {
+                json!({
+                    "output": out,
+                    "ignoredCount": ignored,
+                    "redactions": red,
+                })
+            }))
+        }
+        "codebase_search" => {
+            let res =
+                execute_codebase_search(&ws, &ignore_rules, None, None, None, &arguments).await;
+            format_tool_result(res.map(|(out, ignored, red)| {
+                json!({
+                    "output": out,
+                    "ignoredCount": ignored,
+                    "redactions": red,
+                })
+            }))
+        }
+        "edit_file" => {
+            state.require_trusted("agent_tool.edit_file")?;
+            let cfg_dir = state.config_dir.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let engine =
+                    AgentSessionEngine::new(ws, cfg_dir, true, AgentApprovalPolicy::default())
+                        .map_err(|e| e.message)?;
+                prepare_edit_file(&engine, &staged_patches, &arguments)
+            })
+            .await
+            .map_err(join_err)?;
+            format_tool_result(res.map(|prep| {
+                json!({
+                    "output": prep.summary_msg,
+                    "patch": prep.patch,
+                    "diffPreview": prep.diff_preview,
+                    "redactions": 0,
+                    "ignoredCount": 0,
+                })
+            }))
+        }
+        "write_file" => {
+            state.require_trusted("agent_tool.write_file")?;
+            let cfg_dir = state.config_dir.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let engine =
+                    AgentSessionEngine::new(ws, cfg_dir, true, AgentApprovalPolicy::default())
+                        .map_err(|e| e.message)?;
+                prepare_write_file(&engine, &staged_patches, &arguments)
+            })
+            .await
+            .map_err(join_err)?;
+            format_tool_result(res.map(|prep| {
+                json!({
+                    "output": prep.summary_msg,
+                    "patch": prep.patch,
+                    "diffPreview": prep.diff_preview,
+                    "redactions": 0,
+                    "ignoredCount": 0,
+                })
+            }))
+        }
+        "run_command" => {
+            state.require_trusted("agent_tool.run_command")?;
+            let cfg_dir = state.config_dir.clone();
+            let engine = tokio::task::spawn_blocking(move || {
+                AgentSessionEngine::new(ws, cfg_dir, true, AgentApprovalPolicy::default())
+            })
+            .await
+            .map_err(join_err)??;
+            let res = execute_sandboxed_command_v2(&engine, &state.bg_jobs, &arguments).await;
+            format_tool_result(res.map(|out| {
+                let (clean, red) = redact_agent_secrets(&out);
+                json!({
+                    "output": clean,
+                    "redactions": red,
+                    "ignoredCount": 0,
+                })
+            }))
+        }
+        "get_command_output" => {
+            state.require_trusted("agent_tool.get_command_output")?;
+            let res = execute_get_command_output(&state.bg_jobs, &arguments).await;
+            format_tool_result(res.map(|out| {
+                let (clean, red) = redact_agent_secrets(&out);
+                json!({
+                    "output": clean,
+                    "redactions": red,
+                    "ignoredCount": 0,
+                })
+            }))
+        }
+        "stop_command" => {
+            state.require_trusted("agent_tool.stop_command")?;
+            let res = execute_stop_command(&state.bg_jobs, &arguments).await;
+            format_tool_result(res.map(|out| {
+                json!({
+                    "output": out,
+                    "redactions": 0,
+                    "ignoredCount": 0,
+                })
+            }))
+        }
+        "git_status" => {
+            state.require_trusted("agent_tool.git_status")?;
+            let status = tokio::task::spawn_blocking(move || GitRepo::new(ws).status())
+                .await
+                .map_err(join_err)??;
+            let text = serde_json::to_string_pretty(&status).unwrap_or_default();
+            let (redacted, red_count) = redact_agent_secrets(&text);
+            Ok(json!({
+                "ok": true,
+                "output": redacted,
+                "redactions": red_count,
+                "ignoredCount": 0,
+            }))
+        }
+        "git_diff" => {
+            state.require_trusted("agent_tool.git_diff")?;
+            let path = arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .map(String::from);
+            let staged = arguments
+                .get("staged")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let diff = tokio::task::spawn_blocking(move || -> DcResult<String> {
+                let repo = GitRepo::new(ws);
+                match path {
+                    Some(ref p) => repo.diff_file_unified(p, staged),
+                    None => repo.create_patch(None),
+                }
+            })
+            .await
+            .map_err(join_err)??;
+            let (redacted, red_count) = redact_agent_secrets(&diff);
+            Ok(json!({
+                "ok": true,
+                "output": redacted,
+                "redactions": red_count,
+                "ignoredCount": 0,
+            }))
+        }
+        "get_diagnostics" => {
+            let path = arguments.get("path").and_then(Value::as_str);
+            let diags = match path {
+                Some(p) => {
+                    let resolved = state.resolve_confined(p)?;
+                    state.lsp.diagnostics_for_uri(&path_to_file_uri(&resolved))
+                }
+                None => state.lsp.all_diagnostics(),
+            };
+            let text = serde_json::to_string_pretty(&diags).unwrap_or_else(|_| "[]".to_string());
+            Ok(json!({ "ok": true, "output": text, "redactions": 0, "ignoredCount": 0 }))
+        }
+        "go_to_definition" | "find_references" => {
+            let rel_path = required_str(&arguments, "path")?;
+            let resolved = state.resolve_confined(&rel_path)?;
+            let uri = path_to_file_uri(&resolved);
+            let line = arguments
+                .get("line")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .max(1) as u32;
+            let col = arguments
+                .get("column")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .max(1) as u32;
+            let kind = if tool_name == "go_to_definition" {
+                LocationQueryKind::Definition
+            } else {
+                LocationQueryKind::References {
+                    include_declaration: true,
+                }
+            };
+            let locs = state
+                .lsp
+                .merged_locations(&uri, None, kind, LspPosition { line, column: col })
+                .await?;
+            let text = serde_json::to_string_pretty(&locs).unwrap_or_else(|_| "[]".to_string());
+            Ok(json!({ "ok": true, "output": text, "redactions": 0, "ignoredCount": 0 }))
+        }
+        "run_tests" => {
+            state.require_trusted("agent_tool.run_tests")?;
+            let mut req = StructuredTestRunRequest::new(ws.clone());
+            req.file_path = arguments
+                .get("file_path")
+                .or_else(|| arguments.get("filePath"))
+                .and_then(Value::as_str)
+                .map(String::from);
+            req.filter = arguments
+                .get("filter")
+                .and_then(Value::as_str)
+                .map(String::from);
+            req.workspace_trusted = state.is_trusted();
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let report = execute_structured_test_run(&req, cancel).await?;
+            let text = serde_json::to_string_pretty(&report).unwrap_or_default();
+            let (redacted, red_count) = redact_agent_secrets(&text);
+            Ok(json!({
+                "ok": true,
+                "output": redacted,
+                "redactions": red_count,
+                "ignoredCount": 0,
+            }))
+        }
+        other => Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Unsupported remote agent tool '{other}'"),
+        )),
+    }
+}
+
+fn format_tool_result(res: Result<Value, String>) -> DcResult<Value> {
+    match res {
+        Ok(mut val) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".to_string(), Value::Bool(true));
+            }
+            Ok(val)
+        }
+        Err(err_msg) => Ok(json!({
+            "ok": false,
+            "error": err_msg,
+        })),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Remote ACP v1 Host Tunneling (`acp.*`)
+// ---------------------------------------------------------------------------
+
+async fn handle_acp_list_agents(state: &Arc<RemoteServerState>) -> DcResult<Value> {
+    let cfg = state.config_dir.clone();
+    let ws = state.workspace_root();
+    let agents = tokio::task::spawn_blocking(move || discover_agents(&cfg, Some(&ws)))
+        .await
+        .map_err(join_err)??;
+    serde_json::to_value(agents).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
+}
+
+fn spawn_acp_event_relay(
+    state: &Arc<RemoteServerState>,
+    session_id: String,
+    mut rx: broadcast::Receiver<AcpEvent>,
+) {
+    let st = Arc::clone(state);
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    if let Ok(val) = serde_json::to_value(&ev) {
+                        st.emit_event("acp", &session_id, val);
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+async fn handle_acp_start_session(
+    state: &Arc<RemoteServerState>,
+    params: Value,
+) -> DcResult<Value> {
+    state.require_trusted("acp.start_session")?;
+    let session_id = required_str(&params, "sessionId")?;
+    let agent: AcpAgentDescriptor = if let Some(desc) = params.get("agent") {
+        serde_json::from_value(desc.clone())
+            .map_err(|err| DcError::new(DcErrorCode::InvalidInput, err.to_string()))?
+    } else {
+        let agent_id = required_str(&params, "agentId")?;
+        let cfg = state.config_dir.clone();
+        let ws = state.workspace_root();
+        let discovered = tokio::task::spawn_blocking(move || discover_agents(&cfg, Some(&ws)))
+            .await
+            .map_err(join_err)??;
+        discovered
+            .into_iter()
+            .find(|a| a.id == agent_id)
+            .ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::NotFound,
+                    format!("ACP agent '{agent_id}' not found on remote host"),
+                )
+            })?
+    };
+
+    let extra_env: BTreeMap<String, String> = params
+        .get("extraEnv")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let resume_id = params
+        .get("resumeAcpSessionId")
+        .and_then(Value::as_str)
+        .map(String::from);
+
+    let launch_cfg = AcpSessionLaunchConfig {
+        session_id: session_id.clone(),
+        agent,
+        workspace_root: state.workspace_root(),
+        resume_acp_session_id: resume_id,
+        extra_env,
+        mcp_servers: Vec::new(),
+        ide_mcp_endpoint: None,
+        mcp_policy: AcpDefaultMcpSettings::default(),
+    };
+    let host = Arc::new(RemoteServerAcpHost {
+        state: Arc::clone(state),
+    });
+    let (info, rx) = state.acp_manager.start_session(launch_cfg, host).await?;
+    spawn_acp_event_relay(state, session_id, rx);
+    serde_json::to_value(info).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
+}
+
+async fn handle_acp_send_prompt(state: &Arc<RemoteServerState>, params: Value) -> DcResult<Value> {
+    state.require_trusted("acp.send_prompt")?;
+    let session_id = required_str(&params, "sessionId")?;
+    let prompt = params
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let attachments: Vec<AcpPromptAttachment> = params
+        .get("attachments")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let res = state
+        .acp_manager
+        .send_prompt(&session_id, &prompt, &attachments)
+        .await?;
+    serde_json::to_value(res).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
+}
+
+async fn handle_acp_cancel_prompt(
+    state: &Arc<RemoteServerState>,
+    params: Value,
+) -> DcResult<Value> {
+    let session_id = required_str(&params, "sessionId")?;
+    let ok = state.acp_manager.cancel_prompt(&session_id).await?;
+    Ok(Value::Bool(ok))
+}
+
+async fn handle_acp_respond_permission(
+    state: &Arc<RemoteServerState>,
+    params: Value,
+) -> DcResult<Value> {
+    state.require_trusted("acp.respond_permission")?;
+    let session_id = required_str(&params, "sessionId")?;
+    let request_id = required_str(&params, "requestId")?;
+    let decision: AcpPermissionDecision =
+        serde_json::from_value(params.get("decision").cloned().unwrap_or(Value::Null))
+            .map_err(|err| DcError::new(DcErrorCode::InvalidInput, err.to_string()))?;
+    let ok = state
+        .acp_manager
+        .respond_permission(&session_id, &request_id, decision)
+        .await;
+    Ok(Value::Bool(ok))
+}
+
+async fn handle_acp_set_mode(state: &Arc<RemoteServerState>, params: Value) -> DcResult<Value> {
+    state.require_trusted("acp.set_mode")?;
+    let session_id = required_str(&params, "sessionId")?;
+    let mode_id = required_str(&params, "modeId")?;
+    let info = state.acp_manager.set_mode(&session_id, mode_id).await?;
+    serde_json::to_value(info).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
+}
+
+async fn handle_acp_set_config_option(
+    state: &Arc<RemoteServerState>,
+    params: Value,
+) -> DcResult<Value> {
+    state.require_trusted("acp.set_config_option")?;
+    let session_id = required_str(&params, "sessionId")?;
+    let config_id = required_str(&params, "configId")?;
+    let value = params
+        .get("value")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let is_boolean = params.get("isBoolean").and_then(Value::as_bool);
+    let opts = state
+        .acp_manager
+        .set_config_option(&session_id, config_id, value, is_boolean)
+        .await?;
+    serde_json::to_value(opts).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
+}
+
+async fn handle_acp_stop_session(state: &Arc<RemoteServerState>, params: Value) -> DcResult<Value> {
+    let session_id = required_str(&params, "sessionId")?;
+    let stopped = state.acp_manager.stop_session(&session_id).await;
+    Ok(Value::Bool(stopped))
+}
+
+async fn handle_acp_list_sessions(state: &Arc<RemoteServerState>) -> DcResult<Value> {
+    let sessions = state.acp_manager.list_sessions().await;
+    serde_json::to_value(sessions).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
+}

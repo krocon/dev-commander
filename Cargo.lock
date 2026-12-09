@@ -1294,9 +1294,31 @@ dependencies = [
  "dc-core",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "ts-rs",
+]
+
+[[package]]
+name = "dc-remote-server"
+version = "1.0.0"
+dependencies = [
+ "dc-acp",
+ "dc-ai",
+ "dc-core",
+ "dc-debug",
+ "dc-editor-core",
+ "dc-git",
+ "dc-index",
+ "dc-lsp",
+ "dc-remote",
+ "dc-shell",
+ "dc-test",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
