@@ -1602,4 +1602,54 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
 
     expect(await backend.deleteCrashReport(rec.id)).toBe(true);
   });
+
+  it('36. TauriTestBackend deserializes real Rust Prompt 025 runner descriptors and structured reports', async () => {
+    const p25 = RUST_IPC_CONTRACT_FIXTURES.polyglotTests;
+    expect(p25.runners.length).toBeGreaterThanOrEqual(13);
+    const runnerIds = p25.runners.map((r) => r.id);
+    for (const id of [
+      'vitest',
+      'jest',
+      'playwright',
+      'node',
+      'cargo',
+      'nextest',
+      'pytest',
+      'unittest',
+      'junitMaven',
+      'junitGradle',
+      'goTest',
+      'dotnet',
+      'phpunit',
+    ]) {
+      expect(runnerIds).toContain(id);
+    }
+
+    expect(p25.structuredReport.framework).toBe('pytest');
+    expect(p25.structuredReport.scope).toBe('affected');
+    expect(p25.structuredReport.passed).toBe(false);
+    expect(p25.structuredReport.affectedFiles).toEqual(['tests/test_calc.py']);
+    expect(p25.structuredReport.failures?.[0]?.diff).toEqual({
+      expected: '5',
+      actual: '4',
+      operator: '==',
+    });
+    expect(p25.structuredReport.failures?.[0]?.stackTrace?.[0]?.filePath).toBe(
+      'tests/test_calc.py',
+    );
+
+    mockTauri((cmd) => {
+      if (cmd === 'test_list_runners') {
+        return p25.runners;
+      }
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriTestBackend();
+    const list = await backend.listRunners();
+    expect(list.length).toBeGreaterThanOrEqual(13);
+    expect(list.find((r) => r.id === 'pytest')?.supportsWatch).toBe(false);
+    expect(list.find((r) => r.id === 'junitGradle')?.supportsWatch).toBe(true);
+    expect(list.find((r) => r.id === 'goTest')?.coverageFormats).toContain('goCoverProfile');
+  });
 });
