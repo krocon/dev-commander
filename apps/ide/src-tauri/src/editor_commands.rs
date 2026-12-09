@@ -11,15 +11,18 @@ use dc_core::{
 };
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, CompletionCandidate, CompletionCaseSensitivity, Decoration,
-    DecorationKind, Document, DocumentMutationEvent, EditorPosition, EditorSession,
-    EnclosingBlockRange, EncodingKind, ExpectedTypeHint, FoldKind, FoldRange,
-    HippieCompletionResult, IndentStyle, LanguageId, LineEnding, LiveTemplateEntry, MoveDirection,
-    MoveGranularity, ParsedSnippet, PathCompletionItem, RecentEditEntry, ScoredCompletion,
-    SearchMatch, SearchOptions, SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType,
-    SnippetContext, StatementCompletionEdit, StickyLine, SymbolNode, ViewportFrame,
-    analyze_expected_type, collect_hippie_candidates, complete_current_statement, complete_words,
-    compute_sticky_lines, extract_structure_outline, load_user_live_templates, parse_snippet,
-    parse_syntax_tree, resolve_path_completions, save_user_live_templates, search_document,
+    DecorationKind, Document, DocumentMutationEvent, EditorDerivedEvent, EditorPosition,
+    EditorSession, EditorSessionStore, EnclosingBlockRange, EncodingKind, ExpectedTypeHint,
+    FoldKind, FoldRange, HippieCompletionResult, IndentStyle, LanguageId, LargeFileProfile,
+    LineEnding, LiveTemplateEntry, MoveDirection, MoveGranularity, ParsedSnippet,
+    PathCompletionItem, RecentEditEntry, ScoredCompletion, SearchMatch, SearchOptions,
+    SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType, SnippetContext,
+    StatementCompletionEdit, StickyLine, SymbolNode, ViewportFrame, analyze_expected_type,
+    collect_hippie_candidates, complete_current_statement, complete_words, compute_fold_ranges,
+    compute_fold_ranges_windowed, compute_sticky_lines, extract_structure_outline,
+    load_user_live_templates, minimap_slice_from_rope, parse_rope_snapshot_cancellable,
+    parse_snippet, parse_syntax_tree, resolve_path_completions, save_rope_atomic,
+    save_user_live_templates, search_rope,
 };
 use dc_lsp::{
     FileChangeType, LspAppliedWorkspaceEdit, LspDecodedSemanticToken, LspFileEvent,
@@ -30,9 +33,12 @@ use dc_lsp::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::State;
+use tauri::ipc::Channel;
+use tokio::sync::broadcast;
 
 fn join_err(err: tokio::task::JoinError) -> DcError {
     DcError::new(DcErrorCode::Internal, format!("task join error: {err}"))
@@ -92,16 +98,225 @@ pub(crate) fn lsp_language_id_for(lang: LanguageId, path: Option<&Path>) -> &'st
     }
 }
 
-/// Reloads language packs on all currently open editor sessions (called when a language pack is
-/// installed, enabled, disabled, or uninstalled via `dc-ext`).
-pub(crate) fn reload_all_open_buffer_language_packs(
-    editors: &std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, EditorSession>>>,
-) {
-    if let Ok(mut guard) = editors.lock() {
-        for session in guard.values_mut() {
-            session.reload_language_pack();
+/// Per-buffer broadcast channel and debounced worker coordinator for derived viewport pushes.
+#[derive(Default)]
+pub struct EditorDerivedHub {
+    senders: Mutex<HashMap<String, broadcast::Sender<EditorDerivedEvent>>>,
+    windows: Mutex<HashMap<String, (usize, usize, usize, usize)>>,
+    generations: Mutex<HashMap<String, Arc<AtomicU64>>>,
+}
+
+impl EditorDerivedHub {
+    pub fn subscribe(&self, buffer_id: &str) -> broadcast::Receiver<EditorDerivedEvent> {
+        let mut guard = self
+            .senders
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let tx = guard
+            .entry(buffer_id.to_owned())
+            .or_insert_with(|| broadcast::channel(64).0);
+        tx.subscribe()
+    }
+
+    pub fn has_subscribers(&self, buffer_id: &str) -> bool {
+        self.senders
+            .lock()
+            .ok()
+            .and_then(|g| g.get(buffer_id).map(|tx| tx.receiver_count() > 0))
+            .unwrap_or(false)
+    }
+
+    pub fn send(&self, buffer_id: &str, event: EditorDerivedEvent) {
+        if let Ok(guard) = self.senders.lock()
+            && let Some(tx) = guard.get(buffer_id)
+        {
+            let _ = tx.send(event);
         }
     }
+
+    pub fn update_window(
+        &self,
+        buffer_id: &str,
+        first_line: usize,
+        visible_rows: usize,
+        first_col: usize,
+        visible_cols: usize,
+    ) {
+        if let Ok(mut guard) = self.windows.lock() {
+            guard.insert(
+                buffer_id.to_owned(),
+                (first_line, visible_rows, first_col, visible_cols),
+            );
+        }
+    }
+
+    pub fn window_for(&self, buffer_id: &str) -> (usize, usize, usize, usize) {
+        self.windows
+            .lock()
+            .ok()
+            .and_then(|g| g.get(buffer_id).copied())
+            .unwrap_or((1, 60, 0, 240))
+    }
+
+    pub fn bump_generation(&self, buffer_id: &str) -> (Arc<AtomicU64>, u64) {
+        let mut guard = self
+            .generations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let counter = Arc::clone(
+            guard
+                .entry(buffer_id.to_owned())
+                .or_insert_with(|| Arc::new(AtomicU64::new(0))),
+        );
+        let next = counter.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+        (counter, next)
+    }
+
+    pub fn remove_buffer(&self, buffer_id: &str) {
+        if let Ok(mut g) = self.senders.lock() {
+            g.remove(buffer_id);
+        }
+        if let Ok(mut g) = self.windows.lock() {
+            g.remove(buffer_id);
+        }
+        if let Ok(mut g) = self.generations.lock()
+            && let Some(counter) = g.remove(buffer_id)
+        {
+            counter.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Schedules cancellable background Tree-sitter parsing and debounced derived viewport pushes
+/// (sampled minimap + viewport folds) completely outside interactive edit locks.
+pub(crate) fn schedule_derived_and_reparse(
+    editors: Arc<EditorSessionStore>,
+    hub: Arc<EditorDerivedHub>,
+    buffer_id: String,
+    immediate: bool,
+) {
+    let (gen_counter, expected_gen) = hub.bump_generation(&buffer_id);
+
+    // 1. Background cancellable Tree-sitter parse when the buffer is in the async tier.
+    if let Some(handle) = editors.get(&buffer_id)
+        && let Ok(session) = handle.lock()
+        && let Some(job) = session.prepare_background_parse()
+    {
+        let editors_ts = Arc::clone(&editors);
+        let hub_ts = Arc::clone(&hub);
+        let buf_id_ts = buffer_id.clone();
+        tokio::spawn(async move {
+            let parsed = tokio::task::spawn_blocking(move || {
+                let res = parse_rope_snapshot_cancellable(&job);
+                (job.expected_generation, job.document_revision, res)
+            })
+            .await;
+
+            if let Ok((parse_gen, rev, Some((pack, tree)))) = parsed
+                && let Some(h) = editors_ts.get(&buf_id_ts)
+                && let Ok(mut session) = h.lock()
+                && session.install_background_tree(parse_gen, pack, tree)
+            {
+                let (fl, vr, fc, vc) = hub_ts.window_for(&buf_id_ts);
+                let frame = session.viewport_frame(fl, vr, fc, vc);
+                hub_ts.send(
+                    &buf_id_ts,
+                    EditorDerivedEvent::HighlightsRefreshed {
+                        buffer_id: buf_id_ts.clone(),
+                        document_revision: rev,
+                        first_line: frame.first_line,
+                        spans: frame.spans,
+                    },
+                );
+            }
+        });
+    }
+
+    // 2. Debounced derived data push (folds + sampled minimap) only when a subscriber is active.
+    if !hub.has_subscribers(&buffer_id) {
+        return;
+    }
+    tokio::spawn(async move {
+        if !immediate {
+            tokio::time::sleep(Duration::from_millis(90)).await;
+        }
+        if gen_counter.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        let snapshot = {
+            let Some(handle) = editors.get(&buffer_id) else {
+                return;
+            };
+            let Ok(session) = handle.lock() else {
+                return;
+            };
+            (
+                session.document().rope().clone(),
+                session.language(),
+                session.large_file_profile(),
+                session.document().revision(),
+            )
+        };
+        let (rope, lang, profile, revision) = snapshot;
+        let (first_line, visible_rows, _, _) = hub.window_for(&buffer_id);
+        let gen_for_work = Arc::clone(&gen_counter);
+        let buf_for_work = buffer_id.clone();
+        let hub_for_work = Arc::clone(&hub);
+
+        let _ = tokio::task::spawn_blocking(move || {
+            if gen_for_work.load(Ordering::Acquire) != expected_gen {
+                return;
+            }
+            if !profile.disable_minimap {
+                let lines = minimap_slice_from_rope(&rope, 600);
+                if gen_for_work.load(Ordering::Acquire) != expected_gen {
+                    return;
+                }
+                hub_for_work.send(
+                    &buf_for_work,
+                    EditorDerivedEvent::MinimapUpdated {
+                        buffer_id: buf_for_work.clone(),
+                        document_revision: revision,
+                        lines,
+                    },
+                );
+            }
+            if !profile.disable_folding {
+                let folds = if profile.viewport_folds_only {
+                    compute_fold_ranges_windowed(&rope, lang, first_line, visible_rows)
+                } else {
+                    compute_fold_ranges(&rope.to_string(), lang)
+                };
+                if gen_for_work.load(Ordering::Acquire) != expected_gen {
+                    return;
+                }
+                hub_for_work.send(
+                    &buf_for_work,
+                    EditorDerivedEvent::FoldsUpdated {
+                        buffer_id: buf_for_work.clone(),
+                        document_revision: revision,
+                        folds,
+                    },
+                );
+            }
+        })
+        .await;
+    });
+}
+
+fn record_window(hub: &EditorDerivedHub, buffer_id: &str, window: Option<&FrameWindowArgs>) {
+    if let Some(w) = window {
+        let (fl, vr, fc, vc, _) = w.resolve();
+        hub.update_window(buffer_id, fl, vr, fc, vc);
+    }
+}
+
+/// Reloads language packs on all currently open editor sessions (called when a language pack is
+/// installed, enabled, disabled, or uninstalled via `dc-ext`).
+pub(crate) fn reload_all_open_buffer_language_packs(editors: &Arc<EditorSessionStore>) {
+    editors.for_each_session(|_, session| {
+        session.reload_language_pack();
+    });
 }
 
 fn convert_editor_mutations(events: Vec<DocumentMutationEvent>) -> Vec<LspSyncMutation> {
@@ -130,6 +345,10 @@ fn convert_editor_mutations(events: Vec<DocumentMutationEvent>) -> Vec<LspSyncMu
 }
 
 pub(crate) fn sync_session_open_to_lsp(session: &mut EditorSession, lsp: &LspOrchestrator) {
+    if session.large_file_profile().disable_lsp_sync {
+        let _ = session.drain_pending_changes();
+        return;
+    }
     let Some(path) = session.document().path().map(Path::to_path_buf) else {
         return;
     };
@@ -140,6 +359,10 @@ pub(crate) fn sync_session_open_to_lsp(session: &mut EditorSession, lsp: &LspOrc
 }
 
 pub(crate) fn sync_session_mutations_to_lsp(session: &mut EditorSession, lsp: &LspOrchestrator) {
+    if session.large_file_profile().disable_lsp_sync {
+        let _ = session.drain_pending_changes();
+        return;
+    }
     let Some(path) = session.document().path().map(Path::to_path_buf) else {
         return;
     };
@@ -153,6 +376,10 @@ pub(crate) fn sync_session_mutations_to_lsp(session: &mut EditorSession, lsp: &L
 }
 
 pub(crate) fn sync_session_save_to_lsp(session: &mut EditorSession, lsp: &LspOrchestrator) {
+    if session.large_file_profile().disable_lsp_sync {
+        let _ = session.drain_pending_changes();
+        return;
+    }
     sync_session_mutations_to_lsp(session, lsp);
     let Some(path) = session.document().path().map(Path::to_path_buf) else {
         return;
@@ -189,23 +416,25 @@ pub(crate) fn ensure_uri_synced_from_editors(
     let target_path = file_uri_to_path(uri);
     let mut detected_lang: Option<&'static str> = None;
 
-    if let Some(ref target) = target_path
-        && let Ok(mut guard) = state.editors.lock()
-    {
-        for session in guard.values_mut() {
-            if session
-                .document()
-                .path()
-                .is_some_and(|p| paths_match(p, target))
+    if let Some(ref target) = target_path {
+        for (_, handle) in state.editors.snapshot_handles() {
+            if let Ok(mut session) = handle.lock()
+                && session
+                    .document()
+                    .path()
+                    .is_some_and(|p| paths_match(p, target))
             {
                 let lang = lsp_language_id_for(session.language(), Some(target));
                 detected_lang = Some(lang);
-                sync_session_mutations_to_lsp(session, &state.lsp);
-                if state.lsp.ropes().get_open(uri).is_none() {
-                    let _ =
-                        state
-                            .lsp
-                            .sync_open_document(uri, lang, session.document().rope().clone());
+                if !session.large_file_profile().disable_lsp_sync {
+                    sync_session_mutations_to_lsp(&mut session, &state.lsp);
+                    if state.lsp.ropes().get_open(uri).is_none() {
+                        let _ = state.lsp.sync_open_document(
+                            uri,
+                            lang,
+                            session.document().rope().clone(),
+                        );
+                    }
                 }
                 break;
             }
@@ -241,17 +470,15 @@ pub(crate) fn install_semantic_tokens_for_uri(
         })
         .collect();
 
-    if let Ok(mut guard) = state.editors.lock() {
-        for session in guard.values_mut() {
-            if session
-                .document()
-                .path()
-                .is_some_and(|p| paths_match(p, &target))
-            {
-                session.set_semantic_tokens(converted.clone());
-            }
+    state.editors.for_each_session(|_, session| {
+        if session
+            .document()
+            .path()
+            .is_some_and(|p| paths_match(p, &target))
+        {
+            session.set_semantic_tokens(converted.clone());
         }
-    }
+    });
 }
 
 /// Installs server-provided LSP folding ranges onto every open `EditorSession` matching `uri` so
@@ -296,17 +523,15 @@ pub(crate) fn install_folding_ranges_for_uri(
         })
         .collect();
 
-    if let Ok(mut guard) = state.editors.lock() {
-        for session in guard.values_mut() {
-            if session
-                .document()
-                .path()
-                .is_some_and(|p| paths_match(p, &target))
-            {
-                session.set_lsp_fold_ranges(converted.clone());
-            }
+    state.editors.for_each_session(|_, session| {
+        if session
+            .document()
+            .path()
+            .is_some_and(|p| paths_match(p, &target))
+        {
+            session.set_lsp_fold_ranges(converted.clone());
         }
-    }
+    });
 }
 
 /// Applies an LSP [`LspWorkspaceEdit`] in exact `documentChanges` execution order while protecting
@@ -324,17 +549,19 @@ pub(crate) fn install_folding_ranges_for_uri(
 pub(crate) fn apply_workspace_edit_with_open_buffers(
     workspace_root: &Path,
     edit: &LspWorkspaceEdit,
-    editors: &Arc<Mutex<HashMap<String, EditorSession>>>,
+    editors: &Arc<EditorSessionStore>,
     editor_titles: &Arc<Mutex<HashMap<String, String>>>,
     lsp: &Arc<LspOrchestrator>,
 ) -> DcResult<LspAppliedWorkspaceEdit> {
-    let mut editors_guard = editors.lock().map_err(|_| lock_err())?;
     let mut titles_guard = editor_titles.lock().map_err(|_| lock_err())?;
+    let handles = editors.snapshot_handles();
 
     // Collect open buffer paths (both raw and canonicalized) so Phase-1 validation sees open files.
     let mut open_paths: BTreeSet<PathBuf> = BTreeSet::new();
-    for session in editors_guard.values() {
-        if let Some(p) = session.document().path() {
+    for (_, handle) in &handles {
+        if let Ok(session) = handle.lock()
+            && let Some(p) = session.document().path()
+        {
             open_paths.insert(p.to_path_buf());
             if let Ok(canon) = std::fs::canonicalize(p) {
                 open_paths.insert(canon);
@@ -348,11 +575,12 @@ pub(crate) fn apply_workspace_edit_with_open_buffers(
     // Also pre-check writability of any open buffer targeted by text edits.
     for step in &steps {
         if let ValidatedEditStep::TextEdits { path, .. } = step {
-            for session in editors_guard.values() {
-                if session
-                    .document()
-                    .path()
-                    .is_some_and(|p| paths_match(p, path))
+            for (_, handle) in &handles {
+                if let Ok(session) = handle.lock()
+                    && session
+                        .document()
+                        .path()
+                        .is_some_and(|p| paths_match(p, path))
                 {
                     session.enforce_writable()?;
                 }
@@ -383,8 +611,9 @@ pub(crate) fn apply_workspace_edit_with_open_buffers(
                 }
                 atomic_write_bytes(&path, b"")?;
                 if overwrite {
-                    for session in editors_guard.values_mut() {
-                        if !session.is_dirty()
+                    for (_, handle) in &handles {
+                        if let Ok(mut session) = handle.lock()
+                            && !session.is_dirty()
                             && session
                                 .document()
                                 .path()
@@ -392,7 +621,7 @@ pub(crate) fn apply_workspace_edit_with_open_buffers(
                         {
                             let enc = session.encoding();
                             if session.reopen_with_encoding(enc).is_ok() {
-                                sync_session_open_to_lsp(session, lsp);
+                                sync_session_open_to_lsp(&mut session, lsp);
                             }
                         }
                     }
@@ -406,13 +635,17 @@ pub(crate) fn apply_workspace_edit_with_open_buffers(
                 });
             }
             ValidatedEditStep::TextEdits { path, edits, .. } => {
-                let matching_ids: Vec<String> = editors_guard
+                let matching_handles: Vec<(String, _)> = handles
                     .iter()
-                    .filter(|(_, s)| s.document().path().is_some_and(|p| paths_match(p, &path)))
-                    .map(|(id, _)| id.clone())
+                    .filter(|(_, h)| {
+                        h.lock().ok().is_some_and(|s| {
+                            s.document().path().is_some_and(|p| paths_match(p, &path))
+                        })
+                    })
+                    .map(|(id, h)| (id.clone(), Arc::clone(h)))
                     .collect();
 
-                if !matching_ids.is_empty() {
+                if !matching_handles.is_empty() {
                     let batch: Vec<BatchTextEdit> = edits
                         .iter()
                         .map(|e| BatchTextEdit {
@@ -430,14 +663,14 @@ pub(crate) fn apply_workspace_edit_with_open_buffers(
                         .collect();
 
                     let mut any_saved_to_disk = false;
-                    for id in matching_ids {
-                        if let Some(session) = editors_guard.get_mut(&id) {
+                    for (_, handle) in matching_handles {
+                        if let Ok(mut session) = handle.lock() {
                             let was_dirty = session.is_dirty();
                             session.apply_batch_edits(&batch, None);
-                            sync_session_mutations_to_lsp(session, lsp);
+                            sync_session_mutations_to_lsp(&mut session, lsp);
                             if !was_dirty {
                                 session.atomic_save(None)?;
-                                sync_session_save_to_lsp(session, lsp);
+                                sync_session_save_to_lsp(&mut session, lsp);
                                 any_saved_to_disk = true;
                             }
                         }
@@ -497,15 +730,13 @@ pub(crate) fn apply_workspace_edit_with_open_buffers(
                     std::fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
                 }
                 let old_uri = path_to_file_uri(&old_path);
-                // Match open editor sessions BEFORE `std::fs::rename` while `old_path` still exists
-                // on disk so `paths_match` can canonicalize symlinks (e.g. macOS `/var/folders` ->
-                // `/private/var/folders`).
-                let matching_sessions: Vec<(String, String)> = editors_guard
+                let matching_sessions: Vec<(String, String, _)> = handles
                     .iter()
-                    .filter_map(|(id, s)| {
+                    .filter_map(|(id, h)| {
+                        let s = h.lock().ok()?;
                         let doc_path = s.document().path()?;
                         if paths_match(doc_path, &old_path) {
-                            Some((id.clone(), path_to_file_uri(doc_path)))
+                            Some((id.clone(), path_to_file_uri(doc_path), Arc::clone(h)))
                         } else {
                             None
                         }
@@ -515,15 +746,15 @@ pub(crate) fn apply_workspace_edit_with_open_buffers(
                     std::fs::rename(&old_path, &new_path)
                         .map_err(|err| DcError::from_io(err, &old_path))?;
                 }
-                for (id, session_old_uri) in matching_sessions {
-                    if let Some(session) = editors_guard.get_mut(&id) {
+                for (id, session_old_uri, handle) in matching_sessions {
+                    if let Ok(mut session) = handle.lock() {
                         lsp.sync_close_document(&session_old_uri);
                         if session_old_uri != old_uri {
                             lsp.sync_close_document(&old_uri);
                         }
                         session.rename_path(new_path.clone());
                         titles_guard.insert(id, title_for_path(&new_path));
-                        sync_session_open_to_lsp(session, lsp);
+                        sync_session_open_to_lsp(&mut session, lsp);
                     }
                 }
                 result.renamed_paths.push((
@@ -555,11 +786,10 @@ pub(crate) fn apply_workspace_edit_with_open_buffers(
                     ));
                 }
                 let deleted_uri = path_to_file_uri(&path);
-                // Match open editor sessions BEFORE removing `path` from disk so `paths_match` can
-                // canonicalize symlinks while the target still exists.
-                let matching_uris: Vec<String> = editors_guard
-                    .values()
-                    .filter_map(|s| {
+                let matching_uris: Vec<String> = handles
+                    .iter()
+                    .filter_map(|(_, h)| {
+                        let s = h.lock().ok()?;
                         let doc_path = s.document().path()?;
                         if paths_match(doc_path, &path) {
                             Some(path_to_file_uri(doc_path))
@@ -608,12 +838,14 @@ pub struct BufferSummaryDto {
     pub language: LanguageId,
     pub dirty: bool,
     pub line_count: usize,
+    pub total_bytes: usize,
     pub line_ending: LineEnding,
     pub encoding: EncodingKind,
     pub indent_style: IndentStyle,
     pub read_only: bool,
     pub truncated: bool,
     pub large_file_warning: Option<String>,
+    pub large_file_profile: LargeFileProfile,
 }
 
 /// Copy/Cut selection payload matching frontend `SelectionCopyPayload`.
@@ -757,16 +989,7 @@ fn summarize_session(id: &str, title: &str, session: &EditorSession) -> BufferSu
         .document()
         .path()
         .map(|p| p.to_string_lossy().into_owned());
-    let byte_len = session.document().len_bytes();
-    let large_file_warning = if byte_len >= 20 * 1024 * 1024 || session.line_count() >= 500_000 {
-        Some(format!(
-            "Large file mode active ({:.1} MB, {} lines)",
-            byte_len as f64 / (1024.0 * 1024.0),
-            session.line_count()
-        ))
-    } else {
-        None
-    };
+    let profile = session.large_file_profile();
     BufferSummaryDto {
         id: id.to_owned(),
         title: title.to_owned(),
@@ -774,12 +997,14 @@ fn summarize_session(id: &str, title: &str, session: &EditorSession) -> BufferSu
         language: session.language(),
         dirty: session.is_dirty(),
         line_count: session.line_count(),
+        total_bytes: session.document().len_bytes(),
         line_ending: session.line_ending(),
         encoding: session.encoding(),
         indent_style: session.indent_style(),
         read_only: session.is_read_only(),
         truncated: false,
-        large_file_warning,
+        large_file_warning: profile.banner_message.clone(),
+        large_file_profile: profile,
     }
 }
 
@@ -815,6 +1040,43 @@ fn frame_for_window(
 }
 
 #[tauri::command]
+pub async fn editor_subscribe_derived(
+    buffer_id: String,
+    window: Option<FrameWindowArgs>,
+    channel: Channel<EditorDerivedEvent>,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    if state.editors.get(&buffer_id).is_none() {
+        return Err(DcError::new(
+            DcErrorCode::NotFound,
+            format!("Unknown buffer {buffer_id}"),
+        ));
+    }
+    record_window(&state.derived_hub, &buffer_id, window.as_ref());
+    let mut rx = state.derived_hub.subscribe(&buffer_id);
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    if channel.send(event).is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+    schedule_derived_and_reparse(
+        Arc::clone(&state.editors),
+        Arc::clone(&state.derived_hub),
+        buffer_id,
+        true,
+    );
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn editor_list_buffers(
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<BufferSummaryDto>> {
@@ -822,19 +1084,20 @@ pub async fn editor_list_buffers(
     let order = Arc::clone(&state.editor_order);
     let titles = Arc::clone(&state.editor_titles);
     tokio::task::spawn_blocking(move || {
-        let guard = editors.lock().map_err(|_| lock_err())?;
-        let order_guard = order.lock().map_err(|_| lock_err())?;
-        let titles_guard = titles.lock().map_err(|_| lock_err())?;
+        let order_snapshot = order.lock().map_err(|_| lock_err())?.clone();
+        let titles_snapshot = titles.lock().map_err(|_| lock_err())?.clone();
 
-        let mut list = Vec::with_capacity(guard.len());
-        for id in order_guard.iter() {
-            if let Some(session) = guard.get(id) {
-                let title = titles_guard
-                    .get(id)
+        let mut list = Vec::with_capacity(order_snapshot.len());
+        for id in order_snapshot {
+            if let Some(handle) = editors.get(&id)
+                && let Ok(session) = handle.lock()
+            {
+                let title = titles_snapshot
+                    .get(&id)
                     .cloned()
                     .or_else(|| session.document().path().map(title_for_path))
                     .unwrap_or_else(|| id.clone());
-                list.push(summarize_session(id, &title, session));
+                list.push(summarize_session(&id, &title, &session));
             }
         }
         Ok(list)
@@ -850,6 +1113,7 @@ pub async fn editor_open_file(
     state: State<'_, BackendState>,
 ) -> DcResult<BufferSummaryDto> {
     let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
     let order = Arc::clone(&state.editor_order);
     let titles = Arc::clone(&state.editor_titles);
     let lsp = Arc::clone(&state.lsp);
@@ -857,21 +1121,25 @@ pub async fn editor_open_file(
     let file_path = PathBuf::from(&path);
     let auto_start_path = file_path.clone();
 
-    let (summary, lsp_lang) = tokio::task::spawn_blocking(move || {
-        // Reuse already-open buffer for the same path.
-        {
-            let mut guard = editors.lock().map_err(|_| lock_err())?;
-            let titles_guard = titles.lock().map_err(|_| lock_err())?;
-            for (existing_id, session) in guard.iter_mut() {
-                if session.document().path() == Some(file_path.as_path()) {
-                    let title = titles_guard
-                        .get(existing_id)
-                        .cloned()
-                        .unwrap_or_else(|| title_for_path(&file_path));
-                    let lang = lsp_language_id_for(session.language(), Some(&file_path));
-                    sync_session_open_to_lsp(session, &lsp);
-                    return Ok((summarize_session(existing_id, &title, session), lang));
-                }
+    let (summary, lsp_lang, should_auto_start_lsp) = tokio::task::spawn_blocking(move || {
+        // Reuse already-open buffer for the same path without holding any global session lock.
+        let titles_snapshot = titles.lock().map_err(|_| lock_err())?.clone();
+        for (existing_id, handle) in editors.snapshot_handles() {
+            if let Ok(mut session) = handle.lock()
+                && session.document().path() == Some(file_path.as_path())
+            {
+                let title = titles_snapshot
+                    .get(&existing_id)
+                    .cloned()
+                    .unwrap_or_else(|| title_for_path(&file_path));
+                let lang = lsp_language_id_for(session.language(), Some(&file_path));
+                let allow_lsp = !session.large_file_profile().disable_lsp_sync;
+                sync_session_open_to_lsp(&mut session, &lsp);
+                return Ok((
+                    summarize_session(&existing_id, &title, &session),
+                    lang,
+                    allow_lsp,
+                ));
             }
         }
 
@@ -891,6 +1159,7 @@ pub async fn editor_open_file(
         };
         let title = title_for_path(&file_path);
         let lang = lsp_language_id_for(session.language(), Some(&file_path));
+        let allow_lsp = !session.large_file_profile().disable_lsp_sync;
         sync_session_open_to_lsp(&mut session, &lsp);
         let summary = summarize_session(&next_id, &title, &session);
 
@@ -907,31 +1176,39 @@ pub async fn editor_open_file(
             let _ = store.record_baseline_if_absent(&file_path, &bytes);
         }
 
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        editors.insert(next_id.clone(), session)?;
         let mut order_guard = order.lock().map_err(|_| lock_err())?;
         let mut titles_guard = titles.lock().map_err(|_| lock_err())?;
-        guard.insert(next_id.clone(), session);
         order_guard.push(next_id.clone());
         titles_guard.insert(next_id, title);
-        Ok((summary, lang))
+        Ok((summary, lang, allow_lsp))
     })
     .await
     .map_err(join_err)??;
 
-    // Auto-start primary + supplementary language servers ONLY when workspace is trusted.
-    let lsp_bg = Arc::clone(&state.lsp);
-    let active_root = state.active_workspace_root();
-    tokio::spawn(async move {
-        let trust_target = active_root
-            .as_deref()
-            .filter(|root| auto_start_path.starts_with(root))
-            .unwrap_or(auto_start_path.as_path());
-        if is_workspace_trusted(trust_target) {
-            let _ = lsp_bg
-                .ensure_servers_for_document(&auto_start_path, lsp_lang, true)
-                .await;
-        }
-    });
+    schedule_derived_and_reparse(
+        Arc::clone(&state.editors),
+        derived_hub,
+        summary.id.clone(),
+        true,
+    );
+
+    // Auto-start primary + supplementary language servers ONLY when workspace is trusted and LSP sync is active.
+    if should_auto_start_lsp {
+        let lsp_bg = Arc::clone(&state.lsp);
+        let active_root = state.active_workspace_root();
+        tokio::spawn(async move {
+            let trust_target = active_root
+                .as_deref()
+                .filter(|root| auto_start_path.starts_with(root))
+                .unwrap_or(auto_start_path.as_path());
+            if is_workspace_trusted(trust_target) {
+                let _ = lsp_bg
+                    .ensure_servers_for_document(&auto_start_path, lsp_lang, true)
+                    .await;
+            }
+        });
+    }
 
     Ok(summary)
 }
@@ -946,12 +1223,13 @@ pub async fn editor_create_buffer(
     state: State<'_, BackendState>,
 ) -> DcResult<BufferSummaryDto> {
     let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
     let order = Arc::clone(&state.editor_order);
     let titles = Arc::clone(&state.editor_titles);
     let lsp = Arc::clone(&state.lsp);
     let buffer_id = state.next_buffer_id();
 
-    tokio::task::spawn_blocking(move || {
+    let summary = tokio::task::spawn_blocking(move || {
         let mut doc = Document::from_text(&text);
         if let Some(ref p) = path
             && !p.trim().is_empty()
@@ -972,16 +1250,23 @@ pub async fn editor_create_buffer(
             .unwrap_or_else(|| format!("Untitled-{buffer_id}"));
         let summary = summarize_session(&buffer_id, &resolved_title, &session);
 
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        editors.insert(buffer_id.clone(), session)?;
         let mut order_guard = order.lock().map_err(|_| lock_err())?;
         let mut titles_guard = titles.lock().map_err(|_| lock_err())?;
-        guard.insert(buffer_id.clone(), session);
         order_guard.push(buffer_id.clone());
         titles_guard.insert(buffer_id, resolved_title);
         Ok(summary)
     })
     .await
-    .map_err(join_err)?
+    .map_err(join_err)??;
+
+    schedule_derived_and_reparse(
+        Arc::clone(&state.editors),
+        derived_hub,
+        summary.id.clone(),
+        true,
+    );
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -989,15 +1274,20 @@ pub async fn editor_close_buffer(
     buffer_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
-    let closed_path = {
-        let mut guard = state.editors.lock().map_err(|_| lock_err())?;
+    let removed = state.editors.remove(&buffer_id)?;
+    state.derived_hub.remove_buffer(&buffer_id);
+    let closed_path = removed.and_then(|handle| {
+        handle
+            .lock()
+            .ok()
+            .and_then(|s| s.document().path().map(Path::to_path_buf))
+    });
+    {
         let mut order_guard = state.editor_order.lock().map_err(|_| lock_err())?;
         let mut titles_guard = state.editor_titles.lock().map_err(|_| lock_err())?;
-        let removed = guard.remove(&buffer_id);
         order_guard.retain(|id| id != &buffer_id);
         titles_guard.remove(&buffer_id);
-        removed.and_then(|s| s.document().path().map(Path::to_path_buf))
-    };
+    }
     sync_session_close_to_lsp(closed_path.as_deref(), &state.lsp);
     Ok(())
 }
@@ -1009,37 +1299,47 @@ pub async fn editor_reload_buffer(
     state: State<'_, BackendState>,
 ) -> DcResult<BufferSummaryDto> {
     let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
     let titles = Arc::clone(&state.editor_titles);
     let lsp = Arc::clone(&state.lsp);
-    tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let titles_guard = titles.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        if let Some(text) = disk_text {
-            let path = session.document().path().map(PathBuf::from);
-            let lang = session.language();
-            let mut doc = Document::from_text(&text);
-            if let Some(p) = path {
-                doc = doc.with_path(p);
-            }
-            let mut fresh = EditorSession::from_document(doc);
-            fresh.set_language(lang);
-            *session = fresh;
-        } else {
-            let enc = session.encoding();
-            session.reopen_with_encoding(enc)?;
-        }
-        sync_session_open_to_lsp(session, &lsp);
-        let title = titles_guard
+    let buf_id_for_sched = buffer_id.clone();
+
+    let summary = tokio::task::spawn_blocking(move || {
+        let title = titles
+            .lock()
+            .map_err(|_| lock_err())?
             .get(&buffer_id)
             .cloned()
             .unwrap_or_else(|| buffer_id.clone());
-        Ok(summarize_session(&buffer_id, &title, session))
+        editors.with_session(&buffer_id, |session| {
+            if let Some(text) = disk_text {
+                let path = session.document().path().map(PathBuf::from);
+                let lang = session.language();
+                let mut doc = Document::from_text(&text);
+                if let Some(p) = path {
+                    doc = doc.with_path(p);
+                }
+                let mut fresh = EditorSession::from_document(doc);
+                fresh.set_language(lang);
+                *session = fresh;
+            } else {
+                let enc = session.encoding();
+                session.reopen_with_encoding(enc)?;
+            }
+            sync_session_open_to_lsp(session, &lsp);
+            Ok(summarize_session(&buffer_id, &title, session))
+        })
     })
     .await
-    .map_err(join_err)?
+    .map_err(join_err)??;
+
+    schedule_derived_and_reparse(
+        Arc::clone(&state.editors),
+        derived_hub,
+        buf_id_for_sched,
+        true,
+    );
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -1052,30 +1352,37 @@ pub async fn editor_save_file(
     let titles = Arc::clone(&state.editor_titles);
     let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let mut titles_guard = titles.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
         let resolved_target = target_path
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
-        let check_path = resolved_target
-            .as_deref()
-            .or_else(|| session.document().path())
-            .ok_or_else(|| {
-                DcError::new(
-                    DcErrorCode::InvalidPath,
-                    "Buffer has no target path; provide a file path to save",
-                )
-            })?
-            .to_path_buf();
+
+        // Snapshot Rope + metadata under a microsecond per-session lock, then drop lock before disk I/O!
+        let (rope_snapshot, old_path, check_path, encoding, line_ending, revision) = editors
+            .with_session(&buffer_id, |session| {
+                session.enforce_writable()?;
+                let existing = session.document().path().map(Path::to_path_buf);
+                let save_path = resolved_target
+                    .clone()
+                    .or_else(|| existing.clone())
+                    .ok_or_else(|| {
+                        DcError::new(
+                            DcErrorCode::InvalidPath,
+                            "Buffer has no target path; provide a file path to save",
+                        )
+                    })?;
+                Ok((
+                    session.document().rope().clone(),
+                    existing,
+                    save_path,
+                    session.encoding(),
+                    session.line_ending(),
+                    session.document().revision(),
+                ))
+            })?;
 
         require_trusted_workspace(&check_path)?;
 
-        // Record Local History: capture any unrecorded external/pre-save disk version first,
-        // then save atomically and record the newly saved revision (deduplicated by SHA-256).
         let history_dir = app_config_dir().join("local-history");
         let pre_save_bytes = if check_path.is_file()
             && std::fs::metadata(&check_path)
@@ -1087,22 +1394,27 @@ pub async fn editor_save_file(
             None
         };
 
-        let old_path = session.document().path().map(Path::to_path_buf);
-        session.atomic_save(resolved_target.as_deref())?;
-        let new_path = session.document().path().map(Path::to_path_buf);
-        let path_changed = match (&old_path, &new_path) {
-            (Some(old_p), Some(new_p)) => !paths_match(old_p, new_p),
-            (None, Some(_)) => true,
-            _ => false,
+        // Stream Rope chunks atomically outside any session lock (handles 100+ MB cleanly).
+        save_rope_atomic(&rope_snapshot, &check_path, encoding, line_ending)?;
+
+        let path_changed = match &old_path {
+            Some(old_p) => !paths_match(old_p, &check_path),
+            None => true,
         };
-        if path_changed {
-            if let Some(old_p) = old_path.as_deref() {
-                lsp.sync_close_document(&path_to_file_uri(old_p));
+
+        let title = title_for_path(&check_path);
+        let summary = editors.with_session(&buffer_id, |session| {
+            session.on_snapshot_saved(check_path.clone(), revision);
+            if path_changed {
+                if let Some(old_p) = old_path.as_deref() {
+                    lsp.sync_close_document(&path_to_file_uri(old_p));
+                }
+                sync_session_open_to_lsp(session, &lsp);
+            } else {
+                sync_session_save_to_lsp(session, &lsp);
             }
-            sync_session_open_to_lsp(session, &lsp);
-        } else {
-            sync_session_save_to_lsp(session, &lsp);
-        }
+            Ok(summarize_session(&buffer_id, &title, session))
+        })?;
 
         let store = LocalHistoryStore::new(&history_dir);
         if let Some(before) = pre_save_bytes {
@@ -1121,14 +1433,9 @@ pub async fn editor_save_file(
                 store.record_snapshot_if_changed(&check_path, &after, HistoryAction::Save, None);
         }
 
-        let title = session
-            .document()
-            .path()
-            .map(title_for_path)
-            .or_else(|| titles_guard.get(&buffer_id).cloned())
-            .unwrap_or_else(|| buffer_id.clone());
-        titles_guard.insert(buffer_id.clone(), title.clone());
-        Ok(summarize_session(&buffer_id, &title, session))
+        let mut titles_guard = titles.lock().map_err(|_| lock_err())?;
+        titles_guard.insert(buffer_id, title);
+        Ok(summary)
     })
     .await
     .map_err(join_err)?
@@ -1145,19 +1452,19 @@ pub async fn editor_get_frame(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
+    let window = FrameWindowArgs {
+        first_line: Some(first_line),
+        visible_rows: Some(visible_rows),
+        first_col,
+        visible_cols,
+        view_id,
+    };
+    record_window(&derived_hub, &buffer_id, Some(&window));
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        let window = FrameWindowArgs {
-            first_line: Some(first_line),
-            visible_rows: Some(visible_rows),
-            first_col,
-            visible_cols,
-            view_id,
-        };
-        Ok(frame_for_window(session, Some(&window)))
+        editors.with_session(&buffer_id, |session| {
+            Ok(frame_for_window(session, Some(&window)))
+        })
     })
     .await
     .map_err(join_err)?
@@ -1170,11 +1477,9 @@ pub async fn editor_get_text(
 ) -> DcResult<String> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        Ok(session.text())
+        let rope =
+            editors.with_session(&buffer_id, |session| Ok(session.document().rope().clone()))?;
+        Ok(rope.to_string())
     })
     .await
     .map_err(join_err)?
@@ -1188,64 +1493,74 @@ pub async fn editor_apply_edit(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
-    tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        session.enforce_writable()?;
-        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
-        session.with_view(view_id, |view| match edit {
-            EditorEditRequest::InsertText { text } => view.insert_text(&text),
-            EditorEditRequest::InsertWithAutoClose { ch } => {
-                if let Some(first_ch) = ch.chars().next()
-                    && ch.chars().count() == 1
-                {
-                    view.insert_with_auto_close(first_ch);
-                } else {
-                    view.insert_text(&ch);
-                }
-            }
-            EditorEditRequest::InsertNewline => view.insert_newline(),
-            EditorEditRequest::DeleteBackward => view.delete_backward(),
-            EditorEditRequest::DeleteForward => view.delete_forward(),
-            EditorEditRequest::PasteText { text, whole_line } => {
-                if whole_line {
-                    let caret = view.primary_caret();
-                    view.set_caret(EditorPosition::new(caret.head.line, 1));
-                    let payload = if text.ends_with('\n') {
-                        text
+    record_window(&derived_hub, &buffer_id, window.as_ref());
+    let buf_id_for_sched = buffer_id.clone();
+
+    let frame = tokio::task::spawn_blocking(move || {
+        editors.with_session(&buffer_id, |session| {
+            session.enforce_writable()?;
+            let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+            session.with_view(view_id, |view| match edit {
+                EditorEditRequest::InsertText { text } => view.insert_text(&text),
+                EditorEditRequest::InsertWithAutoClose { ch } => {
+                    if let Some(first_ch) = ch.chars().next()
+                        && ch.chars().count() == 1
+                    {
+                        view.insert_with_auto_close(first_ch);
                     } else {
-                        format!("{text}\n")
-                    };
-                    view.insert_text(&payload);
-                } else {
-                    let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
-                    view.paste_lines(&lines);
+                        view.insert_text(&ch);
+                    }
                 }
-            }
-            EditorEditRequest::ReplaceRange { start, end, text } => {
-                view.replace_pos_range(start, end, &text);
-            }
-            EditorEditRequest::ApplyBatchEdits {
-                edits,
-                primary_index,
-            } => {
-                view.apply_batch_edits(&edits, primary_index);
-            }
-            EditorEditRequest::MoveSelectedText { target, copy_only } => {
-                view.move_selected_text(target, copy_only);
-            }
-            EditorEditRequest::ReplaceAllText { text } => {
-                view.replace_all_text(&text);
-            }
-        });
-        sync_session_mutations_to_lsp(session, &lsp);
-        Ok(frame_for_window(session, window.as_ref()))
+                EditorEditRequest::InsertNewline => view.insert_newline(),
+                EditorEditRequest::DeleteBackward => view.delete_backward(),
+                EditorEditRequest::DeleteForward => view.delete_forward(),
+                EditorEditRequest::PasteText { text, whole_line } => {
+                    if whole_line {
+                        let caret = view.primary_caret();
+                        view.set_caret(EditorPosition::new(caret.head.line, 1));
+                        let payload = if text.ends_with('\n') {
+                            text
+                        } else {
+                            format!("{text}\n")
+                        };
+                        view.insert_text(&payload);
+                    } else {
+                        let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+                        view.paste_lines(&lines);
+                    }
+                }
+                EditorEditRequest::ReplaceRange { start, end, text } => {
+                    view.replace_pos_range(start, end, &text);
+                }
+                EditorEditRequest::ApplyBatchEdits {
+                    edits,
+                    primary_index,
+                } => {
+                    view.apply_batch_edits(&edits, primary_index);
+                }
+                EditorEditRequest::MoveSelectedText { target, copy_only } => {
+                    view.move_selected_text(target, copy_only);
+                }
+                EditorEditRequest::ReplaceAllText { text } => {
+                    view.replace_all_text(&text);
+                }
+            });
+            sync_session_mutations_to_lsp(session, &lsp);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
-    .map_err(join_err)?
+    .map_err(join_err)??;
+
+    schedule_derived_and_reparse(
+        Arc::clone(&state.editors),
+        derived_hub,
+        buf_id_for_sched,
+        false,
+    );
+    Ok(frame)
 }
 
 #[tauri::command]
@@ -1256,19 +1571,29 @@ pub async fn editor_apply_multi_edit(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
-    tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
-        session.with_view(view_id, |view| view.run_named_operation(&operation))?;
-        sync_session_mutations_to_lsp(session, &lsp);
-        Ok(frame_for_window(session, window.as_ref()))
+    record_window(&derived_hub, &buffer_id, window.as_ref());
+    let buf_id_for_sched = buffer_id.clone();
+
+    let frame = tokio::task::spawn_blocking(move || {
+        editors.with_session(&buffer_id, |session| {
+            let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+            session.with_view(view_id, |view| view.run_named_operation(&operation))?;
+            sync_session_mutations_to_lsp(session, &lsp);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
-    .map_err(join_err)?
+    .map_err(join_err)??;
+
+    schedule_derived_and_reparse(
+        Arc::clone(&state.editors),
+        derived_hub,
+        buf_id_for_sched,
+        false,
+    );
+    Ok(frame)
 }
 
 #[tauri::command]
@@ -1278,21 +1603,31 @@ pub async fn editor_undo(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
-    tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
-        session.with_view(view_id, |view| {
-            let _ = view.undo();
-        });
-        sync_session_mutations_to_lsp(session, &lsp);
-        Ok(frame_for_window(session, window.as_ref()))
+    record_window(&derived_hub, &buffer_id, window.as_ref());
+    let buf_id_for_sched = buffer_id.clone();
+
+    let frame = tokio::task::spawn_blocking(move || {
+        editors.with_session(&buffer_id, |session| {
+            let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+            session.with_view(view_id, |view| {
+                let _ = view.undo();
+            });
+            sync_session_mutations_to_lsp(session, &lsp);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
-    .map_err(join_err)?
+    .map_err(join_err)??;
+
+    schedule_derived_and_reparse(
+        Arc::clone(&state.editors),
+        derived_hub,
+        buf_id_for_sched,
+        false,
+    );
+    Ok(frame)
 }
 
 #[tauri::command]
@@ -1302,21 +1637,31 @@ pub async fn editor_redo(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
-    tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
-        session.with_view(view_id, |view| {
-            let _ = view.redo();
-        });
-        sync_session_mutations_to_lsp(session, &lsp);
-        Ok(frame_for_window(session, window.as_ref()))
+    record_window(&derived_hub, &buffer_id, window.as_ref());
+    let buf_id_for_sched = buffer_id.clone();
+
+    let frame = tokio::task::spawn_blocking(move || {
+        editors.with_session(&buffer_id, |session| {
+            let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+            session.with_view(view_id, |view| {
+                let _ = view.redo();
+            });
+            sync_session_mutations_to_lsp(session, &lsp);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
-    .map_err(join_err)?
+    .map_err(join_err)??;
+
+    schedule_derived_and_reparse(
+        Arc::clone(&state.editors),
+        derived_hub,
+        buf_id_for_sched,
+        false,
+    );
+    Ok(frame)
 }
 
 #[tauri::command]
@@ -1328,13 +1673,11 @@ pub async fn editor_set_caret(
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
-        session.with_view(view_id, |view| view.set_caret(position));
-        Ok(frame_for_window(session, window.as_ref()))
+        editors.with_session(&buffer_id, |session| {
+            let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+            session.with_view(view_id, |view| view.set_caret(position));
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
     .map_err(join_err)?
@@ -1349,41 +1692,39 @@ pub async fn editor_set_selections(
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
-        session.with_view(view_id, |view| match selection {
-            EditorSelectionRequest::SetCaret { position } => view.set_caret(position),
-            EditorSelectionRequest::AddCaret { position } => {
-                view.push_cursor_snapshot();
-                view.add_caret(position);
-            }
-            EditorSelectionRequest::ToggleCaret { position } => {
-                view.push_cursor_snapshot();
-                view.toggle_caret_at(position);
-            }
-            EditorSelectionRequest::SetSelection { anchor, head } => {
-                view.set_selection(anchor, head);
-            }
-            EditorSelectionRequest::SetBlockSelection { anchor, head } => {
-                view.push_cursor_snapshot();
-                view.set_block_selection(anchor, head);
-            }
-            EditorSelectionRequest::ClearSecondaryCarets => view.clear_secondary_carets(),
-            EditorSelectionRequest::UndoCursor => {
-                let _ = view.undo_cursor();
-            }
-            EditorSelectionRequest::MoveCarets {
-                direction,
-                granularity,
-                extend,
-            } => {
-                view.move_carets(direction, granularity, extend);
-            }
-        });
-        Ok(frame_for_window(session, window.as_ref()))
+        editors.with_session(&buffer_id, |session| {
+            let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+            session.with_view(view_id, |view| match selection {
+                EditorSelectionRequest::SetCaret { position } => view.set_caret(position),
+                EditorSelectionRequest::AddCaret { position } => {
+                    view.push_cursor_snapshot();
+                    view.add_caret(position);
+                }
+                EditorSelectionRequest::ToggleCaret { position } => {
+                    view.push_cursor_snapshot();
+                    view.toggle_caret_at(position);
+                }
+                EditorSelectionRequest::SetSelection { anchor, head } => {
+                    view.set_selection(anchor, head);
+                }
+                EditorSelectionRequest::SetBlockSelection { anchor, head } => {
+                    view.push_cursor_snapshot();
+                    view.set_block_selection(anchor, head);
+                }
+                EditorSelectionRequest::ClearSecondaryCarets => view.clear_secondary_carets(),
+                EditorSelectionRequest::UndoCursor => {
+                    let _ = view.undo_cursor();
+                }
+                EditorSelectionRequest::MoveCarets {
+                    direction,
+                    granularity,
+                    extend,
+                } => {
+                    view.move_carets(direction, granularity, extend);
+                }
+            });
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
     .map_err(join_err)?
@@ -1397,17 +1738,15 @@ pub async fn editor_get_selected_text(
 ) -> DcResult<SelectionCopyPayloadDto> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        let (segments, whole_line) =
-            session.with_view(view_id.as_deref(), |view| view.copy_selection_or_lines());
-        let text = segments.join("\n");
-        Ok(SelectionCopyPayloadDto {
-            text,
-            whole_line,
-            segments,
+        editors.with_session(&buffer_id, |session| {
+            let (segments, whole_line) =
+                session.with_view(view_id.as_deref(), |view| view.copy_selection_or_lines());
+            let text = segments.join("\n");
+            Ok(SelectionCopyPayloadDto {
+                text,
+                whole_line,
+                segments,
+            })
         })
     })
     .await
@@ -1421,28 +1760,38 @@ pub async fn editor_cut_selection(
     state: State<'_, BackendState>,
 ) -> DcResult<CutSelectionResultDto> {
     let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
-    tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        session.enforce_writable()?;
-        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
-        let (segments, whole_line) =
-            session.with_view(view_id, |view| view.cut_selection_or_lines());
-        sync_session_mutations_to_lsp(session, &lsp);
-        let text = segments.join("\n");
-        let frame = frame_for_window(session, window.as_ref());
-        Ok(CutSelectionResultDto {
-            text,
-            whole_line,
-            segments,
-            frame,
+    record_window(&derived_hub, &buffer_id, window.as_ref());
+    let buf_id_for_sched = buffer_id.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        editors.with_session(&buffer_id, |session| {
+            session.enforce_writable()?;
+            let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+            let (segments, whole_line) =
+                session.with_view(view_id, |view| view.cut_selection_or_lines());
+            sync_session_mutations_to_lsp(session, &lsp);
+            let text = segments.join("\n");
+            let frame = frame_for_window(session, window.as_ref());
+            Ok(CutSelectionResultDto {
+                text,
+                whole_line,
+                segments,
+                frame,
+            })
         })
     })
     .await
-    .map_err(join_err)?
+    .map_err(join_err)??;
+
+    schedule_derived_and_reparse(
+        Arc::clone(&state.editors),
+        derived_hub,
+        buf_id_for_sched,
+        false,
+    );
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1454,11 +1803,10 @@ pub async fn editor_search(
 ) -> DcResult<Vec<SearchMatch>> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        search_document(session.document(), &query, options)
+        // Clone O(1) Rope snapshot and immediately drop the session lock before searching!
+        let rope =
+            editors.with_session(&buffer_id, |session| Ok(session.document().rope().clone()))?;
+        search_rope(&rope, &query, options, None)
     })
     .await
     .map_err(join_err)?
@@ -1475,28 +1823,38 @@ pub async fn editor_replace_matches(
     state: State<'_, BackendState>,
 ) -> DcResult<ReplaceAllResultDto> {
     let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
-    tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        session.enforce_writable()?;
-        let replaced = if let Some(m) = single_match {
-            session.replace_search_match(&m, &replacement)?
-        } else if let Some(q) = query {
-            session.replace_search_all(&q, &replacement, options)?
-        } else {
-            0
-        };
-        if replaced > 0 {
-            sync_session_mutations_to_lsp(session, &lsp);
-        }
-        let frame = frame_for_window(session, window.as_ref());
-        Ok(ReplaceAllResultDto { replaced, frame })
+    record_window(&derived_hub, &buffer_id, window.as_ref());
+    let buf_id_for_sched = buffer_id.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        editors.with_session(&buffer_id, |session| {
+            session.enforce_writable()?;
+            let replaced = if let Some(m) = single_match {
+                session.replace_search_match(&m, &replacement)?
+            } else if let Some(q) = query {
+                session.replace_search_all(&q, &replacement, options)?
+            } else {
+                0
+            };
+            if replaced > 0 {
+                sync_session_mutations_to_lsp(session, &lsp);
+            }
+            let frame = frame_for_window(session, window.as_ref());
+            Ok(ReplaceAllResultDto { replaced, frame })
+        })
     })
     .await
-    .map_err(join_err)?
+    .map_err(join_err)??;
+
+    schedule_derived_and_reparse(
+        Arc::clone(&state.editors),
+        derived_hub,
+        buf_id_for_sched,
+        false,
+    );
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1508,12 +1866,10 @@ pub async fn editor_set_read_only(
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        session.set_read_only(read_only);
-        Ok(frame_for_window(session, window.as_ref()))
+        editors.with_session(&buffer_id, |session| {
+            session.set_read_only(read_only);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
     .map_err(join_err)?
@@ -1529,13 +1885,11 @@ pub async fn editor_reopen_with_encoding(
     let editors = Arc::clone(&state.editors);
     let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        session.reopen_with_encoding(encoding)?;
-        sync_session_mutations_to_lsp(session, &lsp);
-        Ok(frame_for_window(session, window.as_ref()))
+        editors.with_session(&buffer_id, |session| {
+            session.reopen_with_encoding(encoding)?;
+            sync_session_mutations_to_lsp(session, &lsp);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
     .map_err(join_err)?
@@ -1550,12 +1904,10 @@ pub async fn editor_set_save_encoding(
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        session.set_encoding(encoding);
-        Ok(frame_for_window(session, window.as_ref()))
+        editors.with_session(&buffer_id, |session| {
+            session.set_encoding(encoding);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
     .map_err(join_err)?
@@ -1570,12 +1922,10 @@ pub async fn editor_set_eol(
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        session.set_line_ending(line_ending);
-        Ok(frame_for_window(session, window.as_ref()))
+        editors.with_session(&buffer_id, |session| {
+            session.set_line_ending(line_ending);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
     .map_err(join_err)?
@@ -1590,12 +1940,10 @@ pub async fn editor_set_indent_style(
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        session.set_indent_style(indent_style);
-        Ok(frame_for_window(session, window.as_ref()))
+        editors.with_session(&buffer_id, |session| {
+            session.set_indent_style(indent_style);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
     .map_err(join_err)?
@@ -1609,18 +1957,27 @@ pub async fn editor_set_language(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
-    tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        session.set_language(language);
-        sync_session_open_to_lsp(session, &lsp);
-        Ok(frame_for_window(session, window.as_ref()))
+    let buf_id_for_sched = buffer_id.clone();
+
+    let frame = tokio::task::spawn_blocking(move || {
+        editors.with_session(&buffer_id, |session| {
+            session.set_language(language);
+            sync_session_open_to_lsp(session, &lsp);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
-    .map_err(join_err)?
+    .map_err(join_err)??;
+
+    schedule_derived_and_reparse(
+        Arc::clone(&state.editors),
+        derived_hub,
+        buf_id_for_sched,
+        true,
+    );
+    Ok(frame)
 }
 
 #[tauri::command]
@@ -1633,32 +1990,30 @@ pub async fn editor_set_decorations(
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        let mut decos = Vec::with_capacity(items.len());
-        for item in items {
-            let start = session
-                .document()
-                .pos_to_char(EditorPosition::new(item.start_line, item.start_col));
-            let end = session
-                .document()
-                .pos_to_char(EditorPosition::new(item.end_line, item.end_col));
-            let mut deco = Decoration::new(owner.clone(), item.kind, start, end.max(start));
-            if let Some(msg) = item.message {
-                deco = deco.with_message(msg);
+        editors.with_session(&buffer_id, |session| {
+            let mut decos = Vec::with_capacity(items.len());
+            for item in items {
+                let start = session
+                    .document()
+                    .pos_to_char(EditorPosition::new(item.start_line, item.start_col));
+                let end = session
+                    .document()
+                    .pos_to_char(EditorPosition::new(item.end_line, item.end_col));
+                let mut deco = Decoration::new(owner.clone(), item.kind, start, end.max(start));
+                if let Some(msg) = item.message {
+                    deco = deco.with_message(msg);
+                }
+                if let Some(gutter) = item.gutter {
+                    deco = deco.with_gutter(gutter);
+                }
+                if item.whole_line {
+                    deco = deco.with_whole_line(true);
+                }
+                decos.push(deco);
             }
-            if let Some(gutter) = item.gutter {
-                deco = deco.with_gutter(gutter);
-            }
-            if item.whole_line {
-                deco = deco.with_whole_line(true);
-            }
-            decos.push(deco);
-        }
-        session.decorations_mut().set_owner(&owner, decos);
-        Ok(frame_for_window(session, window.as_ref()))
+            session.decorations_mut().set_owner(&owner, decos);
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
     .map_err(join_err)?
@@ -1674,16 +2029,14 @@ pub async fn editor_toggle_fold(
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        if let Some(starts) = collapsed_starts {
-            session.set_collapsed_folds(starts);
-        } else {
-            let _ = session.toggle_fold(start_line);
-        }
-        Ok(frame_for_window(session, window.as_ref()))
+        editors.with_session(&buffer_id, |session| {
+            if let Some(starts) = collapsed_starts {
+                session.set_collapsed_folds(starts);
+            } else {
+                let _ = session.toggle_fold(start_line);
+            }
+            Ok(frame_for_window(session, window.as_ref()))
+        })
     })
     .await
     .map_err(join_err)?
@@ -1697,11 +2050,9 @@ pub async fn editor_get_minimap_slice(
 ) -> DcResult<Vec<String>> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        Ok(session.minimap_slice(max_samples.unwrap_or(280)))
+        let rope =
+            editors.with_session(&buffer_id, |session| Ok(session.document().rope().clone()))?;
+        Ok(minimap_slice_from_rope(&rope, max_samples.unwrap_or(280)))
     })
     .await
     .map_err(join_err)?
@@ -1716,11 +2067,9 @@ pub async fn editor_get_viewport_brackets(
 ) -> DcResult<Vec<BracketColorSpan>> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        Ok(session.viewport_bracket_colors(first_line, visible_rows))
+        editors.with_session(&buffer_id, |session| {
+            Ok(session.viewport_bracket_colors(first_line, visible_rows))
+        })
     })
     .await
     .map_err(join_err)?
@@ -1735,12 +2084,10 @@ pub async fn editor_complete_words(
 ) -> DcResult<Vec<String>> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        let items = complete_words(session.document(), &prefix, limit.unwrap_or(16));
-        Ok(items.into_iter().map(|i| i.label).collect())
+        editors.with_session(&buffer_id, |session| {
+            let items = complete_words(session.document(), &prefix, limit.unwrap_or(16));
+            Ok(items.into_iter().map(|i| i.label).collect())
+        })
     })
     .await
     .map_err(join_err)?
@@ -1753,14 +2100,17 @@ pub async fn editor_get_buffer_outline(
 ) -> DcResult<Vec<SymbolNode>> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        let (rope, lang, profile) = editors.with_session(&buffer_id, |session| {
+            Ok((
+                session.document().rope().clone(),
+                session.language(),
+                session.large_file_profile(),
+            ))
         })?;
-        Ok(extract_structure_outline(
-            &session.text(),
-            session.language(),
-        ))
+        if profile.disable_treesitter {
+            return Ok(Vec::new());
+        }
+        Ok(extract_structure_outline(&rope.to_string(), lang))
     })
     .await
     .map_err(join_err)?
@@ -1772,12 +2122,27 @@ pub async fn editor_get_buffer_folds(
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<FoldRange>> {
     let editors = Arc::clone(&state.editors);
+    let (first_line, visible_rows, _, _) = state.derived_hub.window_for(&buffer_id);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        let (rope, lang, profile) = editors.with_session(&buffer_id, |session| {
+            Ok((
+                session.document().rope().clone(),
+                session.language(),
+                session.large_file_profile(),
+            ))
         })?;
-        Ok(session.fold_ranges().to_vec())
+        if profile.disable_folding {
+            return Ok(Vec::new());
+        }
+        if profile.viewport_folds_only {
+            return Ok(compute_fold_ranges_windowed(
+                &rope,
+                lang,
+                first_line,
+                visible_rows,
+            ));
+        }
+        Ok(compute_fold_ranges(&rope.to_string(), lang))
     })
     .await
     .map_err(join_err)?
@@ -1792,14 +2157,18 @@ pub async fn editor_get_buffer_sticky_lines(
 ) -> DcResult<Vec<StickyLine>> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let guard = editors.lock().map_err(|_| lock_err())?;
-        let session = guard.get(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        let (rope, lang, line_count, profile) = editors.with_session(&buffer_id, |session| {
+            Ok((
+                session.document().rope().clone(),
+                session.language(),
+                session.line_count(),
+                session.large_file_profile(),
+            ))
         })?;
-        if session.line_count() > 25_000 {
+        if line_count > 25_000 || profile.disable_treesitter {
             return Ok(Vec::new());
         }
-        let tree = parse_syntax_tree(&session.text(), session.language());
+        let tree = parse_syntax_tree(&rope.to_string(), lang);
         Ok(compute_sticky_lines(
             &tree,
             top_line,
@@ -1988,16 +2357,9 @@ pub async fn editor_get_enclosing_block(
 ) -> DcResult<Option<EnclosingBlockRange>> {
     let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        let mut guard = editors
-            .lock()
-            .map_err(|_| DcError::new(DcErrorCode::Internal, "Editor lock poisoned"))?;
-        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
-            DcError::new(
-                DcErrorCode::NotFound,
-                format!("Buffer not found: {buffer_id}"),
-            )
-        })?;
-        Ok(session.enclosing_block_at(position))
+        editors.with_session(&buffer_id, |session| {
+            Ok(session.enclosing_block_at(position))
+        })
     })
     .await
     .map_err(join_err)?
@@ -2012,16 +2374,7 @@ pub async fn editor_get_recent_edits(
     let editors = Arc::clone(&state.editors);
     let max_items = limit.unwrap_or(8).clamp(1, 16);
     tokio::task::spawn_blocking(move || {
-        let guard = editors
-            .lock()
-            .map_err(|_| DcError::new(DcErrorCode::Internal, "Editor lock poisoned"))?;
-        let session = guard.get(&buffer_id).ok_or_else(|| {
-            DcError::new(
-                DcErrorCode::NotFound,
-                format!("Buffer not found: {buffer_id}"),
-            )
-        })?;
-        Ok(session.recent_edits(max_items))
+        editors.with_session(&buffer_id, |session| Ok(session.recent_edits(max_items)))
     })
     .await
     .map_err(join_err)?

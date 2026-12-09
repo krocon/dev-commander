@@ -105,6 +105,13 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_editor_core::EnclosingBlockRange>();
     c.register::<dc_editor_core::RecentEditEntry>();
     c.register::<dc_editor_core::ViewportFrame>();
+    c.register::<dc_editor_core::EditorDerivedEvent>();
+    c.register::<dc_editor_core::LargeFileTier>();
+    c.register::<dc_editor_core::LargeFileProfile>();
+    c.register::<dc_editor_core::MatchingBracketPair>();
+    c.register::<dc_editor_core::BracketColorSpan>();
+    c.register::<dc_editor_core::FoldKind>();
+    c.register::<dc_editor_core::FoldRange>();
     c.register::<dc_editor_core::SearchMatch>();
     c.register::<dc_editor_core::SsrMatch>();
 
@@ -615,6 +622,15 @@ fn build_contract_fixtures() -> Result<Value, String> {
     let keymap = dc_core::KeymapConfig::default();
 
     // 2. Editor
+    let editor_session = dc_editor_core::EditorSession::from_text(
+        "export function add(a: number, b: number) {\n  return a + b;\n}\n",
+    );
+    let viewport_frame = editor_session.viewport_frame(1, 20, 0, 120);
+    let derived_event = dc_editor_core::EditorDerivedEvent::MinimapUpdated {
+        buffer_id: "buf-1".to_string(),
+        document_revision: 1,
+        lines: vec!["export function add(a: number, b: number) {".to_string()],
+    };
     let buffer_summary = BufferSummaryDto {
         id: "buf-1".to_string(),
         title: "math.ts".to_string(),
@@ -622,6 +638,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         language: dc_editor_core::LanguageId::TypeScript,
         dirty: false,
         line_count: 12,
+        total_bytes: 256,
         line_ending: dc_editor_core::LineEnding::Lf,
         encoding: dc_editor_core::EncodingKind::Utf8,
         indent_style: dc_editor_core::IndentStyle {
@@ -631,6 +648,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         read_only: false,
         truncated: false,
         large_file_warning: None,
+        large_file_profile: dc_editor_core::evaluate_large_file_profile(256, 12, 42),
     };
 
     // 3. Diff
@@ -2240,6 +2258,8 @@ fn build_contract_fixtures() -> Result<Value, String> {
         },
         "editor": {
             "bufferSummary": ser(&buffer_summary)?,
+            "viewportFrame": ser(&viewport_frame)?,
+            "derivedEvent": ser(&derived_event)?,
         },
         "diff": {
             "fullDiffResult": ser(&diff_result)?,
@@ -2591,6 +2611,8 @@ fn run() -> Result<(), String> {
                BackupGenerationEntry,\n\
                BreakpointSpec,\n\
                BufferSummaryDto,\n\
+               EditorDerivedEvent,\n\
+               ViewportFrame,\n\
                CdpStreamMessage,\n\
                CodeCloneGroup,\n\
                CollabChatMessage,\n\
@@ -2717,7 +2739,7 @@ fn run() -> Result<(), String> {
                  safeDeleteReport: SafeDeleteReport;\n\
                  createGistResult: CreateGistResult;\n\
                }};\n\
-               editor: {{ bufferSummary: BufferSummaryDto }};\n\
+               editor: {{ bufferSummary: BufferSummaryDto; viewportFrame: ViewportFrame; derivedEvent: EditorDerivedEvent }};\n\
                diff: {{ fullDiffResult: FullDiffResult; mergeResult: MergeResult }};\n\
                git: {{ status: GitStatusSummary }};\n\
                shell: {{ profile: ShellProfile; sessionInfo: ShellSessionInfo }};\n\

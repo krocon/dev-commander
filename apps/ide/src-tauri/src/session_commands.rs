@@ -33,7 +33,6 @@ use dc_ai::{
     run_sandboxed_gate, run_worktree_setup_command,
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
-use dc_editor_core::EditorSession;
 use dc_git::{CreatePullRequestRequest, CreatePullRequestResult, GitRepo, create_pull_request};
 use dc_lsp::LspOrchestrator;
 use dc_shell::PtyManager;
@@ -340,7 +339,7 @@ impl Default for SessionHubRuntime {
 /// inside the session's isolated `effective_root` (worktree or workspace).
 pub(crate) struct WorktreeAwareIdeAcpHost {
     source_workspace_root: PathBuf,
-    editors: Arc<StdMutex<HashMap<String, EditorSession>>>,
+    editors: Arc<dc_editor_core::EditorSessionStore>,
     lsp: Arc<LspOrchestrator>,
     pty: Arc<PtyManager>,
 }
@@ -362,12 +361,12 @@ impl AcpHost for WorktreeAwareIdeAcpHost {
     }
 
     fn read_open_buffer(&self, canonical_path: &Path) -> Option<String> {
-        let guard = self.editors.lock().ok()?;
-        for session in guard.values() {
-            if session
-                .document()
-                .path()
-                .is_some_and(|p| paths_match(p, canonical_path))
+        for (_, handle) in self.editors.snapshot_handles() {
+            if let Ok(session) = handle.lock()
+                && session
+                    .document()
+                    .path()
+                    .is_some_and(|p| paths_match(p, canonical_path))
             {
                 return Some(session.document().text());
             }

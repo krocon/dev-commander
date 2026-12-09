@@ -1,3 +1,4 @@
+import { Channel } from '@tauri-apps/api/core';
 import {
   BatchTextEdit,
   BracketColorSpan,
@@ -6,6 +7,7 @@ import {
   DecorationItem,
   EditOperation,
   EditorBackendApi,
+  EditorDerivedEvent,
   EditorPosition,
   EditorViewId,
   EnclosingBlockRange,
@@ -613,6 +615,36 @@ export class TauriEditorBackend implements EditorBackendApi {
       bufferId,
       limit,
     });
+  }
+
+  async subscribeDerivedEvents(
+    bufferId: string,
+    onEvent: (event: EditorDerivedEvent) => void,
+    window?: {
+      readonly firstLine: number;
+      readonly visibleRows: number;
+      readonly firstCol: number;
+      readonly visibleCols: number;
+    },
+  ): Promise<() => void> {
+    let closed = false;
+    const channel = new Channel<EditorDerivedEvent>();
+    channel.onmessage = (event) => {
+      if (!closed) {
+        onEvent(event);
+      }
+    };
+    const effectiveWindow = window
+      ? { ...window, viewId: 'primary' as const }
+      : this.getWindow(bufferId, 'primary');
+    await invokeCommand<void>('editor_subscribe_derived', {
+      bufferId,
+      window: effectiveWindow,
+      channel,
+    });
+    return () => {
+      closed = true;
+    };
   }
 }
 

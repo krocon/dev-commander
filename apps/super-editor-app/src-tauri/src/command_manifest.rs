@@ -53,4 +53,5 @@ pub const APP_COMMANDS: &[&str] = &[
     "editor_get_sticky_lines",
     "editor_get_enclosing_block",
     "editor_get_recent_edits",
+    "editor_subscribe_derived",
 ];

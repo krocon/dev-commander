@@ -938,8 +938,8 @@ mod tests {
 
         // Verify `a.ts` is dirty in memory while disk still has original 1-line content.
         {
-            let guard = state.editors.lock().expect("lock editors");
-            let sess = guard.get(&opened.id).expect("session");
+            let handle = state.editors.get(&opened.id).expect("session");
+            let sess = handle.lock().expect("lock editor");
             assert!(
                 sess.is_dirty(),
                 "buffer must be dirty before workspace edit"
@@ -1000,8 +1000,8 @@ mod tests {
 
         // 1. Open dirty buffer preserves BOTH unsaved edit and workspace edit at exact offsets!
         {
-            let guard = state.editors.lock().expect("lock editors");
-            let sess = guard.get(&opened.id).expect("session");
+            let handle = state.editors.get(&opened.id).expect("session");
+            let sess = handle.lock().expect("lock editor");
             assert!(sess.is_dirty(), "dirty buffer must remain dirty");
             assert_eq!(
                 sess.text(),
@@ -1023,8 +1023,8 @@ mod tests {
             .await
             .expect("undo workspace edit");
         {
-            let guard = state.editors.lock().expect("lock editors");
-            let sess = guard.get(&opened.id).expect("session");
+            let handle = state.editors.get(&opened.id).expect("session");
+            let sess = handle.lock().expect("lock editor");
             assert_eq!(sess.text(), "// unsaved draft 🚀\nconst 🚀 = oldFn();\n");
         }
     }
@@ -1189,8 +1189,8 @@ mod tests {
         // 1. Open session path was migrated to `b.ts` and preserves BOTH dirty draft + post-rename edit!
         let canon_b = std::fs::canonicalize(&file_b_canon).unwrap_or_else(|_| file_b_canon.clone());
         {
-            let guard = state.editors.lock().expect("lock editors");
-            let sess = guard.get(&opened.id).expect("session");
+            let handle = state.editors.get(&opened.id).expect("session");
+            let sess = handle.lock().expect("lock editor");
             let sess_path = sess.document().path().expect("session has path");
             assert_eq!(
                 std::fs::canonicalize(sess_path).unwrap_or_else(|_| sess_path.to_path_buf()),

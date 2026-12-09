@@ -79,6 +79,7 @@ permissions = [
   "allow-editor-get-buffer-outline",
   "allow-editor-get-buffer-folds",
   "allow-editor-get-buffer-sticky-lines",
+  "allow-editor-subscribe-derived",
   "allow-lsp-get-diagnostics",
   "allow-lsp-pull-diagnostics",
   "allow-lsp-completion",

@@ -54,12 +54,12 @@ fn collect_open_tab_snapshots(state: &BackendState) -> Vec<OpenTabSnapshot> {
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
-    let Ok(editors) = state.editors.lock() else {
-        return Vec::new();
-    };
     let mut tabs = Vec::new();
     for id in order {
-        let Some(session) = editors.get(&id) else {
+        let Some(handle) = state.editors.get(&id) else {
+            continue;
+        };
+        let Ok(session) = handle.lock() else {
             continue;
         };
         let path = session
@@ -74,11 +74,16 @@ fn collect_open_tab_snapshots(state: &BackendState) -> Vec<OpenTabSnapshot> {
                 .unwrap_or(&id)
                 .to_string()
         });
+        let content = if session.large_file_profile().disable_full_text_sync {
+            String::new()
+        } else {
+            session.text()
+        };
         tabs.push(OpenTabSnapshot {
             path,
             title,
             dirty: session.is_dirty(),
-            content: session.text(),
+            content,
         });
     }
     tabs
@@ -90,8 +95,8 @@ fn collect_active_selection_snapshot(state: &BackendState) -> Option<ActiveSelec
         .lock()
         .ok()
         .and_then(|g| g.last().cloned())?;
-    let editors = state.editors.lock().ok()?;
-    let session = editors.get(&active_id)?;
+    let handle = state.editors.get(&active_id)?;
+    let session = handle.lock().ok()?;
     let selected = session.get_selected_texts().join("\n");
     if selected.trim().is_empty() {
         return None;

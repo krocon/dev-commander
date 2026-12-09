@@ -28,7 +28,6 @@ use dc_docker::{
     DockerClient, ImageInfo, NetworkInfo, RegistryConfig, VolumeInfo, discover_compose_projects,
     load_registries, save_registries,
 };
-use dc_editor_core::EditorSession;
 use dc_git::{
     BlameLine, BranchRef, CommitDetail, CommitFilter, CommitGraphRow, GitRepo, GitStatusSummary,
     GutterDiffHunk, MergeBranchResult, RemoteInfo, StashEntry, WorktreeInfo,
@@ -128,7 +127,8 @@ pub type TerminalOutputRingMap = HashMap<String, (Option<String>, VecDeque<Strin
 
 /// Shared native backend state owned by Tauri and accessed with short-lived locks.
 pub struct BackendState {
-    pub editors: Arc<Mutex<HashMap<String, EditorSession>>>,
+    pub editors: Arc<dc_editor_core::EditorSessionStore>,
+    pub derived_hub: Arc<crate::editor_commands::EditorDerivedHub>,
     pub editor_order: Arc<Mutex<Vec<String>>>,
     pub editor_titles: Arc<Mutex<HashMap<String, String>>>,
     pub frecency: Arc<Mutex<dc_editor_core::CompletionFrecencyScorer>>,
@@ -168,7 +168,8 @@ impl Default for BackendState {
         crate::debug_test_http_commands::sync_java_debug_bundles_to_lsp(&lsp);
         let debug_registry = DebugSessionRegistry::with_pty(Arc::clone(&pty));
         Self {
-            editors: Arc::new(Mutex::new(HashMap::new())),
+            editors: Arc::new(dc_editor_core::EditorSessionStore::new()),
+            derived_hub: Arc::new(crate::editor_commands::EditorDerivedHub::default()),
             editor_order: Arc::new(Mutex::new(Vec::new())),
             editor_titles: Arc::new(Mutex::new(HashMap::new())),
             frecency: Arc::new(Mutex::new(
@@ -215,10 +216,7 @@ impl BackendState {
         if self.has_unsaved_changes.load(Ordering::SeqCst) {
             return true;
         }
-        self.editors
-            .lock()
-            .map(|guard| guard.values().any(EditorSession::is_dirty))
-            .unwrap_or(false)
+        self.editors.has_any_dirty()
     }
 
     pub fn set_active_workspace_root(&self, root: Option<PathBuf>) {

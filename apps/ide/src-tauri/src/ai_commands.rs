@@ -33,7 +33,6 @@ use dc_ai::{
     suggest_terminal_command_live, unsupported_workflow_error,
 };
 use dc_core::{DcError, DcErrorCode, DcResult, resolve_confined_path};
-use dc_editor_core::EditorSession;
 use dc_git::GitRepo;
 use dc_lsp::{
     LocationQueryKind, LspDocumentChangeStep, LspOrchestrator, LspPosition,
@@ -123,7 +122,7 @@ fn paths_match_host(a: &Path, b: &Path) -> bool {
 /// native test runner (`dc-test`), and Git (`dc-git`) inside `apps/ide/src-tauri`.
 pub(crate) struct IdeAgentToolHost {
     lsp: Arc<LspOrchestrator>,
-    editors: Arc<StdMutex<HashMap<String, EditorSession>>>,
+    editors: Arc<dc_editor_core::EditorSessionStore>,
 }
 
 impl IdeAgentToolHost {
@@ -138,25 +137,24 @@ impl IdeAgentToolHost {
         let uri = path_to_file_uri(abs_path);
         let mut detected_lang: Option<&'static str> = None;
 
-        if let Ok(mut guard) = self.editors.lock() {
-            for session in guard.values_mut() {
-                if session
+        for (_, handle) in self.editors.snapshot_handles() {
+            if let Ok(mut session) = handle.lock()
+                && session
                     .document()
                     .path()
                     .is_some_and(|p| paths_match_host(p, abs_path))
+            {
+                let lang = lsp_language_id_for(session.language(), Some(abs_path));
+                detected_lang = Some(lang);
+                sync_session_mutations_to_lsp(&mut session, &self.lsp);
+                if !session.large_file_profile().disable_lsp_sync
+                    && self.lsp.ropes().get_open(&uri).is_none()
                 {
-                    let lang = lsp_language_id_for(session.language(), Some(abs_path));
-                    detected_lang = Some(lang);
-                    sync_session_mutations_to_lsp(session, &self.lsp);
-                    if self.lsp.ropes().get_open(&uri).is_none() {
-                        let _ = self.lsp.sync_open_document(
-                            &uri,
-                            lang,
-                            session.document().rope().clone(),
-                        );
-                    }
-                    break;
+                    let _ =
+                        self.lsp
+                            .sync_open_document(&uri, lang, session.document().rope().clone());
                 }
+                break;
             }
         }
 
@@ -2050,42 +2048,44 @@ pub async fn ai_inline_completion(
         let enriched = tokio::task::spawn_blocking(move || {
             let mut imports = existing_imports;
             let mut recent_edits = Vec::new();
-            if let Ok(guard) = editors.lock() {
-                if let Some(session) = guard.get(&buf_for_ctx)
-                    && need_imports
-                {
-                    let doc_head = session
+            if need_imports
+                && let Some(handle) = editors.get(&buf_for_ctx)
+                && let Ok(session) = handle.lock()
+            {
+                let doc_head = session
+                    .document()
+                    .slice_chars(0, session.document().len_chars().min(4_000));
+                imports = extract_imports_from_source(&doc_head, &lang_for_ctx);
+            }
+            if need_recent {
+                for (_, handle) in editors.snapshot_handles() {
+                    let Ok(sess) = handle.lock() else {
+                        continue;
+                    };
+                    let p = sess
                         .document()
-                        .slice_chars(0, session.document().len_chars().min(4_000));
-                    imports = extract_imports_from_source(&doc_head, &lang_for_ctx);
-                }
-                if need_recent {
-                    for sess in guard.values() {
-                        let p = sess
-                            .document()
-                            .path()
-                            .map(|path| path.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        if p.is_empty() {
-                            continue;
-                        }
-                        for entry in sess.recent_edits(2) {
-                            let snippet = if !entry.new_text.trim().is_empty() {
-                                entry.new_text
-                            } else {
-                                entry.old_text
-                            };
-                            if !snippet.trim().is_empty() {
-                                recent_edits.push(InlineCompletionRecentEdit {
-                                    file_path: p.clone(),
-                                    line: entry.start_line,
-                                    snippet,
-                                });
-                            }
+                        .path()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if p.is_empty() {
+                        continue;
+                    }
+                    for entry in sess.recent_edits(2) {
+                        let snippet = if !entry.new_text.trim().is_empty() {
+                            entry.new_text
+                        } else {
+                            entry.old_text
+                        };
+                        if !snippet.trim().is_empty() {
+                            recent_edits.push(InlineCompletionRecentEdit {
+                                file_path: p.clone(),
+                                line: entry.start_line,
+                                snippet,
+                            });
                         }
                     }
-                    recent_edits.truncate(4);
                 }
+                recent_edits.truncate(4);
             }
             let mut sigs = Vec::new();
             if need_sigs
@@ -2236,8 +2236,8 @@ pub async fn ai_next_edit_predict(
         let buf_id = request.buffer_id.clone();
         let file_path = request.file_path.clone();
         if let Ok(entries) = tokio::task::spawn_blocking(move || {
-            let guard = editors.lock().ok()?;
-            let sess = guard.get(&buf_id)?;
+            let handle = editors.get(&buf_id)?;
+            let sess = handle.lock().ok()?;
             Some(
                 sess.recent_edits(8)
                     .into_iter()
@@ -2288,9 +2288,8 @@ pub async fn ai_next_edit_predict(
         .next_edit
         .predict(&request, cloud_ref, &state.ai_registry.transport, |bid| {
             editors_for_ver
-                .lock()
-                .ok()
-                .and_then(|guard| guard.get(bid).map(|s| s.document().revision()))
+                .get(bid)
+                .and_then(|h| h.lock().ok().map(|s| s.document().revision()))
         })
         .await
 }

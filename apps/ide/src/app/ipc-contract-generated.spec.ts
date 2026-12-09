@@ -52,6 +52,7 @@ import {
   type DiscoveredBuildTarget,
   type DiscoveredModelsResult,
   type DomNodeSnapshot,
+  type EditorDerivedEvent,
   type EnclosingBlockRange,
   type EnvProfile,
   type FileMetricsSummary,
@@ -118,6 +119,7 @@ import {
   type SpawnShellRequest,
   type SshHostConfig,
   type TerminalErrorFixResult,
+  type ViewportFrame,
   type TestDiscoveryResult,
   type TestRunRequest,
   type ThemeDescriptor,
@@ -291,10 +293,22 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(capturedGistRequest).toEqual(gistReqFixture);
   });
 
-  it('2. TauriEditorBackend deserializes real Rust BufferSummaryDto', async () => {
+  it('2. TauriEditorBackend deserializes real Rust BufferSummaryDto, ViewportFrame, and EditorDerivedEvent', async () => {
     const summary = RUST_IPC_CONTRACT_FIXTURES.editor.bufferSummary satisfies BufferSummaryDto;
-    mockTauri((cmd) => {
+    const frameFixture = RUST_IPC_CONTRACT_FIXTURES.editor.viewportFrame satisfies ViewportFrame;
+    const derivedFixture = RUST_IPC_CONTRACT_FIXTURES.editor
+      .derivedEvent satisfies EditorDerivedEvent;
+
+    mockTauri((cmd, args, emitChannel) => {
       if (cmd === 'editor_list_buffers') return [summary];
+      if (cmd === 'editor_get_frame') return frameFixture;
+      if (cmd === 'editor_subscribe_derived') {
+        const ch = args?.['channel'] as { id?: number } | undefined;
+        if (ch && typeof ch.id === 'number') {
+          emitChannel(ch.id, derivedFixture);
+        }
+        return null;
+      }
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
@@ -304,6 +318,18 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(buffers[0]?.id).toBe('buf-1');
     expect(buffers[0]?.language).toBe('typeScript');
     expect(buffers[0]?.indentStyle.size).toBe(2);
+    expect(buffers[0]?.largeFileProfile?.tier).toBe('standard');
+
+    const frame = await backend.getViewportFrame('buf-1', 1, 40, 0, 200);
+    expect(frame.totalBytes).toBeGreaterThan(0);
+    expect(frame.largeFileProfile?.tier).toBe('standard');
+    expect(Array.isArray(frame.viewportBrackets)).toBe(true);
+
+    const received: unknown[] = [];
+    const unsub = await backend.subscribeDerivedEvents('buf-1', (ev) => received.push(ev));
+    expect(received).toHaveLength(1);
+    expect((received[0] as EditorDerivedEvent).kind).toBe('minimapUpdated');
+    unsub();
   });
 
   it('3. TauriDiffBackend deserializes real Rust FullDiffResult and MergeResult', async () => {

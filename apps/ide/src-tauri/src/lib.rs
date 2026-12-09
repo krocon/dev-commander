@@ -179,6 +179,7 @@ pub fn run() {
             editor_commands::editor_path_completions,
             editor_commands::editor_get_enclosing_block,
             editor_commands::editor_get_recent_edits,
+            editor_commands::editor_subscribe_derived,
             editor_commands::editor_get_buffer_outline,
             editor_commands::editor_get_buffer_folds,
             editor_commands::editor_get_buffer_sticky_lines,

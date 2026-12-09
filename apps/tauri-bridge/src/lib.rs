@@ -31,7 +31,9 @@ pub struct StandaloneBridgeState {
     pub has_unsaved_changes: AtomicBool,
     pub allow_close: AtomicBool,
     #[cfg(feature = "editor")]
-    pub editors: Arc<Mutex<HashMap<String, dc_editor_core::EditorSession>>>,
+    pub editors: Arc<dc_editor_core::EditorSessionStore>,
+    #[cfg(feature = "editor")]
+    pub derived_hub: Arc<editor::EditorDerivedHub>,
     #[cfg(feature = "editor")]
     pub editor_order: Arc<Mutex<Vec<String>>>,
     #[cfg(feature = "editor")]
@@ -48,7 +50,9 @@ impl Default for StandaloneBridgeState {
             has_unsaved_changes: AtomicBool::new(false),
             allow_close: AtomicBool::new(false),
             #[cfg(feature = "editor")]
-            editors: Arc::new(Mutex::new(HashMap::new())),
+            editors: Arc::new(dc_editor_core::EditorSessionStore::new()),
+            #[cfg(feature = "editor")]
+            derived_hub: Arc::new(editor::EditorDerivedHub::default()),
             #[cfg(feature = "editor")]
             editor_order: Arc::new(Mutex::new(Vec::new())),
             #[cfg(feature = "editor")]
@@ -71,12 +75,7 @@ impl StandaloneBridgeState {
     pub fn has_any_unsaved_changes(&self) -> bool {
         #[cfg(feature = "editor")]
         {
-            self.has_unsaved_changes.load(Ordering::SeqCst)
-                || self
-                    .editors
-                    .lock()
-                    .map(|guard| guard.values().any(dc_editor_core::EditorSession::is_dirty))
-                    .unwrap_or(false)
+            self.has_unsaved_changes.load(Ordering::SeqCst) || self.editors.has_any_dirty()
         }
         #[cfg(not(feature = "editor"))]
         {

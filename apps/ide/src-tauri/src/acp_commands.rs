@@ -38,14 +38,11 @@ pub(crate) fn paths_match(a: &Path, b: &Path) -> bool {
 /// Synchronizes every open `EditorSession` matching `canonical_path` with freshly written
 /// disk content, marking the buffer clean (disk-synchronized) and pushing the update to LSP.
 pub(crate) fn reload_open_buffers_for_path(
-    editors: &StdMutex<HashMap<String, EditorSession>>,
+    editors: &dc_editor_core::EditorSessionStore,
     lsp: &LspOrchestrator,
     canonical_path: &Path,
     new_content: Option<&str>,
 ) {
-    let Ok(mut guard) = editors.lock() else {
-        return;
-    };
     let disk_fallback = if new_content.is_none() && canonical_path.is_file() {
         std::fs::read_to_string(canonical_path).ok()
     } else {
@@ -54,7 +51,7 @@ pub(crate) fn reload_open_buffers_for_path(
     let Some(content) = new_content.or(disk_fallback.as_deref()) else {
         return;
     };
-    for session in guard.values_mut() {
+    editors.for_each_session(|_, session| {
         if session
             .document()
             .path()
@@ -71,13 +68,13 @@ pub(crate) fn reload_open_buffers_for_path(
             *session = fresh;
             sync_session_open_to_lsp(session, lsp);
         }
-    }
+    });
 }
 
 /// Real IDE host adapter bridging `dc-acp` to `BackendState`'s open `EditorSession`s,
 /// `LspOrchestrator`, `PtyManager`, and authoritative Rust Workspace Trust store.
 struct IdeAcpHost {
-    editors: Arc<StdMutex<HashMap<String, EditorSession>>>,
+    editors: Arc<dc_editor_core::EditorSessionStore>,
     lsp: Arc<LspOrchestrator>,
     pty: Arc<PtyManager>,
 }
@@ -98,12 +95,12 @@ impl AcpHost for IdeAcpHost {
     }
 
     fn read_open_buffer(&self, canonical_path: &Path) -> Option<String> {
-        let guard = self.editors.lock().ok()?;
-        for session in guard.values() {
-            if session
-                .document()
-                .path()
-                .is_some_and(|p| paths_match(p, canonical_path))
+        for (_, handle) in self.editors.snapshot_handles() {
+            if let Ok(session) = handle.lock()
+                && session
+                    .document()
+                    .path()
+                    .is_some_and(|p| paths_match(p, canonical_path))
             {
                 return Some(session.document().text());
             }
@@ -482,9 +479,8 @@ mod tests {
         assert!(session.document().is_dirty());
         state
             .editors
-            .lock()
-            .expect("lock")
-            .insert("buf-1".to_string(), session);
+            .insert("buf-1".to_string(), session)
+            .expect("insert");
 
         struct AlwaysTrustedIdeHost(IdeAcpHost);
         impl AcpHost for AlwaysTrustedIdeHost {
@@ -527,8 +523,8 @@ mod tests {
         let after =
             handle_read_text_file(&host, dir.path(), &file_path, None, None).expect("read after");
         assert_eq!(after, "export const v = 2;\n");
-        let guard = state.editors.lock().expect("lock");
-        let buf = guard.get("buf-1").expect("buf-1");
+        let handle = state.editors.get("buf-1").expect("buf-1");
+        let buf = handle.lock().expect("lock");
         assert_eq!(buf.document().text(), "export const v = 2;\n");
         assert!(!buf.document().is_dirty(), "reloaded buffer must be clean");
     }

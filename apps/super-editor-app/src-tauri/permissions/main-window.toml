@@ -55,4 +55,5 @@ permissions = [
   "allow-editor-get-sticky-lines",
   "allow-editor-get-enclosing-block",
   "allow-editor-get-recent-edits",
+  "allow-editor-subscribe-derived",
 ]

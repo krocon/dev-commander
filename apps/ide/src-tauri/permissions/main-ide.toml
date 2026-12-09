@@ -91,6 +91,7 @@ permissions = [
   "allow-editor-path-completions",
   "allow-editor-get-enclosing-block",
   "allow-editor-get-recent-edits",
+  "allow-editor-subscribe-derived",
   "allow-editor-get-buffer-outline",
   "allow-editor-get-buffer-folds",
   "allow-editor-get-buffer-sticky-lines",

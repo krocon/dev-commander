@@ -88,6 +88,7 @@ export const IDE_IPC_COMMANDS = [
   'editor_path_completions',
   'editor_get_enclosing_block',
   'editor_get_recent_edits',
+  'editor_subscribe_derived',
   'editor_get_buffer_outline',
   'editor_get_buffer_folds',
   'editor_get_buffer_sticky_lines',
@@ -1349,6 +1350,23 @@ export interface BottomDockState {
   activeToolId: string;
 }
 
+export interface BracketColorSpan {
+  /**
+   * 1-based line number.
+   */
+  lineNumber: number;
+  /**
+   * 0-based Unicode scalar column on the line.
+   */
+  col: number;
+  ch: string;
+  /**
+   * Cycling nesting depth in `0..=5`.
+   */
+  depth: number;
+  unmatched: boolean;
+}
+
 export interface BranchCoverageHit {
   line: number;
   block: number;
@@ -1391,12 +1409,14 @@ export interface BufferSummaryDto {
   language: LanguageId;
   dirty: boolean;
   lineCount: number;
+  totalBytes: number;
   lineEnding: LineEnding;
   encoding: EncodingKind;
   indentStyle: IndentStyle;
   readOnly: boolean;
   truncated: boolean;
   largeFileWarning: string | null;
+  largeFileProfile: LargeFileProfile;
 }
 
 export type BuildSystemKind = 'cmake' | 'gradle' | 'maven' | 'make' | 'just';
@@ -1404,7 +1424,7 @@ export type BuildSystemKind = 'cmake' | 'gradle' | 'maven' | 'make' | 'just';
 export interface Caret {
   anchor: EditorPosition;
   head: EditorPosition;
-  virtualCol: number | null;
+  virtualCol?: number | null;
 }
 
 export interface CargoLaunchSpec {
@@ -2335,6 +2355,18 @@ export interface EditorDecorationState {
   severity: string;
 }
 
+export type EditorDerivedEvent =
+  | { kind: 'foldsUpdated'; bufferId: string; documentRevision: number; folds: FoldRange[] }
+  | { kind: 'minimapUpdated'; bufferId: string; documentRevision: number; lines: string[] }
+  | {
+      kind: 'highlightsRefreshed';
+      bufferId: string;
+      documentRevision: number;
+      firstLine: number;
+      spans: FrameSpan[][];
+    }
+  | { kind: 'diagnosticsUpdated'; bufferId: string; documentRevision: number; count: number };
+
 export interface EditorFrameBudgetSummary {
   sampleCount: number;
   budgetMs: number;
@@ -2534,6 +2566,31 @@ export interface FileTypeOverrides {
   overrides: Record<string, string>;
 }
 
+export type FoldKind =
+  | 'block'
+  | 'class'
+  | 'function'
+  | 'imports'
+  | 'comment'
+  | 'region'
+  | 'jsonContainer'
+  | 'markupTag'
+  | 'markdownHeading';
+
+export interface FoldRange {
+  /**
+   * 1-based start line (remains visible when collapsed).
+   */
+  startLine: number;
+  /**
+   * 1-based end line (lines `(start_line + 1)..=end_line` are hidden when collapsed).
+   */
+  endLine: number;
+  kind: FoldKind;
+  label: string;
+  collapsed: boolean;
+}
+
 export interface FrameColorSwatch {
   lineNumber: number;
   startCol: number;
@@ -2570,7 +2627,7 @@ export interface FrameLine {
    * Full Unicode scalar length of this line (independent of horizontal viewport clipping).
    */
   rawLength: number;
-  runnableScript: string | null;
+  runnableScript?: string | null;
 }
 
 export interface FrameSpan {
@@ -3547,6 +3604,28 @@ export interface LanguageServerContribution {
   initializationOptions?: JsonValue | null;
 }
 
+export interface LargeFileProfile {
+  tier: LargeFileTier;
+  active: boolean;
+  byteLen: number;
+  lineCount: number;
+  maxLineChars: number;
+  asyncTreesitter: boolean;
+  disableTreesitter: boolean;
+  disableFullTextSync: boolean;
+  disableLspSync: boolean;
+  disableSemanticTokens: boolean;
+  disableFolding: boolean;
+  disableBrackets: boolean;
+  disableMinimap: boolean;
+  disableWordWrap: boolean;
+  disableLiveLinting: boolean;
+  viewportFoldsOnly: boolean;
+  bannerMessage?: string | null;
+}
+
+export type LargeFileTier = 'standard' | 'elevated' | 'large' | 'extreme';
+
 export interface LaunchConfiguration {
   name: string;
   type: string;
@@ -4195,6 +4274,11 @@ export interface MarketplaceSearchResult {
   page: number;
   pageSize: number;
   hasMore: boolean;
+}
+
+export interface MatchingBracketPair {
+  open: EditorPosition;
+  close: EditorPosition;
 }
 
 export type McpAuthKind = 'none' | 'bearer' | 'oAuth2';
@@ -5507,6 +5591,7 @@ export type ValidationSeverity = 'error' | 'warning';
 
 export interface ViewportFrame {
   totalLines: number;
+  totalBytes: number;
   totalVisibleLines: number;
   maxLineCols: number;
   firstLine: number;
@@ -5532,6 +5617,18 @@ export interface ViewportFrame {
   decorations: FrameDecoration[];
   colors: FrameColorSwatch[];
   foldedLineStarts: number[];
+  /**
+   * Matching bracket pair at/adjacent to the primary caret (0 follow-up IPCs).
+   */
+  matchingBracket?: MatchingBracketPair | null;
+  /**
+   * Colorized bracket spans strictly for the visible viewport lines (0 follow-up IPCs).
+   */
+  viewportBrackets: BracketColorSpan[];
+  /**
+   * Rust-authoritative graded large-file degradation profile.
+   */
+  largeFileProfile: LargeFileProfile;
 }
 
 export type VulnerabilitySeverity = 'low' | 'moderate' | 'high' | 'critical';

@@ -13,7 +13,7 @@ use dc_core::{
     resolve_confined_path, scan_workspace_packages,
 };
 use dc_debug::{DebugEvaluateContext, DebugSessionManager};
-use dc_editor_core::{EditorSession, extract_structure_outline};
+use dc_editor_core::extract_structure_outline;
 use dc_git::{CommitFilter, GitRepo};
 use dc_index::WorkspaceIndexStore;
 use dc_lsp::{
@@ -86,7 +86,7 @@ fn ensure_not_ai_ignored(workspace_root: &Path, target: &Path) -> DcResult<()> {
 /// Real IDE subsystem host bridging `dc-mcp`'s local Streamable HTTP server directly to live
 /// Super-Editor buffers, LSP, Indexer, Test Runner, Git, and DAP Debugger inside `BackendState`.
 pub(crate) struct IdeMcpHostImpl {
-    editors: Arc<StdMutex<HashMap<String, EditorSession>>>,
+    editors: Arc<dc_editor_core::EditorSessionStore>,
     editor_order: Arc<StdMutex<Vec<String>>>,
     editor_titles: Arc<StdMutex<HashMap<String, String>>>,
     lsp: Arc<LspOrchestrator>,
@@ -134,25 +134,24 @@ impl IdeMcpHostImpl {
         let uri = path_to_file_uri(abs_path);
         let mut detected_lang: Option<&'static str> = None;
 
-        if let Ok(mut guard) = self.editors.lock() {
-            for session in guard.values_mut() {
-                if session
+        for (_, handle) in self.editors.snapshot_handles() {
+            if let Ok(mut session) = handle.lock()
+                && session
                     .document()
                     .path()
                     .is_some_and(|p| paths_match(p, abs_path))
+            {
+                let lang = lsp_language_id_for(session.language(), Some(abs_path));
+                detected_lang = Some(lang);
+                sync_session_mutations_to_lsp(&mut session, &self.lsp);
+                if !session.large_file_profile().disable_lsp_sync
+                    && self.lsp.ropes().get_open(&uri).is_none()
                 {
-                    let lang = lsp_language_id_for(session.language(), Some(abs_path));
-                    detected_lang = Some(lang);
-                    sync_session_mutations_to_lsp(session, &self.lsp);
-                    if self.lsp.ropes().get_open(&uri).is_none() {
-                        let _ = self.lsp.sync_open_document(
-                            &uri,
-                            lang,
-                            session.document().rope().clone(),
-                        );
-                    }
-                    break;
+                    let _ =
+                        self.lsp
+                            .sync_open_document(&uri, lang, session.document().rope().clone());
                 }
+                break;
             }
         }
 
@@ -167,9 +166,10 @@ impl IdeMcpHostImpl {
             return Some(last.clone());
         }
         self.editors
-            .lock()
-            .ok()
-            .and_then(|map| map.keys().next().cloned())
+            .snapshot_handles()
+            .into_iter()
+            .next()
+            .map(|(k, _)| k)
     }
 }
 
@@ -242,13 +242,10 @@ impl IdeMcpHostImpl {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
-        let guard = self
-            .editors
-            .lock()
-            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
+        let handles: HashMap<String, _> = self.editors.snapshot_handles().into_iter().collect();
 
         let mut ids = order;
-        for k in guard.keys() {
+        for k in handles.keys() {
             if !ids.contains(k) {
                 ids.push(k.clone());
             }
@@ -256,7 +253,10 @@ impl IdeMcpHostImpl {
 
         let mut files = Vec::new();
         for id in ids {
-            let Some(session) = guard.get(&id) else {
+            let Some(handle) = handles.get(&id) else {
+                continue;
+            };
+            let Ok(session) = handle.lock() else {
                 continue;
             };
             let abs_path = session.document().path().map(Path::to_path_buf);
@@ -299,13 +299,12 @@ impl IdeMcpHostImpl {
             .ok()
             .and_then(|t| t.get(&active_id).cloned())
             .unwrap_or_else(|| active_id.clone());
-        let guard = self
-            .editors
-            .lock()
-            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
-        let Some(session) = guard.get(&active_id) else {
+        let Some(handle) = self.editors.get(&active_id) else {
             return Ok(json!({ "active": null }));
         };
+        let session = handle
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
         let path_str = if let Some(p) = session.document().path() {
             if let Some(ref ws_root) = ws {
                 ensure_not_ai_ignored(ws_root, p)?;
@@ -335,13 +334,12 @@ impl IdeMcpHostImpl {
         let Some(active_id) = self.active_buffer_id() else {
             return Ok(json!({ "selection": "", "hasSelection": false }));
         };
-        let guard = self
-            .editors
-            .lock()
-            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
-        let Some(session) = guard.get(&active_id) else {
+        let Some(handle) = self.editors.get(&active_id) else {
             return Ok(json!({ "selection": "", "hasSelection": false }));
         };
+        let session = handle
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
         let path_str = if let Some(p) = session.document().path() {
             if let Some(ref ws_root) = ws {
                 ensure_not_ai_ignored(ws_root, p)?;
@@ -392,11 +390,12 @@ impl IdeMcpHostImpl {
             let ws_root = self.require_workspace()?;
             let confined = self.resolve_confined_allowed(&ws_root, p_str)?;
             let rel = rel_display_path(&ws_root, &confined);
-            let open_hit = {
-                let guard = self.editors.lock().map_err(|_| {
-                    DcError::new(DcErrorCode::Internal, "editor state lock poisoned")
-                })?;
-                guard.values().find_map(|s| {
+            let open_hit = self
+                .editors
+                .snapshot_handles()
+                .into_iter()
+                .find_map(|(_, h)| {
+                    let s = h.lock().ok()?;
                     if s.document()
                         .path()
                         .is_some_and(|p| paths_match(p, &confined))
@@ -405,8 +404,7 @@ impl IdeMcpHostImpl {
                     } else {
                         None
                     }
-                })
-            };
+                });
             if let Some((is_dirty, text)) = open_hit {
                 (rel, is_dirty, true, text)
             } else {
@@ -430,13 +428,12 @@ impl IdeMcpHostImpl {
             let active_id = self.active_buffer_id().ok_or_else(|| {
                 DcError::new(DcErrorCode::NotFound, "No active editor buffer open")
             })?;
-            let guard = self
-                .editors
-                .lock()
-                .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
-            let session = guard.get(&active_id).ok_or_else(|| {
+            let handle = self.editors.get(&active_id).ok_or_else(|| {
                 DcError::new(DcErrorCode::NotFound, "Active editor buffer not found")
             })?;
+            let session = handle
+                .lock()
+                .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
             let rel = if let Some(p) = session.document().path() {
                 if let Some(ref ws_root) = ws {
                     ensure_not_ai_ignored(ws_root, p)?;
@@ -552,14 +549,17 @@ impl IdeMcpHostImpl {
             let ws_root = self.require_workspace()?;
             let confined = self.resolve_confined_allowed(&ws_root, p_str)?;
             let rel = rel_display_path(&ws_root, &confined);
-            let open_text = self.editors.lock().ok().and_then(|guard| {
-                guard.values().find_map(|s| {
+            let open_text = self
+                .editors
+                .snapshot_handles()
+                .into_iter()
+                .find_map(|(_, h)| {
+                    let s = h.lock().ok()?;
                     s.document()
                         .path()
                         .is_some_and(|p| paths_match(p, &confined))
                         .then(|| s.text())
-                })
-            });
+                });
             let left = if let Some(t) = open_text {
                 t
             } else {
@@ -778,14 +778,17 @@ impl IdeMcpHostImpl {
                 }));
             }
             // Fallback to Tree-sitter outline directly on the live buffer/file
-            let open_info = self.editors.lock().ok().and_then(|guard| {
-                guard.values().find_map(|s| {
+            let open_info = self
+                .editors
+                .snapshot_handles()
+                .into_iter()
+                .find_map(|(_, h)| {
+                    let s = h.lock().ok()?;
                     s.document()
                         .path()
                         .is_some_and(|p| paths_match(p, &confined))
                         .then(|| (s.text(), s.language()))
-                })
-            });
+                });
             let (text, editor_lang) = if let Some(pair) = open_info {
                 pair
             } else {
