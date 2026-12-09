@@ -256,6 +256,28 @@ describe('Terminal start: Restricted Mode, visible errors, and a usable shell', 
     expect(pane?.recentPlainLines).toEqual(['package.json', 'src']);
   });
 
+  it('waits for non-empty initialCwd before auto-starting instead of spawning placeholder cwd', async () => {
+    const backend = createFakeBackend();
+    TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [ShellConsoleComponent],
+      providers: [{ provide: SHELL_BACKEND_API, useValue: backend }],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(ShellConsoleComponent);
+    fixture.componentRef.setInput('initialCwd', '');
+    fixture.componentRef.setInput('autoStart', true);
+    await settle(fixture);
+
+    expect(backend.spawnSession).not.toHaveBeenCalled();
+
+    fixture.componentRef.setInput('initialCwd', '/projects/trusted-workspace');
+    await settle(fixture);
+
+    expect(backend.spawnSession).toHaveBeenCalledTimes(1);
+    expect(backend.spawnSession.mock.calls[0][0].cwd).toBe('/projects/trusted-workspace');
+    expect(fixture.componentInstance.tabs().length).toBe(1);
+  });
+
   it('works end to end against the browser fallback shell', async () => {
     const fixture = await createConsole(new InMemoryShellBackend());
     const comp = fixture.componentInstance;

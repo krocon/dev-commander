@@ -2,6 +2,7 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  OnInit,
   computed,
   effect,
   inject,
@@ -805,7 +806,7 @@ let nextTabSeq = 1;
     }
   `,
 })
-export class ShellConsoleComponent {
+export class ShellConsoleComponent implements OnInit {
   private readonly backend = inject(SHELL_BACKEND_API);
   private readonly destroyRef = inject(DestroyRef);
   private readonly aiPromptBar = viewChild(ShellAiPromptBarComponent);
@@ -940,11 +941,14 @@ export class ShellConsoleComponent {
   private lastKnownInitialCwd: string | null = null;
   private profileDetectSeq = 0;
   private pendingSpawns = 0;
-  private readonly ready: Promise<void>;
+  private initialized = false;
+  private pendingAutoStartForCwd = false;
+  private readyResolve!: () => void;
+  private readonly ready: Promise<void> = new Promise<void>((resolve) => {
+    this.readyResolve = resolve;
+  });
 
   constructor() {
-    this.ready = this.initialize();
-
     effect(() => {
       const nextCwd = this.initialCwd().trim();
       if (this.lastKnownInitialCwd === null) {
@@ -955,7 +959,26 @@ export class ShellConsoleComponent {
         return;
       }
       this.lastKnownInitialCwd = nextCwd;
-      void this.refreshProfilesForCwd(nextCwd);
+      const shouldRetryStart =
+        this.initialized &&
+        this.autoStart() &&
+        this.tabs().length === 0 &&
+        !this.starting() &&
+        (this.pendingAutoStartForCwd || this.startError() !== null);
+      if (shouldRetryStart) {
+        this.pendingAutoStartForCwd = false;
+        this.startError.set(null);
+      }
+      void this.refreshProfilesForCwd(nextCwd)
+        .catch(() => {
+          // Profile detection is best effort; the backend still resolves a default shell.
+        })
+        .then(() => {
+          if (shouldRetryStart && this.tabs().length === 0 && !this.starting()) {
+            return this.startTerminalFromUi();
+          }
+          return undefined;
+        });
     });
 
     effect(() => {
@@ -987,6 +1010,14 @@ export class ShellConsoleComponent {
         }
       }
     });
+  }
+
+  ngOnInit(): void {
+    if (this.initialized) {
+      return;
+    }
+    this.initialized = true;
+    void this.initialize().finally(() => this.readyResolve());
   }
 
   async openDefaultTab(): Promise<void> {
@@ -1573,8 +1604,13 @@ export class ShellConsoleComponent {
   }
 
   private async initialize(): Promise<void> {
+    const cwd = this.initialCwd().trim();
+    if (!cwd) {
+      this.pendingAutoStartForCwd = this.autoStart();
+      return;
+    }
     try {
-      await this.refreshProfilesForCwd(this.initialCwd());
+      await this.refreshProfilesForCwd(cwd);
     } catch {
       // Profile detection is best effort; the backend still resolves a default shell.
     }
