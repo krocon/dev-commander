@@ -1,6 +1,6 @@
 import type { TestRunRequest as RustTestRunRequest } from '@dev-commander/tauri-adapters/ipc-types';
+import { BrowserTestBackendFake } from '@dev-commander/ide-workbench/testing-service';
 import {
-  BrowserTestBackendFake,
   CoverageReport,
   LiveTestingPlan,
   TestBackendApi,
@@ -9,6 +9,7 @@ import {
   TestRunExecutionResult,
   TestRunRequest,
   TestRunStreamEvent,
+  TestRunnerDescriptor,
 } from '@dev-commander/ide-workbench/tokens';
 import { createIpcChannel, invokeCommand, isDesktopRuntime } from '../ipc';
 
@@ -137,6 +138,10 @@ export class TauriTestBackend implements TestBackendApi {
       workspaceRoot,
       discoveredTests: [...(discoveredTests ?? [])],
     });
+  }
+
+  async listRunners(): Promise<readonly TestRunnerDescriptor[]> {
+    return invokeCommand<TestRunnerDescriptor[]>('test_list_runners');
   }
 
   async startLiveWatch(

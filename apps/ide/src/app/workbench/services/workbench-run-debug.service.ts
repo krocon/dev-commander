@@ -11,6 +11,7 @@ import {
   RunConfiguration,
   ScriptRunRequest,
   TestDiffRequestEvent,
+  TestFramework,
   TestLocationEvent,
   TestNode,
   WebStudioHttpRequestEvent,
@@ -132,7 +133,8 @@ export class WorkbenchRunDebugService {
   }
 
   onTestOpenLocation(loc: TestLocationEvent): void {
-    void this.wb.openFileInEditor(loc.filePath, loc.line, loc.column ?? 1);
+    const resolved = resolvePath(this.wb.computed.activeProjectRoot(), loc.filePath);
+    void this.wb.openFileInEditor(resolved, loc.line, loc.column ?? 1);
   }
 
   onTestOpenDiff(req: TestDiffRequestEvent): void {
@@ -146,14 +148,10 @@ export class WorkbenchRunDebugService {
 
   onDebugTestNode(node: TestNode): void {
     this.wb.nav.ensureBottomTool('debug');
-    const filePath = node.filePath ?? '';
-    const testName = node.kind === 'test' ? node.label : undefined;
-    void this.wb.debugService.debugTest(
-      filePath,
-      testName,
-      node.framework,
-      this.wb.computed.activeProjectRoot(),
-    );
+    const root = this.wb.computed.activeProjectRoot();
+    const filePath = node.filePath ? resolvePath(root, node.filePath) : '';
+    const testName = node.kind === 'test' || node.kind === 'suite' ? node.fullName : undefined;
+    void this.wb.debugService.debugTest(filePath, testName, node.framework, root);
     this.wb.lastRunMessage.set(`Debugging test: ${node.label}`);
   }
 
@@ -552,16 +550,36 @@ export class WorkbenchRunDebugService {
     this.wb.lastRunMessage.set(`Debugging script: ${scriptName}`);
   }
 
+  runTestFromEditor(ev: {
+    readonly filePath: string;
+    readonly line: number;
+    readonly testName: string;
+    readonly testId?: string;
+    readonly framework?: string;
+  }): void {
+    this.wb.nav.ensureLeftTool('tests');
+    const root = this.wb.computed.activeProjectRoot();
+    this.wb.testRunnerService.setWorkspaceRoot(root || undefined);
+    void this.wb.testRunnerService.runTestAtLocation(
+      ev.filePath,
+      ev.testName,
+      ev.testId,
+      (ev.framework as TestFramework | undefined) ?? null,
+    );
+    this.wb.lastRunMessage.set(`Running test: ${ev.testName}`);
+  }
+
   debugTestFromEditor(ev: {
     readonly filePath: string;
     readonly line: number;
     readonly testName: string;
+    readonly framework?: string;
   }): void {
     this.wb.nav.ensureBottomTool('debug');
     void this.wb.debugService.debugTest(
       ev.filePath,
       ev.testName,
-      undefined,
+      ev.framework,
       this.wb.computed.activeProjectRoot(),
     );
     this.wb.lastRunMessage.set(`Debugging test: ${ev.testName}`);

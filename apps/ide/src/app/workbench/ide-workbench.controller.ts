@@ -319,6 +319,7 @@ export class IdeWorkbenchController {
   readonly activeEditorInlineDebugValues = this.computed.activeEditorInlineDebugValues;
   readonly activeEditorDebugLine = this.computed.activeEditorDebugLine;
   readonly activeEditorCoverageLines = this.computed.activeEditorCoverageLines;
+  readonly activeEditorTestMarkers = this.computed.activeEditorTestMarkers;
   readonly activeEditorInlineDiagnostics = this.computed.activeEditorInlineDiagnostics;
   readonly followingUserName = this.computed.followingUserName;
   readonly activeTerminalSharedMode = this.computed.activeTerminalSharedMode;
@@ -571,6 +572,7 @@ export class IdeWorkbenchController {
   readonly onRunConfigChange = bind(this.run, 'onRunConfigChange');
   readonly runScriptFromEditor = bind(this.run, 'runScriptFromEditor');
   readonly debugScriptFromEditor = bind(this.run, 'debugScriptFromEditor');
+  readonly runTestFromEditor = bind(this.run, 'runTestFromEditor');
   readonly debugTestFromEditor = bind(this.run, 'debugTestFromEditor');
   readonly runScript = bind(this.run, 'runScript');
   readonly onIdeThemeChange = bind(this.nav, 'onIdeThemeChange');

@@ -180,11 +180,28 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
                     <button
                       type="button"
                       class="se-run-btn"
+                      data-testid="editor-gutter-run-test"
+                      [attr.data-test-status]="line.testMarker?.status ?? 'pending'"
+                      [attr.aria-label]="'Run test ' + testName"
+                      [title]="'Run test: ' + testName"
+                      (click)="runGutterTest($event, line, testName)"
+                    >
+                      <dc-icon
+                        [name]="testIcon(line.testMarker?.status)"
+                        [size]="13"
+                        [tone]="testTone(line.testMarker?.status)"
+                        [spin]="line.testMarker?.status === 'running'"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      class="se-run-btn"
+                      data-testid="editor-gutter-debug-test"
                       [attr.aria-label]="'Debug test ' + testName"
                       [title]="'Debug test: ' + testName"
-                      (click)="se.onDebugTest($event, testName, line.lineNumber)"
+                      (click)="debugGutterTest($event, line, testName)"
                     >
-                      <dc-icon name="debug" [size]="13" tone="accent" />
+                      <dc-icon name="debug" [size]="12" tone="accent" />
                     </button>
                   }
                   @if (
@@ -539,4 +556,54 @@ export class EditorPrimaryPaneComponent {
   readonly imeInput = viewChild<ElementRef<HTMLTextAreaElement>>('imeInput');
   readonly primaryViewport = viewChild<ElementRef<HTMLElement>>('primaryViewport');
   readonly inlineEditZoneRef = viewChild<EditorInlineEditZoneHandle>('inlineEditZone');
+
+  testIcon(status?: string): 'test-pass' | 'test-fail' | 'test-skip' | 'spinner' | 'play' {
+    if (status === 'passed') return 'test-pass';
+    if (status === 'failed' || status === 'error') return 'test-fail';
+    if (status === 'skipped') return 'test-skip';
+    return status === 'running' ? 'spinner' : 'play';
+  }
+
+  testTone(status?: string): 'success' | 'danger' | 'accent' | 'muted' {
+    if (status === 'failed' || status === 'error') return 'danger';
+    if (status === 'running') return 'accent';
+    return status === 'skipped' ? 'muted' : 'success';
+  }
+
+  runGutterTest(
+    ev: MouseEvent,
+    line: {
+      readonly lineNumber: number;
+      readonly testMarker: {
+        readonly fullName: string;
+        readonly testId: string;
+        readonly framework?: string;
+      } | null;
+    },
+    fallbackName: string,
+  ): void {
+    this.se.onRunTest(
+      ev,
+      line.testMarker?.fullName ?? fallbackName,
+      line.lineNumber,
+      line.testMarker?.testId,
+      line.testMarker?.framework,
+    );
+  }
+
+  debugGutterTest(
+    ev: MouseEvent,
+    line: {
+      readonly lineNumber: number;
+      readonly testMarker: { readonly fullName: string; readonly framework?: string } | null;
+    },
+    fallbackName: string,
+  ): void {
+    this.se.onDebugTest(
+      ev,
+      line.testMarker?.fullName ?? fallbackName,
+      line.lineNumber,
+      line.testMarker?.framework,
+    );
+  }
 }

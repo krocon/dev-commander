@@ -18,7 +18,7 @@ export * from '../ai/ai.service';
 export * from '../debug/debug.models';
 export * from '../debug/debug.service';
 export * from '../testing/testing.models';
-export * from '../testing/testing.service';
+export type { TestRunnerService } from '../testing/testing.service';
 export * from '../http-client/http-client.models';
 export * from '../http-client/http-client.service';
 export * from '../extensions/extensions.models';

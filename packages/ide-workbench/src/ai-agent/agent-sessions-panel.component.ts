@@ -13,9 +13,19 @@ import {
   px80,
 } from '@guiexpert/table';
 import {
+  formatGateTestFailurePreview,
+  formatSessionCost,
+  formatSessionDuration,
+  formatSessionGatesSummary,
+  formatSessionHunkCode,
+  sessionGateBadge,
+  sessionStatusLabel,
+} from './agent-sessions.format.helper';
+import {
   AgentSessionConflictEvent,
   AgentSessionGlobalSettings,
   AgentSessionKind,
+  GateCheckResult,
   ManagedAgentSession,
   ManagedSessionStatus,
   ManagedSessionSummary,
@@ -522,6 +532,11 @@ interface SessionRowDisplay {
                     <span class="dc-as-gate-pill" [attr.data-gate-status]="sel.gates.tests.status">
                       Tests: {{ sel.gates.tests.summary }} ({{ sel.gates.tests.durationMs }}ms)
                     </span>
+                    @if (gateTestFailurePreview(sel.gates.tests); as failPreview) {
+                      <div class="dc-as-gate-detail" data-testid="agent-session-gate-test-failures">
+                        {{ failPreview }}
+                      </div>
+                    }
                   }
                   @if (sel.gates.lint.enabled) {
                     <span class="dc-as-gate-pill" [attr.data-gate-status]="sel.gates.lint.status">
@@ -1030,6 +1045,17 @@ interface SessionRowDisplay {
     .dc-as-status-pill[data-status='error'] {
       border-color: var(--dc-danger);
       color: var(--dc-danger);
+    }
+
+    .dc-as-gate-detail {
+      width: 100%;
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      color: var(--dc-danger);
+      background: var(--dc-bg-surface);
+      border: 1px solid var(--dc-border-subtle);
+      border-radius: var(--dc-radius-sm);
+      padding: 4px 8px;
     }
 
     .dc-as-btn,
@@ -1778,67 +1804,32 @@ export class AgentSessionsPanelComponent {
     void this.sessionsSvc.refresh();
   }
 
+  gateTestFailurePreview(gate: GateCheckResult): string | null {
+    return formatGateTestFailurePreview(gate);
+  }
+
   statusLabel(status: ManagedSessionStatus): string {
-    switch (status) {
-      case 'running':
-        return 'Running';
-      case 'awaitingApproval':
-        return 'Awaiting Approval';
-      case 'awaitingInput':
-        return 'Awaiting Input';
-      case 'completed':
-        return 'Completed';
-      case 'interrupted':
-        return 'Interrupted';
-      case 'cancelled':
-        return 'Cancelled';
-      case 'error':
-        return 'Error';
-      case 'archived':
-        return 'Archived';
-      default:
-        return 'Idle';
-    }
+    return sessionStatusLabel(status);
   }
 
   gateBadge(status: SessionGateStatus): string {
-    switch (status) {
-      case 'passed':
-        return 'PASS';
-      case 'failed':
-        return 'FAIL';
-      case 'running':
-        return '...';
-      case 'skipped':
-        return 'off';
-      default:
-        return '-';
-    }
+    return sessionGateBadge(status);
   }
 
   formatGatesSummary(gates: SessionGateSuiteResult): string {
-    return `T:${this.gateBadge(gates.tests.status)} L:${this.gateBadge(gates.lint.status)} B:${this.gateBadge(gates.build.status)}`;
+    return formatSessionGatesSummary(gates);
   }
 
   formatCost(s: ManagedSessionSummary): string {
-    return s.costKnown ? `$${s.usedCostUsd.toFixed(4)}` : '-';
+    return formatSessionCost(s);
   }
 
   formatDuration(ms: number): string {
-    if (ms < 1000) {
-      return `${ms}ms`;
-    }
-    const secs = Math.floor(ms / 1000);
-    if (secs < 60) {
-      return `${secs}s`;
-    }
-    return `${Math.floor(secs / 60)}m ${secs % 60}s`;
+    return formatSessionDuration(ms);
   }
 
   formatHunkCode(oldText: string, newText: string): string {
-    const oldLines = oldText ? oldText.split('\n').map((l) => `- ${l}`) : [];
-    const newLines = newText ? newText.split('\n').map((l) => `+ ${l}`) : [];
-    return [...oldLines, ...newLines].join('\n');
+    return formatSessionHunkCode(oldText, newText);
   }
 
   inputVal(event: Event): string {

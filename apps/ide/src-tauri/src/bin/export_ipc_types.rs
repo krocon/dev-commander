@@ -2778,7 +2778,7 @@ fn run() -> Result<(), String> {
                WorkspaceState,\n\
                WorkspaceTask,\n\
                WorkspaceTrustState,\n\
-               WorktreeDeletionReport,\n\
+               WorktreeDeletionReport, StructuredTestRunReport, TestRunnerDescriptor,\n\
              }} from './ipc-types';\n\n\
              export interface RustIpcContractFixtures {{\n\
                ideBackend: {{\n\

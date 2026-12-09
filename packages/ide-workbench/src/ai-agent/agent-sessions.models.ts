@@ -1,4 +1,5 @@
 import { InjectionToken } from '@angular/core';
+import type { StructuredTestRunReport } from '../testing/testing.models';
 import {
   AgentApprovalPolicy,
   AgentBudgetConfig,
@@ -39,6 +40,7 @@ export interface GateCheckResult {
   readonly summary: string;
   readonly outputTail: string;
   readonly ranAtMs?: number | null;
+  readonly testReport?: StructuredTestRunReport | null;
 }
 
 export interface SessionGateConfig {

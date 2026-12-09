@@ -504,15 +504,33 @@ export class WorkbenchAiService {
 
   onFixFailedTestWithAgent(node: TestNode): void {
     this.openAgentSessionsCenter();
+    const title = `Fix failing test: ${node.label}`;
     const fileInfo = node.filePath ? ` in \`${node.filePath}\`` : '';
-    const failureDetail = node.failure?.message
-      ? `\n\nFailure output:\n${node.failure.message}`
-      : '';
+    const msg = node.failure?.message ? `\n\n${node.failure.message}` : '';
     this.wb.agentSessionsService.openNewTaskComposer({
-      title: `Fix failing test: ${node.label}`,
-      prompt: `Fix failing test \`${node.fullName}\`${fileInfo}.${failureDetail}`,
+      title,
+      prompt: `Fix failing test \`${node.fullName}\`${fileInfo}.${msg}`,
       entrySource: 'testExplorer',
     });
+    void Promise.all([
+      import('@dev-commander/ide-workbench/testing-service'),
+      node.filePath
+        ? this.wb.testRunnerService.planAffectedForFiles([node.filePath]).catch(() => null)
+        : Promise.resolve(null),
+    ])
+      .then(([mod, plan]) => {
+        const affected = plan?.affectedFiles?.length
+          ? plan.affectedFiles
+          : node.filePath
+            ? [node.filePath]
+            : [];
+        this.wb.agentSessionsService.openNewTaskComposer({
+          title,
+          prompt: mod.buildFixFailedTestPrompt(node, affected),
+          entrySource: 'testExplorer',
+        });
+      })
+      .catch(() => undefined);
   }
 
   onFixReviewFindingWithAgent(finding: GitBranchReviewFinding): void {

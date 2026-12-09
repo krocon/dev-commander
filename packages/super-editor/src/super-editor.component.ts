@@ -57,6 +57,7 @@ import {
   EditorCodeLens,
   EditorCompletionItem,
   EditorCoverageLine,
+  EditorTestGutterMarker,
   EditorDocumentHighlight,
   EditorDocumentLink,
   EditorGitFileStatus,
@@ -224,6 +225,7 @@ export class SuperEditorComponent {
   readonly inlineDebugValues = input<readonly EditorInlineDebugValue[]>([]);
   readonly activeDebugLine = input<number | null>(null);
   readonly coverageLines = input<readonly EditorCoverageLine[]>([]);
+  readonly testMarkers = input<readonly EditorTestGutterMarker[]>([]);
   readonly inlineDiagnostics = input<readonly EditorInlineDiagnostic[]>([]);
   readonly remotePresences = input<readonly EditorRemotePresence[]>([]);
   readonly followingUser = input<string | null>(null);
@@ -307,10 +309,18 @@ export class SuperEditorComponent {
   readonly bufferSaved = output<BufferSummary>();
   readonly runScript = output<string>();
   readonly debugScript = output<string>();
+  readonly runTest = output<{
+    readonly filePath: string;
+    readonly line: number;
+    readonly testName: string;
+    readonly testId?: string;
+    readonly framework?: string;
+  }>();
   readonly debugTest = output<{
     readonly filePath: string;
     readonly line: number;
     readonly testName: string;
+    readonly framework?: string;
   }>();
   readonly breadcrumbSelected = output<BreadcrumbSegment>();
   readonly breakpointToggled = output<number>();
@@ -934,6 +944,7 @@ export class SuperEditorComponent {
   readonly onViewportWheel = this.pointerSvc.onViewportWheel.bind(this.pointerSvc);
   readonly onRunScript = this.pointerSvc.onRunScript.bind(this.pointerSvc);
   readonly onDebugScript = this.pointerSvc.onDebugScript.bind(this.pointerSvc);
+  readonly onRunTest = this.pointerSvc.onRunTest.bind(this.pointerSvc);
   readonly onDebugTest = this.pointerSvc.onDebugTest.bind(this.pointerSvc);
   readonly onEditorKeydown = this.keyboardSvc.onEditorKeydown.bind(this.keyboardSvc);
   readonly commitTextInput = this.imeInputSvc.commitTextInput.bind(this.imeInputSvc);

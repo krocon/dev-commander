@@ -27,6 +27,12 @@ import {
   TestStatusFilter,
 } from './testing.models';
 import {
+  coverageTierFromPct,
+  moveToolbarFocus,
+  testStatusIconName,
+  testStatusIconTone,
+} from './testing-runners.helper';
+import {
   FlattenedTestTreeRow,
   TestRunnerService,
   formatTestDuration,
@@ -113,6 +119,36 @@ const TEST_EXPLORER_TABS: readonly { readonly id: TestExplorerTabId; readonly la
         >
           <dc-icon name="play" [size]="12" />
           <span>Run All</span>
+        </button>
+
+        <button
+          type="button"
+          class="dc-action-btn"
+          data-testid="test-run-coverage"
+          [disabled]="runner.isRunning()"
+          title="Run tests and collect line/branch coverage"
+          (click)="runner.runAll(true)"
+          (keydown)="onToolbarKeydown($event)"
+        >
+          <dc-icon name="flask" [size]="12" tone="accent" />
+          <span>Coverage</span>
+        </button>
+
+        <button
+          type="button"
+          class="dc-action-btn"
+          data-testid="test-run-watch"
+          [disabled]="runner.isRunning() || !runner.activeRunnerSupportsWatch()"
+          [title]="
+            runner.activeRunnerSupportsWatch()
+              ? 'Run active runner in native watch mode'
+              : 'Active runner does not support native watch mode (use Live Unit Testing)'
+          "
+          (click)="runner.runAll(false, true)"
+          (keydown)="onToolbarKeydown($event)"
+        >
+          <dc-icon name="clock" [size]="12" tone="muted" />
+          <span>Watch</span>
         </button>
 
         <button
@@ -397,6 +433,15 @@ const TEST_EXPLORER_TABS: readonly { readonly id: TestExplorerTabId; readonly la
                     </div>
 
                     <div class="dc-failure-actions">
+                      <button
+                        type="button"
+                        class="dc-action-btn"
+                        data-testid="test-inspector-fix-with-agent"
+                        (click)="fixWithAgentRequested.emit(failedNode)"
+                      >
+                        <dc-icon name="bot" [size]="12" tone="warning" />
+                        <span>Fix with Agent</span>
+                      </button>
                       @if (failedNode.failure?.diff) {
                         <button
                           type="button"
@@ -1386,70 +1431,15 @@ export class TestExplorerComponent {
   }
 
   onToolbarKeydown(event: KeyboardEvent): void {
-    if (
-      event.key !== 'ArrowRight' &&
-      event.key !== 'ArrowLeft' &&
-      event.key !== 'Home' &&
-      event.key !== 'End'
-    ) {
-      return;
-    }
-    const button = event.currentTarget as HTMLButtonElement | null;
-    const toolbar = button?.closest('[role="toolbar"]');
-    if (!toolbar || !button) {
-      return;
-    }
-    const buttons = Array.from(
-      toolbar.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'),
-    );
-    const idx = buttons.indexOf(button);
-    if (idx < 0 || buttons.length === 0) {
-      return;
-    }
-    event.preventDefault();
-    let next = idx;
-    if (event.key === 'ArrowRight') {
-      next = (idx + 1) % buttons.length;
-    } else if (event.key === 'ArrowLeft') {
-      next = (idx - 1 + buttons.length) % buttons.length;
-    } else if (event.key === 'Home') {
-      next = 0;
-    } else if (event.key === 'End') {
-      next = buttons.length - 1;
-    }
-    buttons[next]?.focus();
+    moveToolbarFocus(event);
   }
 
   statusIconName(status: TestStatus): DcIconName {
-    switch (status) {
-      case 'passed':
-        return 'test-pass';
-      case 'failed':
-        return 'test-fail';
-      case 'skipped':
-        return 'test-skip';
-      case 'running':
-        return 'spinner';
-      case 'error':
-        return 'error';
-      case 'pending':
-        return 'clock';
-    }
+    return testStatusIconName(status);
   }
 
   statusIconTone(status: TestStatus): DcIconTone {
-    switch (status) {
-      case 'passed':
-        return 'success';
-      case 'failed':
-      case 'error':
-        return 'danger';
-      case 'running':
-        return 'accent';
-      case 'skipped':
-      case 'pending':
-        return 'muted';
-    }
+    return testStatusIconTone(status);
   }
 
   formatDuration(durationMs?: number | null): string {
@@ -1495,13 +1485,7 @@ export class TestExplorerComponent {
   }
 
   coverageTier(pct: number): 'high' | 'mid' | 'low' {
-    if (pct >= 80) {
-      return 'high';
-    }
-    if (pct >= 60) {
-      return 'mid';
-    }
-    return 'low';
+    return coverageTierFromPct(pct);
   }
 
   emitLocation(filePath: string, line: number, column = 1, label?: string): void {

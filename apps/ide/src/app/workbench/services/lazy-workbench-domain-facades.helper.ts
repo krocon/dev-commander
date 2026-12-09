@@ -505,6 +505,7 @@ export function createToolDomainFacades(
   const testRunnerService = {
     liveTestingEnabled: computed(() => refs.testRunner()?.liveTestingEnabled() ?? false),
     gutterCoverageForFile: (path: string) => refs.testRunner()?.gutterCoverageForFile(path) ?? [],
+    testNodesForFile: (path: string) => refs.testRunner()?.testNodesForFile(path) ?? [],
     setWorkspaceRoot: (root?: string): void => {
       if (root !== undefined) host.setWorkspaceRoot(root);
       host.getLoaded('testRunner', refs.testRunner)?.setWorkspaceRoot(root);
@@ -512,6 +513,21 @@ export function createToolDomainFacades(
     resetWorkspace: (): void => host.getLoaded('testRunner', refs.testRunner)?.resetWorkspace(),
     notifyFilesChanged: async (paths: readonly string[]): Promise<void> => {
       await host.getLoaded('testRunner', refs.testRunner)?.notifyFilesChanged(paths);
+    },
+    planAffectedForFiles: async (changedFiles: readonly string[]) =>
+      (await host.loadTestRunner())?.planAffectedForFiles(changedFiles),
+    runAffectedForFiles: async (changedFiles: readonly string[]): Promise<void> => {
+      await (await host.loadTestRunner())?.runAffectedForFiles(changedFiles);
+    },
+    runTestAtLocation: async (
+      filePath: string,
+      testName: string,
+      testId?: string,
+      framework?: Parameters<
+        NonNullable<ReturnType<typeof refs.testRunner>>['runTestAtLocation']
+      >[3],
+    ): Promise<void> => {
+      await (await host.loadTestRunner())?.runTestAtLocation(filePath, testName, testId, framework);
     },
     runAll: async (): Promise<void> => {
       await (await host.loadTestRunner())?.runAll();

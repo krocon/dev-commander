@@ -361,6 +361,15 @@ export interface EditorCoverageLine {
   readonly hits: number;
 }
 
+export interface EditorTestGutterMarker {
+  readonly lineNumber: number;
+  readonly testId: string;
+  readonly testName: string;
+  readonly fullName: string;
+  readonly framework?: string;
+  readonly status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'error';
+}
+
 export interface EditorLiveTemplate {
   readonly trigger: string;
   readonly description: string;

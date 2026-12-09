@@ -150,6 +150,8 @@ import type {
   WorkspaceTask,
   WorkspaceTrustState,
   WorktreeDeletionReport,
+  StructuredTestRunReport,
+  TestRunnerDescriptor,
 } from './ipc-types';
 
 export interface RustIpcContractFixtures {

@@ -16,6 +16,7 @@ import {
   EditorCoverageLine,
   EditorInlineDebugValue,
   EditorInlineDiagnostic,
+  EditorTestGutterMarker,
   StructureSymbol,
   detectLanguageFromPath,
   detectSystemScreenReaderPreference,
@@ -476,6 +477,27 @@ export class WorkbenchComputedService {
       status: item.status,
       hits: item.hits,
     }));
+  });
+
+  readonly activeEditorTestMarkers = computed<readonly EditorTestGutterMarker[]>(() => {
+    const path = this.activeFileDisplayPath();
+    if (!path) {
+      return [];
+    }
+    const markers: EditorTestGutterMarker[] = [];
+    for (const node of this.wb.testRunnerService.testNodesForFile(path)) {
+      if (node.line && node.line > 0) {
+        markers.push({
+          lineNumber: node.line,
+          testId: node.id,
+          testName: node.label,
+          fullName: node.fullName,
+          framework: node.framework,
+          status: node.status,
+        });
+      }
+    }
+    return markers;
   });
 
   readonly activeEditorInlineDiagnostics = computed<readonly EditorInlineDiagnostic[]>(() => {

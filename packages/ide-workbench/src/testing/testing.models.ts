@@ -1,5 +1,91 @@
 import { InjectionToken } from '@angular/core';
-export type TestFramework = 'vitest' | 'jest' | 'playwright' | 'node' | 'cargo' | 'nextest';
+export type TestFramework =
+  | 'vitest'
+  | 'jest'
+  | 'playwright'
+  | 'node'
+  | 'cargo'
+  | 'nextest'
+  | 'pytest'
+  | 'unittest'
+  | 'junitMaven'
+  | 'junitGradle'
+  | 'goTest'
+  | 'dotnet'
+  | 'phpunit';
+
+export type TestRunnerSource = 'builtIn' | 'languagePack';
+
+export type TestOutputFormat =
+  | 'vitestJson'
+  | 'jestJson'
+  | 'playwrightJson'
+  | 'nodeTap'
+  | 'cargoText'
+  | 'nextestText'
+  | 'junitXml'
+  | 'pytestText'
+  | 'unittestText'
+  | 'goTestJson'
+  | 'dotnetTrx'
+  | 'genericLine';
+
+export interface DeclarativeRunnerCommands {
+  readonly program: string;
+  readonly runArgs: readonly string[];
+  readonly discoverArgs: readonly string[];
+  readonly singleTestArgs: readonly string[];
+  readonly failedOnlyArgs: readonly string[];
+  readonly watchArgs: readonly string[];
+  readonly coverageArgs: readonly string[];
+  readonly testFnRegex?: string | null;
+}
+
+export interface TestRunnerDescriptor {
+  readonly id: string;
+  readonly displayName: string;
+  readonly language: string;
+  readonly framework?: TestFramework | null;
+  readonly configMarkers: readonly string[];
+  readonly filePatterns: readonly string[];
+  readonly supportsWatch: boolean;
+  readonly supportsCoverage: boolean;
+  readonly supportsDebug: boolean;
+  readonly supportsSingleTest: boolean;
+  readonly supportsFailedOnly: boolean;
+  readonly debugAdapterId?: string | null;
+  readonly outputFormat: TestOutputFormat;
+  readonly coverageFormats: readonly CoverageFormat[];
+  readonly source: TestRunnerSource;
+  readonly languagePackId?: string | null;
+  readonly commands?: DeclarativeRunnerCommands | null;
+}
+
+export interface StructuredTestFailure {
+  readonly testId: string;
+  readonly name: string;
+  readonly filePath?: string | null;
+  readonly line?: number | null;
+  readonly status: TestStatus;
+  readonly durationMs: number;
+  readonly message: string;
+  readonly diff?: AssertionDiff | null;
+  readonly stackTrace: readonly TestStackFrame[];
+  readonly stackTraceTruncated: boolean;
+  readonly omittedFrames: number;
+  readonly excerpt?: string | null;
+}
+
+export interface StructuredTestRunReport {
+  readonly runId: string;
+  readonly framework: TestFramework;
+  readonly scope: TestRunScope;
+  readonly passed: boolean;
+  readonly summary: TestRunSummary;
+  readonly affectedFiles: readonly string[];
+  readonly failures: readonly StructuredTestFailure[];
+  readonly omittedFailures: number;
+}
 
 export type TestNodeKind = 'workspace' | 'package' | 'file' | 'suite' | 'test';
 
@@ -174,7 +260,14 @@ export interface CoverageSummaryRow {
   readonly firstUncoveredLine?: number | null;
 }
 
-export type CoverageFormat = 'lcov' | 'istanbulJson' | 'llvmCovJson';
+export type CoverageFormat =
+  | 'lcov'
+  | 'istanbulJson'
+  | 'llvmCovJson'
+  | 'coveragePyJson'
+  | 'coberturaXml'
+  | 'jacocoXml'
+  | 'goCoverProfile';
 
 export interface CoverageReport {
   readonly format: CoverageFormat;
@@ -195,6 +288,7 @@ export type ImpactReason =
   | 'testFileModified'
   | 'namingConvention'
   | 'importDependency'
+  | 'archImportGraph'
   | 'rustModuleOwnership'
   | 'rustCrateMembership'
   | 'configFallback';
@@ -306,6 +400,7 @@ export interface TestBackendApi {
     workspaceRoot?: string,
     discoveredTests?: readonly TestNode[],
   ): Promise<LiveTestingPlan>;
+  listRunners?(): Promise<readonly TestRunnerDescriptor[]>;
   startLiveWatch?(
     workspaceRoot: string,
     onPlan: (plan: LiveTestingPlan) => void,

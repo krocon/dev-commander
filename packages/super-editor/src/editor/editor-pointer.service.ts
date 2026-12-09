@@ -778,11 +778,25 @@ export class EditorPointerService {
     this.se.debugScript.emit(scriptName);
   }
 
-  onDebugTest(event: MouseEvent, testName: string, line: number): void {
+  onRunTest(
+    event: MouseEvent,
+    testName: string,
+    line: number,
+    testId?: string,
+    framework?: string,
+  ): void {
     event.stopPropagation();
     const filePath = this.se.render.activeBuffer()?.path ?? '';
     if (filePath) {
-      this.se.debugTest.emit({ filePath, line, testName });
+      this.se.runTest.emit({ filePath, line, testName, testId, framework });
+    }
+  }
+
+  onDebugTest(event: MouseEvent, testName: string, line: number, framework?: string): void {
+    event.stopPropagation();
+    const filePath = this.se.render.activeBuffer()?.path ?? '';
+    if (filePath) {
+      this.se.debugTest.emit({ filePath, line, testName, framework });
     }
   }
 

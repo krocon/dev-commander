@@ -33,6 +33,7 @@ import {
   EditorInlineDebugValue,
   EditorInlineDiagnostic,
   EditorRemotePresence,
+  EditorTestGutterMarker,
 } from './editor-intelligence.models';
 import {
   WrappedCaretCoords,
@@ -78,6 +79,7 @@ export interface RenderedLine {
   readonly gutterKind: DecorationKind | null;
   readonly runnableScript: string | null;
   readonly runnableTest: string | null;
+  readonly testMarker: EditorTestGutterMarker | null;
   readonly foldRange: FoldRange | null;
   readonly isFoldedHeader: boolean;
   readonly foldedLineCount: number;
@@ -268,9 +270,27 @@ export function detectRunnableTestName(lineText: string): string | null {
   if (pyTest?.[1]) {
     return pyTest[1];
   }
-  const goTest = /^func\s+(Test[A-Za-z0-9_]+)\s*\(/.exec(trimmed);
+  const pyClass = /^class\s+(Test[A-Za-z0-9_]+)\s*[:(]/.exec(trimmed);
+  if (pyClass?.[1]) {
+    return pyClass[1];
+  }
+  const goTest = /^func\s+((?:Test|Benchmark|Fuzz)[A-Za-z0-9_]+)\s*\(/.exec(trimmed);
   if (goTest?.[1]) {
     return goTest[1];
+  }
+  const javaMethod =
+    /^(?:(?:public|protected|private|static|final)\s+)*void\s+(test[A-Za-z0-9_]*)\s*\(/.exec(
+      trimmed,
+    );
+  if (javaMethod?.[1]) {
+    return javaMethod[1];
+  }
+  const phpMethod =
+    /^(?:(?:public|protected|private|static|final)\s+)*function\s+(test[A-Za-z0-9_]+)\s*\(/.exec(
+      trimmed,
+    );
+  if (phpMethod?.[1]) {
+    return phpMethod[1];
   }
   const rustTest = /^(?:pub\s+)?(?:async\s+)?fn\s+(test_[A-Za-z0-9_]+)\s*\(/.exec(trimmed);
   if (rustTest?.[1]) {
@@ -289,6 +309,7 @@ export interface BuildRenderedOptions {
   readonly gitHunks: readonly EditorGitHunk[];
   readonly breakpoints: readonly EditorBreakpoint[];
   readonly coverageLines: readonly EditorCoverageLine[];
+  readonly testMarkers?: readonly EditorTestGutterMarker[];
   readonly blameAnnotations: readonly EditorBlameAnnotation[];
   readonly inlineDebugValues: readonly EditorInlineDebugValue[];
   readonly inlineDiagnostics: readonly EditorInlineDiagnostic[];
@@ -602,6 +623,11 @@ export function buildRenderedLines(
     coverageByLine.set(cov.lineNumber, cov);
   }
 
+  const testMarkerByLine = new Map<number, EditorTestGutterMarker>();
+  for (const marker of opts.testMarkers ?? []) {
+    testMarkerByLine.set(marker.lineNumber, marker);
+  }
+
   const blameByLine = new Map<number, EditorBlameAnnotation>();
   if (opts.showInlineBlame) {
     for (const b of opts.blameAnnotations) {
@@ -839,7 +865,8 @@ export function buildRenderedLines(
       wholeLineDecoClass: wholeLineDeco ? DECO_CLASS_MAP[wholeLineDeco.kind] : '',
       gutterKind,
       runnableScript: line.runnableScript ?? null,
-      runnableTest: detectRunnableTestName(text),
+      runnableTest: testMarkerByLine.get(line.lineNumber)?.testName ?? detectRunnableTestName(text),
+      testMarker: testMarkerByLine.get(line.lineNumber) ?? null,
       foldRange,
       isFoldedHeader,
       foldedLineCount,

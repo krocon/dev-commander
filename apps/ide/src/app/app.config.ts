@@ -50,7 +50,6 @@ import {
   LayoutPersistenceAdapter,
   createLazyBackendProxy,
 } from '@dev-commander/ui-kit';
-import { createLspBackend } from './core/backend/domains/lsp-backend';
 import {
   createWorkspaceBackend,
   createWorkspacePackagesBackend,
@@ -191,7 +190,14 @@ export const appConfig: ApplicationConfig = {
           { isBrowserFake: !isDesktopRuntime() },
         ),
     },
-    { provide: LSP_BACKEND_API, useFactory: createLspBackend },
+    {
+      provide: LSP_BACKEND_API,
+      useFactory: () =>
+        lazyBackend(
+          () => import('./core/backend/domains/lsp-backend').then((m) => m.createLspBackend()),
+          { isDesktopLive: isDesktopRuntime() },
+        ),
+    },
     {
       provide: DATABASE_BACKEND_API,
       useFactory: () =>
