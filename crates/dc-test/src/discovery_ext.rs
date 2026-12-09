@@ -3,7 +3,8 @@
 //! Surefire & Gradle), Go (`*_test.go` incl. `t.Run` subtests & `Benchmark*`), .NET (`*.cs`),
 //! PHPUnit (`*Test.php`), and declarative language-pack runners.
 
-use crate::discovery::{detect_frameworks, discover_workspace_tests, workspace_walker};
+use crate::declarative_runner::discover_declarative_pack_tests;
+use crate::discovery::{discover_workspace_tests, workspace_walker};
 use crate::discovery_polyglot::{
     infer_dotnet_project_name, infer_go_package_name, infer_java_package_display,
     infer_php_package_name, parse_csharp_tests, parse_go_tests, parse_java_tests, parse_php_tests,
@@ -186,12 +187,17 @@ pub fn discover_workspace_tests_with_options(
 
     // 1. Run base JS/TS + Rust discovery (which already calls `detect_frameworks` including extended).
     let mut base = discover_workspace_tests(workspace_root)?;
-    let frameworks = detect_frameworks(workspace_root)?;
-    base.frameworks = frameworks.clone();
+    let frameworks = base.frameworks.clone();
 
     let has_pytest = frameworks
         .iter()
         .any(|f| f.framework == TestFramework::Pytest);
+    let has_explicit_pytest_marker = frameworks.iter().any(|f| {
+        f.framework == TestFramework::Pytest
+            && !f.config_path.ends_with(".py")
+            && !f.config_path.is_empty()
+            || f.config_path.ends_with("conftest.py")
+    });
     let has_unittest = frameworks
         .iter()
         .any(|f| f.framework == TestFramework::Unittest);
@@ -218,15 +224,18 @@ pub fn discover_workspace_tests_with_options(
             HashMap::new()
         };
 
-    // If pytest was detected only heuristically (no pytest.ini/pyproject pytest section) AND live
-    // collect failed while unittest tests exist, fall back cleanly to `Unittest`.
-    let default_py_fw = if has_pytest {
-        TestFramework::Pytest
-    } else if has_unittest {
-        TestFramework::Unittest
-    } else {
-        TestFramework::Pytest
-    };
+    // When pytest was only inferred heuristically (no pytest.ini/pyproject/conftest marker)
+    // and live collect yielded nothing, let `unittest.TestCase` files fall back to `Unittest`.
+    let default_py_fw =
+        if has_pytest && (has_explicit_pytest_marker || !live_pytest_nodeids.is_empty()) {
+            TestFramework::Pytest
+        } else if has_unittest {
+            TestFramework::Unittest
+        } else if has_pytest {
+            TestFramework::Pytest
+        } else {
+            TestFramework::Unittest
+        };
 
     let mut package_files: BTreeMap<(String, TestFramework), Vec<TestNode>> = BTreeMap::new();
     let mut candidate_paths: Vec<PathBuf> = Vec::new();
@@ -263,7 +272,7 @@ pub fn discover_workspace_tests_with_options(
             let uses_unittest_only = (source.contains("unittest.TestCase")
                 || source.contains("from unittest import TestCase"))
                 && !source.contains("pytest")
-                && !has_pytest;
+                && (!has_explicit_pytest_marker && live_pytest_nodeids.is_empty());
             let fw = if uses_unittest_only {
                 TestFramework::Unittest
             } else {
@@ -312,6 +321,7 @@ pub fn discover_workspace_tests_with_options(
             full_name: rel_path.clone(),
             kind: TestNodeKind::File,
             framework: fw,
+            runner_id: None,
             file_path: Some(rel_path),
             line: Some(1),
             column: Some(1),
@@ -341,6 +351,7 @@ pub fn discover_workspace_tests_with_options(
             full_name: pkg_name,
             kind: TestNodeKind::Package,
             framework: fw,
+            runner_id: None,
             file_path: None,
             line: None,
             column: None,
@@ -350,6 +361,28 @@ pub fn discover_workspace_tests_with_options(
             failure: None,
             children: files,
         });
+    }
+
+    // 3. Merge declarative language-pack (`019`) test runners registered in `TestRunnerRegistry`.
+    let (pack_frameworks, pack_roots) = discover_declarative_pack_tests(workspace_root, options);
+    for fw in pack_frameworks {
+        if !base.frameworks.iter().any(|existing| {
+            existing.runner_id == fw.runner_id
+                && existing.framework == fw.framework
+                && existing.config_path == fw.config_path
+        }) {
+            base.frameworks.push(fw);
+        }
+    }
+    for root in pack_roots {
+        base.total_files += root
+            .children
+            .iter()
+            .filter(|c| c.kind == TestNodeKind::File)
+            .count();
+        base.total_suites += root.count_suites();
+        base.total_tests += root.count_tests();
+        base.roots.push(root);
     }
 
     Ok(base)
@@ -492,6 +525,7 @@ fn merge_pytest_collected_nodeids(
                 full_name: nodeid.clone(),
                 kind: TestNodeKind::Test,
                 framework: TestFramework::Pytest,
+                runner_id: None,
                 file_path: Some(rel_path.to_string()),
                 line,
                 column: Some(1),
@@ -509,6 +543,7 @@ fn merge_pytest_collected_nodeids(
                 full_name: nodeid.clone(),
                 kind: TestNodeKind::Test,
                 framework: TestFramework::Pytest,
+                runner_id: None,
                 file_path: Some(rel_path.to_string()),
                 line,
                 column: Some(1),
@@ -531,6 +566,7 @@ fn merge_pytest_collected_nodeids(
             full_name: full,
             kind: TestNodeKind::Suite,
             framework: TestFramework::Pytest,
+            runner_id: None,
             file_path: Some(rel_path.to_string()),
             line: cls_line,
             column: Some(1),
@@ -573,6 +609,7 @@ pub fn parse_python_tests(source: &str, rel_path: &str, framework: TestFramework
                 full_name,
                 kind: TestNodeKind::Suite,
                 framework,
+                runner_id: None,
                 file_path: Some(rel_path.to_string()),
                 line: Some(cls_line),
                 column: Some(1),
@@ -681,6 +718,7 @@ pub fn parse_python_tests(source: &str, rel_path: &str, framework: TestFramework
                         full_name,
                         kind: TestNodeKind::Test,
                         framework,
+                        runner_id: None,
                         file_path: Some(rel_path.to_string()),
                         line: Some(line_no),
                         column: Some((indent + 1) as u32),
@@ -703,6 +741,7 @@ pub fn parse_python_tests(source: &str, rel_path: &str, framework: TestFramework
                         full_name,
                         kind: TestNodeKind::Test,
                         framework,
+                        runner_id: None,
                         file_path: Some(rel_path.to_string()),
                         line: Some(line_no),
                         column: Some(1),
@@ -739,6 +778,7 @@ fn record_fw(
         .entry((root_dir.to_string(), framework))
         .or_insert_with(|| DetectedFramework {
             framework,
+            runner_id: None,
             config_path: config_path.to_string(),
             root_dir: root_dir.to_string(),
         });

@@ -3,22 +3,60 @@
 //! JUnit 5 (Maven Surefire & Gradle), Go (`go test` incl. subtests & benchmarks), .NET, PHPUnit.
 
 use crate::models::{CargoLaunchSpec, LaunchConfiguration, LaunchRequestKind};
-use dc_core::DcResult;
+use dc_core::{DcError, DcErrorCode, DcResult, resolve_confined_path};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+/// Resolves and verifies that `file_path` stays confined inside `workspace_root` (rejecting
+/// `..` traversal or symlinks escaping the workspace before reading any Java/Cargo files).
+fn confine_test_file_path(workspace_root: &Path, file_path: &Path) -> DcResult<PathBuf> {
+    if file_path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(DcError::with_path(
+            DcErrorCode::InvalidPath,
+            "test file path escapes workspace root via parent traversal",
+            file_path,
+        ));
+    }
+    let joined = if file_path.is_absolute() {
+        file_path.to_path_buf()
+    } else {
+        workspace_root.join(file_path)
+    };
+    if workspace_root.exists() && joined.exists() {
+        return resolve_confined_path(workspace_root, &joined);
+    }
+    // Lexical check when file/workspace is virtual (e.g. unit test paths not yet on disk).
+    if file_path.is_absolute() {
+        let canon_ws = workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_root.to_path_buf());
+        if !joined.starts_with(workspace_root) && !joined.starts_with(&canon_ws) {
+            return Err(DcError::with_path(
+                DcErrorCode::InvalidPath,
+                "test file path is outside workspace root",
+                file_path,
+            ));
+        }
+    }
+    Ok(joined)
+}
 
 /// Generates a zero-configuration [`LaunchConfiguration`] for debugging a test file or single test
-/// across all supported languages and test frameworks.
+/// across all languages with a registered DAP adapter in `dc-debug`.
 pub fn build_zero_config_test_launch(
     workspace_root: &Path,
     file_path: &Path,
     test_name: Option<&str>,
     runner_hint: Option<&str>,
 ) -> DcResult<LaunchConfiguration> {
-    let ext = file_path
+    let confined_file = confine_test_file_path(workspace_root, file_path)?;
+    let ext = confined_file
         .extension()
         .and_then(OsStr::to_str)
         .unwrap_or_default()
@@ -26,7 +64,7 @@ pub fn build_zero_config_test_launch(
     let runner = runner_hint.unwrap_or_default().to_ascii_lowercase();
     let trimmed_test = test_name.map(str::trim).filter(|s| !s.is_empty());
     let label = trimmed_test.unwrap_or_else(|| {
-        file_path
+        confined_file
             .file_name()
             .and_then(OsStr::to_str)
             .unwrap_or("test")
@@ -35,7 +73,7 @@ pub fn build_zero_config_test_launch(
     if matches!(runner.as_str(), "cargo" | "nextest") || ext == "rs" {
         return Ok(build_cargo_test_launch(
             workspace_root,
-            file_path,
+            &confined_file,
             trimmed_test,
             label,
         ));
@@ -46,7 +84,7 @@ pub fn build_zero_config_test_launch(
             runner == "unittest" || (runner.is_empty() && !has_pytest_marker(workspace_root));
         return Ok(build_python_test_launch(
             workspace_root,
-            file_path,
+            &confined_file,
             trimmed_test,
             label,
             is_unittest,
@@ -60,7 +98,7 @@ pub fn build_zero_config_test_launch(
     {
         return Ok(build_java_test_launch(
             workspace_root,
-            file_path,
+            &confined_file,
             trimmed_test,
             label,
             &runner,
@@ -70,32 +108,29 @@ pub fn build_zero_config_test_launch(
     if matches!(runner.as_str(), "go" | "gotest") || ext == "go" {
         return Ok(build_go_test_launch(
             workspace_root,
-            file_path,
+            &confined_file,
             trimmed_test,
             label,
         ));
     }
 
     if runner == "dotnet" || ext == "cs" || ext == "fs" {
-        return Ok(build_dotnet_test_launch(
-            workspace_root,
-            trimmed_test,
-            label,
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "No DAP debug adapter is registered for .NET tests (dotnet test supports Run/Coverage only).",
         ));
     }
 
     if runner == "phpunit" || ext == "php" {
-        return Ok(build_phpunit_test_launch(
-            workspace_root,
-            file_path,
-            trimmed_test,
-            label,
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "No DAP debug adapter is registered for PHPUnit tests (PHPUnit supports Run/Coverage only).",
         ));
     }
 
     Ok(build_js_ts_test_launch(
         workspace_root,
-        file_path,
+        &confined_file,
         trimmed_test,
         label,
         &runner,
@@ -295,54 +330,6 @@ fn build_go_test_launch(
     }
 }
 
-fn build_dotnet_test_launch(
-    workspace_root: &Path,
-    test_name: Option<&str>,
-    label: &str,
-) -> LaunchConfiguration {
-    let mut args = vec!["test".to_owned()];
-    if let Some(name) = test_name {
-        args.push("--filter".to_owned());
-        args.push(format!("FullyQualifiedName~{name}"));
-    }
-    LaunchConfiguration {
-        name: format!("Debug .NET Test: {label}"),
-        r#type: "coreclr".to_owned(),
-        request: LaunchRequestKind::Launch,
-        runtime_executable: Some("dotnet".to_owned()),
-        args,
-        cwd: Some(workspace_root.to_string_lossy().into_owned()),
-        console: Some("integratedTerminal".to_owned()),
-        ..LaunchConfiguration::default()
-    }
-}
-
-fn build_phpunit_test_launch(
-    workspace_root: &Path,
-    file_path: &Path,
-    test_name: Option<&str>,
-    label: &str,
-) -> LaunchConfiguration {
-    let rel = normalize_rel(file_path, workspace_root);
-    let mut args = Vec::new();
-    if let Some(name) = test_name {
-        let short = name.rsplit("::").next().unwrap_or(name);
-        args.push("--filter".to_owned());
-        args.push(short.to_owned());
-    }
-    args.push(rel);
-    LaunchConfiguration {
-        name: format!("Debug PHPUnit: {label}"),
-        r#type: "php".to_owned(),
-        request: LaunchRequestKind::Launch,
-        runtime_executable: Some("phpunit".to_owned()),
-        args,
-        cwd: Some(workspace_root.to_string_lossy().into_owned()),
-        console: Some("integratedTerminal".to_owned()),
-        ..LaunchConfiguration::default()
-    }
-}
-
 fn build_js_ts_test_launch(
     workspace_root: &Path,
     file_path: &Path,
@@ -513,12 +500,21 @@ fn escape_go_regex_segment(seg: &str) -> String {
 }
 
 fn find_nearest_cargo_package(file_path: &Path, workspace_root: &Path) -> Option<String> {
-    let mut cursor = file_path.parent()?;
-    loop {
+    let canon_ws = workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    let canon_file = file_path
+        .canonicalize()
+        .unwrap_or_else(|_| file_path.to_path_buf());
+    if !canon_file.starts_with(&canon_ws) && !file_path.starts_with(workspace_root) {
+        return None;
+    }
+    let mut cursor = canon_file.parent()?;
+    while cursor.starts_with(&canon_ws) {
         if let Some(name) = read_cargo_package_name(cursor) {
             return Some(name);
         }
-        if cursor == workspace_root {
+        if cursor == canon_ws {
             break;
         }
         cursor = cursor.parent()?;
@@ -631,5 +627,77 @@ mod tests {
             bench.args,
             vec!["-test.run", "^$", "-test.bench", "^BenchmarkAdd$"]
         );
+    }
+
+    #[test]
+    fn rejects_unregistered_dotnet_phpunit_and_enforces_workspace_confinement() {
+        let dir = TempDir::new().expect("tempdir");
+
+        // Mittel-5: dotnet and phpunit have no registered DAP adapter in dc-debug.
+        let dotnet_err = build_zero_config_test_launch(
+            dir.path(),
+            &dir.path().join("Tests/CalcTests.cs"),
+            Some("CalcTests.TestAdd"),
+            Some("dotnet"),
+        )
+        .expect_err("dotnet debug launch must return honest unsupported error");
+        assert_eq!(dotnet_err.code, DcErrorCode::InvalidInput);
+
+        let php_err = build_zero_config_test_launch(
+            dir.path(),
+            &dir.path().join("tests/CalcTest.php"),
+            Some("testAdd"),
+            Some("phpunit"),
+        )
+        .expect_err("phpunit debug launch must return honest unsupported error");
+        assert_eq!(php_err.code, DcErrorCode::InvalidInput);
+
+        // Niedrig-4: path traversal and outside-workspace absolute paths are rejected.
+        let trav_err = build_zero_config_test_launch(
+            dir.path(),
+            Path::new("../escape/EvilTest.java"),
+            Some("testEvil"),
+            Some("junitMaven"),
+        )
+        .expect_err("parent traversal must be rejected");
+        assert_eq!(trav_err.code, DcErrorCode::InvalidPath);
+
+        let outside = TempDir::new().expect("outside tempdir");
+        let outside_file = outside.path().join("OutsideTest.java");
+        fs::write(&outside_file, "package evil;\nclass OutsideTest {}\n").expect("write outside");
+        let abs_err = build_zero_config_test_launch(
+            dir.path(),
+            &outside_file,
+            Some("testOutside"),
+            Some("junitMaven"),
+        )
+        .expect_err("outside absolute path must be rejected");
+        assert_eq!(abs_err.code, DcErrorCode::PermissionDenied);
+
+        // Every supported language produces a launch type recognized by dc-debug's adapter registry.
+        for (rel, hint) in [
+            ("src/math.spec.ts", "vitest"),
+            ("src/math.test.mjs", "node"),
+            ("crates/demo/src/lib.rs", "cargo"),
+            ("tests/test_calc.py", "pytest"),
+            ("tests/test_calc.py", "unittest"),
+            ("src/test/java/CalcTest.java", "junitMaven"),
+            ("src/test/java/CalcTest.java", "junitGradle"),
+            ("calc/calc_test.go", "goTest"),
+        ] {
+            let cfg = build_zero_config_test_launch(
+                dir.path(),
+                &dir.path().join(rel),
+                Some("test_case"),
+                Some(hint),
+            )
+            .unwrap_or_else(|e| panic!("expected supported launch for {hint}: {e}"));
+            let adapter = crate::models::DebugAdapterKind::from_launch_type(&cfg.r#type);
+            assert!(
+                adapter.is_some(),
+                "launch type '{}' for runner '{hint}' must be registered in DebugAdapterKind",
+                cfg.r#type
+            );
+        }
     }
 }

@@ -74,6 +74,8 @@ pub struct LanguageGrammarSpec {
 
 pub use crate::language_pack_runners::{
     LanguageEditorConfig, LanguagePackTestRunnerSpec, LanguageQueryPaths,
+    validate_declarative_runner_id, validate_declarative_runner_program,
+    validate_language_pack_test_runner,
 };
 
 /// Complete declarative manifest for a Dev Commander language pack.

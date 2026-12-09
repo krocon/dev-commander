@@ -4,8 +4,10 @@
 //! contributed by a Prompt `019` language pack (`LanguagePackManifest.test_runners`) is described
 //! through [`TestRunnerDescriptor`] and executed through [`TestRunnerAdapter`].
 
+use crate::declarative_runner::{validate_declarative_descriptor, validate_declarative_program};
 use crate::models::{
-    CoverageFormat, TestCaseResult, TestFramework, TestRunRequest, normalize_rel_path,
+    AssertionDiff, CoverageFormat, TestCaseResult, TestFailureDetail, TestFramework,
+    TestRunRequest, TestStatus, normalize_rel_path,
 };
 use crate::parsers::ParsedTestRun;
 use crate::parsers_ext::{parse_junit_xml, parse_pytest_text_output, parse_unittest_output};
@@ -173,6 +175,16 @@ impl TestRunnerAdapter for DeclarativeTestRunnerAdapter {
         request: &TestRunRequest,
         ctx: &RunnerExecutionContext,
     ) -> DcResult<TestCommandSpec> {
+        if !ctx.workspace_trusted {
+            return Err(DcError::with_path(
+                DcErrorCode::PermissionDenied,
+                format!(
+                    "Refusing to execute declarative test runner '{}' in Restricted Mode: trust this workspace first",
+                    self.descriptor.id
+                ),
+                &request.workspace_root,
+            ));
+        }
         let Some(ref cmds) = self.descriptor.commands else {
             return Err(DcError::new(
                 DcErrorCode::InvalidInput,
@@ -182,14 +194,14 @@ impl TestRunnerAdapter for DeclarativeTestRunnerAdapter {
                 ),
             ));
         };
-        if cmds.program.trim().is_empty() {
-            return Err(DcError::new(
-                DcErrorCode::InvalidInput,
-                format!(
-                    "declarative test runner '{}' has an empty program",
-                    self.descriptor.id
-                ),
-            ));
+        validate_declarative_program(&cmds.program)?;
+        for f in &request.target_files {
+            if f.split(['/', '\\']).any(|seg| seg == "..") {
+                return Err(DcError::new(
+                    DcErrorCode::InvalidPath,
+                    format!("declarative test runner target file '{f}' contains path traversal"),
+                ));
+            }
         }
 
         let cwd = PathBuf::from(&request.workspace_root);
@@ -270,9 +282,88 @@ impl TestRunnerAdapter for DeclarativeTestRunnerAdapter {
             TestOutputFormat::UnittestText => {
                 parse_unittest_output(raw.run_id, &format!("{}\n{}", raw.stdout, raw.stderr))
             }
-            _ => parse_pytest_text_output(raw.run_id, raw.stdout),
+            TestOutputFormat::GenericLine => {
+                parse_generic_line_output(raw.run_id, &self.descriptor.id, fw, raw.stdout)
+            }
+            _ => parse_pytest_text_output(raw.run_id, raw.stdout).or_else(|_| {
+                parse_generic_line_output(raw.run_id, &self.descriptor.id, fw, raw.stdout)
+            }),
         }
     }
+}
+
+fn parse_generic_line_output(
+    run_id: &str,
+    runner_id: &str,
+    framework: TestFramework,
+    stdout: &str,
+) -> DcResult<ParsedTestRun> {
+    let mut results = Vec::new();
+    for raw_line in stdout.lines() {
+        let trimmed = raw_line.trim();
+        let (status, rest) = if let Some(r) = trimmed
+            .strip_prefix("PASS ")
+            .or_else(|| trimmed.strip_prefix("OK "))
+        {
+            (TestStatus::Passed, r.trim())
+        } else if let Some(r) = trimmed
+            .strip_prefix("FAIL ")
+            .or_else(|| trimmed.strip_prefix("ERROR "))
+        {
+            (TestStatus::Failed, r.trim())
+        } else if let Some(r) = trimmed.strip_prefix("SKIP ") {
+            (TestStatus::Skipped, r.trim())
+        } else {
+            continue;
+        };
+        let (name_part, msg_part) = rest
+            .split_once(" - ")
+            .map(|(n, m)| (n.trim(), Some(m.trim())))
+            .unwrap_or((rest, None));
+        if name_part.is_empty() {
+            continue;
+        }
+        let failure = if status == TestStatus::Failed {
+            let msg = msg_part.unwrap_or("Test failed").to_string();
+            let diff = msg
+                .split_once("expected=")
+                .and_then(|(_, r)| r.split_once(" actual="))
+                .map(|(exp, act)| AssertionDiff {
+                    expected: exp.trim().to_string(),
+                    actual: act.trim().to_string(),
+                    operator: Some("==".to_string()),
+                });
+            Some(TestFailureDetail {
+                message: msg,
+                diff,
+                stack_frames: Vec::new(),
+                line: None,
+                raw_trace: None,
+            })
+        } else {
+            None
+        };
+        results.push(TestCaseResult {
+            test_id: format!("pack:{runner_id}:{name_part}"),
+            full_name: name_part.to_string(),
+            file_path: None,
+            line: None,
+            status,
+            duration_ms: 0,
+            failure,
+            stdout: None,
+            stderr: None,
+        });
+    }
+    if results.is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "no generic PASS/FAIL test results found in output",
+        ));
+    }
+    Ok(crate::parsers_ext::build_parsed_run_ext(
+        run_id, framework, results, 0,
+    ))
 }
 
 /// Returns all 13 built-in runner descriptors (JS/TS, Rust, Python, Java, Go, .NET, PHP).
@@ -519,7 +610,7 @@ pub fn builtin_runner_descriptors() -> Vec<TestRunnerDescriptor> {
             file_patterns: vec!["*Test.cs".into(), "*Tests.cs".into()],
             supports_watch: true,
             supports_coverage: true,
-            supports_debug: true,
+            supports_debug: false,
             supports_single_test: true,
             supports_failed_only: true,
             debug_adapter_id: None,
@@ -598,13 +689,24 @@ impl TestRunnerRegistry {
     }
 
     /// Registers a declarative runner descriptor contributed by a language pack (`019`).
-    pub fn register_declarative(&mut self, mut descriptor: TestRunnerDescriptor) {
+    /// Rejects descriptors whose ID, executable name, or regex fails security validation.
+    pub fn try_register_declarative(
+        &mut self,
+        mut descriptor: TestRunnerDescriptor,
+    ) -> DcResult<()> {
+        validate_declarative_descriptor(&descriptor)?;
         descriptor.source = TestRunnerSource::LanguagePack;
         let id = descriptor.id.clone();
         let adapter: Arc<dyn TestRunnerAdapter> =
             Arc::new(DeclarativeTestRunnerAdapter::new(descriptor.clone()));
         self.descriptors.insert(id.clone(), descriptor);
         self.custom_adapters.insert(id, adapter);
+        Ok(())
+    }
+
+    /// Registers a validated declarative runner descriptor contributed by a language pack (`019`).
+    pub fn register_declarative(&mut self, descriptor: TestRunnerDescriptor) {
+        let _ = self.try_register_declarative(descriptor);
     }
 
     /// Registers a custom Rust [`TestRunnerAdapter`] implementation.
@@ -629,7 +731,7 @@ impl TestRunnerRegistry {
         }
         for runner in runners {
             if !self.descriptors.contains_key(&runner.id) {
-                self.register_declarative(runner);
+                let _ = self.try_register_declarative(runner);
             }
         }
     }
@@ -652,4 +754,12 @@ pub fn list_registered_test_runners() -> Vec<TestRunnerDescriptor> {
         .read()
         .unwrap_or_else(|p| p.into_inner())
         .list_descriptors()
+}
+
+/// Resolves a registered custom/declarative [`TestRunnerAdapter`] from the global registry.
+pub fn resolve_custom_test_runner(runner_id: &str) -> Option<Arc<dyn TestRunnerAdapter>> {
+    global_test_runner_registry()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_custom_adapter(runner_id)
 }

@@ -1171,6 +1171,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         run_id: "run-1".to_string(),
         workspace_root: "/workspace".to_string(),
         framework: dc_test::TestFramework::Vitest,
+        runner_id: None,
         scope: dc_test::TestRunScope::All,
         target_files: Vec::new(),
         test_name_pattern: None,
@@ -1230,6 +1231,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         workspace_root: "/workspace".to_string(),
         frameworks: vec![dc_test::DetectedFramework {
             framework: dc_test::TestFramework::Vitest,
+            runner_id: None,
             config_path: "vitest.config.ts".to_string(),
             root_dir: "/workspace".to_string(),
         }],
@@ -2926,12 +2928,8 @@ fn run() -> Result<(), String> {
              export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {pretty};\n"
         );
         if let Some(parent) = fixtures_path.parent() {
-            fs::create_dir_all(parent).map_err(|err| {
-                format!(
-                    "Failed to create parent dir for {}: {err}",
-                    fixtures_path.display()
-                )
-            })?;
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("mkdir {}: {err}", fixtures_path.display()))?;
         }
         fs::write(&fixtures_path, ts_fixtures)
             .map_err(|err| format!("Failed to write {}: {err}", fixtures_path.display()))?;

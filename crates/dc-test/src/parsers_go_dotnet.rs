@@ -20,6 +20,15 @@ use std::path::Path;
 
 /// Parses a single `go test -json` NDJSON line for real-time streaming events.
 pub fn parse_go_test_json_line(line: &str) -> Option<StreamLineEvent> {
+    parse_go_test_json_line_with_module(line, None)
+}
+
+/// Parses a single `go test -json` NDJSON line with optional `go.mod` module prefix so streaming
+/// `test_id` values (`go:{pkg_rel}:{test_name}`) match batch `parse_go_test_json_output` 1:1.
+pub fn parse_go_test_json_line_with_module(
+    line: &str,
+    go_module: Option<&str>,
+) -> Option<StreamLineEvent> {
     let trimmed = line.trim();
     if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
         return None;
@@ -31,7 +40,8 @@ pub fn parse_go_test_json_line(line: &str) -> Option<StreamLineEvent> {
         return None;
     }
     let pkg = val.get("Package").and_then(Value::as_str).unwrap_or("");
-    let test_id = format!("go:{pkg}:{test_name}");
+    let pkg_rel = go_pkg_rel_dir(pkg, go_module);
+    let test_id = format!("go:{pkg_rel}:{test_name}");
 
     match action {
         "run" => Some(StreamLineEvent::TestStarted {

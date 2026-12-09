@@ -642,8 +642,12 @@ pub fn parse_coverage_auto_in_workspace(
         {
             return parse_llvm_cov_json(content);
         }
-        if val.get("files").and_then(Value::as_object).is_some()
-            && (val.get("meta").is_some() || val.get("totals").is_some())
+        if let Some(files_map) = val.get("files").and_then(Value::as_object)
+            && (val.get("meta").is_some()
+                || val.get("totals").is_some()
+                || files_map
+                    .values()
+                    .any(|entry| entry.get("executed_lines").is_some()))
         {
             return crate::coverage_ext::parse_coverage_py_json(content, workspace_root);
         }

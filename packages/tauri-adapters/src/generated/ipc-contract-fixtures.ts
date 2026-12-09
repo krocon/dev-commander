@@ -3286,7 +3286,7 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
         filePatterns: ['*Test.cs', '*Tests.cs'],
         supportsWatch: true,
         supportsCoverage: true,
-        supportsDebug: true,
+        supportsDebug: false,
         supportsSingleTest: true,
         supportsFailedOnly: true,
         outputFormat: 'dotnetTrx',

@@ -143,8 +143,8 @@ pub async fn execute_agent_run_tests(
     let file_path_owned = args.file_path.map(ToString::to_string);
     let changed_owned = args.changed_files.to_vec();
 
-    // Confinement & `.dcaiignore` validation off the async executor thread.
-    let (validated_file, validated_changed) = tokio::task::spawn_blocking(move || {
+    // Confinement, `.dcaiignore`, and Workspace Trust validation off the async executor thread.
+    let (validated_file, validated_changed, trusted) = tokio::task::spawn_blocking(move || {
         let vf = match file_path_owned
             .as_deref()
             .map(str::trim)
@@ -159,7 +159,8 @@ pub async fn execute_agent_run_tests(
                 vc.push(resolve_confined_not_ignored(&ws, ch).map_err(|e| e.message)?);
             }
         }
-        Ok::<_, String>((vf, vc))
+        let is_trusted = crate::trust::is_workspace_trusted(&ws);
+        Ok::<_, String>((vf, vc, is_trusted))
     })
     .await
     .map_err(|e| format!("Path validation join error: {e}"))??;
@@ -183,12 +184,19 @@ pub async fn execute_agent_run_tests(
     req.affected = args.affected;
     req.changed_files = validated_changed;
     req.failed_only = args.failed_only;
-    req.workspace_trusted = crate::trust::is_workspace_trusted(workspace_root);
+    req.workspace_trusted = trusted;
 
     let report_res = execute_structured_test_run(&req, Arc::clone(&atomic_cancel)).await;
     cancel_bridge.abort();
 
-    let report = report_res.map_err(|e| e.message)?;
+    let mut report = report_res.map_err(|e| e.message)?;
+    let ws_redact = workspace_root.to_path_buf();
+    report = tokio::task::spawn_blocking(move || {
+        redact_ignored_test_report(&ws_redact, &mut report);
+        report
+    })
+    .await
+    .map_err(|e| format!("Report redaction join error: {e}"))?;
     serde_json::to_string_pretty(&report)
         .map_err(|e| format!("Failed to serialize structured test report: {e}"))
 }
@@ -235,8 +243,15 @@ pub async fn execute_mcp_run_tests(ws_root: &Path, arguments: &Value) -> DcResul
         })
         .unwrap_or_default();
 
+    let runner_id = arguments
+        .get("runnerId")
+        .or_else(|| arguments.get("runner_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     let ws_val = ws_root.to_path_buf();
-    let (validated_file, validated_changed) = tokio::task::spawn_blocking(move || {
+    let (validated_file, validated_changed, trusted) = tokio::task::spawn_blocking(move || {
         let vf = match file_path_raw.as_deref() {
             Some(fp) => Some(resolve_confined_not_ignored(&ws_val, fp)?),
             None => None,
@@ -245,7 +260,8 @@ pub async fn execute_mcp_run_tests(ws_root: &Path, arguments: &Value) -> DcResul
         for ch in &changed_raw {
             vc.push(resolve_confined_not_ignored(&ws_val, ch)?);
         }
-        Ok::<_, DcError>((vf, vc))
+        let is_trusted = crate::trust::is_workspace_trusted(&ws_val);
+        Ok::<_, DcError>((vf, vc, is_trusted))
     })
     .await
     .map_err(|e| DcError::new(DcErrorCode::Internal, format!("task join error: {e}")))??;
@@ -254,12 +270,20 @@ pub async fn execute_mcp_run_tests(ws_root: &Path, arguments: &Value) -> DcResul
     req.filter = filter;
     req.file_path = validated_file;
     req.framework = framework;
+    req.runner_id = runner_id;
     req.affected = affected;
     req.changed_files = validated_changed;
     req.failed_only = failed_only;
-    req.workspace_trusted = crate::trust::is_workspace_trusted(ws_root);
+    req.workspace_trusted = trusted;
 
-    let report = execute_structured_test_run(&req, Arc::new(AtomicBool::new(false))).await?;
+    let mut report = execute_structured_test_run(&req, Arc::new(AtomicBool::new(false))).await?;
+    let ws_redact = ws_root.to_path_buf();
+    report = tokio::task::spawn_blocking(move || {
+        redact_ignored_test_report(&ws_redact, &mut report);
+        report
+    })
+    .await
+    .map_err(|e| DcError::new(DcErrorCode::Internal, format!("task join error: {e}")))?;
     serde_json::to_value(&report).map_err(|e| {
         DcError::new(
             DcErrorCode::Internal,
@@ -276,7 +300,10 @@ pub async fn run_structured_session_tests_gate(
 ) -> GateCheckResult {
     let started = Instant::now();
     let now_ms = now_epoch_ms();
-    let trusted = crate::trust::is_workspace_trusted(source_workspace_root);
+    let src_ws = source_workspace_root.to_path_buf();
+    let trusted = tokio::task::spawn_blocking(move || crate::trust::is_workspace_trusted(&src_ws))
+        .await
+        .unwrap_or(false);
 
     let mut req = StructuredTestRunRequest::new(effective_root.to_path_buf());
     req.workspace_trusted = trusted;
@@ -370,10 +397,17 @@ pub fn record_streamed_test_event(
                 stdout: stdout.clone(),
                 stderr: stderr.clone(),
             };
-            if let Some(existing) = results
-                .iter_mut()
-                .find(|r| r.test_id == item.test_id || r.full_name == item.full_name)
-            {
+            if let Some(existing) = results.iter_mut().find(|r| {
+                r.test_id == item.test_id
+                    || (r.full_name == item.full_name
+                        && (r.file_path == item.file_path
+                            || r.file_path.is_none()
+                            || item.file_path.is_none())
+                        && r.test_id
+                            .split(':')
+                            .take(2)
+                            .eq(item.test_id.split(':').take(2)))
+            }) {
                 if item.failure.is_some() || existing.failure.is_none() {
                     *existing = item;
                 }
@@ -391,6 +425,77 @@ pub fn record_streamed_test_event(
             *coverage = Some(report.clone());
         }
         _ => {}
+    }
+}
+
+/// Drops bare Go parent container failures (e.g. `go:gocalc:TestGoCalc` with no failure detail)
+/// when a subtest in the same package (`go:gocalc:TestGoCalc/add_fail`) already reported a failure.
+pub fn prune_redundant_go_parent_failures(results: &mut Vec<dc_test::TestCaseResult>) {
+    let subtest_parent_ids: std::collections::BTreeSet<String> = results
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.status,
+                dc_test::TestStatus::Failed | dc_test::TestStatus::Error
+            )
+        })
+        .filter_map(|r| r.test_id.rsplit_once('/').map(|(p, _)| p.to_string()))
+        .collect();
+    if subtest_parent_ids.is_empty() {
+        return;
+    }
+    results.retain(|r| !(r.failure.is_none() && subtest_parent_ids.contains(&r.test_id)));
+}
+
+/// Filters `.dcaiignore`-matched files and stack frames out of a [`dc_test::StructuredTestRunReport`]
+/// before returning it to built-in AI agents or external IDE-MCP clients.
+pub fn redact_ignored_test_report(
+    workspace_root: &Path,
+    report: &mut dc_test::StructuredTestRunReport,
+) {
+    let rules = AiIgnoreRules::load_from_workspace(workspace_root).unwrap_or_default();
+    let is_ignored_path = |raw: &str| -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let p = Path::new(trimmed);
+        let rel = if p.is_absolute() {
+            rel_display_path(workspace_root, p)
+        } else {
+            trimmed
+                .replace('\\', "/")
+                .trim_start_matches("./")
+                .to_string()
+        };
+        rules.is_ignored(&rel)
+    };
+
+    report.affected_files.retain(|f| !is_ignored_path(f));
+    for failure in &mut report.failures {
+        let mut dropped_frames = 0usize;
+        failure.stack_trace.retain(|frame| {
+            if is_ignored_path(&frame.file_path) {
+                dropped_frames += 1;
+                false
+            } else {
+                true
+            }
+        });
+        if dropped_frames > 0 {
+            failure.omitted_frames = failure.omitted_frames.saturating_add(dropped_frames);
+            failure.stack_trace_truncated = true;
+        }
+        let file_ignored = failure.file_path.as_deref().is_some_and(&is_ignored_path);
+        if file_ignored || dropped_frames > 0 {
+            if file_ignored {
+                failure.file_path = None;
+                failure.line = None;
+                failure.diff = None;
+                failure.message = "[redacted: path excluded by .dcaiignore]".to_string();
+            }
+            failure.excerpt = None;
+        }
     }
 }
 
@@ -514,5 +619,222 @@ mod tests {
         assert!(list.iter().any(|d| d.id == "junitMaven"));
         assert!(list.iter().any(|d| d.id == "junitGradle"));
         assert!(list.iter().any(|d| d.id == "goTest"));
+    }
+
+    #[test]
+    fn redact_ignored_test_report_strips_dcaiignore_paths_and_frames() {
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join(".dcaiignore"), "secrets/**\n.env*\n")
+            .expect("write .dcaiignore");
+
+        let mut report = StructuredTestRunReport {
+            run_id: "r-redact".into(),
+            framework: TestFramework::Pytest,
+            scope: TestRunScope::All,
+            passed: false,
+            summary: TestRunSummary {
+                run_id: "r-redact".into(),
+                framework: Some(TestFramework::Pytest),
+                total: 2,
+                passed: 0,
+                failed: 2,
+                skipped: 0,
+                errors: 0,
+                duration_ms: 10,
+                cancelled: false,
+            },
+            affected_files: vec!["tests/test_public.py".into(), "secrets/test_keys.py".into()],
+            failures: vec![
+                StructuredTestFailure {
+                    test_id: "pytest:secrets/test_keys.py::test_secret".into(),
+                    name: "test_secret".into(),
+                    file_path: Some("secrets/test_keys.py".into()),
+                    line: Some(12),
+                    status: TestStatus::Failed,
+                    duration_ms: 5,
+                    message: "assert 'API_KEY_LEAK' == 'x'".into(),
+                    diff: Some(AssertionDiff {
+                        expected: "x".into(),
+                        actual: "API_KEY_LEAK".into(),
+                        operator: Some("==".into()),
+                    }),
+                    stack_trace: vec![StackFrame {
+                        function_name: Some("test_secret".into()),
+                        file_path: "secrets/test_keys.py".into(),
+                        line: Some(12),
+                        column: None,
+                        raw: "secrets/test_keys.py:12".into(),
+                    }],
+                    stack_trace_truncated: false,
+                    omitted_frames: 0,
+                    excerpt: Some("API_KEY_LEAK".into()),
+                },
+                StructuredTestFailure {
+                    test_id: "pytest:tests/test_public.py::test_pub".into(),
+                    name: "test_pub".into(),
+                    file_path: Some("tests/test_public.py".into()),
+                    line: Some(4),
+                    status: TestStatus::Failed,
+                    duration_ms: 5,
+                    message: "assert 4 == 5".into(),
+                    diff: Some(AssertionDiff {
+                        expected: "5".into(),
+                        actual: "4".into(),
+                        operator: Some("==".into()),
+                    }),
+                    stack_trace: vec![
+                        StackFrame {
+                            function_name: Some("test_pub".into()),
+                            file_path: "tests/test_public.py".into(),
+                            line: Some(4),
+                            column: None,
+                            raw: "tests/test_public.py:4".into(),
+                        },
+                        StackFrame {
+                            function_name: Some("load_secret".into()),
+                            file_path: "secrets/loader.py".into(),
+                            line: Some(9),
+                            column: None,
+                            raw: "secrets/loader.py:9".into(),
+                        },
+                    ],
+                    stack_trace_truncated: false,
+                    omitted_frames: 0,
+                    excerpt: Some("secret_excerpt".into()),
+                },
+            ],
+            omitted_failures: 0,
+        };
+
+        redact_ignored_test_report(dir.path(), &mut report);
+        assert_eq!(report.affected_files, vec!["tests/test_public.py"]);
+        // Ignored test file failure is completely redacted (no secret leak!).
+        assert!(report.failures[0].file_path.is_none());
+        assert!(report.failures[0].diff.is_none());
+        assert!(report.failures[0].excerpt.is_none());
+        assert!(report.failures[0].stack_trace.is_empty());
+        assert!(report.failures[0].message.contains(".dcaiignore"));
+        assert!(!report.failures[0].message.contains("API_KEY_LEAK"));
+        // Public test keeps its public frame/diff but drops the ignored helper frame & excerpt.
+        assert_eq!(report.failures[1].stack_trace.len(), 1);
+        assert_eq!(
+            report.failures[1].stack_trace[0].file_path,
+            "tests/test_public.py"
+        );
+        assert!(report.failures[1].stack_trace_truncated);
+        assert_eq!(report.failures[1].omitted_frames, 1);
+        assert!(report.failures[1].excerpt.is_none());
+    }
+
+    #[test]
+    fn record_streamed_events_keeps_distinct_go_packages_and_prunes_parent_container() {
+        let mut results = Vec::new();
+        let mut out = Vec::new();
+        let mut cov = None;
+
+        // Two distinct Go packages with the same test name `TestAdd` must NOT collapse!
+        for (tid, fp) in [
+            ("go:pkg_a:TestAdd", Some("pkg_a/calc_test.go".to_string())),
+            ("go:pkg_b:TestAdd", Some("pkg_b/calc_test.go".to_string())),
+            ("go:pkg_a:TestSuite", None),
+            (
+                "go:pkg_a:TestSuite/sub_fail",
+                Some("pkg_a/suite_test.go".to_string()),
+            ),
+        ] {
+            let is_sub_fail = tid.ends_with("sub_fail");
+            let is_parent = tid.ends_with("TestSuite");
+            let ev = dc_test::TestRunEvent::TestFinished {
+                run_id: "r1".into(),
+                test_id: tid.into(),
+                full_name: tid.rsplit(':').next().unwrap_or(tid).into(),
+                file_path: fp,
+                line: None,
+                status: if is_sub_fail || is_parent {
+                    TestStatus::Failed
+                } else {
+                    TestStatus::Passed
+                },
+                duration_ms: 1,
+                failure: is_sub_fail.then(|| dc_test::TestFailureDetail {
+                    message: "got 4 want 5".into(),
+                    diff: None,
+                    stack_frames: Vec::new(),
+                    line: None,
+                    raw_trace: None,
+                }),
+                stdout: None,
+                stderr: None,
+            };
+            record_streamed_test_event(&ev, &mut results, &mut out, &mut cov, 50);
+        }
+
+        prune_redundant_go_parent_failures(&mut results);
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().any(|r| r.test_id == "go:pkg_a:TestAdd"));
+        assert!(results.iter().any(|r| r.test_id == "go:pkg_b:TestAdd"));
+        assert!(
+            results
+                .iter()
+                .any(|r| r.test_id == "go:pkg_a:TestSuite/sub_fail")
+        );
+        assert!(!results.iter().any(|r| r.test_id == "go:pkg_a:TestSuite"));
+    }
+
+    #[tokio::test]
+    async fn mcp_and_active_workspace_trust_guards_block_untrusted_test_runs() {
+        use tauri::Manager;
+        let trust_dir = TempDir::new().expect("trust dir");
+        let _guard = crate::trust::TestTrustDirGuard::new(trust_dir.path());
+        let untrusted_ws = TempDir::new().expect("untrusted ws");
+        let trusted_ws = TempDir::new().expect("trusted ws");
+        dc_core::trust_folder(trust_dir.path(), trusted_ws.path()).expect("trust ws");
+
+        // 1. MCP execute_mcp_run_tests fails with PermissionDenied in Restricted Mode.
+        let mcp_err = execute_mcp_run_tests(untrusted_ws.path(), &json!({ "framework": "pytest" }))
+            .await
+            .expect_err("MCP run_tests must fail in Restricted Mode");
+        assert_eq!(mcp_err.code, DcErrorCode::PermissionDenied);
+
+        // 2. When active workspace is untrusted, passing an unrelated trusted explicit workspace
+        //    to `test_run_suite` or `test_start_live_watch` MUST STILL fail with PermissionDenied!
+        let app = tauri::test::mock_app();
+        let backend = crate::commands::BackendState::default();
+        backend.set_active_workspace_root(Some(untrusted_ws.path().to_path_buf()));
+        app.manage(backend);
+        let state = app.state::<crate::commands::BackendState>();
+
+        let run_err = crate::debug_test_http_commands::test_run_suite(
+            dc_test::TestRunRequest {
+                run_id: "r-bypass".into(),
+                workspace_root: trusted_ws.path().to_string_lossy().into_owned(),
+                framework: TestFramework::Pytest,
+                runner_id: None,
+                scope: TestRunScope::All,
+                target_files: Vec::new(),
+                test_name_pattern: None,
+                test_ids: Vec::new(),
+                collect_coverage: false,
+                watch: false,
+                extra_args: Vec::new(),
+            },
+            tauri::ipc::Channel::new(|_| Ok(())),
+            state.clone(),
+        )
+        .await
+        .expect_err(
+            "test_run_suite must reject untrusted active workspace even with trusted explicit_root",
+        );
+        assert_eq!(run_err.code, DcErrorCode::PermissionDenied);
+
+        let watch_err = crate::debug_test_http_commands::test_start_live_watch(
+            trusted_ws.path().to_string_lossy().into_owned(),
+            Some(100),
+            tauri::ipc::Channel::new(|_| Ok(())),
+            state,
+        )
+        .await
+        .expect_err("test_start_live_watch must reject untrusted active workspace");
+        assert_eq!(watch_err.code, DcErrorCode::PermissionDenied);
     }
 }

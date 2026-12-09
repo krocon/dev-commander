@@ -1257,8 +1257,22 @@ pub async fn test_run_suite(
     on_event: Channel<TestRunEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<TestRunExecutionDto> {
-    let root = PathBuf::from(&request.workspace_root);
-    require_trusted_workspace(&root)?;
+    let active_ws = state.active_workspace_root();
+    let explicit_ws = request.workspace_root.trim().to_string();
+    tokio::task::spawn_blocking(move || -> DcResult<()> {
+        if let Some(ref active) = active_ws {
+            require_trusted_workspace(active)?;
+        }
+        if !explicit_ws.is_empty() {
+            require_trusted_workspace(Path::new(&explicit_ws))?;
+        }
+        if active_ws.is_none() && explicit_ws.is_empty() {
+            require_trusted_workspace(Path::new(""))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(join_err)??;
 
     let cancel = Arc::new(AtomicBool::new(false));
     {
@@ -1296,6 +1310,7 @@ pub async fn test_run_suite(
     }
 
     let summary = run_result?;
+    crate::test_runner_helpers::prune_redundant_go_parent_failures(&mut results);
     if let Ok(mut guard) = state.test_registry.last_failures.lock() {
         *guard = results
             .iter()
@@ -1348,10 +1363,23 @@ pub async fn test_start_live_watch(
     on_plan: Channel<LiveTestingPlan>,
     state: State<'_, BackendState>,
 ) -> DcResult<bool> {
-    let root = PathBuf::from(&workspace_root);
-    require_trusted_workspace(&root)?;
-
-    let (watcher, mut rx) = LiveTestWatcher::start(root, debounce_ms.unwrap_or(200))?;
+    let active_ws = state.active_workspace_root();
+    let explicit_ws = workspace_root.trim().to_string();
+    let debounce = debounce_ms.unwrap_or(200);
+    let (watcher, mut rx) = tokio::task::spawn_blocking(move || {
+        if let Some(ref active) = active_ws {
+            require_trusted_workspace(active)?;
+        }
+        if !explicit_ws.is_empty() {
+            require_trusted_workspace(Path::new(&explicit_ws))?;
+        }
+        if active_ws.is_none() && explicit_ws.is_empty() {
+            require_trusted_workspace(Path::new(""))?;
+        }
+        LiveTestWatcher::start_with_trust(PathBuf::from(&explicit_ws), debounce, true)
+    })
+    .await
+    .map_err(join_err)??;
     {
         let mut guard = state
             .test_registry

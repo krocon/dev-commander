@@ -2283,6 +2283,7 @@ export interface DetectedDebugAdapter {
 
 export interface DetectedFramework {
   framework: TestFramework;
+  runnerId?: string | null;
   configPath: string;
   rootDir: string;
 }
@@ -5536,7 +5537,7 @@ export interface StructuredTestFailure {
   durationMs: number;
   message: string;
   diff?: AssertionDiff | null;
-  stackTrace?: TestStackFrame[];
+  stackTrace: TestStackFrame[];
   stackTraceTruncated: boolean;
   omittedFrames: number;
   excerpt?: string | null;
@@ -5548,8 +5549,8 @@ export interface StructuredTestRunReport {
   scope: TestRunScope;
   passed: boolean;
   summary: TestRunSummary;
-  affectedFiles?: string[];
-  failures?: StructuredTestFailure[];
+  affectedFiles: string[];
+  failures: StructuredTestFailure[];
   omittedFailures: number;
 }
 
@@ -5634,6 +5635,7 @@ export interface TestNode {
   fullName: string;
   kind: TestNodeKind;
   framework: TestFramework;
+  runnerId?: string | null;
   filePath?: string | null;
   line?: number | null;
   column?: number | null;
@@ -5664,6 +5666,7 @@ export interface TestRunRequest {
   runId: string;
   workspaceRoot: string;
   framework: TestFramework;
+  runnerId?: string | null;
   scope: TestRunScope;
   targetFiles?: string[];
   testNamePattern?: string | null;

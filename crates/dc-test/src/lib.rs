@@ -3,6 +3,7 @@
 
 pub mod coverage;
 pub mod coverage_ext;
+pub mod declarative_runner;
 pub mod discovery;
 pub mod discovery_ext;
 pub mod discovery_polyglot;
@@ -25,6 +26,10 @@ pub use coverage::{
 pub use coverage_ext::{
     parse_cobertura_xml, parse_coverage_py_json, parse_go_coverprofile, parse_jacoco_xml,
     read_go_module_path,
+};
+pub use declarative_runner::{
+    discover_declarative_pack_tests, is_ignored_polyglot_watch_dir, should_rediscover_on_change,
+    validate_declarative_descriptor, validate_declarative_program, validate_declarative_runner_id,
 };
 pub use discovery::{
     detect_frameworks, discover_workspace_tests, parse_rust_tests, parse_ts_js_tests,
@@ -62,13 +67,13 @@ pub use parsers_ext::{
 };
 pub use parsers_go_dotnet::{
     extract_go_assertion_diff, extract_go_stack_frames, parse_dotnet_trx_xml,
-    parse_go_test_json_line, parse_go_test_json_output,
+    parse_go_test_json_line, parse_go_test_json_line_with_module, parse_go_test_json_output,
 };
 pub use registry::{
     DeclarativeRunnerCommands, DeclarativeTestRunnerAdapter, RawTestOutput, RunnerExecutionContext,
     StreamLineEvent, TestOutputFormat, TestRunnerAdapter, TestRunnerDescriptor, TestRunnerRegistry,
     TestRunnerSource, builtin_runner_descriptors, global_test_runner_registry,
-    list_registered_test_runners,
+    list_registered_test_runners, resolve_custom_test_runner,
 };
 pub use runner::{
     TestCommandSpec, build_test_command, build_test_command_with_context,

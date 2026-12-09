@@ -1,4 +1,4 @@
-use crate::coverage::{load_coverage_file_in_workspace, parse_llvm_cov_json};
+use crate::coverage::load_coverage_file_in_workspace;
 use crate::discovery::extract_cargo_package_name;
 use crate::models::{
     AssertionDiff, CoverageReport, OutputStream, TestCaseResult, TestFailureDetail, TestFramework,
@@ -10,11 +10,13 @@ use crate::parsers::{
     parse_jest_json, parse_nextest_line, parse_nextest_output, parse_node_test_line,
     parse_node_test_output, parse_playwright_json, parse_vitest_json,
 };
-use crate::registry::{RawTestOutput, RunnerExecutionContext};
+use crate::registry::{
+    RawTestOutput, RunnerExecutionContext, TestRunnerAdapter, resolve_custom_test_runner,
+};
 use crate::runners_artifacts::{
-    TempArtifactGuard, create_run_artifact_dir, discover_extended_coverage, emit_case_finished,
-    emit_extended_stream_line, is_watch_cycle_boundary, parse_extended_output,
-    resolve_vitest_json_payload,
+    discover_extended_coverage, emit_case_finished, emit_extended_stream_line,
+    export_unittest_coverage_json_if_needed, finalize_test_run_blocking, is_watch_cycle_boundary,
+    parse_extended_output, prepare_test_run_blocking, resolve_vitest_json_payload,
 };
 use crate::runners_ext::{
     build_extended_test_command, derive_fallback_name_pattern, format_spawn_error,
@@ -53,19 +55,18 @@ pub fn build_test_command_with_context(
     request: &TestRunRequest,
     ctx: &RunnerExecutionContext,
 ) -> DcResult<TestCommandSpec> {
-    if request.run_id.trim().is_empty() {
+    if request.run_id.trim().is_empty() || request.workspace_root.trim().is_empty() {
         return Err(DcError::new(
             DcErrorCode::InvalidInput,
-            "test run request requires a non-empty runId",
-        ));
-    }
-    if request.workspace_root.trim().is_empty() {
-        return Err(DcError::new(
-            DcErrorCode::InvalidInput,
-            "test run request requires a non-empty workspaceRoot",
+            "test run request requires non-empty runId and workspaceRoot",
         ));
     }
     let cwd = PathBuf::from(&request.workspace_root);
+    if let Some(ref runner_id) = request.runner_id
+        && let Some(adapter) = resolve_custom_test_runner(runner_id)
+    {
+        return adapter.build_command(request, ctx);
+    }
     if !request.framework.is_js_ts() && !request.framework.is_rust() {
         return build_extended_test_command(request, &cwd, ctx);
     }
@@ -74,9 +75,9 @@ pub fn build_test_command_with_context(
         ("NO_COLOR".to_string(), "1".to_string()),
     ];
     let (program, args) = match request.framework {
-        TestFramework::Vitest => build_vitest_args(request, &cwd),
-        TestFramework::Jest => build_jest_args(request, &cwd),
-        TestFramework::Playwright => build_playwright_args(request, &cwd),
+        TestFramework::Vitest => build_vitest_args(request, &cwd, ctx.workspace_trusted),
+        TestFramework::Jest => build_jest_args(request, &cwd, ctx.workspace_trusted),
+        TestFramework::Playwright => build_playwright_args(request, &cwd, ctx.workspace_trusted),
         TestFramework::Node => build_node_args(request),
         TestFramework::Cargo => {
             env.push(("CARGO_TERM_COLOR".to_string(), "never".to_string()));
@@ -96,8 +97,12 @@ pub fn build_test_command_with_context(
     })
 }
 
-fn build_vitest_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<String>) {
-    let (program, mut args) = resolve_node_bin(cwd, "vitest");
+fn build_vitest_args(
+    request: &TestRunRequest,
+    cwd: &Path,
+    workspace_trusted: bool,
+) -> (String, Vec<String>) {
+    let (program, mut args) = resolve_node_bin(cwd, "vitest", workspace_trusted);
     if request.watch {
         args.push("--watch".to_string());
     } else {
@@ -118,8 +123,12 @@ fn build_vitest_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<Strin
     (program, args)
 }
 
-fn build_jest_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<String>) {
-    let (program, mut args) = resolve_node_bin(cwd, "jest");
+fn build_jest_args(
+    request: &TestRunRequest,
+    cwd: &Path,
+    workspace_trusted: bool,
+) -> (String, Vec<String>) {
+    let (program, mut args) = resolve_node_bin(cwd, "jest", workspace_trusted);
     if request.watch {
         args.push("--watch".to_string());
     } else {
@@ -142,8 +151,12 @@ fn build_jest_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<String>
     (program, args)
 }
 
-fn build_playwright_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<String>) {
-    let (program, mut args) = resolve_node_bin(cwd, "playwright");
+fn build_playwright_args(
+    request: &TestRunRequest,
+    cwd: &Path,
+    workspace_trusted: bool,
+) -> (String, Vec<String>) {
+    let (program, mut args) = resolve_node_bin(cwd, "playwright", workspace_trusted);
     args.push("test".to_string());
     args.push("--reporter=json".to_string());
     if let Some(pattern) = derive_fallback_name_pattern(request) {
@@ -245,17 +258,18 @@ fn build_nextest_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<Stri
     (cargo_program().to_string(), args)
 }
 
-fn resolve_node_bin(cwd: &Path, bin_name: &str) -> (String, Vec<String>) {
-    #[cfg(windows)]
-    let local_bin = cwd
-        .join("node_modules")
-        .join(".bin")
-        .join(format!("{bin_name}.cmd"));
-    #[cfg(not(windows))]
-    let local_bin = cwd.join("node_modules").join(".bin").join(bin_name);
-
-    if local_bin.is_file() {
-        return (local_bin.to_string_lossy().into_owned(), Vec::new());
+fn resolve_node_bin(cwd: &Path, bin_name: &str, workspace_trusted: bool) -> (String, Vec<String>) {
+    if workspace_trusted {
+        #[cfg(windows)]
+        let local_bin = cwd
+            .join("node_modules")
+            .join(".bin")
+            .join(format!("{bin_name}.cmd"));
+        #[cfg(not(windows))]
+        let local_bin = cwd.join("node_modules").join(".bin").join(bin_name);
+        if local_bin.is_file() {
+            return (local_bin.to_string_lossy().into_owned(), Vec::new());
+        }
     }
     (npx_program().to_string(), vec![bin_name.to_string()])
 }
@@ -351,30 +365,31 @@ pub async fn run_tests_streaming_with_context<F>(
 where
     F: FnMut(TestRunEvent),
 {
-    let mut eff_ctx = ctx.clone();
-    let _guard = if eff_ctx.artifact_dir.is_none()
-        && matches!(
-            request.framework,
-            TestFramework::Pytest
-                | TestFramework::GoTest
-                | TestFramework::Dotnet
-                | TestFramework::Phpunit
-        ) {
-        let dir = create_run_artifact_dir(&request.run_id)?;
-        eff_ctx.artifact_dir = Some(dir.clone());
-        TempArtifactGuard(Some(dir))
-    } else {
-        TempArtifactGuard(None)
-    };
-    let spec = build_test_command_with_context(request, &eff_ctx)?;
-    run_command_streaming_inner(
+    if !ctx.workspace_trusted {
+        return Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "Refusing to execute tests in Restricted Mode: trust this workspace first",
+            &request.workspace_root,
+        ));
+    }
+    let custom_adapter = request
+        .runner_id
+        .as_deref()
+        .and_then(resolve_custom_test_runner);
+    let (spec, guard, artifact_dir, go_module) =
+        prepare_test_run_blocking(request.clone(), ctx.clone(), custom_adapter.is_some()).await?;
+    let res = run_command_streaming_inner(
         request,
         &spec,
-        eff_ctx.artifact_dir.as_deref(),
+        artifact_dir.as_deref(),
+        go_module.as_deref(),
+        custom_adapter,
         cancel,
         emit,
     )
-    .await
+    .await;
+    guard.cleanup_async().await;
+    res
 }
 
 fn push_bounded_line(buf: &mut String, line: &str) {
@@ -439,16 +454,31 @@ async fn terminate_child_tree(child: &mut Child) {
     let _ = child.wait().await;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_streaming_line_events<F>(
     run_id: &str,
     framework: TestFramework,
     watch: bool,
+    go_module: Option<&str>,
+    custom_adapter: Option<&dyn TestRunnerAdapter>,
     line: &str,
     streamed_cases: &mut Vec<TestCaseResult>,
     emit: &mut F,
 ) where
     F: FnMut(TestRunEvent),
 {
+    if custom_adapter.is_some() {
+        emit_extended_stream_line(
+            run_id,
+            framework,
+            go_module,
+            custom_adapter,
+            line,
+            streamed_cases,
+            emit,
+        );
+        return;
+    }
     match framework {
         TestFramework::Cargo => {
             if let Some(item) = parse_cargo_test_line(line) {
@@ -501,7 +531,15 @@ fn emit_streaming_line_events<F>(
                 streamed_cases.push(case);
             }
         }
-        _ => emit_extended_stream_line(run_id, framework, line, streamed_cases, emit),
+        _ => emit_extended_stream_line(
+            run_id,
+            framework,
+            go_module,
+            None,
+            line,
+            streamed_cases,
+            emit,
+        ),
     }
 }
 
@@ -534,13 +572,20 @@ pub async fn run_command_streaming<F>(
 where
     F: FnMut(TestRunEvent),
 {
-    run_command_streaming_inner(request, spec, None, cancel, emit).await
+    let custom_adapter = request
+        .runner_id
+        .as_deref()
+        .and_then(resolve_custom_test_runner);
+    run_command_streaming_inner(request, spec, None, None, custom_adapter, cancel, emit).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_command_streaming_inner<F>(
     request: &TestRunRequest,
     spec: &TestCommandSpec,
     artifact_dir: Option<&Path>,
+    go_module: Option<&str>,
+    custom_adapter: Option<Arc<dyn TestRunnerAdapter>>,
     cancel: Arc<AtomicBool>,
     mut emit: F,
 ) -> DcResult<TestRunSummary>
@@ -563,17 +608,6 @@ where
         framework: request.framework,
         total_planned: None,
     });
-
-    if request.collect_coverage && request.framework == TestFramework::Cargo {
-        let report_path = spec.cwd.join(CARGO_LLVM_COV_REPORT_REL);
-        if let Some(parent) = report_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::remove_file(&report_path);
-    }
-    if request.framework == TestFramework::Vitest && !request.watch {
-        let _ = fs::remove_file(spec.cwd.join(".vitest/json/output.json"));
-    }
 
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args)
@@ -631,6 +665,8 @@ where
                             &request.run_id,
                             request.framework,
                             request.watch,
+                            go_module,
+                            custom_adapter.as_deref(),
                             &line,
                             &mut streamed_cases,
                             &mut emit,
@@ -668,6 +704,8 @@ where
                                 &request.run_id,
                                 request.framework,
                                 request.watch,
+                                go_module,
+                                custom_adapter.as_deref(),
                                 &line,
                                 &mut streamed_cases,
                                 &mut emit,
@@ -700,34 +738,13 @@ where
         .await
         .map_err(|err| DcError::from_io(err, &spec.program))?;
     let elapsed_ms = started_at.elapsed().as_millis() as u64;
-
-    // Emit CoverageReady if coverage collection was requested and either inline llvm-cov JSON or a
-    // generated workspace coverage report exists on disk.
-    let mut inline_llvm_cov_only = false;
-    if request.collect_coverage {
-        if let Ok(report) = parse_llvm_cov_json(&stdout_buf) {
-            inline_llvm_cov_only = true;
-            emit(TestRunEvent::CoverageReady {
-                run_id: request.run_id.clone(),
-                report,
-            });
-        } else if let Ok(Some(report)) = discover_extended_coverage(&spec.cwd, artifact_dir) {
-            emit(TestRunEvent::CoverageReady {
-                run_id: request.run_id.clone(),
-                report,
-            });
-        } else if let Ok(Some(report)) = discover_workspace_coverage(&spec.cwd) {
-            emit(TestRunEvent::CoverageReady {
-                run_id: request.run_id.clone(),
-                report,
-            });
-        }
+    if request.collect_coverage && request.framework == TestFramework::Unittest {
+        export_unittest_coverage_json_if_needed(&spec.program, &spec.env, &spec.cwd, artifact_dir)
+            .await;
     }
 
     let parsed = if request.watch && !streamed_cases.is_empty() {
-        let mut passed = 0usize;
-        let mut failed = 0usize;
-        let mut skipped = 0usize;
+        let (mut passed, mut failed, mut skipped) = (0usize, 0usize, 0usize);
         for c in &streamed_cases {
             match c.status {
                 TestStatus::Passed => passed += 1,
@@ -751,36 +768,28 @@ where
             results: Vec::new(),
             events: Vec::new(),
         }
-    } else if inline_llvm_cov_only && status.success() {
-        ParsedTestRun {
-            summary: TestRunSummary {
-                run_id: request.run_id.clone(),
-                framework: Some(request.framework),
-                total: 0,
-                passed: 0,
-                failed: 0,
-                skipped: 0,
-                errors: 0,
-                duration_ms: elapsed_ms,
-                cancelled: false,
-            },
-            results: Vec::new(),
-            events: Vec::new(),
-        }
     } else {
-        parse_output_for_framework(
+        let (cov_opt, _inline_only, parsed_run) = finalize_test_run_blocking(
+            request.run_id.clone(),
             request.framework,
-            &RawTestOutput {
-                run_id: &request.run_id,
-                cwd: &spec.cwd,
-                stdout: &stdout_buf,
-                stderr: &stderr_buf,
-                exit_ok: status.success(),
-                elapsed_ms,
-                artifact_dir,
-            },
+            request.collect_coverage,
+            spec.cwd.clone(),
+            stdout_buf,
+            stderr_buf,
+            status.success(),
+            elapsed_ms,
+            artifact_dir.map(Path::to_path_buf),
             run_started_sys,
+            custom_adapter,
         )
+        .await;
+        if let Some(report) = cov_opt {
+            emit(TestRunEvent::CoverageReady {
+                run_id: request.run_id.clone(),
+                report,
+            });
+        }
+        parsed_run
     };
 
     // For Nextest, streaming already emitted raw PASS/FAIL lines, but we still emit enriched
@@ -817,9 +826,8 @@ pub(crate) fn parse_output_for_framework(
         cwd,
         stdout,
         stderr,
-        exit_ok,
-        elapsed_ms,
         artifact_dir,
+        ..
     } = *raw;
     let parsed_result = match framework {
         TestFramework::Vitest => parse_vitest_json(run_id, stdout).or_else(|err| {
@@ -859,6 +867,21 @@ pub(crate) fn parse_output_for_framework(
         return parsed;
     }
 
+    build_fallback_error_run(framework, raw)
+}
+
+pub(crate) fn build_fallback_error_run(
+    framework: TestFramework,
+    raw: &RawTestOutput<'_>,
+) -> ParsedTestRun {
+    let RawTestOutput {
+        run_id,
+        stdout,
+        stderr,
+        exit_ok,
+        elapsed_ms,
+        ..
+    } = *raw;
     let summary = TestRunSummary {
         run_id: run_id.to_string(),
         framework: Some(framework),
@@ -870,7 +893,6 @@ pub(crate) fn parse_output_for_framework(
         duration_ms: elapsed_ms,
         cancelled: false,
     };
-
     let mut results = Vec::new();
     if !exit_ok {
         let message = stderr
@@ -894,19 +916,10 @@ pub(crate) fn parse_output_for_framework(
                 line: None,
                 raw_trace: Some(format!("{stdout}\n{stderr}").trim().to_string()),
             }),
-            stdout: if stdout.is_empty() {
-                None
-            } else {
-                Some(stdout.to_string())
-            },
-            stderr: if stderr.is_empty() {
-                None
-            } else {
-                Some(stderr.to_string())
-            },
+            stdout: (!stdout.is_empty()).then(|| stdout.to_string()),
+            stderr: (!stderr.is_empty()).then(|| stderr.to_string()),
         });
     }
-
     ParsedTestRun {
         summary,
         results,

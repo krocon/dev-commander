@@ -7,7 +7,7 @@ use crate::registry::RunnerExecutionContext;
 use crate::runner::TestCommandSpec;
 use crate::runners_artifacts::{
     DOTNET_TRX_FILE, GO_COVER_FILE, PHPUNIT_COV_FILE, PHPUNIT_JUNIT_FILE, PYTEST_COV_JSON_FILE,
-    PYTEST_JUNIT_FILE,
+    PYTEST_JUNIT_FILE, UNITTEST_COV_DATA_FILE,
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_lsp::python_env::{detect_python_environment, venv_bin_dir};
@@ -178,6 +178,16 @@ pub fn build_extended_test_command(
         }
         TestFramework::Unittest => {
             env.push(("PYTHONDONTWRITEBYTECODE".to_string(), "1".to_string()));
+            if request.collect_coverage
+                && let Some(ref dir) = ctx.artifact_dir
+            {
+                env.push((
+                    "COVERAGE_FILE".to_string(),
+                    dir.join(UNITTEST_COV_DATA_FILE)
+                        .to_string_lossy()
+                        .into_owned(),
+                ));
+            }
             let (py, py_env) = resolve_python_interpreter(cwd, ctx);
             env.extend(py_env);
             (py, build_unittest_args(request, cwd))
@@ -236,7 +246,10 @@ fn build_pytest_args(request: &TestRunRequest, ctx: &RunnerExecutionContext) -> 
     let explicit_nodeids: Vec<String> = request
         .test_ids
         .iter()
-        .filter_map(|id| id.strip_prefix("pytest:"))
+        .filter_map(|id| {
+            id.strip_prefix("pytest:")
+                .or_else(|| id.strip_prefix("suite:pytest:"))
+        })
         .filter(|s| s.contains("::"))
         .map(ToString::to_string)
         .collect();
@@ -247,17 +260,32 @@ fn build_pytest_args(request: &TestRunRequest, ctx: &RunnerExecutionContext) -> 
         } else {
             args.push("--lf".to_string());
         }
-    } else if request.scope == TestRunScope::SingleTest && !explicit_nodeids.is_empty() {
+    } else if matches!(
+        request.scope,
+        TestRunScope::SingleTest | TestRunScope::Suite
+    ) && !explicit_nodeids.is_empty()
+    {
         args.extend(explicit_nodeids);
     } else {
-        if let Some(ref pattern) = request.test_name_pattern
-            && !pattern.trim().is_empty()
+        let pattern_trimmed = request
+            .test_name_pattern
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(pat) = pattern_trimmed
+            && (pat.contains("::") || pat.ends_with(".py"))
         {
-            args.push("-k".to_string());
-            args.push(pattern.trim().to_string());
-        }
-        for file in &request.target_files {
-            args.push(normalize_rel_path(file));
+            // NodeIDs (`tests/test_calc.py::TestCalc` or `tests/test_calc.py::test_add`) are
+            // passed positionally; pytest rejects `/` and `::` inside `-k` expressions.
+            args.push(pat.to_string());
+        } else {
+            if let Some(pat) = pattern_trimmed {
+                args.push("-k".to_string());
+                args.push(pat.to_string());
+            }
+            for file in &request.target_files {
+                args.push(normalize_rel_path(file));
+            }
         }
     }
 

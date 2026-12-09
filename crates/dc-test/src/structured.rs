@@ -35,6 +35,7 @@ pub struct StructuredTestRunRequest {
     pub filter: Option<String>,
     pub file_path: Option<String>,
     pub framework: Option<TestFramework>,
+    pub runner_id: Option<String>,
     pub scope: Option<TestRunScope>,
     pub changed_files: Vec<String>,
     pub affected: bool,
@@ -52,6 +53,7 @@ impl StructuredTestRunRequest {
             filter: None,
             file_path: None,
             framework: None,
+            runner_id: None,
             scope: None,
             changed_files: Vec::new(),
             affected: false,
@@ -83,7 +85,7 @@ pub struct StructuredTestFailure {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub diff: Option<AssertionDiff>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub stack_trace: Vec<StackFrame>,
     pub stack_trace_truncated: bool,
     pub omitted_frames: usize,
@@ -102,9 +104,9 @@ pub struct StructuredTestRunReport {
     pub scope: TestRunScope,
     pub passed: bool,
     pub summary: TestRunSummary,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub affected_files: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub failures: Vec<StructuredTestFailure>,
     pub omitted_failures: usize,
 }
@@ -399,6 +401,13 @@ pub async fn execute_structured_test_run(
     req: &StructuredTestRunRequest,
     cancel: Arc<AtomicBool>,
 ) -> DcResult<StructuredTestRunReport> {
+    if !req.workspace_trusted {
+        return Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "Refusing to execute tests in Restricted Mode: trust this workspace first",
+            &req.workspace_root,
+        ));
+    }
     let ws = req.workspace_root.clone();
     let opts = DiscoveryOptions {
         workspace_trusted: req.workspace_trusted,
@@ -525,6 +534,7 @@ pub async fn execute_structured_test_run(
         run_id: run_id.clone(),
         workspace_root: ws.to_string_lossy().into_owned(),
         framework: chosen_framework,
+        runner_id: req.runner_id.clone(),
         scope,
         target_files,
         test_name_pattern: req
@@ -573,10 +583,17 @@ pub async fn execute_structured_test_run(
                 stdout,
                 stderr,
             };
-            if let Some(existing) = failed_cases
-                .iter_mut()
-                .find(|c| c.test_id == case.test_id || c.full_name == case.full_name)
-            {
+            if let Some(existing) = failed_cases.iter_mut().find(|c| {
+                c.test_id == case.test_id
+                    || (c.full_name == case.full_name
+                        && (c.file_path == case.file_path
+                            || c.file_path.is_none()
+                            || case.file_path.is_none())
+                        && c.test_id
+                            .split(':')
+                            .take(2)
+                            .eq(case.test_id.split(':').take(2)))
+            }) {
                 if case.failure.is_some() || existing.failure.is_none() {
                     *existing = case;
                 }

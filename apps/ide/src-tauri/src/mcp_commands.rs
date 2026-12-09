@@ -1279,6 +1279,10 @@ impl IdeMcpHostImpl {
 
     async fn tool_run_tests(&self, arguments: &Value) -> DcResult<Value> {
         let ws_root = self.require_workspace()?;
+        let ws_trust = ws_root.clone();
+        tokio::task::spawn_blocking(move || require_trusted_workspace(&ws_trust))
+            .await
+            .map_err(join_err)??;
         crate::test_runner_helpers::execute_mcp_run_tests(&ws_root, arguments).await
     }
 

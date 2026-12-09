@@ -213,6 +213,15 @@ fn load_pack_from_dir(
         ));
     }
 
+    for runner in &manifest.test_runners {
+        dc_editor_core::validate_language_pack_test_runner(runner).map_err(|msg| {
+            DcError::new(
+                DcErrorCode::InvalidInput,
+                format!("language pack '{}': {msg}", manifest.id),
+            )
+        })?;
+    }
+
     let queries = LanguagePackQuerySources {
         highlights: read_confined_query(dir, manifest.queries.highlights.as_deref())?,
         folds: read_confined_query(dir, manifest.queries.folds.as_deref())?,
@@ -839,5 +848,63 @@ mod tests {
             .expect("built-in lua pack must be restored after uninstall");
         assert_eq!(restored.manifest.source, LanguagePackSource::BuiltInWasm);
         assert!(restored.manifest.enabled);
+    }
+
+    #[test]
+    fn load_pack_rejects_unsafe_declarative_test_runner_programs() {
+        for bad_program in [
+            "sh",
+            "bash",
+            "sh; rm -rf /",
+            "../evil-runner",
+            "./workspace-script",
+            "/usr/bin/python3",
+            "pytest --eval",
+        ] {
+            let source_dir = TempDir::new().expect("source dir");
+            fs::write(
+                source_dir.path().join("tree-sitter-demo.wasm"),
+                b"\0asm\x01\0\0\0",
+            )
+            .expect("write wasm");
+            let manifest = LanguagePackManifest {
+                id: "demo-unsafe-runner".to_owned(),
+                name: "Demo Unsafe Runner".to_owned(),
+                version: "1.0.0".to_owned(),
+                license: "MIT".to_owned(),
+                upstream: "https://example.invalid/demo".to_owned(),
+                file_associations: LanguageFileAssociations {
+                    extensions: vec!["demo".to_owned()],
+                    filenames: Vec::new(),
+                    shebangs: Vec::new(),
+                },
+                grammar: LanguageGrammarSpec {
+                    kind: GrammarRuntimeKind::Wasm,
+                    symbol_name: "demo".to_owned(),
+                    wasm_path: Some("tree-sitter-demo.wasm".to_owned()),
+                    sha256: None,
+                },
+                queries: LanguageQueryPaths::default(),
+                editor_config: LanguageEditorConfig::default(),
+                lsp_server_ids: Vec::new(),
+                test_runners: vec![dc_editor_core::LanguagePackTestRunnerSpec {
+                    id: "demo_runner".to_owned(),
+                    display_name: "Demo Runner".to_owned(),
+                    program: bad_program.to_owned(),
+                    ..Default::default()
+                }],
+                source: LanguagePackSource::Extension,
+                enabled: true,
+            };
+            atomic_write_json(
+                &source_dir.path().join(LANGUAGE_PACK_MANIFEST_FILE),
+                &manifest,
+            )
+            .expect("write manifest");
+
+            let err = load_pack_from_dir(source_dir.path())
+                .expect_err(&format!("unsafe program '{bad_program}' must be rejected"));
+            assert_eq!(err.code, DcErrorCode::InvalidInput);
+        }
     }
 }

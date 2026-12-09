@@ -8,9 +8,9 @@ use crate::parsers_ext::{
     parse_junit_xml, parse_pytest_stream_line, parse_pytest_text_output, parse_unittest_output,
 };
 use crate::parsers_go_dotnet::{
-    parse_dotnet_trx_xml, parse_go_test_json_line, parse_go_test_json_output,
+    parse_dotnet_trx_xml, parse_go_test_json_line_with_module, parse_go_test_json_output,
 };
-use crate::registry::StreamLineEvent;
+use crate::registry::{StreamLineEvent, TestRunnerAdapter};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ static ARTIFACT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) const PYTEST_JUNIT_FILE: &str = "pytest-junit.xml";
 pub(crate) const PYTEST_COV_JSON_FILE: &str = "pytest-coverage.json";
+pub(crate) const UNITTEST_COV_DATA_FILE: &str = ".coverage";
 pub(crate) const GO_COVER_FILE: &str = "go-coverage.out";
 pub(crate) const DOTNET_TRX_FILE: &str = "dotnet-results.trx";
 pub(crate) const PHPUNIT_JUNIT_FILE: &str = "phpunit-junit.xml";
@@ -87,12 +88,57 @@ pub(crate) fn is_watch_cycle_boundary(line: &str) -> bool {
 /// RAII cleanup guard for temporary per-run test report artifact directories.
 pub(crate) struct TempArtifactGuard(pub(crate) Option<PathBuf>);
 
+impl TempArtifactGuard {
+    /// Removes the temporary artifact directory on a blocking worker thread so normal async
+    /// completion never performs synchronous disk I/O on the Tokio runtime.
+    pub(crate) async fn cleanup_async(mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = fs::remove_dir_all(&dir);
+            })
+            .await;
+        }
+    }
+}
+
 impl Drop for TempArtifactGuard {
     fn drop(&mut self) {
         if let Some(ref dir) = self.0 {
             let _ = fs::remove_dir_all(dir);
         }
     }
+}
+
+/// Exports `unittest` coverage data (`<artifact_dir>/.coverage`) to `pytest-coverage.json` using
+/// `python -m coverage json` asynchronously so `discover_extended_coverage` reads a real report.
+pub(crate) async fn export_unittest_coverage_json_if_needed(
+    program: &str,
+    env: &[(String, String)],
+    cwd: &Path,
+    artifact_dir: Option<&Path>,
+) {
+    let Some(dir) = artifact_dir else {
+        return;
+    };
+    let data_file = dir.join(UNITTEST_COV_DATA_FILE);
+    let data_check = data_file.clone();
+    let has_data = tokio::task::spawn_blocking(move || data_check.is_file())
+        .await
+        .unwrap_or(false);
+    if !has_data {
+        return;
+    }
+    let out_json = dir.join(PYTEST_COV_JSON_FILE);
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(["-m", "coverage", "json", "-o", &out_json.to_string_lossy()])
+        .current_dir(cwd)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.status()).await;
 }
 
 /// Resolves Vitest 5+ JSON report file paths announced in stdout/stderr or `.vitest/json/output.json`.
@@ -131,20 +177,26 @@ pub(crate) fn resolve_vitest_json_payload(
 // Extended Streaming, Result Collection & Coverage Discovery
 // ---------------------------------------------------------------------------
 
-/// Emits live streaming events for extended runners (Go JSON, pytest verbose).
+/// Emits live streaming events for extended and custom language-pack runners.
 pub fn emit_extended_stream_line<F>(
     run_id: &str,
     framework: TestFramework,
+    go_module: Option<&str>,
+    custom_adapter: Option<&dyn TestRunnerAdapter>,
     line: &str,
     streamed_cases: &mut Vec<TestCaseResult>,
     emit: &mut F,
 ) where
     F: FnMut(TestRunEvent),
 {
-    let maybe_ev = match framework {
-        TestFramework::GoTest => parse_go_test_json_line(line),
-        TestFramework::Pytest => parse_pytest_stream_line(line),
-        _ => None,
+    let maybe_ev = if let Some(adapter) = custom_adapter {
+        adapter.parse_stream_line(line)
+    } else {
+        match framework {
+            TestFramework::GoTest => parse_go_test_json_line_with_module(line, go_module),
+            TestFramework::Pytest => parse_pytest_stream_line(line),
+            _ => None,
+        }
     };
 
     if let Some(ev) = maybe_ev {
@@ -268,15 +320,15 @@ fn collect_java_junit_xml_reports(
     run_started_sys: SystemTime,
 ) -> Vec<PathBuf> {
     let mut fresh = Vec::new();
-    let mut all = Vec::new();
-    // Allow 2s filesystem mtime granularity slack.
+    // Allow 2s filesystem mtime granularity slack; NEVER fall back to stale XMLs from prior
+    // runs so Maven/Gradle compile failures surface honestly as errors instead of green passes.
     let threshold = run_started_sys
         .checked_sub(std::time::Duration::from_secs(2))
         .unwrap_or(run_started_sys);
 
     for rel in rel_dirs {
         let dir = cwd.join(rel);
-        collect_junit_xmls_in_dir(&dir, threshold, &mut fresh, &mut all);
+        collect_junit_xmls_in_dir(&dir, threshold, &mut fresh);
     }
 
     // Also inspect immediate submodule directories for multi-module Maven/Gradle projects.
@@ -285,21 +337,16 @@ fn collect_java_junit_xml_reports(
             let sub = ent.path();
             if sub.is_dir() {
                 for rel in rel_dirs {
-                    collect_junit_xmls_in_dir(&sub.join(rel), threshold, &mut fresh, &mut all);
+                    collect_junit_xmls_in_dir(&sub.join(rel), threshold, &mut fresh);
                 }
             }
         }
     }
 
-    if !fresh.is_empty() { fresh } else { all }
+    fresh
 }
 
-fn collect_junit_xmls_in_dir(
-    dir: &Path,
-    threshold: SystemTime,
-    fresh: &mut Vec<PathBuf>,
-    all: &mut Vec<PathBuf>,
-) {
+fn collect_junit_xmls_in_dir(dir: &Path, threshold: SystemTime, fresh: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -311,14 +358,13 @@ fn collect_junit_xmls_in_dir(
         let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with("TEST-") && name.ends_with(".xml") {
-            all.push(p.clone());
-            if fs::metadata(&p)
+        if name.starts_with("TEST-")
+            && name.ends_with(".xml")
+            && fs::metadata(&p)
                 .and_then(|m| m.modified())
                 .is_ok_and(|mtime| mtime >= threshold)
-            {
-                fresh.push(p);
-            }
+        {
+            fresh.push(p);
         }
     }
 }
@@ -423,4 +469,144 @@ pub fn discover_extended_coverage(
     }
 
     Ok(None)
+}
+
+/// Prepares temporary artifact directory, resolved `TestCommandSpec`, and optional `go.mod`
+/// module path off the Tokio async executor thread (`tokio::task::spawn_blocking`).
+pub(crate) async fn prepare_test_run_blocking(
+    request: crate::models::TestRunRequest,
+    mut ctx: crate::registry::RunnerExecutionContext,
+    has_custom_adapter: bool,
+) -> DcResult<(
+    crate::runner::TestCommandSpec,
+    TempArtifactGuard,
+    Option<PathBuf>,
+    Option<String>,
+)> {
+    let needs_artifacts = has_custom_adapter
+        || matches!(
+            request.framework,
+            TestFramework::Pytest
+                | TestFramework::Unittest
+                | TestFramework::GoTest
+                | TestFramework::Dotnet
+                | TestFramework::Phpunit
+        );
+    tokio::task::spawn_blocking(move || {
+        let guard = if ctx.artifact_dir.is_none() && needs_artifacts {
+            let dir = create_run_artifact_dir(&request.run_id)?;
+            ctx.artifact_dir = Some(dir.clone());
+            TempArtifactGuard(Some(dir))
+        } else {
+            TempArtifactGuard(None)
+        };
+        let spec = crate::runner::build_test_command_with_context(&request, &ctx)?;
+        let go_module = if request.framework == TestFramework::GoTest {
+            crate::coverage_ext::read_go_module_path(&spec.cwd)
+        } else {
+            None
+        };
+        if request.collect_coverage && request.framework == TestFramework::Cargo {
+            let report_path = spec.cwd.join("target/dc-llvm-cov.json");
+            if let Some(parent) = report_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::remove_file(&report_path);
+        }
+        if request.framework == TestFramework::Vitest && !request.watch {
+            let _ = fs::remove_file(spec.cwd.join(".vitest/json/output.json"));
+        }
+        let art_dir = ctx.artifact_dir.clone();
+        Ok((spec, guard, art_dir, go_module))
+    })
+    .await
+    .map_err(|e| DcError::new(DcErrorCode::Internal, format!("test prep join error: {e}")))?
+}
+
+/// Runs post-execution coverage discovery and output parsing off the Tokio async executor thread.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn finalize_test_run_blocking(
+    run_id: String,
+    framework: TestFramework,
+    collect_coverage: bool,
+    cwd: PathBuf,
+    stdout: String,
+    stderr: String,
+    exit_ok: bool,
+    elapsed_ms: u64,
+    artifact_dir: Option<PathBuf>,
+    run_started_sys: SystemTime,
+    custom_adapter: Option<std::sync::Arc<dyn TestRunnerAdapter>>,
+) -> (Option<CoverageReport>, bool, ParsedTestRun) {
+    tokio::task::spawn_blocking(move || {
+        let mut cov_report = None;
+        let mut inline_llvm_cov_only = false;
+        if collect_coverage {
+            if let Ok(report) = crate::coverage::parse_llvm_cov_json(&stdout) {
+                inline_llvm_cov_only = true;
+                cov_report = Some(report);
+            } else if let Ok(Some(report)) =
+                discover_extended_coverage(&cwd, artifact_dir.as_deref())
+            {
+                cov_report = Some(report);
+            } else if let Ok(Some(report)) = crate::runner::discover_workspace_coverage(&cwd) {
+                cov_report = Some(report);
+            }
+        }
+        let raw = crate::registry::RawTestOutput {
+            run_id: &run_id,
+            cwd: &cwd,
+            stdout: &stdout,
+            stderr: &stderr,
+            exit_ok,
+            elapsed_ms,
+            artifact_dir: artifact_dir.as_deref(),
+        };
+        let parsed = if inline_llvm_cov_only && exit_ok {
+            ParsedTestRun {
+                summary: crate::models::TestRunSummary {
+                    run_id: run_id.clone(),
+                    framework: Some(framework),
+                    total: 0,
+                    passed: 0,
+                    failed: 0,
+                    skipped: 0,
+                    errors: 0,
+                    duration_ms: elapsed_ms,
+                    cancelled: false,
+                },
+                results: Vec::new(),
+                events: Vec::new(),
+            }
+        } else if let Some(ref adapter) = custom_adapter {
+            adapter
+                .parse_output(&raw)
+                .unwrap_or_else(|_| crate::runner::build_fallback_error_run(framework, &raw))
+        } else {
+            crate::runner::parse_output_for_framework(framework, &raw, run_started_sys)
+        };
+        (cov_report, inline_llvm_cov_only, parsed)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        (
+            None,
+            false,
+            ParsedTestRun {
+                summary: crate::models::TestRunSummary {
+                    run_id: String::new(),
+                    framework: Some(framework),
+                    total: 0,
+                    passed: 0,
+                    failed: 0,
+                    skipped: 0,
+                    errors: 1,
+                    duration_ms: elapsed_ms,
+                    cancelled: false,
+                },
+                results: Vec::new(),
+                events: Vec::new(),
+            },
+        )
+    })
 }

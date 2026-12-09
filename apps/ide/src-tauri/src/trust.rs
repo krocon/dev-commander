@@ -284,8 +284,9 @@ mod tests {
 
         let test_err = crate::debug_test_http_commands::test_run_suite(
             dc_test::TestRunRequest {
-                run_id: "r1".to_string(),
+                run_id: "r1".into(),
                 framework: dc_test::TestFramework::Vitest,
+                runner_id: None,
                 workspace_root: ws_str.clone(),
                 scope: dc_test::TestRunScope::All,
                 target_files: Vec::new(),
@@ -301,7 +302,6 @@ mod tests {
         .await
         .expect_err("test_run_suite must fail in Restricted Mode");
         assert_eq!(test_err.code, DcErrorCode::PermissionDenied);
-
         let watch_err = crate::debug_test_http_commands::test_start_live_watch(
             ws_str.clone(),
             None,

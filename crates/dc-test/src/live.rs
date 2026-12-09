@@ -1,6 +1,5 @@
 use crate::discovery::{
-    discover_workspace_tests, extract_cargo_package_name, is_js_ts_file, is_rust_source_file,
-    workspace_walker,
+    extract_cargo_package_name, is_js_ts_file, is_rust_source_file, workspace_walker,
 };
 use crate::models::{
     AffectedTestTarget, ImpactReason, LiveTestingPlan, TestFramework, TestNode, TestNodeKind,
@@ -1219,15 +1218,7 @@ fn rust_source_references_crate(
 
 fn is_ignored_watch_path(path: &Path) -> bool {
     path.components().any(|comp| {
-        if let Component::Normal(seg) = comp
-            && let Some(name) = seg.to_str()
-        {
-            return matches!(
-                name,
-                ".git" | "node_modules" | "target" | "dist" | ".angular" | ".next" | "coverage"
-            );
-        }
-        false
+        matches!(comp, Component::Normal(seg) if seg.to_str().is_some_and(crate::declarative_runner::is_ignored_polyglot_watch_dir))
     })
 }
 
@@ -1239,10 +1230,19 @@ pub struct LiveTestWatcher {
 }
 
 impl LiveTestWatcher {
-    /// Starts watching `workspace_root` recursively and returns `(LiveTestWatcher, receiver)`.
+    /// Starts watching `workspace_root` recursively (trusted workspace).
     pub fn start(
         workspace_root: PathBuf,
         debounce_ms: u64,
+    ) -> DcResult<(Self, mpsc::UnboundedReceiver<LiveTestingPlan>)> {
+        Self::start_with_trust(workspace_root, debounce_ms, true)
+    }
+
+    /// Starts watching `workspace_root` recursively with explicit Workspace Trust status.
+    pub fn start_with_trust(
+        workspace_root: PathBuf,
+        debounce_ms: u64,
+        workspace_trusted: bool,
     ) -> DcResult<(Self, mpsc::UnboundedReceiver<LiveTestingPlan>)> {
         if !workspace_root.is_dir() {
             return Err(DcError::with_path(
@@ -1290,74 +1290,69 @@ impl LiveTestWatcher {
         let debounce = Duration::from_millis(debounce_ms.clamp(50, 2_000));
         tokio::spawn(async move {
             let ws_init = workspace_root.clone();
+            let opts = crate::discovery_ext::DiscoveryOptions {
+                workspace_trusted,
+                allow_live_collect: false,
+                explicit_python_path: None,
+            };
+            let opts_init = opts.clone();
             let init_res = tokio::task::spawn_blocking(move || {
-                let graph = IncrementalImportGraph::build(&ws_init);
-                let discovered = discover_workspace_tests(&ws_init)
+                crate::discovery_ext::discover_workspace_tests_with_options(&ws_init, &opts_init)
                     .map(|d| d.roots)
-                    .unwrap_or_default();
-                (graph, discovered)
+                    .unwrap_or_default()
             })
             .await;
-            let Ok((mut graph, mut discovered_roots)) = init_res else {
+            let Ok(mut discovered_roots) = init_res else {
                 return;
             };
 
             let mut pending: BTreeSet<String> = BTreeSet::new();
+            let push_paths = |paths: Vec<PathBuf>, dst: &mut BTreeSet<String>| {
+                for p in paths {
+                    let rel = to_workspace_rel_path(&p.to_string_lossy(), &workspace_root);
+                    if !rel.is_empty() {
+                        dst.insert(rel);
+                    }
+                }
+            };
             while !stop_bg.load(Ordering::Relaxed) {
                 if pending.is_empty() {
                     match raw_rx.recv().await {
-                        Some(paths) => {
-                            for p in paths {
-                                let rel =
-                                    to_workspace_rel_path(&p.to_string_lossy(), &workspace_root);
-                                if !rel.is_empty() {
-                                    pending.insert(rel);
-                                }
-                            }
-                        }
+                        Some(paths) => push_paths(paths, &mut pending),
                         None => break,
                     }
                 } else {
                     match tokio::time::timeout(debounce, raw_rx.recv()).await {
-                        Ok(Some(paths)) => {
-                            for p in paths {
-                                let rel =
-                                    to_workspace_rel_path(&p.to_string_lossy(), &workspace_root);
-                                if !rel.is_empty() {
-                                    pending.insert(rel);
-                                }
-                            }
-                        }
+                        Ok(Some(paths)) => push_paths(paths, &mut pending),
                         Ok(None) => break,
                         Err(_) => {
                             let batch: Vec<String> =
                                 std::mem::take(&mut pending).into_iter().collect();
                             let ws = workspace_root.clone();
-                            let need_rediscover = batch.iter().any(|f| {
-                                f.contains(".spec.")
-                                    || f.contains(".test.")
-                                    || f.ends_with(".rs")
-                                    || f.ends_with("Cargo.toml")
-                                    || f.ends_with("package.json")
-                            });
-                            let mut moved_graph = graph;
+                            let need_rediscover = batch
+                                .iter()
+                                .any(|f| crate::declarative_runner::should_rediscover_on_change(f));
                             let mut moved_roots = discovered_roots;
+                            let opts_loop = opts.clone();
                             let plan_res = tokio::task::spawn_blocking(move || {
-                                if need_rediscover && let Ok(d) = discover_workspace_tests(&ws) {
+                                if need_rediscover
+                                    && let Ok(d) =
+                                        crate::discovery_ext::discover_workspace_tests_with_options(
+                                            &ws, &opts_loop,
+                                        )
+                                {
                                     moved_roots = d.roots;
                                 }
-                                let plan = plan_affected_tests_incremental(
+                                let plan = crate::structured::plan_affected_tests_with_arch(
                                     &batch,
                                     &ws,
                                     &moved_roots,
-                                    &mut moved_graph,
                                 );
-                                (plan, moved_graph, moved_roots)
+                                (plan, moved_roots)
                             })
                             .await;
                             match plan_res {
-                                Ok((Ok(plan), next_graph, next_roots)) => {
-                                    graph = next_graph;
+                                Ok((Ok(plan), next_roots)) => {
                                     discovered_roots = next_roots;
                                     if !plan.affected_files.is_empty()
                                         && plan_tx.send(plan).is_err()
@@ -1365,8 +1360,7 @@ impl LiveTestWatcher {
                                         break;
                                     }
                                 }
-                                Ok((Err(_), next_graph, next_roots)) => {
-                                    graph = next_graph;
+                                Ok((Err(_), next_roots)) => {
                                     discovered_roots = next_roots;
                                 }
                                 Err(_) => break,

@@ -87,7 +87,9 @@ pub use language_pack::{
     highlight_line_str_with_pack_query, highlight_line_with_pack_query, is_wasm_builtin_language,
     language_id_for_pack_id, list_language_packs, pack_id_for_language_id,
     parse_rope_with_wasm_pack, parse_str_with_wasm_pack, sha256_hex,
-    suggest_language_pack_for_path, validate_wasm_language_pack, with_wasm_parser,
+    suggest_language_pack_for_path, validate_declarative_runner_id,
+    validate_declarative_runner_program, validate_language_pack_test_runner,
+    validate_wasm_language_pack, with_wasm_parser,
 };
 pub use ops::{
     convert_indents, duplicate_line_or_selection, expand_word_selection, indent_lines, join_lines,

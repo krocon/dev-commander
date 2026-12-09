@@ -200,6 +200,9 @@ pub struct TestNode {
     pub full_name: String,
     pub kind: TestNodeKind,
     pub framework: TestFramework,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub runner_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub file_path: Option<String>,
@@ -259,6 +262,9 @@ impl TestNode {
 #[serde(rename_all = "camelCase")]
 pub struct DetectedFramework {
     pub framework: TestFramework,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub runner_id: Option<String>,
     pub config_path: String,
     pub root_dir: String,
 }
@@ -294,6 +300,9 @@ pub struct TestRunRequest {
     pub run_id: String,
     pub workspace_root: String,
     pub framework: TestFramework,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub runner_id: Option<String>,
     pub scope: TestRunScope,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub target_files: Vec<String>,

@@ -2252,17 +2252,34 @@ fn create_dir_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 async fn run_dc_test_gate(effective_root: &Path, source_workspace_root: &Path) -> GateCheckResult {
-    // Link `node_modules` into isolated JS/TS worktrees when needed (cleaned up via RAII).
-    let _nm_guard = if effective_root.join("package.json").is_file() {
-        TempWorktreeNodeModulesGuard::link_if_needed(effective_root, source_workspace_root)
-    } else {
-        TempWorktreeNodeModulesGuard { link_path: None }
-    };
-    crate::test_runner_helpers::run_structured_session_tests_gate(
+    // Link `node_modules` into isolated JS/TS worktrees on a blocking thread (cleaned up below
+    // on a blocking thread, with `Drop` kept as a panic/cancellation safety net).
+    let eff_clone = effective_root.to_path_buf();
+    let src_clone = source_workspace_root.to_path_buf();
+    let mut nm_guard = tokio::task::spawn_blocking(move || {
+        if eff_clone.join("package.json").is_file() {
+            TempWorktreeNodeModulesGuard::link_if_needed(&eff_clone, &src_clone)
+        } else {
+            TempWorktreeNodeModulesGuard { link_path: None }
+        }
+    })
+    .await
+    .unwrap_or(TempWorktreeNodeModulesGuard { link_path: None });
+    let result = crate::test_runner_helpers::run_structured_session_tests_gate(
         effective_root,
         source_workspace_root,
     )
-    .await
+    .await;
+    if let Some(link) = nm_guard.link_path.take() {
+        let _ = tokio::task::spawn_blocking(move || {
+            #[cfg(windows)]
+            let _ = std::fs::remove_dir(&link).or_else(|_| std::fs::remove_file(&link));
+            #[cfg(unix)]
+            let _ = std::fs::remove_file(&link);
+        })
+        .await;
+    }
+    result
 }
 
 fn detect_default_gate_command(root: &Path, kind: SessionGateKind) -> Option<String> {
