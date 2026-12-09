@@ -2,7 +2,11 @@ import { Component, OnInit, computed, inject, input, signal } from '@angular/cor
 import { ThemeService } from '@dev-commander/ui-kit';
 import { UserRuleEntry } from '../../ai/ai.models';
 import { AiAssistantService } from '../../ai/ai.service';
-import { CustomLspServerSpec, LspRegistryServerStatus } from '../../lsp/lsp.models';
+import {
+  CustomLspServerSpec,
+  LspRegistryServerStatus,
+  ProjectLspServerEntry,
+} from '../../lsp/lsp.models';
 import { LspService } from '../../lsp/lsp.service';
 import { SecurityCenterService } from '../../security/security-center.service';
 import {
@@ -664,6 +668,7 @@ export class SettingsBuildPageComponent {
             type="text"
             class="dc-input"
             aria-label="Custom server ID"
+            data-testid="settings-custom-lsp-id"
             placeholder="id (e.g. my-lsp)"
             [value]="newServerId()"
             (input)="newServerId.set(readInput($event))"
@@ -672,6 +677,7 @@ export class SettingsBuildPageComponent {
             type="text"
             class="dc-input"
             aria-label="Custom server command"
+            data-testid="settings-custom-lsp-cmd"
             placeholder="command (e.g. /usr/local/bin/my-lsp)"
             [value]="newServerCmd()"
             (input)="newServerCmd.set(readInput($event))"
@@ -679,28 +685,87 @@ export class SettingsBuildPageComponent {
           <input
             type="text"
             class="dc-input"
+            aria-label="Custom server arguments"
+            data-testid="settings-custom-lsp-args"
+            placeholder="args (space-separated, e.g. --stdio --log-level info)"
+            [value]="newServerArgs()"
+            (input)="newServerArgs.set(readInput($event))"
+          />
+          <input
+            type="text"
+            class="dc-input"
             aria-label="Custom server languages"
+            data-testid="settings-custom-lsp-langs"
             placeholder="languages (comma-separated, e.g. go,rust)"
             [value]="newServerLangs()"
             (input)="newServerLangs.set(readInput($event))"
           />
+          <input
+            type="text"
+            class="dc-input"
+            aria-label="Custom server file extensions"
+            data-testid="settings-custom-lsp-exts"
+            placeholder="file extensions (comma-separated, e.g. myext,foo)"
+            [value]="newServerExtensions()"
+            (input)="newServerExtensions.set(readInput($event))"
+          />
+          <input
+            type="text"
+            class="dc-input"
+            aria-label="Custom server root markers"
+            data-testid="settings-custom-lsp-markers"
+            placeholder="root markers (comma-separated, e.g. go.mod,.git)"
+            [value]="newServerRootMarkers()"
+            (input)="newServerRootMarkers.set(readInput($event))"
+          />
+        </div>
+        <div class="dc-row-inline">
+          <textarea
+            rows="2"
+            class="dc-input dc-json-input"
+            aria-label="Custom server initializationOptions JSON"
+            data-testid="settings-custom-lsp-init-opts"
+            placeholder='initializationOptions JSON (optional, e.g. {"staticcheck": true})'
+            [value]="newServerInitOptions()"
+            (input)="onCustomInitOptionsInput($event)"
+          ></textarea>
           <button
             type="button"
             class="dc-btn-primary"
-            [disabled]="restrictedMode() || !newServerId().trim() || !newServerCmd().trim()"
+            data-testid="settings-custom-lsp-add"
+            [disabled]="
+              restrictedMode() ||
+              !newServerId().trim() ||
+              !newServerCmd().trim() ||
+              (!newServerLangs().trim() && !newServerExtensions().trim())
+            "
             (click)="addCustomUserServer()"
           >
             Add
           </button>
         </div>
+        @if (customServerFormError(); as formErr) {
+          <p class="dc-form-error" role="alert" data-testid="settings-custom-lsp-error">
+            {{ formErr }}
+          </p>
+        }
         <div class="dc-compact-list" role="list" aria-label="User custom LSP servers">
           @for (srv of lsp.customServers().userServers; track srv.id) {
             <div class="dc-compact-row" role="listitem">
               <div class="dc-compact-main">
                 <strong>{{ srv.name }}</strong>
-                <span class="dc-compact-sub"
-                  >{{ srv.command }} ({{ srv.languages.join(', ') }})</span
-                >
+                <span class="dc-compact-sub">
+                  {{ srv.command }}{{ srv.args.length ? ' ' + srv.args.join(' ') : '' }}
+                  @if (srv.languages.length > 0) {
+                    · langs: {{ srv.languages.join(', ') }}
+                  }
+                  @if (srv.fileExtensions.length > 0) {
+                    · exts: {{ srv.fileExtensions.join(', ') }}
+                  }
+                  @if (srv.rootMarkers.length > 0) {
+                    · roots: {{ srv.rootMarkers.join(', ') }}
+                  }
+                </span>
               </div>
               <button
                 type="button"
@@ -715,6 +780,55 @@ export class SettingsBuildPageComponent {
         </div>
         @if (lsp.customServers().projectServers.length > 0) {
           <h3 class="dc-subsection-title">Project .dc/lsp.json Servers</h3>
+          @if (pendingProjectApproval(); as target) {
+            <div
+              class="dc-inline-confirm dc-project-approve-dialog"
+              role="alertdialog"
+              aria-label="Confirm project custom LSP server approval"
+              data-testid="settings-project-lsp-confirm"
+            >
+              <div class="dc-project-approve-details">
+                <strong
+                  >Approve project LSP server "{{ target.spec.name }}" ({{
+                    target.spec.id
+                  }})?</strong
+                >
+                <div class="dc-compact-sub">
+                  Command: <code>{{ target.spec.command }}</code>
+                  @if (target.spec.args.length > 0) {
+                    <span>
+                      · Args: <code>{{ target.spec.args.join(' ') }}</code></span
+                    >
+                  }
+                </div>
+                <div class="dc-compact-sub">
+                  Env: <code>{{ formatEnvSummary(target.spec.env) }}</code>
+                </div>
+                <div class="dc-compact-sub">
+                  SHA-256 spec hash: <code>{{ target.specHash }}</code>
+                </div>
+              </div>
+              <div class="dc-compact-actions">
+                <button
+                  type="button"
+                  class="dc-btn-primary"
+                  data-testid="settings-project-lsp-confirm-btn"
+                  [disabled]="restrictedMode()"
+                  (click)="confirmProjectServerApproval(target)"
+                >
+                  Confirm Approval
+                </button>
+                <button
+                  type="button"
+                  class="dc-btn-subtle"
+                  data-testid="settings-project-lsp-cancel-btn"
+                  (click)="pendingProjectApproval.set(null)"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          }
           <div class="dc-compact-list" role="list" aria-label="Project custom LSP servers">
             @for (entry of lsp.customServers().projectServers; track entry.spec.id) {
               <div class="dc-compact-row" role="listitem">
@@ -733,16 +847,27 @@ export class SettingsBuildPageComponent {
                     {{ entry.spec.command }} · hash {{ entry.specHash.slice(0, 12) }}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  class="dc-btn-subtle"
-                  [disabled]="restrictedMode()"
-                  (click)="
-                    lsp.approveProjectServer(entry.spec.id, entry.specHash, !entry.approved, true)
-                  "
-                >
-                  {{ entry.approved ? 'Revoke' : 'Approve' }}
-                </button>
+                @if (entry.approved) {
+                  <button
+                    type="button"
+                    class="dc-btn-subtle"
+                    [attr.data-testid]="'settings-project-lsp-revoke-' + entry.spec.id"
+                    [disabled]="restrictedMode()"
+                    (click)="revokeProjectServerApproval(entry)"
+                  >
+                    Revoke
+                  </button>
+                } @else {
+                  <button
+                    type="button"
+                    class="dc-btn-subtle"
+                    [attr.data-testid]="'settings-project-lsp-approve-' + entry.spec.id"
+                    [disabled]="restrictedMode()"
+                    (click)="requestProjectServerApproval(entry)"
+                  >
+                    Approve
+                  </button>
+                }
               </div>
             }
           </div>
@@ -813,6 +938,27 @@ export class SettingsBuildPageComponent {
         font-size: 12px;
         font-weight: 600;
       }
+      .dc-json-input {
+        flex: 1;
+        font-family: var(--dc-font-mono);
+        font-size: 11px;
+        min-height: 44px;
+      }
+      .dc-form-error {
+        margin: 4px 0 0;
+        font-size: 11px;
+        color: var(--dc-danger);
+      }
+      .dc-project-approve-dialog {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+      .dc-project-approve-details {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        word-break: break-all;
+      }
     `,
   ],
 })
@@ -829,9 +975,15 @@ export class SettingsLanguagesPageComponent implements OnInit {
   readonly packInstallPath = signal('');
   readonly confirmInstallPack = signal(false);
   readonly pendingRegistryInstall = signal<LspRegistryServerStatus | null>(null);
+  readonly pendingProjectApproval = signal<ProjectLspServerEntry | null>(null);
   readonly newServerId = signal('');
   readonly newServerCmd = signal('');
+  readonly newServerArgs = signal('');
   readonly newServerLangs = signal('');
+  readonly newServerExtensions = signal('');
+  readonly newServerRootMarkers = signal('');
+  readonly newServerInitOptions = signal('');
+  readonly customServerFormError = signal<string | null>(null);
 
   readonly filteredPacks = computed(() => {
     const q = this.packFilter().trim().toLowerCase();
@@ -906,25 +1058,95 @@ export class SettingsLanguagesPageComponent implements OnInit {
     await this.lsp.installRegistryServer(server.id, true);
   }
 
+  onCustomInitOptionsInput(event: Event): void {
+    this.newServerInitOptions.set((event.target as HTMLTextAreaElement).value);
+    this.customServerFormError.set(null);
+  }
+
+  formatEnvSummary(env: Readonly<Record<string, string>>): string {
+    const entries = Object.entries(env);
+    if (entries.length === 0) {
+      return '(none)';
+    }
+    return entries.map(([k, v]) => `${k}=${v}`).join(', ');
+  }
+
+  requestProjectServerApproval(entry: ProjectLspServerEntry): void {
+    if (this.restrictedMode()) {
+      return;
+    }
+    this.pendingProjectApproval.set(entry);
+  }
+
+  async confirmProjectServerApproval(entry: ProjectLspServerEntry): Promise<void> {
+    if (this.restrictedMode()) {
+      return;
+    }
+    this.pendingProjectApproval.set(null);
+    await this.lsp.approveProjectServer(entry.spec.id, entry.specHash, true, true);
+  }
+
+  async revokeProjectServerApproval(entry: ProjectLspServerEntry): Promise<void> {
+    if (this.restrictedMode()) {
+      return;
+    }
+    if (this.pendingProjectApproval()?.spec.id === entry.spec.id) {
+      this.pendingProjectApproval.set(null);
+    }
+    await this.lsp.approveProjectServer(entry.spec.id, entry.specHash, false, true);
+  }
+
   async addCustomUserServer(): Promise<void> {
+    this.customServerFormError.set(null);
     const id = this.newServerId().trim();
     const command = this.newServerCmd().trim();
+    const args = this.newServerArgs()
+      .split(/\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
     const languages = this.newServerLangs()
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    if (!id || !command || languages.length === 0) return;
+    const fileExtensions = this.newServerExtensions()
+      .split(',')
+      .map((s) => s.trim().replace(/^\./, ''))
+      .filter(Boolean);
+    const rootMarkers = this.newServerRootMarkers()
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!id || !command || (languages.length === 0 && fileExtensions.length === 0)) {
+      this.customServerFormError.set(
+        'Provide an ID, command, and at least one language or file extension.',
+      );
+      return;
+    }
+
+    let initializationOptions: unknown = {};
+    const rawJson = this.newServerInitOptions().trim();
+    if (rawJson.length > 0) {
+      try {
+        initializationOptions = JSON.parse(rawJson);
+      } catch (err) {
+        this.customServerFormError.set(
+          `Invalid initializationOptions JSON: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return;
+      }
+    }
+
     const next: CustomLspServerSpec[] = [
       ...this.lsp.customServers().userServers.filter((s) => s.id !== id),
       {
         id,
         name: id,
         command,
-        args: [],
+        args,
         languages,
-        fileExtensions: [],
-        rootMarkers: [],
-        initializationOptions: {},
+        fileExtensions,
+        rootMarkers,
+        initializationOptions,
         env: {},
         enabled: true,
       },
@@ -932,7 +1154,11 @@ export class SettingsLanguagesPageComponent implements OnInit {
     await this.lsp.saveUserCustomServers(next);
     this.newServerId.set('');
     this.newServerCmd.set('');
+    this.newServerArgs.set('');
     this.newServerLangs.set('');
+    this.newServerExtensions.set('');
+    this.newServerRootMarkers.set('');
+    this.newServerInitOptions.set('');
   }
 
   async removeCustomUserServer(serverId: string): Promise<void> {

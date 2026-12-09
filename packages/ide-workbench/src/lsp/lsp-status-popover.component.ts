@@ -126,7 +126,7 @@ const CORE_LSP_ROWS: readonly {
             <button
               type="button"
               class="lsp-pop-btn"
-              (click)="openSettingsRequested.emit('editor-code-completion')"
+              (click)="openSettingsRequested.emit('languages-frameworks')"
             >
               Settings
             </button>
@@ -213,61 +213,81 @@ const CORE_LSP_ROWS: readonly {
           <div class="lsp-pop-error" role="alert">{{ err }}</div>
         }
 
-        @if (activeFileRegistryServers().length > 0) {
+        @if (activeFileServerRows().length > 0) {
           <div class="lsp-pop-section-label">Current File</div>
           <div
             class="lsp-pop-list lsp-pop-active-list"
             role="list"
             aria-label="Language servers for active file"
           >
-            @for (srv of activeFileRegistryServers(); track srv.id) {
-              <div class="lsp-pop-row" role="listitem" [attr.data-lsp-registry-id]="srv.id">
+            @for (item of activeFileServerRows(); track item.srv.id) {
+              <div class="lsp-pop-row" role="listitem" [attr.data-lsp-registry-id]="item.srv.id">
                 <div class="lsp-pop-row-main">
                   <div class="lsp-pop-row-top">
-                    <span class="lsp-pop-name">{{ srv.displayName }}</span>
-                    <span class="lsp-pop-badge" [attr.data-tone]="srv.installed ? 'ready' : 'warn'">
+                    <span class="lsp-pop-name">{{ item.srv.displayName }}</span>
+                    @if (item.liveBadgeLabel) {
+                      <span
+                        class="lsp-pop-badge"
+                        [attr.data-tone]="item.liveBadgeTone"
+                        [attr.data-testid]="'lsp-live-state-' + item.srv.id"
+                      >
+                        {{ item.liveBadgeLabel }}
+                      </span>
+                    }
+                    <span
+                      class="lsp-pop-badge"
+                      [attr.data-tone]="item.srv.installed ? 'ready' : 'warn'"
+                    >
                       {{
-                        srv.installed
-                          ? srv.managedByIde
+                        item.srv.installed
+                          ? item.srv.managedByIde
                             ? 'IDE-Managed'
                             : 'Installed'
                           : 'Not Installed'
                       }}
                     </span>
                     <span class="lsp-pop-badge" data-tone="muted">
-                      v{{ srv.installedVersion ?? srv.version }}
+                      v{{ item.displayVersion }}
                     </span>
-                    @if (srv.updateAvailable) {
+                    @if (item.srv.updateAvailable) {
                       <span class="lsp-pop-badge" data-tone="busy">
-                        Update v{{ srv.version }}
+                        Update v{{ item.srv.version }}
                       </span>
                     }
                   </div>
                   <div class="lsp-pop-meta">
-                    {{ srv.resolvedCommand ?? srv.description }}
+                    {{ item.metaLine }}
                   </div>
                 </div>
                 <div class="lsp-pop-row-actions">
-                  @if ((!srv.installed || srv.updateAvailable) && srv.supportsAutoInstall) {
+                  @if (
+                    (!item.srv.installed || item.srv.updateAvailable) &&
+                    item.srv.supportsAutoInstall
+                  ) {
                     <button
                       type="button"
                       class="lsp-pop-btn lsp-pop-btn-primary"
-                      [attr.data-testid]="'lsp-install-offer-' + srv.id"
+                      [attr.data-testid]="'lsp-install-offer-' + item.srv.id"
                       [disabled]="restrictedMode() || lsp.installingServerId() !== null"
                       [title]="
                         restrictedMode()
                           ? 'Disabled in Restricted Mode'
                           : 'Install into isolated IDE directory'
                       "
-                      (click)="requestInstall(srv)"
+                      (click)="requestInstall(item.srv)"
                     >
-                      {{ srv.updateAvailable ? 'Update' : 'Install ' + srv.id }}
+                      {{ item.srv.updateAvailable ? 'Update' : 'Install ' + item.srv.id }}
                     </button>
-                  } @else if (srv.installed) {
+                  } @else if (item.srv.installed) {
                     <button
                       type="button"
                       class="lsp-pop-btn"
-                      (click)="restartServer(srv.serverKind)"
+                      (click)="
+                        restartServer(
+                          item.srv.serverKind,
+                          item.liveStatus?.workspaceRoot ?? undefined
+                        )
+                      "
                     >
                       Restart
                     </button>
@@ -275,7 +295,7 @@ const CORE_LSP_ROWS: readonly {
                   <button
                     type="button"
                     class="lsp-pop-btn"
-                    (click)="showLogsRequested.emit(srv.serverKind)"
+                    (click)="showLogsRequested.emit(item.srv.serverKind)"
                   >
                     Logs
                   </button>
@@ -589,11 +609,53 @@ export class LspStatusPopoverComponent {
   readonly closed = output<void>();
   readonly showLogsRequested = output<LspServerKind>();
   readonly trustFolderRequested = output<void>();
-  readonly openSettingsRequested = output<'editor-code-completion'>();
+  readonly openSettingsRequested = output<'languages-frameworks'>();
 
   readonly copiedKind = signal<LspServerKind | null>(null);
   readonly pendingInstallServer = signal<LspRegistryServerStatus | null>(null);
   readonly activeFileRegistryServers = computed(() => this.lsp.activeFileRegistryServers());
+
+  readonly activeFileServerRows = computed(() => {
+    const liveServers = this.lsp.servers();
+    return this.activeFileRegistryServers().map((srv) => {
+      const liveStatus =
+        liveServers.find((s) => s.serverId === srv.id) ??
+        liveServers.find((s) => s.kind === srv.serverKind) ??
+        null;
+      let liveBadgeLabel: string | null = null;
+      let liveBadgeTone: LspPopoverRow['badgeTone'] = 'muted';
+      if (liveStatus) {
+        if (liveStatus.state === 'ready') {
+          liveBadgeLabel = 'Ready';
+          liveBadgeTone = 'ready';
+        } else if (liveStatus.state === 'indexing') {
+          const pct =
+            liveStatus.progress?.percentage != null ? ` ${liveStatus.progress.percentage}%` : '';
+          liveBadgeLabel = `Indexing${pct}`;
+          liveBadgeTone = 'busy';
+        } else if (liveStatus.state === 'starting') {
+          liveBadgeLabel = 'Starting';
+          liveBadgeTone = 'busy';
+        } else if (liveStatus.state === 'error') {
+          liveBadgeLabel = 'Error';
+          liveBadgeTone = 'warn';
+        }
+      }
+      const displayVersion = liveStatus?.version ?? srv.installedVersion ?? srv.version;
+      const baseMeta = liveStatus?.binaryPath ?? srv.resolvedCommand ?? srv.description;
+      const metaLine = liveStatus?.workspaceRoot
+        ? `${baseMeta} | Root: ${liveStatus.workspaceRoot}`
+        : baseMeta;
+      return {
+        srv,
+        liveStatus,
+        liveBadgeLabel,
+        liveBadgeTone,
+        displayVersion,
+        metaLine,
+      };
+    });
+  });
 
   constructor() {
     effect(() => {
@@ -712,7 +774,9 @@ export class LspStatusPopoverComponent {
     };
 
     const result: LspPopoverRow[] = [];
+    const seenCoreKinds = new Set<LspServerKind>();
     for (const spec of CORE_LSP_ROWS) {
+      seenCoreKinds.add(spec.kind);
       const instances = byKind.get(spec.kind) ?? [];
       if (instances.length > 0) {
         instances.forEach((st, idx) => {
@@ -721,6 +785,29 @@ export class LspStatusPopoverComponent {
       } else if (spec.alwaysShow) {
         result.push(buildRow(spec, null, 0, 1));
       }
+    }
+
+    // Dynamically include all active/configured registry server kinds (Go, C/C++, C#, PHP, Ruby,
+    // Kotlin, Swift, Bash, YAML, TOML, Dockerfile, Lua, Zig, Terraform, GraphQL, Protobuf) & Custom servers.
+    const registryByKind = new Map(this.lsp.registryServers().map((r) => [r.serverKind, r]));
+    for (const [kind, instances] of byKind.entries()) {
+      if (seenCoreKinds.has(kind)) {
+        continue;
+      }
+      const regEntry = registryByKind.get(kind);
+      instances.forEach((st, idx) => {
+        const dynamicSpec = {
+          kind,
+          label: st.name || regEntry?.displayName || st.serverId || kind,
+          defaultHint: regEntry?.installHint ?? '',
+          alwaysShow: false,
+        };
+        const row = buildRow(dynamicSpec, st, idx, instances.length);
+        result.push({
+          ...row,
+          key: `${kind}::${st.serverId ?? ''}::${st.workspaceRoot ?? 'default'}::${idx}`,
+        });
+      });
     }
     return result;
   });
