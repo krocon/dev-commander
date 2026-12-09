@@ -491,12 +491,21 @@ export class EditorEncodingPickerComponent {
   imports: [DcIconComponent],
   template: `
     @if (largeFileMode()) {
-      <div class="bn-bar bn-warning" role="status" aria-label="Large file guardrail active">
+      <div
+        class="bn-bar bn-warning"
+        role="status"
+        aria-label="Large file guardrail active"
+        [attr.data-large-file-tier]="largeFileTier() ?? 'elevated'"
+      >
         <span class="bn-copy">
           <dc-icon name="warning" [size]="13" tone="warning" />
           <span>
-            Large-file guardrail active ({{ lineCount() }} lines) - heavy overlays paused for 60-FPS
-            performance.
+            @if (largeFileMessage(); as msg) {
+              {{ msg }}
+            } @else {
+              Large-file guardrail active ({{ lineCount() }} lines) - heavy overlays paused for
+              60-FPS performance.
+            }
           </span>
         </span>
         <button type="button" class="bn-btn" (click)="reenableFeatures.emit()">
@@ -596,6 +605,8 @@ export class EditorEncodingPickerComponent {
 })
 export class EditorBannersComponent {
   readonly largeFileMode = input<boolean>(false);
+  readonly largeFileTier = input<string | null>(null);
+  readonly largeFileMessage = input<string | null>(null);
   readonly lineCount = input<number>(0);
   readonly readOnlyHint = input<string | null>(null);
   readonly followingUser = input<string | null>(null);

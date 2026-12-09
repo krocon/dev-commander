@@ -696,6 +696,10 @@ export class IdeWorkbenchController {
   readonly activeBufferText = signal<string>(
     this.backend.isDesktop ? '' : INITIAL_FILES[0].lines.map((l) => l.text).join('\n'),
   );
+  private pendingActiveBufferTextFetch: {
+    readonly bufferId: string;
+    readonly promise: Promise<string>;
+  } | null = null;
   readonly activeEditorGitHunks = signal<readonly EditorGitHunk[]>([]);
   readonly activeEditorBlameAnnotations = signal<readonly EditorBlameAnnotation[]>([]);
   readonly gitBranchLabel = signal<string>(this.backend.isDesktop ? '' : 'main');
@@ -1627,19 +1631,28 @@ export class IdeWorkbenchController {
     });
 
     effect(() => {
-      const bufferPath = this.activeEditorBuffer()?.path ?? null;
-      const caretLine = this.activeEditorFrame()?.caret?.line ?? 1;
+      const bufferPath = activeEditorFilePath();
       const root = this.activeProjectRoot();
       const showBlame = this.settingsStore.committed().versionControl.showInlineBlame;
+      const skipHeavyOverlays = Boolean(
+        this.activeEditorBuffer()?.largeFileProfile?.disableLspSync,
+      );
       if (bufferPath) {
         this.productivityService.setActiveFilePath(bufferPath);
-        this.collabService.setActiveEditorLocation(bufferPath, caretLine);
       }
-      if (root && bufferPath) {
+      if (root && bufferPath && !skipHeavyOverlays) {
         void this.refreshActiveEditorVcsOverlays(bufferPath, showBlame);
       } else {
         this.activeEditorGitHunks.set([]);
         this.activeEditorBlameAnnotations.set([]);
+      }
+    });
+
+    effect(() => {
+      const bufferPath = activeEditorFilePath();
+      const caretLine = this.activeEditorFrame()?.caret?.line ?? 1;
+      if (bufferPath) {
+        this.collabService.setActiveEditorLocation(bufferPath, caretLine);
       }
     });
 
@@ -3548,13 +3561,21 @@ export class IdeWorkbenchController {
         return;
       }
       this.activeEditorWorkspacePanel.set(null);
-      const isImage = isRasterImagePath(path);
-      const text = isImage ? '' : await editor.getActiveBufferText();
-      this.activeBufferText.set(text);
       const activeBuf =
         this.activeEditorBuffer() ??
         editor.buffers().find((b) => b.id === editor.activeBufferId()) ??
         null;
+      const isImage = isRasterImagePath(path);
+      const skipFullText = isImage || Boolean(activeBuf?.largeFileProfile?.disableFullTextSync);
+      let text = '';
+      if (!skipFullText) {
+        if (activeBuf && this.pendingActiveBufferTextFetch?.bufferId === activeBuf.id) {
+          text = await this.pendingActiveBufferTextFetch.promise;
+        } else {
+          text = await editor.getActiveBufferText();
+        }
+      }
+      this.activeBufferText.set(text);
       this.recordEditorRecentLocation(
         activeBuf ?? {
           title: basenameOf(path),
@@ -3707,23 +3728,33 @@ export class IdeWorkbenchController {
     }
     if (buffer.path) {
       const savedPath = buffer.path;
-      void this.editorRef()
-        ?.getActiveBufferText()
-        .then((text) => {
-          this.recordEditorRecentLocation(buffer, this.activeEditorFrame(), true, {
-            fullText: text,
-          });
-          if (!this.backend.isDesktop && this.workspaceBackend?.recordHistorySnapshot) {
-            void this.workspaceBackend.recordHistorySnapshot(savedPath, text, 'save');
-          }
+      const skipFullText = Boolean(buffer.largeFileProfile?.disableFullTextSync);
+      const skipLsp = Boolean(buffer.largeFileProfile?.disableLspSync);
+      if (skipFullText) {
+        this.recordEditorRecentLocation(buffer, this.activeEditorFrame(), true, {
+          fullText: '',
         });
-      void this.lspService.pullDiagnostics(savedPath);
-      void this.refreshLspOutlineSymbols(savedPath);
-      void this.productivityService.refreshTodosFromBackend();
-      void this.refreshActiveEditorVcsOverlays(
-        savedPath,
-        this.settingsStore.committed().versionControl.showInlineBlame,
-      );
+      } else {
+        void this.editorRef()
+          ?.getActiveBufferText()
+          .then((text) => {
+            this.recordEditorRecentLocation(buffer, this.activeEditorFrame(), true, {
+              fullText: text,
+            });
+            if (!this.backend.isDesktop && this.workspaceBackend?.recordHistorySnapshot) {
+              void this.workspaceBackend.recordHistorySnapshot(savedPath, text, 'save');
+            }
+          });
+      }
+      if (!skipLsp) {
+        void this.lspService.pullDiagnostics(savedPath);
+        void this.refreshLspOutlineSymbols(savedPath);
+        void this.productivityService.refreshTodosFromBackend();
+        void this.refreshActiveEditorVcsOverlays(
+          savedPath,
+          this.settingsStore.committed().versionControl.showInlineBlame,
+        );
+      }
     }
     void this.refreshProjectContext(this.activeProjectRoot());
   }
@@ -3758,7 +3789,7 @@ export class IdeWorkbenchController {
       const now = Date.now();
 
       for (const buf of openBuffers) {
-        if (!buf.path) {
+        if (!buf.path || buf.largeFileProfile?.disableFullTextSync) {
           continue;
         }
         const normPath = buf.path.replace(/\\/g, '/');
@@ -4855,17 +4886,41 @@ export class IdeWorkbenchController {
         });
         return;
       }
-      void this.editorRef()
-        ?.getActiveBufferText()
-        .then((text) => {
-          this.activeBufferText.set(text);
-          this.recordEditorRecentLocation(buffer, this.activeEditorFrame(), buffer.dirty, {
-            line: caretLine,
-            column: caretCol,
-            fullText: text,
-          });
+      if (buffer.largeFileProfile?.disableFullTextSync) {
+        this.pendingActiveBufferTextFetch = null;
+        this.activeBufferText.set('');
+        this.recordEditorRecentLocation(buffer, this.activeEditorFrame(), buffer.dirty, {
+          line: caretLine,
+          column: caretCol,
+          fullText: '',
         });
-      if (buffer.path && !isRasterImagePath(buffer.path) && !isUnsupportedBinaryPath(buffer.path)) {
+      } else {
+        const editor = this.editorRef();
+        if (editor) {
+          const promise = editor.getActiveBufferText();
+          this.pendingActiveBufferTextFetch = { bufferId: buffer.id, promise };
+          void promise.then((text) => {
+            if (this.pendingActiveBufferTextFetch?.promise === promise) {
+              this.pendingActiveBufferTextFetch = null;
+            }
+            if (this.activeEditorBuffer()?.id !== buffer.id) {
+              return;
+            }
+            this.activeBufferText.set(text);
+            this.recordEditorRecentLocation(buffer, this.activeEditorFrame(), buffer.dirty, {
+              line: caretLine,
+              column: caretCol,
+              fullText: text,
+            });
+          });
+        }
+      }
+      if (
+        buffer.path &&
+        !isRasterImagePath(buffer.path) &&
+        !isUnsupportedBinaryPath(buffer.path) &&
+        !buffer.largeFileProfile?.disableLspSync
+      ) {
         this.lspService.setActiveFileUri(pathToFileUri(buffer.path));
         void this.lspService.pullDiagnostics(buffer.path);
         void this.refreshLspOutlineSymbols(buffer.path);

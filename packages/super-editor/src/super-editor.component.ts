@@ -44,18 +44,23 @@ import {
   BufferSummary,
   CreateBufferOptions,
   EDITOR_BACKEND_API,
+  ELEVATED_FILE_MAX_LINES,
   EditOperation,
+  EditorDerivedEvent,
   EditorPosition,
   EditorViewId,
   FrameColorSwatch,
   LanguageId,
+  LargeFileProfile,
   LineEnding,
+  MatchingBracketPair,
   MoveDirection,
   MoveGranularity,
   SearchMatch,
   SearchOptions,
   ViewportFrame,
   detectLanguageFromPath,
+  evaluateLargeFileProfileClient,
 } from './editor-backend.api';
 import { ClipboardHistoryEntry, EditorClipboardService } from './editor-clipboard.service';
 import { analyzeHtmlTagTree } from './structured-modes';
@@ -423,6 +428,10 @@ const IS_MAC =
       <!-- Guardrail, Read-Only & Collaboration Banners (Prompts 035 & 044) -->
       <dc-editor-banners
         [largeFileMode]="isImageActiveBuffer() ? false : largeFileMode()"
+        [largeFileTier]="isImageActiveBuffer() ? null : largeFileProfile().tier"
+        [largeFileMessage]="
+          isImageActiveBuffer() ? null : (largeFileProfile().bannerMessage ?? null)
+        "
         [lineCount]="primaryFrame()?.totalLines ?? 0"
         [readOnlyHint]="isImageActiveBuffer() ? null : readOnlyHint()"
         [followingUser]="followingUser()"
@@ -897,7 +906,7 @@ const IS_MAC =
               </div>
 
               <!-- Virtual Horizontal Scrollbar (Prompt 049) -->
-              @if (!wordWrap() && primaryMaxFirstCol() > 0) {
+              @if (!effectiveWordWrap() && primaryMaxFirstCol() > 0) {
                 <div
                   class="se-hscroll"
                   role="scrollbar"
@@ -1196,7 +1205,7 @@ const IS_MAC =
                       }
                     </div>
 
-                    @if (!wordWrap() && secondaryMaxFirstCol() > 0) {
+                    @if (!effectiveWordWrap() && secondaryMaxFirstCol() > 0) {
                       <div
                         class="se-hscroll"
                         role="scrollbar"
@@ -2943,7 +2952,7 @@ export class SuperEditorComponent {
   readonly followingUser = input<string | null>(null);
   readonly ignoredPaths = input<readonly string[]>([]);
   readonly unmodifiedPaths = input<readonly string[] | null>(null);
-  readonly largeFileLineThreshold = input<number>(10000);
+  readonly largeFileLineThreshold = input<number>(ELEVATED_FILE_MAX_LINES);
 
   // Visual & behavioral editor toggles
   readonly readOnly = model<boolean>(false);
@@ -3079,6 +3088,7 @@ export class SuperEditorComponent {
   readonly gutterWidthPx = signal<number>(74);
   readonly primaryBracketSpans = signal<readonly BracketColorSpan[]>([]);
   readonly secondaryBracketSpans = signal<readonly BracketColorSpan[]>([]);
+  readonly primaryMatchingBracket = signal<MatchingBracketPair | null>(null);
   readonly minimapLinesState = signal<readonly string[]>([]);
   readonly backendFoldRanges = signal<readonly FoldRange[]>([]);
   readonly lspFoldRanges = signal<readonly FoldRange[]>([]);
@@ -3108,6 +3118,65 @@ export class SuperEditorComponent {
   readonly encodingPickerOpen = signal<boolean>(false);
   readonly ignoredInFiles = signal<Readonly<Record<string, readonly string[]>>>({});
   readonly largeFileMode = signal<boolean>(false);
+  private readonly largeFileAcknowledgedIds = signal<ReadonlySet<string>>(new Set());
+  readonly largeFileProfile = computed<LargeFileProfile>(() => {
+    const id = this.activeBufferId();
+    const frame = this.primaryFrame();
+    const buf = this.activeBuffer();
+    if (!id || !frame) {
+      return evaluateLargeFileProfileClient(0, 0, 0);
+    }
+    if (this.largeFileAcknowledgedIds().has(id)) {
+      return {
+        tier: 'standard',
+        active: false,
+        byteLen: frame.totalBytes ?? buf?.totalBytes ?? 0,
+        lineCount: frame.totalLines,
+        maxLineChars: frame.maxLineCols ?? 0,
+        asyncTreesitter: false,
+        disableTreesitter: false,
+        disableFullTextSync: false,
+        disableLspSync: false,
+        disableSemanticTokens: false,
+        disableFolding: false,
+        disableBrackets: false,
+        disableMinimap: false,
+        disableWordWrap: false,
+        disableLiveLinting: false,
+        viewportFoldsOnly: false,
+        bannerMessage: null,
+      };
+    }
+    const base =
+      frame.largeFileProfile ??
+      buf?.largeFileProfile ??
+      evaluateLargeFileProfileClient(
+        frame.totalBytes ?? buf?.totalBytes ?? this.activeBufferFullText().length,
+        frame.totalLines,
+        frame.maxLineCols ?? 0,
+      );
+    const customLineThreshold = this.largeFileLineThreshold();
+    if (!base.active && frame.totalLines > customLineThreshold) {
+      return {
+        ...base,
+        tier: 'elevated',
+        active: true,
+        disableFullTextSync: true,
+        viewportFoldsOnly: true,
+        bannerMessage: `Elevated performance mode (${frame.totalLines} lines): folding, brackets, and sampled minimap stay active.`,
+      };
+    }
+    return base;
+  });
+  readonly foldingDisabledByProfile = computed(() => this.largeFileProfile().disableFolding);
+  readonly bracketsDisabledByProfile = computed(() => this.largeFileProfile().disableBrackets);
+  readonly minimapDisabledByProfile = computed(() => this.largeFileProfile().disableMinimap);
+  readonly fullTextSyncDisabledByProfile = computed(
+    () => this.largeFileProfile().disableFullTextSync,
+  );
+  readonly wordWrapDisabledByProfile = computed(() => this.largeFileProfile().disableWordWrap);
+  readonly lspDisabledByProfile = computed(() => this.largeFileProfile().disableLspSync);
+  readonly effectiveWordWrap = computed(() => this.wordWrap() && !this.wordWrapDisabledByProfile());
   readonly readOnlyHint = signal<string | null>(null);
   readonly pendingDirtyCloseIds = signal<readonly string[]>([]);
   readonly pendingDirtyCloseBuffers = computed<readonly BufferSummary[]>(() => {
@@ -3174,6 +3243,19 @@ export class SuperEditorComponent {
   private lastHandledEnterAt: number | null = null;
   private lastHandledTabAt: number | null = null;
   private editChain: Promise<void> = Promise.resolve();
+  private editInFlightCount = 0;
+  private pendingCoalescedInput: {
+    pane: EditorViewId;
+    bufferId: string;
+    text: string;
+    resolvers: Array<() => void>;
+  } | null = null;
+  private pendingCoalescedScheduled = false;
+  private isDrainingCoalesced = false;
+  private caretNavSeq = 0;
+  private derivedUnsubscribe: (() => void) | null = null;
+  private derivedSubscribedBufferId: string | null = null;
+  private derivedSubscribeSeq = 0;
   private metadataRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private hoverTimer: ReturnType<typeof setTimeout> | null = null;
   private dragAutoScrollTimer: ReturnType<typeof setInterval> | null = null;
@@ -3261,11 +3343,12 @@ export class SuperEditorComponent {
   });
 
   readonly frameRequestCols = computed(() =>
-    this.wordWrap() ? 4096 : Math.max(this.visibleCols(), this.primaryVisibleCols() + 16),
+    this.effectiveWordWrap() ? 4096 : Math.max(this.visibleCols(), this.primaryVisibleCols() + 16),
   );
 
   readonly minimapVisible = computed(
-    () => this.minimapEnabled() && !this.largeFileMode() && this.viewportWidthPx() >= 380,
+    () =>
+      this.minimapEnabled() && !this.minimapDisabledByProfile() && this.viewportWidthPx() >= 380,
   );
 
   readonly isPeekAnchorVisible = computed(() => {
@@ -3450,14 +3533,18 @@ export class SuperEditorComponent {
   readonly activeStickyLines = computed<readonly StickyLine[]>(() => {
     const frame = this.primaryFrame();
     const text = this.activeBufferFullText();
-    if (!frame || !text || this.primaryFirstLine() <= 1 || this.largeFileMode()) return [];
+    if (!frame || !text || this.primaryFirstLine() <= 1 || this.fullTextSyncDisabledByProfile()) {
+      return [];
+    }
     return computeStickyLinesClient(text, frame.language, this.primaryFirstLine(), 4);
   });
 
   readonly activeInlayHints = computed<readonly EditorInlayHint[]>(() => {
     const frame = this.primaryFrame();
     const text = this.activeBufferFullText();
-    if (!frame || !text || !this.showInlayHints() || this.largeFileMode()) return [];
+    if (!frame || !text || !this.showInlayHints() || this.fullTextSyncDisabledByProfile()) {
+      return [];
+    }
     const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
     return this.intelligence.provideInlayHints(text, frame.language, filePath);
   });
@@ -3465,7 +3552,9 @@ export class SuperEditorComponent {
   readonly activeCodeLenses = computed<readonly EditorCodeLens[]>(() => {
     const frame = this.primaryFrame();
     const text = this.activeBufferFullText();
-    if (!frame || !text || !this.showCodeLens() || this.largeFileMode()) return [];
+    if (!frame || !text || !this.showCodeLens() || this.fullTextSyncDisabledByProfile()) {
+      return [];
+    }
     const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
     return this.intelligence.provideCodeLenses(text, frame.language, filePath);
   });
@@ -3665,9 +3754,9 @@ export class SuperEditorComponent {
   readonly primaryLines = computed(() =>
     buildRenderedLines(this.primaryFrame(), {
       lineNumberMode: this.lineNumberMode(),
-      bracketColorization: this.bracketColorization() && !this.largeFileMode(),
+      bracketColorization: this.bracketColorization() && !this.bracketsDisabledByProfile(),
       bracketSpans: this.primaryBracketSpans(),
-      foldRanges: this.largeFileMode() ? [] : this.foldRanges(),
+      foldRanges: this.foldingDisabledByProfile() ? [] : this.foldRanges(),
       collapsedStarts: this.collapsedFoldStarts(),
       gitHunks: this.gitHunks(),
       breakpoints: this.breakpoints(),
@@ -3676,17 +3765,17 @@ export class SuperEditorComponent {
       inlineDebugValues: this.inlineDebugValues(),
       inlineDiagnostics: this.inlineDiagnostics(),
       remotePresences: this.remotePresences(),
-      documentHighlights: this.largeFileMode() ? [] : this.documentHighlights(),
-      linkedEditingRanges: this.largeFileMode() ? [] : this.linkedEditingRanges(),
-      documentLinks: this.largeFileMode() ? [] : this.documentLinks(),
+      documentHighlights: this.lspDisabledByProfile() ? [] : this.documentHighlights(),
+      linkedEditingRanges: this.lspDisabledByProfile() ? [] : this.linkedEditingRanges(),
+      documentLinks: this.lspDisabledByProfile() ? [] : this.documentLinks(),
       activeDebugLine: this.activeDebugLine(),
       codeLenses: this.activeCodeLenses(),
       inlayHints: this.activeInlayHints(),
-      showInlayHints: this.showInlayHints() && !this.largeFileMode(),
-      showCodeLens: this.showCodeLens() && !this.largeFileMode(),
+      showInlayHints: this.showInlayHints() && !this.fullTextSyncDisabledByProfile(),
+      showCodeLens: this.showCodeLens() && !this.fullTextSyncDisabledByProfile(),
       showInlineBlame: this.showInlineBlame(),
       showWhitespace: this.showWhitespace(),
-      wordWrap: this.wordWrap(),
+      wordWrap: this.effectiveWordWrap(),
       wrapCols: this.primaryVisibleCols(),
       charWidthPx: this.charWidthPx(),
       lineHeightPx: this.lineHeightPx(),
@@ -3696,7 +3785,7 @@ export class SuperEditorComponent {
   readonly secondaryLines = computed(() =>
     buildRenderedLines(this.secondaryFrame(), {
       lineNumberMode: this.lineNumberMode(),
-      bracketColorization: this.bracketColorization() && !this.largeFileMode(),
+      bracketColorization: this.bracketColorization() && !this.bracketsDisabledByProfile(),
       bracketSpans: this.secondaryBracketSpans(),
       foldRanges: [],
       collapsedStarts: new Set(),
@@ -3714,7 +3803,7 @@ export class SuperEditorComponent {
       showCodeLens: false,
       showInlineBlame: false,
       showWhitespace: this.showWhitespace(),
-      wordWrap: this.wordWrap(),
+      wordWrap: this.effectiveWordWrap(),
       wrapCols: this.secondaryVisibleCols(),
       charWidthPx: this.charWidthPx(),
       lineHeightPx: this.lineHeightPx(),
@@ -3795,7 +3884,7 @@ export class SuperEditorComponent {
   });
 
   readonly primaryMaxFirstCol = computed(() => {
-    if (this.wordWrap()) return 0;
+    if (this.effectiveWordWrap()) return 0;
     const frame = this.primaryFrame();
     if (!frame) return 0;
     const maxCols = Math.max(
@@ -3822,7 +3911,7 @@ export class SuperEditorComponent {
   });
 
   readonly secondaryMaxFirstCol = computed(() => {
-    if (this.wordWrap()) return 0;
+    if (this.effectiveWordWrap()) return 0;
     const frame = this.secondaryFrame();
     if (!frame) return 0;
     const maxCols = Math.max(
@@ -3952,14 +4041,12 @@ export class SuperEditorComponent {
     effect(() => {
       const id = this.activeBufferId();
       const frame = this.primaryFrame();
-      const fullText = this.activeBufferFullText();
-      const threshold = this.largeFileLineThreshold();
+      const profile = this.largeFileProfile();
       if (!id || !frame) {
         this.largeFileMode.set(false);
         return;
       }
-      const exceeds = frame.totalLines > threshold || fullText.length > 500_000;
-      if (exceeds && !this.largeFileAcknowledged.has(id)) {
+      if (profile.active && !this.largeFileAcknowledged.has(id)) {
         if (!this.largeFileMode()) {
           this.savedBeforeLargeFile = {
             minimap: this.minimapEnabled(),
@@ -3970,7 +4057,7 @@ export class SuperEditorComponent {
           };
           this.largeFileMode.set(true);
         }
-      } else if (!exceeds && this.largeFileMode()) {
+      } else if (!profile.active && this.largeFileMode()) {
         this.largeFileMode.set(false);
       }
     });
@@ -4047,7 +4134,7 @@ export class SuperEditorComponent {
     effect(() => {
       const buf = this.activeBuffer();
       const frame = this.primaryFrame();
-      if (!buf?.path || !frame || this.largeFileMode()) {
+      if (!buf?.path || !frame || this.lspDisabledByProfile()) {
         this.documentHighlights.set([]);
         this.linkedEditingRanges.set([]);
         return;
@@ -4056,6 +4143,7 @@ export class SuperEditorComponent {
     });
     this.destroyRef.onDestroy(() => {
       this.destroyed = true;
+      this.detachDerivedSubscription();
       this.dragMode = 'none';
       this.stopDragAutoScroll();
       if (this.caretIntelligenceTimer !== null) {
@@ -4333,6 +4421,9 @@ export class SuperEditorComponent {
   }
 
   async selectBuffer(bufferId: string): Promise<void> {
+    if (this.pendingCoalescedInput !== null) {
+      await this.flushCoalescedInputNow();
+    }
     const prevId = this.activeBufferId();
     if (prevId && prevId !== bufferId) {
       this.bufferScrollPositions.set(prevId, {
@@ -4344,6 +4435,14 @@ export class SuperEditorComponent {
       if (this.readOnly() !== naturalPrevReadOnly) {
         this.bufferReadOnlyOverrides.set(prevId, this.readOnly());
       }
+    }
+    this.detachDerivedSubscription();
+    this.cancelAutoPopupTimer();
+    this.cancelPendingInlineCompletion();
+    this.clearNextEditProposal();
+    if (this.caretIntelligenceTimer !== null) {
+      clearTimeout(this.caretIntelligenceTimer);
+      this.caretIntelligenceTimer = null;
     }
     this.activeBufferId.set(bufferId);
     const savedScroll = this.bufferScrollPositions.get(bufferId);
@@ -4357,6 +4456,7 @@ export class SuperEditorComponent {
     this.documentLinks.set([]);
     this.selectionRangeHistory = [];
     this.primaryBracketSpans.set([]);
+    this.primaryMatchingBracket.set(null);
     this.minimapLinesState.set([]);
     this.activeHunkPeek.set(null);
     this.peekLocations.set([]);
@@ -4392,6 +4492,9 @@ export class SuperEditorComponent {
       this.readOnlyHint.set(null);
     }
     await this.refreshPrimaryFrame();
+    if (!targetIsImage) {
+      void this.attachDerivedSubscription(bufferId);
+    }
     await this.refreshDeferredMetadata();
     if (!this.destroyed) {
       this.activeBufferChange.emit(this.activeBuffer());
@@ -4410,7 +4513,7 @@ export class SuperEditorComponent {
       this.pendingDirtyCloseIds.set([bufferId]);
       return false;
     }
-    if (closing && !options?.skipHistory) {
+    if (closing && !options?.skipHistory && !closing.largeFileProfile?.disableFullTextSync) {
       try {
         const text = await this.backend.getBufferText(bufferId);
         this.closedTabStack.push({
@@ -4423,6 +4526,9 @@ export class SuperEditorComponent {
       } catch {
         // Ignore if already removed.
       }
+    }
+    if (this.derivedSubscribedBufferId === bufferId) {
+      this.detachDerivedSubscription();
     }
     this.bufferScrollPositions.delete(bufferId);
     this.bufferReadOnlyOverrides.delete(bufferId);
@@ -4619,6 +4725,11 @@ export class SuperEditorComponent {
     const id = this.activeBufferId();
     if (id) {
       this.largeFileAcknowledged.add(id);
+      this.largeFileAcknowledgedIds.update((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
     }
     this.largeFileMode.set(false);
     if (this.savedBeforeLargeFile) {
@@ -4751,6 +4862,7 @@ export class SuperEditorComponent {
   }
 
   async saveBufferById(bufferId: string, targetPath?: string): Promise<BufferSummary | null> {
+    await this.flushCoalescedInputNow();
     const target = this.buffers().find((b) => b.id === bufferId);
     if (target && isRasterImagePath(target.path ?? target.title)) {
       return null;
@@ -4759,7 +4871,9 @@ export class SuperEditorComponent {
     await this.refreshBufferList();
     if (this.activeBufferId() === bufferId) {
       await this.refreshPrimaryFrame();
-      await this.syncActiveBufferText();
+      if (this.isMarkdownActiveBuffer() || this.isSvgActiveBuffer()) {
+        await this.syncActiveBufferText();
+      }
     }
     if (this.secondaryBufferId() === bufferId) {
       await this.refreshSecondaryFrame();
@@ -7266,8 +7380,17 @@ export class SuperEditorComponent {
   private setFrameForPane(pane: EditorViewId, frame: ViewportFrame): void {
     if (pane === 'secondary') {
       this.secondaryFrame.set(frame);
+      if (frame.viewportBrackets !== undefined) {
+        this.secondaryBracketSpans.set(frame.viewportBrackets);
+      }
     } else {
       this.primaryFrame.set(frame);
+      if (frame.viewportBrackets !== undefined) {
+        this.primaryBracketSpans.set(frame.viewportBrackets);
+      }
+      if (frame.matchingBracket !== undefined) {
+        this.primaryMatchingBracket.set(frame.matchingBracket ?? null);
+      }
     }
   }
 
@@ -9190,18 +9313,41 @@ export class SuperEditorComponent {
         if (pane === 'primary') {
           this.clearGhostCompletion(false);
         }
-        void this.backend
-          .moveCarets(id, direction, granularity, event.shiftKey, viewId)
-          .then((f) => {
+        const navSeq = ++this.caretNavSeq;
+        // Optimistic 0-ms caret update for simple single-caret navigation inside the current frame.
+        const optimisticPos =
+          !event.shiftKey &&
+          !mod &&
+          !wordMod &&
+          !lineEndMod &&
+          !this.effectiveWordWrap() &&
+          this.collapsedFoldStarts().size === 0 &&
+          this.pendingCoalescedInput === null &&
+          frame.carets.length === 1
+            ? this.computeOptimisticCaretPosition(frame, key)
+            : null;
+        if (optimisticPos) {
+          this.setFrameForPane(pane, {
+            ...frame,
+            caret: optimisticPos,
+            carets: [{ anchor: optimisticPos, head: optimisticPos }],
+          });
+        }
+        const backendMove = this.backend.moveCarets.bind(this.backend);
+        void this.enqueueEdit(async () => {
+          const f = await backendMove(id, direction, granularity, event.shiftKey, viewId);
+          if (this.destroyed || this.bufferIdForPane(pane) !== id) return;
+          if (navSeq === this.caretNavSeq) {
             this.setFrameForPane(pane, f);
             this.ensureCaretVisible(f.caret.line, f.caret.column, pane);
-            if (pane === 'primary') {
-              const session = this.activeSnippetSession();
-              if (session && !isPositionInRange(f.caret, session.bounds)) {
-                this.dismissSnippetSession();
-              }
+          }
+          if (pane === 'primary') {
+            const session = this.activeSnippetSession();
+            if (session && !isPositionInRange(f.caret, session.bounds)) {
+              this.dismissSnippetSession();
             }
-          });
+          }
+        });
       }
     }
   }
@@ -9314,7 +9460,7 @@ export class SuperEditorComponent {
     }
 
     // Horizontal ensureCaretVisible when word wrap is off
-    if (!this.wordWrap() && column !== undefined) {
+    if (!this.effectiveWordWrap() && column !== undefined) {
       const firstCol = pane === 'secondary' ? this.secondaryFirstCol() : this.primaryFirstCol();
       const visCols =
         pane === 'secondary' ? this.secondaryVisibleCols() : this.primaryVisibleCols();
@@ -9414,14 +9560,260 @@ export class SuperEditorComponent {
   }
 
   private enqueueEdit(task: () => Promise<void>): Promise<void> {
-    const next = this.editChain.then(task, task);
+    if (!this.isDrainingCoalesced && this.pendingCoalescedInput !== null) {
+      this.drainCoalescedToEditChain();
+    }
+    const run = async (): Promise<void> => {
+      this.editInFlightCount += 1;
+      try {
+        await task();
+      } finally {
+        this.editInFlightCount = Math.max(0, this.editInFlightCount - 1);
+      }
+    };
+    const next = this.editChain.then(run, run);
     this.editChain = next.catch(() => {
       // Keep the edit queue healthy even if an individual operation fails.
     });
     return next;
   }
 
+  private computeOptimisticCaretPosition(frame: ViewportFrame, key: string): EditorPosition | null {
+    const caret = frame.carets[0];
+    if (
+      !caret ||
+      caret.anchor.line !== caret.head.line ||
+      caret.anchor.column !== caret.head.column
+    ) {
+      return null;
+    }
+    const curLineIdx = frame.lines.findIndex((l) => l.lineNumber === caret.head.line);
+    if (curLineIdx < 0) return null;
+    const curLine = frame.lines[curLineIdx];
+    if (!curLine) return null;
+    const rawLen = curLine.rawLength ?? curLine.text.length;
+    const visStartCol = frame.firstCol + 1;
+    const visEndCol = frame.firstCol + curLine.text.length + 1;
+
+    if (key === 'ArrowLeft') {
+      if (caret.head.column > 1 && caret.head.column - 1 >= visStartCol) {
+        return { line: caret.head.line, column: caret.head.column - 1 };
+      }
+      return null;
+    }
+    if (key === 'ArrowRight') {
+      if (caret.head.column <= rawLen && caret.head.column + 1 <= visEndCol) {
+        return { line: caret.head.line, column: caret.head.column + 1 };
+      }
+      return null;
+    }
+    if (key === 'ArrowUp') {
+      const prevLine = frame.lines[curLineIdx - 1];
+      if (!prevLine || prevLine.lineNumber !== caret.head.line - 1) return null;
+      const prevLen = prevLine.rawLength ?? prevLine.text.length;
+      const targetCol = Math.min(caret.head.column, prevLen + 1);
+      if (targetCol < visStartCol || targetCol > frame.firstCol + prevLine.text.length + 1) {
+        return null;
+      }
+      return { line: prevLine.lineNumber, column: targetCol };
+    }
+    if (key === 'ArrowDown') {
+      const nextLine = frame.lines[curLineIdx + 1];
+      if (!nextLine || nextLine.lineNumber !== caret.head.line + 1) return null;
+      const nextLen = nextLine.rawLength ?? nextLine.text.length;
+      const targetCol = Math.min(caret.head.column, nextLen + 1);
+      if (targetCol < visStartCol || targetCol > frame.firstCol + nextLine.text.length + 1) {
+        return null;
+      }
+      return { line: nextLine.lineNumber, column: targetCol };
+    }
+    if (key === 'Home') {
+      if (frame.firstCol !== 0) return null;
+      const leadingWs = /^[\t ]*/.exec(curLine.text)?.[0].length ?? 0;
+      const indentCol = leadingWs + 1;
+      return {
+        line: caret.head.line,
+        column: caret.head.column === indentCol ? 1 : indentCol,
+      };
+    }
+    if (key === 'End') {
+      if (rawLen <= frame.firstCol + curLine.text.length) {
+        return { line: caret.head.line, column: rawLen + 1 };
+      }
+      return null;
+    }
+    return null;
+  }
+
+  private canCoalesceChar(text: string, pane: EditorViewId): boolean {
+    if (text.length !== 1) return false;
+    if (pane === 'primary') {
+      if (
+        this.completionOpen() ||
+        this.activeSnippetSession() !== null ||
+        this.linkedEditingRanges().length > 0
+      ) {
+        return false;
+      }
+    }
+    // Keep auto-close partners, quotes, completion triggers, and control chars uncoalesced.
+    return !/[()[\]{}"'`.:</@,\n\r\t]/.test(text);
+  }
+
+  private drainCoalescedToEditChain(): void {
+    const batch = this.pendingCoalescedInput;
+    if (!batch) return;
+    this.pendingCoalescedInput = null;
+    this.pendingCoalescedScheduled = false;
+    this.isDrainingCoalesced = true;
+    try {
+      void this.enqueueEdit(async () => {
+        try {
+          await this.executeTextInsert(batch.text, batch.pane, batch.bufferId);
+        } finally {
+          for (const resolve of batch.resolvers) {
+            resolve();
+          }
+        }
+      });
+    } finally {
+      this.isDrainingCoalesced = false;
+    }
+  }
+
+  private flushCoalescedInputNow(): Promise<void> {
+    if (this.pendingCoalescedInput !== null) {
+      this.drainCoalescedToEditChain();
+    }
+    return this.editChain;
+  }
+
+  private syncBufferSummaryFromFrame(bufferId: string, frame: ViewportFrame): void {
+    const current = this.buffers();
+    const idx = current.findIndex((b) => b.id === bufferId);
+    if (idx < 0) return;
+    const prev = current[idx];
+    if (!prev) return;
+    const nextBytes = frame.totalBytes ?? prev.totalBytes;
+    const nextProfile = frame.largeFileProfile ?? prev.largeFileProfile;
+    if (
+      prev.dirty === frame.dirty &&
+      prev.lineCount === frame.totalLines &&
+      prev.totalBytes === nextBytes &&
+      prev.lineEnding === frame.lineEnding &&
+      prev.encoding === frame.encoding &&
+      prev.language === frame.language &&
+      prev.readOnly === frame.readOnly &&
+      prev.indentStyle.useTabs === frame.indentStyle.useTabs &&
+      prev.indentStyle.size === frame.indentStyle.size &&
+      prev.largeFileProfile?.tier === nextProfile?.tier
+    ) {
+      return;
+    }
+    const updated: BufferSummary = {
+      ...prev,
+      dirty: frame.dirty,
+      lineCount: frame.totalLines,
+      totalBytes: nextBytes,
+      lineEnding: frame.lineEnding,
+      encoding: frame.encoding,
+      language: frame.language,
+      readOnly: frame.readOnly,
+      indentStyle: frame.indentStyle,
+      largeFileProfile: nextProfile,
+    };
+    const nextList = [...current];
+    nextList[idx] = updated;
+    this.buffers.set(nextList);
+  }
+
+  private detachDerivedSubscription(): void {
+    this.derivedSubscribeSeq += 1;
+    const unsub = this.derivedUnsubscribe;
+    this.derivedUnsubscribe = null;
+    this.derivedSubscribedBufferId = null;
+    if (unsub) {
+      try {
+        unsub();
+      } catch {
+        // Ignore teardown races on destroyed channels.
+      }
+    }
+  }
+
+  private async attachDerivedSubscription(bufferId: string): Promise<void> {
+    this.detachDerivedSubscription();
+    if (!this.backend.subscribeDerivedEvents || this.destroyed) {
+      return;
+    }
+    const seq = ++this.derivedSubscribeSeq;
+    try {
+      const unsub = await this.backend.subscribeDerivedEvents(
+        bufferId,
+        (event) => this.handleDerivedEvent(event),
+        {
+          firstLine: this.primaryFirstLine(),
+          visibleRows: this.effectiveVisibleRows(),
+          firstCol: this.effectiveWordWrap() ? 0 : this.primaryFirstCol(),
+          visibleCols: this.frameRequestCols(),
+        },
+      );
+      if (
+        this.destroyed ||
+        this.activeBufferId() !== bufferId ||
+        seq !== this.derivedSubscribeSeq
+      ) {
+        try {
+          unsub();
+        } catch {
+          // Ignore stale cleanup error.
+        }
+        return;
+      }
+      this.derivedUnsubscribe = unsub;
+      this.derivedSubscribedBufferId = bufferId;
+    } catch {
+      // Fallback to lazy polling if channel subscription is unavailable.
+    }
+  }
+
+  private handleDerivedEvent(event: EditorDerivedEvent): void {
+    if (this.destroyed || event.bufferId !== this.activeBufferId()) {
+      return;
+    }
+    switch (event.kind) {
+      case 'foldsUpdated':
+        if (!this.foldingDisabledByProfile()) {
+          this.backendFoldRanges.set(event.folds);
+        }
+        break;
+      case 'minimapUpdated':
+        if (!this.minimapDisabledByProfile()) {
+          this.minimapLinesState.set(event.lines);
+        }
+        break;
+      case 'highlightsRefreshed': {
+        const cur = this.primaryFrame();
+        if (
+          cur &&
+          cur.documentRevision === event.documentRevision &&
+          cur.firstLine === event.firstLine &&
+          event.spans.length === cur.lines.length
+        ) {
+          this.primaryFrame.set({
+            ...cur,
+            spans: event.spans.map((row) => [...row]),
+          });
+        }
+        break;
+      }
+      case 'diagnosticsUpdated':
+        break;
+    }
+  }
+
   private applyMutatedFrame(pane: EditorViewId, bufferId: string, frame: ViewportFrame): void {
+    this.caretNavSeq += 1;
     const nextVer =
       frame.documentRevision !== undefined
         ? frame.documentRevision
@@ -9432,187 +9824,256 @@ export class SuperEditorComponent {
       this.clearNextEditProposal();
     }
     this.setFrameForPane(pane, frame);
+    this.syncBufferSummaryFromFrame(bufferId, frame);
     this.ensureCaretVisible(frame.caret.line, frame.caret.column, pane);
     this.promotePreviewTab(bufferId);
     this.pauseFollowIfActive();
-    void this.refreshBufferList();
     // If both split panes display the same buffer, refresh the sibling pane live!
     if (this.splitEnabled() && this.bufferIdForPane('secondary') === this.activeBufferId()) {
       if (pane === 'secondary') void this.refreshPrimaryFrame();
       else void this.refreshSecondaryFrame();
     }
-    void this.refreshViewportBrackets(pane);
-    this.scheduleMetadataRefresh();
+    // Only poll brackets if the backend did not already embed viewportBrackets in the frame.
+    if (frame.viewportBrackets === undefined) {
+      void this.refreshViewportBrackets(pane);
+    }
+    // When Rust pushes derived folds/minimap/highlights over the channel, avoid polling IPCs
+    // during typing unless a Markdown/SVG preview needs live full-text sync.
+    if (
+      this.derivedSubscribedBufferId !== bufferId ||
+      this.isMarkdownActiveBuffer() ||
+      this.isSvgActiveBuffer()
+    ) {
+      this.scheduleMetadataRefresh();
+    }
     if (pane === 'primary') {
       this.scheduleNextEditPrediction();
     }
   }
 
   private commitTextInput(text: string, pane: EditorViewId = 'primary'): Promise<void> {
-    return this.enqueueEdit(async () => {
-      const id = this.bufferIdForPane(pane);
-      if (!id || !this.guardWritable()) return;
-      const viewId = this.viewIdForPane(pane);
-      if (pane === 'primary') {
-        this.resetHippieSession();
-      }
-
-      // Optional commitCharacters auto-accept (WebStorm setting, off by default)
-      if (
-        pane === 'primary' &&
-        text.length === 1 &&
-        this.completionOpen() &&
-        this.insertSelectedOnCommitChars()
-      ) {
-        const active = this.completionItems()[this.completionIndex()];
-        if (active?.commitCharacters?.includes(text)) {
-          await this.acceptCompletion(active, 'insert');
-          const afterCommit = await this.backend.insertWithAutoClose(id, text, viewId);
-          this.applyMutatedFrame(pane, id, afterCommit);
-          return;
-        }
-      }
-
-      // Mirrored snippet tabstop editing (keeps subsequent tabstops shifted & mirrors `$1` live)
-      if (pane === 'primary' && this.activeSnippetSession()) {
-        const curSession = this.activeSnippetSession()!;
-        const curFrame = this.primaryFrame();
-        const primaryCaret = curFrame?.carets[0];
-        if (curFrame && primaryCaret) {
-          const fullText = await this.ensureIntelligenceText(true);
-          const mirrored = editActiveTabstopMirrored(
-            curSession,
-            fullText,
-            primaryCaret.anchor,
-            primaryCaret.head,
-            'insert',
-            text,
-          );
-          if (mirrored) {
-            const edited = this.backend.applyBatchEdits
-              ? await this.backend.applyBatchEdits(id, mirrored.edits, mirrored.primaryIndex)
-              : await this.backend.replaceRange(
-                  id,
-                  mirrored.edits[0]!.start,
-                  mirrored.edits[0]!.end,
-                  mirrored.edits[0]!.newText,
-                );
-            const positioned = await this.backend.setCaret(id, mirrored.nextCaret, viewId);
-            this.activeSnippetSession.set(mirrored.nextSession);
-            this.applyMutatedFrame(pane, id, positioned ?? edited);
-            await this.syncActiveBufferText();
-            return;
-          }
-          this.dismissSnippetSession();
-        }
-      }
-
-      if (pane === 'primary' && !this.activeSnippetSession()) {
-        const linkedApplied = await this.tryApplyLinkedEdit(id, 'insert', text, viewId);
-        if (linkedApplied) {
-          return;
-        }
-      }
-
-      // Check for 0 ms client-side ghost continuation slicing before inserting text.
-      const prevGhostCandidates =
-        pane === 'primary' && this.activeGhostText() ? this.ghostCandidates() : [];
-      const continuationCandidates =
-        prevGhostCandidates.length > 0
-          ? sliceInlineCandidatesOnTypedText(prevGhostCandidates, text)
-          : [];
-
-      const frame =
-        text.length === 1
-          ? await this.backend.insertWithAutoClose(id, text, viewId)
-          : await this.backend.insertText(id, text, viewId);
-      this.applyMutatedFrame(pane, id, frame);
-
-      if (pane === 'primary') {
-        if (continuationCandidates.length > 0 && !this.completionOpen()) {
-          this.cancelPendingInlineCompletion();
-          this.ghostCandidates.set(continuationCandidates);
-          this.ghostCandidateIndex.set(0);
-          this.ghostAnchorBufferId.set(id);
-          this.ghostAnchorPosition.set({ line: frame.caret.line, column: frame.caret.column });
-          this.ghostDismissed.set(false);
-        } else {
-          this.clearGhostCompletion(false);
-        }
-
-        const isTriggerChar =
-          text === '.' ||
-          text === ':' ||
-          text === '<' ||
-          text === '/' ||
-          (text === '@' && isJsDocLanguage(frame.language));
-        const isIdentifierChar = text.length === 1 && /^[\p{L}\p{N}_$]$/u.test(text);
-
-        if (isTriggerChar) {
-          this.cancelAutoPopupTimer();
-          if (text === '/') {
-            const full = await this.ensureIntelligenceText(true);
-            if (detectPathCompletionContext(full, frame.language, frame.caret)) {
-              void this.triggerCompletions({ triggerKind: 2, triggerCharacter: '/' });
-            } else if (this.completionOpen()) {
-              this.closeCompletionPopup();
-            }
-          } else {
-            void this.triggerCompletions({ triggerKind: 2, triggerCharacter: text });
-          }
-        } else if (isIdentifierChar) {
-          if (this.completionOpen()) {
-            this.refreshOpenCompletionAfterEdit(frame, false);
-          } else if (
-            this.autoPopupEnabled() &&
-            !this.largeFileMode() &&
-            !this.isInsideCommentOrString(frame, frame.caret)
-          ) {
-            this.cancelAutoPopupTimer();
-            const delay = Math.max(0, Math.min(500, this.autoPopupDelayMs()));
-            this.autoPopupTimer = setTimeout(() => {
-              this.autoPopupTimer = null;
-              if (!this.destroyed && !this.completionOpen()) {
-                void this.triggerCompletions({ triggerKind: 1 });
-              }
-            }, delay);
-          }
-        } else if (text === '(' || text === ',') {
-          if (this.completionOpen()) {
-            this.closeCompletionPopup();
-          }
-          if (this.showParameterInfoPopup()) {
-            const full = await this.ensureIntelligenceText();
-            const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
-            const sig = await this.intelligence.provideSignatureHelp(
-              full,
-              frame.language,
-              frame.caret,
-              filePath,
-            );
-            this.signatureHelp.set(sig);
-          }
-        } else {
-          this.cancelAutoPopupTimer();
-          if (this.completionOpen()) {
-            this.closeCompletionPopup();
-          }
-        }
-
+    const id = this.bufferIdForPane(pane);
+    if (!id || !this.guardWritable()) {
+      return Promise.resolve();
+    }
+    if (this.canCoalesceChar(text, pane)) {
+      return new Promise<void>((resolve) => {
         if (
-          continuationCandidates.length === 0 &&
-          !this.completionOpen() &&
-          !this.activeSnippetSession()
+          this.pendingCoalescedInput &&
+          this.pendingCoalescedInput.pane === pane &&
+          this.pendingCoalescedInput.bufferId === id
         ) {
-          this.scheduleInlineCompletion();
+          this.pendingCoalescedInput.text += text;
+          this.pendingCoalescedInput.resolvers.push(resolve);
+          return;
+        }
+        if (this.pendingCoalescedInput) {
+          this.drainCoalescedToEditChain();
+        }
+        this.pendingCoalescedInput = {
+          pane,
+          bufferId: id,
+          text,
+          resolvers: [resolve],
+        };
+        if (!this.pendingCoalescedScheduled) {
+          this.pendingCoalescedScheduled = true;
+          const scheduleFlush = (): void => {
+            if (this.destroyed) {
+              const dropped = this.pendingCoalescedInput;
+              this.pendingCoalescedInput = null;
+              this.pendingCoalescedScheduled = false;
+              dropped?.resolvers.forEach((r) => r());
+              return;
+            }
+            if (this.pendingCoalescedInput !== null) {
+              this.drainCoalescedToEditChain();
+            } else {
+              this.pendingCoalescedScheduled = false;
+            }
+          };
+          if (this.editInFlightCount > 0) {
+            void this.editChain.finally(() => queueMicrotask(scheduleFlush));
+          } else {
+            queueMicrotask(scheduleFlush);
+          }
+        }
+      });
+    }
+    return this.enqueueEdit(async () => {
+      await this.executeTextInsert(text, pane, id);
+    });
+  }
+
+  private async executeTextInsert(
+    text: string,
+    pane: EditorViewId,
+    expectedBufferId?: string,
+  ): Promise<void> {
+    const id = expectedBufferId ?? this.bufferIdForPane(pane);
+    if (!id || this.bufferIdForPane(pane) !== id || !this.guardWritable()) return;
+    const viewId = this.viewIdForPane(pane);
+    if (pane === 'primary') {
+      this.resetHippieSession();
+    }
+
+    // Optional commitCharacters auto-accept (WebStorm setting, off by default)
+    if (
+      pane === 'primary' &&
+      text.length === 1 &&
+      this.completionOpen() &&
+      this.insertSelectedOnCommitChars()
+    ) {
+      const active = this.completionItems()[this.completionIndex()];
+      if (active?.commitCharacters?.includes(text)) {
+        await this.acceptCompletion(active, 'insert');
+        const afterCommit = await this.backend.insertWithAutoClose(id, text, viewId);
+        this.applyMutatedFrame(pane, id, afterCommit);
+        return;
+      }
+    }
+
+    // Mirrored snippet tabstop editing (keeps subsequent tabstops shifted & mirrors `$1` live)
+    if (pane === 'primary' && this.activeSnippetSession()) {
+      const curSession = this.activeSnippetSession()!;
+      const curFrame = this.primaryFrame();
+      const primaryCaret = curFrame?.carets[0];
+      if (curFrame && primaryCaret) {
+        const fullText = await this.ensureIntelligenceText(true);
+        const mirrored = editActiveTabstopMirrored(
+          curSession,
+          fullText,
+          primaryCaret.anchor,
+          primaryCaret.head,
+          'insert',
+          text,
+        );
+        if (mirrored) {
+          const edited = this.backend.applyBatchEdits
+            ? await this.backend.applyBatchEdits(id, mirrored.edits, mirrored.primaryIndex)
+            : await this.backend.replaceRange(
+                id,
+                mirrored.edits[0]!.start,
+                mirrored.edits[0]!.end,
+                mirrored.edits[0]!.newText,
+              );
+          const positioned = await this.backend.setCaret(id, mirrored.nextCaret, viewId);
+          this.activeSnippetSession.set(mirrored.nextSession);
+          this.applyMutatedFrame(pane, id, positioned ?? edited);
+          await this.syncActiveBufferText();
+          return;
+        }
+        this.dismissSnippetSession();
+      }
+    }
+
+    if (pane === 'primary' && !this.activeSnippetSession()) {
+      const linkedApplied = await this.tryApplyLinkedEdit(id, 'insert', text, viewId);
+      if (linkedApplied) {
+        return;
+      }
+    }
+
+    // Check for 0 ms client-side ghost continuation slicing before inserting text.
+    const prevGhostCandidates =
+      pane === 'primary' && this.activeGhostText() ? this.ghostCandidates() : [];
+    const continuationCandidates =
+      prevGhostCandidates.length > 0
+        ? sliceInlineCandidatesOnTypedText(prevGhostCandidates, text)
+        : [];
+
+    const frame =
+      text.length === 1
+        ? await this.backend.insertWithAutoClose(id, text, viewId)
+        : await this.backend.insertText(id, text, viewId);
+    this.applyMutatedFrame(pane, id, frame);
+
+    if (pane === 'primary') {
+      if (continuationCandidates.length > 0 && !this.completionOpen()) {
+        this.cancelPendingInlineCompletion();
+        this.ghostCandidates.set(continuationCandidates);
+        this.ghostCandidateIndex.set(0);
+        this.ghostAnchorBufferId.set(id);
+        this.ghostAnchorPosition.set({ line: frame.caret.line, column: frame.caret.column });
+        this.ghostDismissed.set(false);
+      } else {
+        this.clearGhostCompletion(false);
+      }
+
+      const lastChar = text.slice(-1);
+      const isTriggerChar =
+        text === '.' ||
+        text === ':' ||
+        text === '<' ||
+        text === '/' ||
+        (text === '@' && isJsDocLanguage(frame.language));
+      const isIdentifierChar = lastChar.length === 1 && /^[\p{L}\p{N}_$]$/u.test(lastChar);
+
+      if (isTriggerChar) {
+        this.cancelAutoPopupTimer();
+        if (text === '/') {
+          const full = await this.ensureIntelligenceText(true);
+          if (detectPathCompletionContext(full, frame.language, frame.caret)) {
+            void this.triggerCompletions({ triggerKind: 2, triggerCharacter: '/' });
+          } else if (this.completionOpen()) {
+            this.closeCompletionPopup();
+          }
+        } else {
+          void this.triggerCompletions({ triggerKind: 2, triggerCharacter: text });
+        }
+      } else if (isIdentifierChar) {
+        if (this.completionOpen()) {
+          this.refreshOpenCompletionAfterEdit(frame, false);
+        } else if (
+          this.autoPopupEnabled() &&
+          !this.lspDisabledByProfile() &&
+          !this.fullTextSyncDisabledByProfile() &&
+          !this.isInsideCommentOrString(frame, frame.caret)
+        ) {
+          this.cancelAutoPopupTimer();
+          const delay = Math.max(0, Math.min(500, this.autoPopupDelayMs()));
+          this.autoPopupTimer = setTimeout(() => {
+            this.autoPopupTimer = null;
+            if (!this.destroyed && !this.completionOpen()) {
+              void this.triggerCompletions({ triggerKind: 1 });
+            }
+          }, delay);
+        }
+      } else if (text === '(' || text === ',') {
+        if (this.completionOpen()) {
+          this.closeCompletionPopup();
+        }
+        if (this.showParameterInfoPopup() && !this.fullTextSyncDisabledByProfile()) {
+          const full = await this.ensureIntelligenceText();
+          const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
+          const sig = await this.intelligence.provideSignatureHelp(
+            full,
+            frame.language,
+            frame.caret,
+            filePath,
+          );
+          this.signatureHelp.set(sig);
+        }
+      } else {
+        this.cancelAutoPopupTimer();
+        if (this.completionOpen()) {
+          this.closeCompletionPopup();
         }
       }
-    });
+
+      if (
+        continuationCandidates.length === 0 &&
+        !this.completionOpen() &&
+        !this.activeSnippetSession()
+      ) {
+        this.scheduleInlineCompletion();
+      }
+    }
   }
 
   private async ensureIntelligenceText(forceFresh = false): Promise<string> {
     const id = this.activeBufferId();
-    if (!id || this.largeFileMode()) return '';
+    if (!id || this.fullTextSyncDisabledByProfile()) return '';
     if (!forceFresh) {
       const cached = this.activeBufferFullText();
       if (cached) return cached;
@@ -9639,7 +10100,8 @@ export class SuperEditorComponent {
   private async refreshDeferredMetadata(): Promise<void> {
     const id = this.activeBufferId();
     if (!id || this.destroyed || this.isImageActiveBuffer()) return;
-    if (this.backend.getMinimapSlice && this.minimapVisible()) {
+    const isPushed = this.derivedSubscribedBufferId === id;
+    if (!isPushed && this.backend.getMinimapSlice && this.minimapVisible()) {
       try {
         const slice = await this.backend.getMinimapSlice(id, 600);
         if (!this.destroyed && this.activeBufferId() === id) {
@@ -9649,10 +10111,7 @@ export class SuperEditorComponent {
         // Ignore if buffer closed concurrently.
       }
     }
-    if (this.largeFileMode()) {
-      return;
-    }
-    if (this.backend.getBufferFolds) {
+    if (!isPushed && !this.foldingDisabledByProfile() && this.backend.getBufferFolds) {
       try {
         const folds = await this.backend.getBufferFolds(id);
         if (!this.destroyed && this.activeBufferId() === id) {
@@ -9663,8 +10122,8 @@ export class SuperEditorComponent {
       }
     }
     const activePath = this.activeBuffer()?.path ?? null;
-    if (activePath) {
-      if (this.intelligence.provideFoldingRanges) {
+    if (activePath && !this.lspDisabledByProfile()) {
+      if (this.intelligence.provideFoldingRanges && !this.foldingDisabledByProfile()) {
         void this.intelligence
           .provideFoldingRanges(activePath)
           .then((lspFolds) => {
@@ -9699,7 +10158,10 @@ export class SuperEditorComponent {
           })
           .catch(() => undefined);
       }
-      if (this.intelligence.refreshSemanticTokens) {
+      if (
+        this.intelligence.refreshSemanticTokens &&
+        !this.largeFileProfile().disableSemanticTokens
+      ) {
         const semSeq = ++this.semanticRefreshSeq;
         void this.intelligence
           .refreshSemanticTokens(activePath)
@@ -9716,21 +10178,23 @@ export class SuperEditorComponent {
           .catch(() => undefined);
       }
     }
-    // Only materialize full text when Markdown/SVG preview or lightweight client features need it.
+    // Only materialize full text when Markdown/SVG preview needs it (never during normal code editing).
     const needsFullText =
-      this.isMarkdownActiveBuffer() ||
-      this.isSvgActiveBuffer() ||
-      this.showInlayHints() ||
-      this.showCodeLens() ||
-      this.stickyScrollEnabled() ||
-      !this.backend.getBufferFolds;
+      !this.fullTextSyncDisabledByProfile() &&
+      (this.isMarkdownActiveBuffer() ||
+        this.isSvgActiveBuffer() ||
+        (!this.backend.getBufferFolds && !isPushed));
     if (needsFullText) {
       await this.syncActiveBufferText();
     }
   }
 
   private async refreshViewportBrackets(pane: EditorViewId): Promise<void> {
-    if (!this.bracketColorization() || this.largeFileMode() || !this.backend.getBracketColors) {
+    if (
+      !this.bracketColorization() ||
+      this.bracketsDisabledByProfile() ||
+      !this.backend.getBracketColors
+    ) {
       return;
     }
     const id = this.bufferIdForPane(pane);
@@ -9881,7 +10345,7 @@ export class SuperEditorComponent {
           })
           .catch(() => undefined);
       }
-    }, 140);
+    }, 240);
   }
 
   private findDocumentLinkAt(pos: EditorPosition): EditorDocumentLink | null {
@@ -10003,7 +10467,7 @@ export class SuperEditorComponent {
 
   private async syncActiveBufferText(): Promise<void> {
     const id = this.activeBufferId();
-    if (!id || this.largeFileMode()) {
+    if (!id || this.fullTextSyncDisabledByProfile()) {
       if (!id) this.activeBufferFullText.set('');
       return;
     }
@@ -10017,12 +10481,14 @@ export class SuperEditorComponent {
       id,
       this.primaryFirstLine(),
       this.effectiveVisibleRows(),
-      this.wordWrap() ? 0 : this.primaryFirstCol(),
+      this.effectiveWordWrap() ? 0 : this.primaryFirstCol(),
       this.frameRequestCols(),
       'primary',
     );
-    this.primaryFrame.set(frame);
-    void this.refreshViewportBrackets('primary');
+    this.setFrameForPane('primary', frame);
+    if (frame.viewportBrackets === undefined) {
+      void this.refreshViewportBrackets('primary');
+    }
   }
 
   private async refreshSecondaryFrame(): Promise<void> {
@@ -10032,12 +10498,16 @@ export class SuperEditorComponent {
       id,
       this.secondaryFirstLine(),
       this.effectiveVisibleRows(),
-      this.wordWrap() ? 0 : this.secondaryFirstCol(),
-      this.wordWrap() ? 4096 : Math.max(this.visibleCols(), this.secondaryVisibleCols() + 16),
+      this.effectiveWordWrap() ? 0 : this.secondaryFirstCol(),
+      this.effectiveWordWrap()
+        ? 4096
+        : Math.max(this.visibleCols(), this.secondaryVisibleCols() + 16),
       this.viewIdForPane('secondary'),
     );
-    this.secondaryFrame.set(frame);
-    void this.refreshViewportBrackets('secondary');
+    this.setFrameForPane('secondary', frame);
+    if (frame.viewportBrackets === undefined) {
+      void this.refreshViewportBrackets('secondary');
+    }
   }
 }
 

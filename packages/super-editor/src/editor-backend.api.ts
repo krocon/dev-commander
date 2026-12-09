@@ -32,6 +32,144 @@ export interface BracketColorSpan {
   readonly unmatched: boolean;
 }
 
+export interface MatchingBracketPair {
+  readonly open: EditorPosition;
+  readonly close: EditorPosition;
+}
+
+export type LargeFileTier = 'standard' | 'elevated' | 'large' | 'extreme';
+
+export interface LargeFileProfile {
+  readonly tier: LargeFileTier;
+  readonly active: boolean;
+  readonly byteLen: number;
+  readonly lineCount: number;
+  readonly maxLineChars: number;
+  readonly asyncTreesitter: boolean;
+  readonly disableTreesitter: boolean;
+  readonly disableFullTextSync: boolean;
+  readonly disableLspSync: boolean;
+  readonly disableSemanticTokens: boolean;
+  readonly disableFolding: boolean;
+  readonly disableBrackets: boolean;
+  readonly disableMinimap: boolean;
+  readonly disableWordWrap: boolean;
+  readonly disableLiveLinting: boolean;
+  readonly viewportFoldsOnly: boolean;
+  readonly bannerMessage?: string | null;
+}
+
+export type EditorDerivedEvent =
+  | {
+      readonly kind: 'foldsUpdated';
+      readonly bufferId: string;
+      readonly documentRevision: number;
+      readonly folds: readonly FoldRange[];
+    }
+  | {
+      readonly kind: 'minimapUpdated';
+      readonly bufferId: string;
+      readonly documentRevision: number;
+      readonly lines: readonly string[];
+    }
+  | {
+      readonly kind: 'highlightsRefreshed';
+      readonly bufferId: string;
+      readonly documentRevision: number;
+      readonly firstLine: number;
+      readonly spans: readonly (readonly HighlightSpan[])[];
+    }
+  | {
+      readonly kind: 'diagnosticsUpdated';
+      readonly bufferId: string;
+      readonly documentRevision: number;
+      readonly count: number;
+    };
+
+export const ELEVATED_FILE_MAX_BYTES = 1024 * 1024;
+export const ELEVATED_FILE_MAX_LINES = 50_000;
+export const LARGE_FILE_MAX_BYTES = 20 * 1024 * 1024;
+export const LARGE_FILE_MAX_LINES = 500_000;
+export const EXTREME_FILE_MAX_BYTES = 100 * 1024 * 1024;
+export const EXTREME_FILE_MAX_LINES = 2_000_000;
+export const LONG_LINE_WRAP_THRESHOLD = 20_000;
+export const LONG_LINE_FEATURE_THRESHOLD = 100_000;
+export const SYNC_TREESITTER_MAX_BYTES = 256 * 1024;
+export const ASYNC_TREESITTER_MAX_BYTES = 4 * 1024 * 1024;
+
+/** Client-side mirror of Rust `dc_editor_core::evaluate_large_file_profile` (verified by conformance suite). */
+export function evaluateLargeFileProfileClient(
+  byteLen: number,
+  lineCount: number,
+  maxLineChars: number,
+): LargeFileProfile {
+  const ultraLongLine = maxLineChars > LONG_LINE_FEATURE_THRESHOLD;
+  const longLine = maxLineChars > LONG_LINE_WRAP_THRESHOLD;
+
+  let tier: LargeFileTier = 'standard';
+  if (byteLen >= EXTREME_FILE_MAX_BYTES || lineCount >= EXTREME_FILE_MAX_LINES) {
+    tier = 'extreme';
+  } else if (
+    byteLen >= LARGE_FILE_MAX_BYTES ||
+    lineCount >= LARGE_FILE_MAX_LINES ||
+    ultraLongLine
+  ) {
+    tier = 'large';
+  } else if (
+    byteLen >= ELEVATED_FILE_MAX_BYTES ||
+    lineCount >= ELEVATED_FILE_MAX_LINES ||
+    longLine
+  ) {
+    tier = 'elevated';
+  }
+
+  const active = tier !== 'standard';
+  const disableTreesitter =
+    tier === 'large' || tier === 'extreme' || byteLen > ASYNC_TREESITTER_MAX_BYTES || ultraLongLine;
+  const asyncTreesitter = !disableTreesitter && byteLen > SYNC_TREESITTER_MAX_BYTES;
+  const disableFullTextSync = active;
+  const disableLspSync = tier === 'large' || tier === 'extreme';
+  const disableSemanticTokens = tier === 'large' || tier === 'extreme';
+  const disableFolding = tier === 'extreme' || ultraLongLine;
+  const disableBrackets = tier === 'extreme' || ultraLongLine;
+  const disableMinimap = tier === 'extreme' || ultraLongLine;
+  const disableWordWrap = tier === 'large' || tier === 'extreme' || longLine;
+  const disableLiveLinting = tier === 'large' || tier === 'extreme';
+  const viewportFoldsOnly = (tier === 'elevated' || tier === 'large') && !disableFolding;
+
+  const sizeMb = (byteLen / (1024 * 1024)).toFixed(1);
+  let bannerMessage: string | null = null;
+  if (tier === 'elevated') {
+    bannerMessage = `Elevated performance mode (${sizeMb} MB, ${lineCount} lines): folding, brackets, and sampled minimap stay active; Tree-sitter runs asynchronously.`;
+  } else if (tier === 'large' && ultraLongLine) {
+    bannerMessage = `Long-line virtualization active (${sizeMb} MB, max line ${maxLineChars} chars): horizontal viewport slicing enabled; word wrap, LSP sync, and minimap paused.`;
+  } else if (tier === 'large') {
+    bannerMessage = `Large file mode active (${sizeMb} MB, ${lineCount} lines): viewport highlighting, folding, and brackets active; LSP sync, word wrap, and Tree-sitter paused.`;
+  } else if (tier === 'extreme') {
+    bannerMessage = `Extreme file mode active (${sizeMb} MB, ${lineCount} lines): O(viewport) streaming lexer active; folding, brackets, minimap, word wrap, and LSP sync paused.`;
+  }
+
+  return {
+    tier,
+    active,
+    byteLen,
+    lineCount,
+    maxLineChars,
+    asyncTreesitter,
+    disableTreesitter,
+    disableFullTextSync,
+    disableLspSync,
+    disableSemanticTokens,
+    disableFolding,
+    disableBrackets,
+    disableMinimap,
+    disableWordWrap,
+    disableLiveLinting,
+    viewportFoldsOnly,
+    bannerMessage,
+  };
+}
+
 export type LineEnding = 'lf' | 'crlf' | 'cr';
 
 export type EncodingKind =
@@ -157,6 +295,7 @@ export interface FrameLine {
 
 export interface ViewportFrame {
   totalLines: number;
+  totalBytes?: number;
   totalVisibleLines?: number;
   firstLine: number;
   firstCol: number;
@@ -176,6 +315,9 @@ export interface ViewportFrame {
   decorations: FrameDecoration[];
   colors: FrameColorSwatch[];
   foldedLineStarts?: readonly number[];
+  matchingBracket?: MatchingBracketPair | null;
+  viewportBrackets?: readonly BracketColorSpan[];
+  largeFileProfile?: LargeFileProfile;
 }
 
 export interface SearchOptions {
@@ -201,12 +343,14 @@ export interface BufferSummary {
   language: LanguageId;
   dirty: boolean;
   lineCount: number;
+  totalBytes?: number;
   lineEnding: LineEnding;
   encoding: EncodingKind;
   indentStyle: IndentStyle;
   readOnly?: boolean;
   truncated?: boolean;
   largeFileWarning?: string | null;
+  largeFileProfile?: LargeFileProfile;
 }
 
 export interface DecorationItem {
@@ -443,6 +587,20 @@ export interface EditorBackendApi {
   ): Promise<BracketColorSpan[]>;
   getBufferOutline?(bufferId: string): Promise<StructureSymbol[]>;
   getBufferFolds?(bufferId: string): Promise<FoldRange[]>;
+  /**
+   * Subscribes to incremental derived viewport events (folds, sampled minimap, async Tree-sitter
+   * highlight refreshes) pushed by Rust over `tauri::ipc::Channel` (Prompt 021).
+   */
+  subscribeDerivedEvents?(
+    bufferId: string,
+    onEvent: (event: EditorDerivedEvent) => void,
+    window?: {
+      readonly firstLine: number;
+      readonly visibleRows: number;
+      readonly firstCol: number;
+      readonly visibleCols: number;
+    },
+  ): Promise<() => void>;
   getBufferStickyLines?(
     bufferId: string,
     topLine: number,
@@ -1276,6 +1434,140 @@ function buildSearchRegex(query: string, options: SearchOptions): RegExp {
   return new RegExp(pattern, flags);
 }
 
+const UTF8_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+function utf8ByteLength(text: string): number {
+  if (!text) return 0;
+  if (UTF8_ENCODER) {
+    return UTF8_ENCODER.encode(text).length;
+  }
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+function matchingOpenForClose(ch: string): string | null {
+  if (ch === ')') return '(';
+  if (ch === ']') return '[';
+  if (ch === '}') return '{';
+  return null;
+}
+
+function findMatchingBracketInMemory(
+  lines: readonly string[],
+  caretPos: EditorPosition,
+): MatchingBracketPair | null {
+  const MAX_FULL_SCAN = 2000;
+  const CONTEXT = 256;
+  const MAX_LINE_CHARS = 4096;
+  const totalLines = lines.length;
+  const startIdx = totalLines <= MAX_FULL_SCAN ? 0 : Math.max(0, caretPos.line - 1 - CONTEXT);
+  const endIdx =
+    totalLines <= MAX_FULL_SCAN ? totalLines : Math.min(totalLines, caretPos.line - 1 + CONTEXT);
+
+  const stack: Array<{ ch: string; pos: EditorPosition }> = [];
+  const pairs: MatchingBracketPair[] = [];
+  let inBlockComment = false;
+
+  for (let lineIdx = startIdx; lineIdx < endIdx; lineIdx += 1) {
+    const line = lines[lineIdx] ?? '';
+    const chars = toCodePoints(line);
+    if (chars.length > MAX_LINE_CHARS) {
+      continue;
+    }
+    const lineNumber = lineIdx + 1;
+    let i = 0;
+    while (i < chars.length) {
+      const ch = chars[i] ?? '';
+      const next = chars[i + 1] ?? '';
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          i += 2;
+        } else {
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        break;
+      }
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        i += 2;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        const quote = ch;
+        i += 1;
+        while (i < chars.length) {
+          if (chars[i] === '\\' && i + 1 < chars.length) {
+            i += 2;
+            continue;
+          }
+          if (chars[i] === quote) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '(' || ch === '[' || ch === '{') {
+        stack.push({ ch, pos: { line: lineNumber, column: i + 1 } });
+      } else {
+        const expected = matchingOpenForClose(ch);
+        if (expected) {
+          let matchIdx = -1;
+          for (let s = stack.length - 1; s >= 0; s -= 1) {
+            if (stack[s]?.ch === expected) {
+              matchIdx = s;
+              break;
+            }
+          }
+          if (matchIdx >= 0) {
+            const openEntry = stack[matchIdx];
+            stack.length = matchIdx;
+            if (openEntry) {
+              pairs.push({
+                open: openEntry.pos,
+                close: { line: lineNumber, column: i + 1 },
+              });
+            }
+          }
+        }
+      }
+      i += 1;
+    }
+  }
+
+  const exact = pairs.find(
+    (p) =>
+      (p.open.line === caretPos.line && p.open.column === caretPos.column) ||
+      (p.close.line === caretPos.line && p.close.column === caretPos.column),
+  );
+  if (exact) return exact;
+  if (caretPos.column > 1) {
+    const prevCol = caretPos.column - 1;
+    return (
+      pairs.find(
+        (p) =>
+          (p.open.line === caretPos.line && p.open.column === prevCol) ||
+          (p.close.line === caretPos.line && p.close.column === prevCol),
+      ) ?? null
+    );
+  }
+  return null;
+}
+
 /**
  * Complete browser & Vitest in-memory implementation of `EditorBackendApi`.
  * Mirrors `crates/dc-editor-core` semantics for standalone web mode and deterministic unit tests.
@@ -1283,6 +1575,7 @@ function buildSearchRegex(query: string, options: SearchOptions): RegExp {
 export class InMemoryEditorBackend implements EditorBackendApi {
   private readonly buffers = new Map<string, MemoryBuffer>();
   private readonly imageAssets = new Map<string, ImageAssetData>();
+  private readonly derivedSubscribers = new Map<string, Set<(event: EditorDerivedEvent) => void>>();
   private nextId = 1;
 
   /** Registers an in-memory image asset for browser dev mode and deterministic unit tests. */
@@ -1380,6 +1673,102 @@ export class InMemoryEditorBackend implements EditorBackendApi {
 
   async closeBuffer(bufferId: string): Promise<void> {
     this.buffers.delete(bufferId);
+    this.derivedSubscribers.delete(bufferId);
+  }
+
+  async subscribeDerivedEvents(
+    bufferId: string,
+    onEvent: (event: EditorDerivedEvent) => void,
+  ): Promise<() => void> {
+    let set = this.derivedSubscribers.get(bufferId);
+    if (!set) {
+      set = new Set();
+      this.derivedSubscribers.set(bufferId, set);
+    }
+    set.add(onEvent);
+    const buf = this.buffers.get(bufferId);
+    if (buf) {
+      queueMicrotask(() => {
+        if (!this.derivedSubscribers.get(bufferId)?.has(onEvent)) {
+          return;
+        }
+        this.emitDerivedToListener(buf, onEvent);
+      });
+    }
+    return () => {
+      const current = this.derivedSubscribers.get(bufferId);
+      current?.delete(onEvent);
+      if (current && current.size === 0) {
+        this.derivedSubscribers.delete(bufferId);
+      }
+    };
+  }
+
+  private emitDerivedToListener(
+    buf: MemoryBuffer,
+    listener: (event: EditorDerivedEvent) => void,
+  ): void {
+    const allLines = splitLines(buf.text);
+    const totalLines = Math.max(1, allLines.length);
+    let maxLineCols = 0;
+    const sampleCap = Math.min(totalLines, 2000);
+    for (let i = 0; i < sampleCap; i += 1) {
+      const len = codePointLength(allLines[i] ?? '');
+      if (len > maxLineCols) maxLineCols = len;
+    }
+    const profile = evaluateLargeFileProfileClient(
+      utf8ByteLength(buf.text),
+      totalLines,
+      maxLineCols,
+    );
+    if (!profile.disableFolding) {
+      const folds = computeFoldRangesClient(buf.text, buf.language);
+      listener({
+        kind: 'foldsUpdated',
+        bufferId: buf.id,
+        documentRevision: buf.revision,
+        folds,
+      });
+    }
+    if (!profile.disableMinimap) {
+      const maxSamples = 240;
+      const minimapLines: string[] = [];
+      if (allLines.length <= maxSamples) {
+        for (const line of allLines) {
+          minimapLines.push(line.slice(0, 120));
+        }
+      } else {
+        const step = allLines.length / maxSamples;
+        for (let i = 0; i < maxSamples; i += 1) {
+          const idx = Math.min(allLines.length - 1, Math.floor(i * step));
+          minimapLines.push((allLines[idx] ?? '').slice(0, 120));
+        }
+      }
+      listener({
+        kind: 'minimapUpdated',
+        bufferId: buf.id,
+        documentRevision: buf.revision,
+        lines: minimapLines,
+      });
+    }
+  }
+
+  private scheduleDerivedPush(buf: MemoryBuffer): void {
+    const subs = this.derivedSubscribers.get(buf.id);
+    if (!subs || subs.size === 0) {
+      return;
+    }
+    const rev = buf.revision;
+    queueMicrotask(() => {
+      if (buf.revision !== rev) {
+        return;
+      }
+      const activeSubs = this.derivedSubscribers.get(buf.id);
+      if (!activeSubs) return;
+      for (const listener of activeSubs) {
+        this.emitDerivedToListener(buf, listener);
+      }
+    });
   }
 
   async saveBuffer(bufferId: string, targetPath?: string): Promise<BufferSummary> {
@@ -3373,19 +3762,30 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   }
 
   private toSummary(buf: MemoryBuffer): BufferSummary {
+    const lines = splitLines(buf.text);
+    const totalBytes = utf8ByteLength(buf.text);
+    let maxLineChars = 0;
+    const cap = Math.min(lines.length, 256);
+    for (let i = 0; i < cap; i += 1) {
+      const len = codePointLength(lines[i] ?? '');
+      if (len > maxLineChars) maxLineChars = len;
+    }
+    const profile = evaluateLargeFileProfileClient(totalBytes, lines.length, maxLineChars);
     return {
       id: buf.id,
       title: buf.title,
       path: buf.path,
       language: buf.language,
       dirty: buf.text !== buf.savedText,
-      lineCount: splitLines(buf.text).length,
+      lineCount: lines.length,
+      totalBytes,
       lineEnding: buf.lineEnding,
       encoding: buf.encoding,
       indentStyle: { ...buf.indentStyle },
       readOnly: buf.readOnly,
       truncated: buf.truncated,
-      largeFileWarning: buf.largeFileWarning,
+      largeFileWarning: buf.largeFileWarning ?? profile.bannerMessage ?? null,
+      largeFileProfile: profile,
     };
   }
 
@@ -3533,13 +3933,46 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       head: { line: 1, column: 1 },
     };
 
+    const totalBytes = utf8ByteLength(buf.text);
+    const largeFileProfile = evaluateLargeFileProfileClient(totalBytes, totalLines, maxLineCols);
+    let viewportBrackets: BracketColorSpan[] = [];
+    let matchingBracket: MatchingBracketPair | null = null;
+    if (!largeFileProfile.disableBrackets) {
+      const scanStart = totalLines <= 2_000 ? 0 : Math.max(0, startLine - 1 - 256);
+      const scanEnd =
+        totalLines <= 2_000 ? totalLines : Math.min(totalLines, startLine + targetRows + 256);
+      const sliceForScan: Array<{ lineNumber: number; text: string }> = [];
+      for (let i = scanStart; i < scanEnd; i += 1) {
+        sliceForScan.push({ lineNumber: i + 1, text: allLines[i] ?? '' });
+      }
+      const bracketMap = computeBracketColorMap(sliceForScan);
+      viewportBrackets = [];
+      for (const fl of lines) {
+        const lineMap = bracketMap.get(fl.lineNumber);
+        if (!lineMap) continue;
+        const lineText = allLines[fl.lineNumber - 1] ?? '';
+        for (const info of lineMap.values()) {
+          viewportBrackets.push({
+            lineNumber: fl.lineNumber,
+            col: info.col,
+            ch: lineText[info.col] ?? '(',
+            depth: info.depth,
+            unmatched: info.unmatched,
+          });
+        }
+      }
+      matchingBracket = findMatchingBracketInMemory(allLines, primary.head);
+    }
+
     if (buf.text !== buf.lastRevisionText) {
       buf.revision += 1;
       buf.lastRevisionText = buf.text;
+      this.scheduleDerivedPush(buf);
     }
 
     return {
       totalLines,
+      totalBytes,
       totalVisibleLines,
       firstLine: startLine,
       firstCol,
@@ -3558,6 +3991,9 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       decorations,
       colors,
       foldedLineStarts: Array.from(buf.collapsedFolds).sort((a, b) => a - b),
+      matchingBracket,
+      viewportBrackets,
+      largeFileProfile,
     };
   }
 
