@@ -211,7 +211,7 @@ export interface DirtyBufferSummary {
         display: flex;
         flex-direction: column;
         gap: 12px;
-        color: var(--dc-text-primary);
+        color: var(--dc-text);
         font-size: 13px;
       }
       .dc-upd-header-row {
@@ -231,7 +231,7 @@ export interface DirtyBufferSummary {
         align-items: center;
         padding: 2px 8px;
         border-radius: var(--dc-radius-sm, 4px);
-        background: var(--dc-bg-elevated);
+        background: var(--dc-bg-surface-alt);
         border: 1px solid var(--dc-border-subtle);
         font-size: 12px;
         font-weight: 500;
@@ -242,7 +242,7 @@ export interface DirtyBufferSummary {
       }
       .dc-upd-status {
         margin: 0;
-        color: var(--dc-text-secondary);
+        color: var(--dc-text-muted);
       }
       .dc-upd-section-title {
         margin: 0 0 6px;
@@ -272,11 +272,11 @@ export interface DirtyBufferSummary {
         padding: 10px 12px;
         border-radius: var(--dc-radius-sm, 4px);
         border: 1px solid var(--dc-border-subtle);
-        background: var(--dc-bg-elevated);
+        background: var(--dc-bg-surface-alt);
       }
       .dc-upd-alert p {
         margin: 4px 0 0;
-        color: var(--dc-text-secondary);
+        color: var(--dc-text-muted);
       }
       .dc-upd-alert-warn {
         border-color: var(--dc-warning);
@@ -307,9 +307,9 @@ export interface DirtyBufferSummary {
       .dc-upd-btn {
         padding: 6px 12px;
         border-radius: var(--dc-radius-sm, 4px);
-        border: 1px solid var(--dc-border-default);
-        background: var(--dc-bg-elevated);
-        color: var(--dc-text-primary);
+        border: 1px solid var(--dc-border);
+        background: var(--dc-bg-surface-alt);
+        color: var(--dc-text);
         font-size: 12px;
         cursor: pointer;
       }
@@ -323,7 +323,7 @@ export interface DirtyBufferSummary {
       .dc-upd-btn-primary {
         background: var(--dc-accent);
         border-color: var(--dc-accent);
-        color: var(--dc-text-on-accent);
+        color: var(--dc-accent-fg);
       }
       .dc-upd-btn-primary:hover:not(:disabled) {
         opacity: 0.92;

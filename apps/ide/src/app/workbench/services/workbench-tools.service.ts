@@ -62,6 +62,19 @@ export class WorkbenchToolsService {
         this.wb.defaultExternalTerminalDir() || this.wb.computed.activeProjectRoot();
       void this.wb.projFiles.openInExternalTerminal(targetDir);
     });
+    catalog.registerAction(
+      {
+        id: 'release.openUpdateDialog',
+        title: 'Check for Updates / Release Notes...',
+        category: 'Help',
+        icon: 'download',
+        when: 'global',
+        shortcuts: {},
+      },
+      () => {
+        this.wb.updateDialogOpen.set(true);
+      },
+    );
   }
 
   onHttpCompareResponses(ev: HttpCompareResponsesEvent): void {

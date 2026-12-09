@@ -2,6 +2,7 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import {
   CrashReportExportResultDto,
   CrashReportPreviewDto,
+  CrashReportSubmitResultDto,
   CrashReportSummaryDto,
   RELEASE_TRUST_BACKEND_API,
   ReleaseSettingsDto,
@@ -64,6 +65,7 @@ export class ReleaseTrustService {
   readonly crashReports = signal<readonly CrashReportSummaryDto[]>([]);
   readonly selectedCrashPreview = signal<CrashReportPreviewDto | null>(null);
   readonly lastExportResult = signal<CrashReportExportResultDto | null>(null);
+  readonly lastSubmitResult = signal<CrashReportSubmitResultDto | null>(null);
 
   private readonly browserCrashPayloads = new Map<string, string>();
   private browserCrashSeq = 1;
@@ -320,6 +322,27 @@ export class ReleaseTrustService {
     this.lastExportResult.set(res);
     await this.refreshCrashReports();
     return res;
+  }
+
+  async submitCrashReport(
+    reportId: string,
+    confirmed: boolean,
+  ): Promise<CrashReportSubmitResultDto> {
+    this.errorMessage.set(null);
+    this.lastSubmitResult.set(null);
+    try {
+      if (!this.backend) {
+        throw new Error('Remote crash report submission requires the desktop runtime.');
+      }
+      const res = await this.backend.submitCrashReport(reportId, confirmed);
+      this.lastSubmitResult.set(res);
+      await this.refreshCrashReports();
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      throw err;
+    }
   }
 
   async deleteCrashReport(reportId: string): Promise<boolean> {

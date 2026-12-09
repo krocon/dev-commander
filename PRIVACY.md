@@ -40,11 +40,12 @@ Before writing or exporting any crash report, Dev Commander automatically scrubs
 4. **Secrets, API keys, tokens, passwords, and private key blocks** (`sk-...`, `ghp_...`, `AKIA...`, `Bearer ...`, `password=...`, PEM blocks) -> `[REDACTED]`
 5. **Source-code snippets and fenced code blocks** -> `[CODE_REDACTED]`
 
-### Preview & Export
+### Preview, Export & Optional Opt-In Submission
 
 - No crash report is ever transmitted silently.
-- Before exporting or sharing a report, **Settings > Updates & Privacy** displays the **exact scrubbed JSON payload** so you can inspect every line.
+- Before exporting or submitting a report, **Settings > Updates & Privacy** displays the **exact scrubbed JSON payload** so you can inspect every line.
 - By default (with no remote crash-report endpoint configured), the action is **"Export Report as File"**, allowing you to save the redacted JSON locally and attach it manually to a GitHub issue if you choose.
+- If you explicitly opt in (`crashReportingOptIn = true`) AND configure an `https://` endpoint URL, you can optionally click **"Submit Scrubbed Report"** from the preview pane. The Rust backend enforces HTTPS-only transport, disables HTTP redirects, blocks loopback/private/link-local SSRF destinations, and sends only the exact scrubbed payload after explicit preview confirmation (`confirmed: true`).
 
 ---
 

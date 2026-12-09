@@ -1,6 +1,7 @@
 import type {
   CrashReportExportResult as RustCrashReportExportResult,
   CrashReportPreview as RustCrashReportPreview,
+  CrashReportSubmitResult as RustCrashReportSubmitResult,
   CrashReportSummary as RustCrashReportSummary,
   ReleaseSettings as RustReleaseSettings,
   ReleaseStatusSnapshot as RustReleaseStatusSnapshot,
@@ -13,6 +14,7 @@ import type {
 import {
   CrashReportExportResultDto,
   CrashReportPreviewDto,
+  CrashReportSubmitResultDto,
   CrashReportSummaryDto,
   ReleaseSettingsDto,
   ReleaseStatusSnapshotDto,
@@ -93,6 +95,16 @@ export class TauriReleaseTrustBackend implements ReleaseTrustBackendApi {
     return invokeCommand<RustCrashReportExportResult>('crash_report_export', {
       reportId,
       useNativeDialog,
+    });
+  }
+
+  async submitCrashReport(
+    reportId: string,
+    confirmed: boolean,
+  ): Promise<CrashReportSubmitResultDto> {
+    return invokeCommand<RustCrashReportSubmitResult>('crash_report_submit', {
+      reportId,
+      confirmed,
     });
   }
 

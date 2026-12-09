@@ -1552,6 +1552,8 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
           return rt.crashPreview;
         case 'crash_report_export':
           return rt.crashExport;
+        case 'crash_report_submit':
+          return rt.crashSubmit;
         case 'crash_report_delete':
           return true;
         default:
@@ -1594,6 +1596,9 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
 
     const exported = await backend.exportCrashReport(rec.id, false);
     expect(exported.reportId).toBe(rec.id);
+
+    const submitted = await backend.submitCrashReport(rec.id, true);
+    expect(submitted.httpStatus).toBe(202);
 
     expect(await backend.deleteCrashReport(rec.id)).toBe(true);
   });

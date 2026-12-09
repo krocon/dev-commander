@@ -96,6 +96,14 @@ export interface CrashReportExportResultDto {
   readonly scrubbedJson: string;
 }
 
+export interface CrashReportSubmitResultDto {
+  readonly reportId: string;
+  readonly endpoint: string;
+  readonly httpStatus: number;
+  readonly byteLength: number;
+  readonly scrubbedJson: string;
+}
+
 export interface ReleaseTrustBackendApi {
   getSettings(): Promise<ReleaseStatusSnapshotDto>;
   saveSettings(settings: ReleaseSettingsDto): Promise<ReleaseStatusSnapshotDto>;
@@ -112,6 +120,7 @@ export interface ReleaseTrustBackendApi {
     reportId: string,
     useNativeDialog?: boolean,
   ): Promise<CrashReportExportResultDto>;
+  submitCrashReport(reportId: string, confirmed: boolean): Promise<CrashReportSubmitResultDto>;
   deleteCrashReport(reportId: string): Promise<boolean>;
 }
 

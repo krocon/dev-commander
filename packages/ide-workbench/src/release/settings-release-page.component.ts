@@ -106,12 +106,29 @@ import { UpdateChannel } from './release.models';
               [checked]="settings().crashReportingOptIn"
               (change)="onCrashOptInToggle($event)"
             />
-            <span
-              >Enable opt-in crash report sharing prompts (always previews exact redacted content
-              first)</span
-            >
+            <span>
+              Enable opt-in crash report submission (always previews exact redacted content first)
+            </span>
           </label>
         </div>
+
+        <div class="dc-rel-field">
+          <label for="dc-crash-endpoint-input">Optional HTTPS Crash Report Endpoint</label>
+          <input
+            id="dc-crash-endpoint-input"
+            type="url"
+            class="dc-rel-input"
+            data-testid="dc-setting-crash-endpoint"
+            placeholder="https://... (leave empty for local Export Report as File only)"
+            [value]="settings().crashReportEndpoint ?? ''"
+            (change)="onCrashEndpointChange($event)"
+          />
+        </div>
+        @if (!settings().crashReportEndpoint) {
+          <p class="dc-rel-copy" data-testid="dc-crash-endpoint-hint">
+            No remote crash server configured &mdash; use <strong>Export Report as File</strong>.
+          </p>
+        }
 
         <div class="dc-rel-row">
           <label class="dc-rel-check">
@@ -183,14 +200,26 @@ import { UpdateChannel } from './release.models';
           <div class="dc-rel-preview" data-testid="dc-crash-preview-pane">
             <div class="dc-rel-preview-header">
               <strong>Redacted Crash Report Preview: {{ preview.summary.id }}</strong>
-              <button
-                type="button"
-                class="dc-rel-btn dc-rel-btn-primary"
-                data-testid="dc-crash-preview-export-btn"
-                (click)="onExportReport(preview.summary.id)"
-              >
-                Export Report as File
-              </button>
+              <div class="dc-rel-crash-btns">
+                <button
+                  type="button"
+                  class="dc-rel-btn dc-rel-btn-primary"
+                  data-testid="dc-crash-preview-export-btn"
+                  (click)="onExportReport(preview.summary.id)"
+                >
+                  Export Report as File
+                </button>
+                @if (settings().crashReportingOptIn && settings().crashReportEndpoint) {
+                  <button
+                    type="button"
+                    class="dc-rel-btn dc-rel-btn-primary"
+                    data-testid="dc-crash-preview-submit-btn"
+                    (click)="onSubmitReport(preview.summary.id)"
+                  >
+                    Submit Scrubbed Report
+                  </button>
+                }
+              </div>
             </div>
             <div class="dc-rel-scrub-tags">
               @for (field of preview.scrubbedFields; track field) {
@@ -200,6 +229,20 @@ import { UpdateChannel } from './release.models';
             <pre class="dc-rel-json" data-testid="dc-crash-preview-json">{{
               preview.scrubbedJson
             }}</pre>
+          </div>
+        }
+
+        @if (service.lastSubmitResult(); as submitted) {
+          <div
+            class="dc-rel-banner dc-rel-banner-ok"
+            role="status"
+            data-testid="dc-crash-submit-status"
+          >
+            <dc-icon name="check" [size]="14" tone="success" />
+            <span>
+              Submitted scrubbed report <code>{{ submitted.reportId }}</code> to
+              <code>{{ submitted.endpoint }}</code> (HTTP {{ submitted.httpStatus }}).
+            </span>
           </div>
         }
 
@@ -225,7 +268,7 @@ import { UpdateChannel } from './release.models';
         display: flex;
         flex-direction: column;
         gap: 20px;
-        color: var(--dc-text-primary);
+        color: var(--dc-text);
         font-size: 13px;
       }
       .dc-rel-section {
@@ -243,7 +286,7 @@ import { UpdateChannel } from './release.models';
       .dc-rel-copy,
       .dc-rel-empty {
         margin: 0;
-        color: var(--dc-text-secondary);
+        color: var(--dc-text-muted);
         line-height: 1.45;
       }
       .dc-rel-banner {
@@ -252,12 +295,12 @@ import { UpdateChannel } from './release.models';
         gap: 10px;
         padding: 10px 12px;
         border-radius: var(--dc-radius-sm, 4px);
-        background: var(--dc-bg-elevated);
+        background: var(--dc-bg-surface-alt);
         border: 1px solid var(--dc-border-subtle);
       }
       .dc-rel-banner p {
         margin: 4px 0 0;
-        color: var(--dc-text-secondary);
+        color: var(--dc-text-muted);
       }
       .dc-rel-banner-warn {
         border-color: var(--dc-warning);
@@ -284,14 +327,20 @@ import { UpdateChannel } from './release.models';
       .dc-rel-field {
         display: flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: 12px;
       }
-      .dc-rel-select {
+      .dc-rel-select,
+      .dc-rel-input {
         padding: 4px 8px;
         border-radius: var(--dc-radius-sm, 4px);
-        border: 1px solid var(--dc-border-default);
+        border: 1px solid var(--dc-border);
         background: var(--dc-bg-surface);
-        color: var(--dc-text-primary);
+        color: var(--dc-text);
+      }
+      .dc-rel-input {
+        flex: 1 1 260px;
+        min-width: 220px;
       }
       .dc-rel-meta {
         display: flex;
@@ -302,14 +351,14 @@ import { UpdateChannel } from './release.models';
       }
       .dc-rel-status {
         font-size: 12px;
-        color: var(--dc-text-secondary);
+        color: var(--dc-text-muted);
       }
       .dc-rel-btn {
         padding: 5px 10px;
         border-radius: var(--dc-radius-sm, 4px);
-        border: 1px solid var(--dc-border-default);
-        background: var(--dc-bg-elevated);
-        color: var(--dc-text-primary);
+        border: 1px solid var(--dc-border);
+        background: var(--dc-bg-surface-alt);
+        color: var(--dc-text);
         font-size: 12px;
         cursor: pointer;
       }
@@ -323,7 +372,7 @@ import { UpdateChannel } from './release.models';
       .dc-rel-btn-primary {
         background: var(--dc-accent);
         border-color: var(--dc-accent);
-        color: var(--dc-text-on-accent);
+        color: var(--dc-accent-fg);
       }
       .dc-rel-crash-list {
         list-style: none;
@@ -359,7 +408,7 @@ import { UpdateChannel } from './release.models';
         margin-top: 4px;
         font-family: var(--dc-font-mono);
         font-size: 12px;
-        color: var(--dc-text-secondary);
+        color: var(--dc-text-muted);
         word-break: break-word;
       }
       .dc-rel-crash-btns,
@@ -373,7 +422,7 @@ import { UpdateChannel } from './release.models';
         display: inline-block;
         padding: 1px 6px;
         border-radius: var(--dc-radius-sm, 4px);
-        background: var(--dc-bg-elevated);
+        background: var(--dc-bg-surface-alt);
         border: 1px solid var(--dc-border-subtle);
         font-size: 11px;
       }
@@ -389,7 +438,7 @@ import { UpdateChannel } from './release.models';
         flex-direction: column;
         gap: 8px;
         padding: 10px;
-        border: 1px solid var(--dc-border-default);
+        border: 1px solid var(--dc-border);
         border-radius: var(--dc-radius-sm, 4px);
         background: var(--dc-bg-surface);
       }
@@ -443,7 +492,17 @@ export class SettingsReleasePageComponent implements OnInit {
     void this.service.checkForUpdates(true);
   }
 
+  onCrashEndpointChange(event: Event): void {
+    const raw = (event.target as HTMLInputElement).value.trim();
+    const crashReportEndpoint = raw.startsWith('https://') ? raw : null;
+    void this.service.saveSettings({ ...this.settings(), crashReportEndpoint });
+  }
+
   onExportReport(reportId: string): void {
     void this.service.exportCrashReport(reportId, true).catch(() => undefined);
+  }
+
+  onSubmitReport(reportId: string): void {
+    void this.service.submitCrashReport(reportId, true).catch(() => undefined);
   }
 }

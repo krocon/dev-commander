@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   CrashReportExportResultDto,
   CrashReportPreviewDto,
+  CrashReportSubmitResultDto,
   CrashReportSummaryDto,
   RELEASE_TRUST_BACKEND_API,
   ReleaseSettingsDto,
@@ -115,6 +116,19 @@ function createFakeReleaseBackend(
       return {
         reportId: id,
         exportPath: `/tmp/exports/${id}.json`,
+        byteLength: scrubbedJson.length,
+        scrubbedJson,
+      };
+    }),
+    submitCrashReport: vi.fn(async (id, confirmed): Promise<CrashReportSubmitResultDto> => {
+      if (!confirmed || !settings.crashReportingOptIn || !settings.crashReportEndpoint) {
+        throw new Error('Opt-in, HTTPS endpoint, and preview confirmation required.');
+      }
+      const scrubbedJson = payloads.get(id) ?? '{}';
+      return {
+        reportId: id,
+        endpoint: settings.crashReportEndpoint,
+        httpStatus: 202,
         byteLength: scrubbedJson.length,
         scrubbedJson,
       };
@@ -364,6 +378,26 @@ describe('Prompt 023: SettingsReleasePageComponent (Policy Disable, Opt-In Defau
     expect(backend.exportCrashReport).toHaveBeenCalledWith(created.id, true);
     expect(host.querySelector('[data-testid="dc-crash-export-status"]')?.textContent).toContain(
       created.id,
+    );
+
+    // Without opt-in + endpoint, Submit button is hidden; once enabled, preview exposes Submit.
+    expect(host.querySelector('[data-testid="dc-crash-preview-submit-btn"]')).toBeNull();
+    await service.saveSettings({
+      ...service.statusSnapshot().settings,
+      crashReportingOptIn: true,
+      crashReportEndpoint: 'https://crash.example.org/ingest',
+    });
+    fixture.detectChanges();
+    const submitBtn = host.querySelector(
+      '[data-testid="dc-crash-preview-submit-btn"]',
+    ) as HTMLButtonElement;
+    expect(submitBtn).toBeTruthy();
+    submitBtn.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(backend.submitCrashReport).toHaveBeenCalledWith(created.id, true);
+    expect(host.querySelector('[data-testid="dc-crash-submit-status"]')?.textContent).toContain(
+      'HTTP 202',
     );
   });
 });
