@@ -65,8 +65,8 @@ jobs:
       - name: Run full verification gate (IPC wiring, generated IPC type drift, all 5 apps, dc-cli, Rust workspace, perf budget & conformance gate)
         run: pnpm check
 
-      - name: Verify release build excludes desktop-e2e harness
-        run: cargo check -p dev-commander-ide --release
+      - name: Verify release build excludes desktop-e2e harness and dc-server compiles
+        run: cargo check -p dev-commander-ide --release && cargo check -p dc-remote-server --release
 
       - name: Smoke-test dc CLI binary
         run: cargo run --bin dc -- --help && cargo run --bin dc -- --version
@@ -200,3 +200,22 @@ jobs:
         env:
           DC_DESKTOP_E2E_DRIVER: debug-bridge
         run: pnpm test:e2e:desktop
+
+  remote-container-integration:
+    name: Remote Workspace SSH & Dev Container Integration (Linux Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build native Linux dc-server binary
+        run: cargo build -p dc-remote-server --bin dc-server
+
+      - name: Run real OpenSSH container & Dev Container remote workspace tests
+        run: cargo test -p dc-remote-server --test container_integration -- --ignored --nocapture

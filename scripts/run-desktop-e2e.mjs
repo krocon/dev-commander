@@ -40,10 +40,11 @@ function main() {
 
   if (!skipBuild) {
     console.log(
-      '[desktop-e2e] Building real Tauri debug binary (dev-commander-ide --features desktop-e2e) and dc-fake-acp-agent...',
+      '[desktop-e2e] Building real Tauri debug binary (dev-commander-ide --features desktop-e2e), dc-fake-acp-agent, and dc-server...',
     );
     run('cargo', ['build', '-p', 'dev-commander-ide', '--features', 'desktop-e2e']);
     run('cargo', ['build', '-p', 'dc-acp', '--bin', 'dc-fake-acp-agent']);
+    run('cargo', ['build', '-p', 'dc-remote-server', '--bin', 'dc-server']);
   }
 
   const rawArgs = process.argv.slice(2);

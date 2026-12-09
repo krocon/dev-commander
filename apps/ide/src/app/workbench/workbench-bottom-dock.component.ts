@@ -366,6 +366,11 @@ export class WorkbenchBottomDockComponent {
         this.wb.fileCompareRef.set(null);
       }
     });
+    effect(() => {
+      if (this.activeTool() === 'remote') {
+        untracked(() => void this.wb.tools.initializeRemoteSession());
+      }
+    });
   }
 
   async onTerminalTrustRequested(blockedCwd: string): Promise<void> {

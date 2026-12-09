@@ -594,7 +594,9 @@ export function registerWorkbenchEffects(wb: WorkbenchHost): void {
     window.addEventListener('error', onWindowError);
     window.addEventListener('unhandledrejection', onUnhandledRejection);
 
-    void wb.tools.initializeRemoteSession();
+    if (wb.backend.isDesktop) {
+      void wb.tools.initializeRemoteSession();
+    }
 
     // Non-blocking background update check on desktop startup (respects policy & autoUpdateEnabled).
     const updateTimer = wb.backend.isDesktop

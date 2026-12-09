@@ -503,11 +503,27 @@ impl BackendConnectionManager {
         // 1. Disconnect monitor & lossless automatic reconnect loop
         let mgr_ref = Arc::clone(self);
         let sess_watch = Arc::clone(&sess);
+        let client_watch = Arc::clone(&client);
         let mut events_rx = client.subscribe_events();
         let watch_handle = tokio::spawn(async move {
+            if !client_watch.is_connected() {
+                mgr_ref
+                    .handle_unexpected_disconnect(
+                        &sess_watch,
+                        "Remote transport closed unexpectedly".to_string(),
+                        &config_dir,
+                    )
+                    .await;
+                return;
+            }
             loop {
                 match events_rx.recv().await {
-                    Ok(ev) if ev.stream == "lifecycle" && ev.session_id == "disconnected" => {
+                    Ok(ev)
+                        if ev.stream == "lifecycle"
+                            && (ev.session_id == "disconnected"
+                                || ev.payload.get("kind").and_then(Value::as_str)
+                                    == Some("disconnected")) =>
+                    {
                         let reason = ev
                             .payload
                             .get("reason")
@@ -614,26 +630,32 @@ impl BackendConnectionManager {
             status: sess.status_dto(),
         });
 
-        // Background lossless automatic reconnect with backoff (cancellable by manual Reconnect/Disconnect)
-        for attempt in 1..=AUTO_RECONNECT_MAX_ATTEMPTS {
-            tokio::time::sleep(Duration::from_millis(
-                AUTO_RECONNECT_INITIAL_DELAY_MS * attempt as u64,
-            ))
-            .await;
+        // Background lossless automatic reconnect with backoff (spawned outside `sess.bg_tasks`
+        // so `reconnect_active_remote` replacing monitors never aborts its own task).
+        let mgr_auto = Arc::clone(self);
+        let sess_auto = Arc::clone(sess);
+        let cfg_auto = config_dir.to_path_buf();
+        tokio::spawn(async move {
+            for attempt in 1..=AUTO_RECONNECT_MAX_ATTEMPTS {
+                tokio::time::sleep(Duration::from_millis(
+                    AUTO_RECONNECT_INITIAL_DELAY_MS * attempt as u64,
+                ))
+                .await;
 
-            let still_current = self
-                .active_session()
-                .is_some_and(|active| Arc::ptr_eq(&active, sess));
-            if !still_current {
-                return;
+                let still_current = mgr_auto
+                    .active_session()
+                    .is_some_and(|active| Arc::ptr_eq(&active, &sess_auto));
+                if !still_current {
+                    return;
+                }
+                if sess_auto.status_dto().phase == RemoteConnectionPhase::Connected {
+                    return;
+                }
+                if mgr_auto.reconnect_active_remote(&cfg_auto).await.is_ok() {
+                    return;
+                }
             }
-            if sess.status_dto().phase == RemoteConnectionPhase::Connected {
-                return;
-            }
-            if self.reconnect_active_remote(config_dir).await.is_ok() {
-                return;
-            }
-        }
+        });
     }
 
     /// Reconnects an interrupted remote session and re-hydrates ALL unsaved dirty buffers
