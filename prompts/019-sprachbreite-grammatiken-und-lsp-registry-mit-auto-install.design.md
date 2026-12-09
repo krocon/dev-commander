@@ -83,7 +83,7 @@ Alle 19 WASM-Grammatiken und Basis-Queries stammen reproduzierbar aus dem gepinn
 | 2 | `c` | C | `c` | 611 KB / ~105 KB | `tree-sitter/tree-sitter-c` | MIT | `clangd` |
 | 3 | `cpp` | C++ | `cpp` | 3.37 MB / ~320 KB | `tree-sitter/tree-sitter-cpp` | MIT | `clangd` |
 | 4 | `csharp` | C# | `c_sharp` | 5.21 MB / ~460 KB | `tree-sitter/tree-sitter-c-sharp` | MIT | `csharp-ls` |
-| 5 | `php` | PHP | `php` | 1.05 MB / ~130 KB | `tree-sitter/tree-sitter-php` | MIT | `intelephense` |
+| 5 | `php` | PHP | `php` | 1.05 MB / ~130 KB | `tree-sitter/tree-sitter-php` | MIT | `phpactor` |
 | 6 | `ruby` | Ruby | `ruby` | 2.07 MB / ~185 KB | `tree-sitter/tree-sitter-ruby` | MIT | `ruby-lsp` |
 | 7 | `kotlin` | Kotlin | `kotlin` | 3.99 MB / ~280 KB | `fwcd/tree-sitter-kotlin` | MIT | `kotlin-lsp` |
 | 8 | `swift` | Swift | `swift` | 3.24 MB / ~250 KB | `alex-pinkus/tree-sitter-swift` | MIT | `sourcekit-lsp` |
@@ -121,7 +121,7 @@ Ein reproduzierbares Skript `scripts/sync-language-packs.mjs` dokumentiert und v
 
 Schema-Version `1`, eingebettet via `include_str!("../data/lsp-registry.json")`.
 Jeder Eintrag enthaelt:
-- `id` (z.B. `"gopls"`, `"clangd"`, `"csharp-ls"`, `"intelephense"`, `"ruby-lsp"`, `"kotlin-lsp"`, `"sourcekit-lsp"`, `"bash-language-server"`, `"yaml-language-server"`, `"taplo"`, `"dockerfile-language-server"`, `"lua-language-server"`, `"zls"`, `"terraform-ls"`, `"vue-language-server"`, `"eslint"`, plus bestehende Server `vtsls`, `typescript-language-server`, `rust-analyzer`, `basedpyright`, `ruff`, `jdtls`, `vscode-html-language-server`, `vscode-css-language-server`, `vscode-json-language-server`, `svelte-language-server`, `tailwindcss-language-server`, `angular-language-server`, `sql-language-server`, `graphql-language-service-cli`, `protols` — **insgesamt 30 Server**).
+- `id` (z.B. `"gopls"`, `"clangd"`, `"csharp-ls"`, `"phpactor"`, `"ruby-lsp"`, `"kotlin-lsp"`, `"sourcekit-lsp"`, `"bash-language-server"`, `"yaml-language-server"`, `"taplo"`, `"dockerfile-language-server"`, `"lua-language-server"`, `"zls"`, `"terraform-ls"`, `"vue-language-server"`, `"eslint"`, plus bestehende Server `vtsls`, `typescript-language-server`, `rust-analyzer`, `basedpyright`, `ruff`, `jdtls`, `vscode-html-language-server`, `vscode-css-language-server`, `vscode-json-language-server`, `svelte-language-server`, `tailwindcss-language-server`, `angular-language-server`, `sql-language-server`, `graphql-language-service-cli`, `protols` — **insgesamt 31 Server**).
 - `displayName`, `serverKind` (`LspServerKind`), `languages`, `fileExtensions`, `rootMarkers`, `binaryNames`, `args`, `initializationOptions`, `version` (gepinnt), `license`, `homepage`, `description`, `installStrategy` (`npm` | `github_release` | `go_install` | `cargo` | `pip` | `uv` | `dotnet_tool` | `gem` | `system`), `packageSpec`, `requiresRuntime`, `artifacts` (Plattform-Map `macos-arm64`, `macos-x64`, `linux-x64`, `linux-arm64`, `windows-x64` mit `url`, `sha256`, `archiveKind`, `entrypointRelPath`), `installHint`.
 
 ### 5.2 Erweiterung von `LspServerKind` und Multi-Server-Orchestrierung

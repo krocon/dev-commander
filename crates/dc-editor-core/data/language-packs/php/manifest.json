@@ -75,7 +75,7 @@
     "useTabs": false
   },
   "lspServerIds": [
-    "intelephense"
+    "phpactor"
   ],
   "source": "builtInWasm",
   "enabled": true

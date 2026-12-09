@@ -27,7 +27,7 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | `wasmi` | MIT / Apache-2.0 | Pure-Rust WebAssembly interpreter with deterministic fuel metering and memory limits for `crates/dc-ext` sandboxed extensions |
 | `zip` (`zip-rs`) | MIT | Pure-Rust `.vsix` / `.zip` archive extraction for Open VSX marketplace packages in `crates/dc-ext` |
 | `ts-rs` | MIT | Compile-time Rust-to-TypeScript IPC DTO type generation for verified frontend/backend contracts |
-| `flate2` & `tar` | MIT / Apache-2.0 | Pure-Rust gzip (`zlib-rs`) and tar archive extraction for verified debug adapter, language pack, and LSP server installs in `crates/dc-debug`, `crates/dc-editor-core`, and `crates/dc-lsp` |
+| `flate2`, `lzma-rust2` & `tar` | MIT / Apache-2.0 | Pure-Rust gzip (`zlib-rs`), XZ (`lzma-rust2`, Apache-2.0), and tar archive extraction for verified debug adapter, language pack, and LSP server installs in `crates/dc-debug`, `crates/dc-editor-core`, and `crates/dc-lsp` |
 | `wasmtime` (`wasmtime-c-api-impl`, via `tree-sitter/wasm`) | Apache-2.0 WITH LLVM-exception | Sandboxed WebAssembly JIT runtime powering dynamic Tree-sitter `.wasm` language pack loading in `crates/dc-editor-core` |
 | `tree-sitter-wasm` (`Crysthamus/tree-sitter-wasm@2.0.4`) | MIT | Reproducible SLSA L3 / Cosign prebuilt Tree-sitter `.wasm` grammars and base `.scm` queries bundled in `crates/dc-editor-core/data/language-packs/` |
 | `typescript-language-server` | Apache-2.0 | Live TypeScript/JavaScript Language Server used in desktop E2E verification (`e2e/desktop/`) |
@@ -68,7 +68,7 @@ Dev Commander does **not** bundle proprietary language servers. Users may explic
 | `gopls` | `0.18.1` | BSD-3-Clause | `https://pkg.go.dev/golang.org/x/tools/gopls` |
 | `clangd` | `19.1.2` | Apache-2.0 WITH LLVM-exception | `https://clangd.llvm.org/` |
 | `csharp-ls` | `0.16.0` | MIT | `https://github.com/razzmatazz/csharp-language-server` |
-| `intelephense` | `1.14.4` | MIT | `https://intelephense.com/` |
+| `phpactor` | `2026.11.22.0` | MIT | `https://phpactor.readthedocs.io/` |
 | `ruby-lsp` | `0.23.16` | MIT | `https://shopify.github.io/ruby-lsp/` |
 | `kotlin-lsp` | `1.3.13` | MIT | `https://github.com/fwcd/kotlin-language-server` |
 | `sourcekit-lsp` | `system` | Apache-2.0 | `https://github.com/swiftlang/sourcekit-lsp` |

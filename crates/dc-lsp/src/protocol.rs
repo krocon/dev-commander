@@ -797,7 +797,7 @@ impl LspServerKind {
             Self::Go => "go install golang.org/x/tools/gopls@latest",
             Self::Clangd => "brew install llvm  # or install clangd",
             Self::CSharp => "dotnet tool install csharp-ls",
-            Self::Php => "npm install intelephense",
+            Self::Php => "Download phpactor.phar (MIT) from github.com/phpactor/phpactor/releases",
             Self::Ruby => "gem install ruby-lsp",
             Self::Kotlin => "brew install kotlin-language-server",
             Self::Swift => "Install Xcode Command Line Tools or Swift toolchain",

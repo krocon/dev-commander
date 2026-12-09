@@ -47,25 +47,25 @@
       "artifacts": {
         "macos-arm64": {
           "url": "https://github.com/clangd/clangd/releases/download/19.1.2/clangd-mac-19.1.2.zip",
-          "sha256": "c6f00f48c01c1125b7cbcb75e59d2a1b43b15e018c2fa5d77f807d4c0056c2a1",
+          "sha256": "d3b329b3f58602c57ca6501d255147af1bccad3691b1cb0c12c258fcd2da1be3",
           "archiveKind": "zip",
           "entrypointRelPath": "clangd_19.1.2/bin/clangd"
         },
         "macos-x64": {
           "url": "https://github.com/clangd/clangd/releases/download/19.1.2/clangd-mac-19.1.2.zip",
-          "sha256": "c6f00f48c01c1125b7cbcb75e59d2a1b43b15e018c2fa5d77f807d4c0056c2a1",
+          "sha256": "d3b329b3f58602c57ca6501d255147af1bccad3691b1cb0c12c258fcd2da1be3",
           "archiveKind": "zip",
           "entrypointRelPath": "clangd_19.1.2/bin/clangd"
         },
         "linux-x64": {
           "url": "https://github.com/clangd/clangd/releases/download/19.1.2/clangd-linux-19.1.2.zip",
-          "sha256": "8763e91683b2a5a055436e0d2e84a9e6746bb6e5d1782c61cb268454695f2493",
+          "sha256": "7c09614eff857d590e4502ef516f035ff94cfb8b795de14ece5afbc53a206caf",
           "archiveKind": "zip",
           "entrypointRelPath": "clangd_19.1.2/bin/clangd"
         },
         "windows-x64": {
           "url": "https://github.com/clangd/clangd/releases/download/19.1.2/clangd-windows-19.1.2.zip",
-          "sha256": "d4a3f11f74f0fb97343e7d50f32461487a1e16bc7144943564c9e3ab4f4289b0",
+          "sha256": "5b6ceb0f85d63fa0c2c9aab31c29bebd41dc11da1f160ef21bc2fea93270a20d",
           "archiveKind": "zip",
           "entrypointRelPath": "clangd_19.1.2/bin/clangd.exe"
         }
@@ -93,25 +93,32 @@
       "artifacts": {}
     },
     {
-      "id": "intelephense",
-      "displayName": "Intelephense (PHP)",
+      "id": "phpactor",
+      "displayName": "Phpactor (PHP)",
       "serverKind": "php",
       "languages": ["php"],
       "fileExtensions": ["php", "phtml", "php5"],
       "rootMarkers": ["composer.json", ".git"],
-      "binaryNames": ["intelephense"],
-      "args": ["--stdio"],
+      "binaryNames": ["phpactor"],
+      "args": ["language-server"],
       "initializationOptions": {},
-      "version": "1.14.4",
+      "version": "2026.11.22.0",
       "license": "MIT",
-      "homepage": "https://intelephense.com/",
-      "description": "Fast PHP language server with completion, diagnostics, and symbol indexing.",
-      "installStrategy": "npm",
-      "packageSpec": "intelephense",
-      "requiresRuntime": "npm",
+      "homepage": "https://phpactor.readthedocs.io/",
+      "description": "MIT-licensed PHP language server and refactoring tool distributed as a standalone PHAR.",
+      "installStrategy": "githubRelease",
+      "packageSpec": null,
+      "requiresRuntime": "php",
       "supportsAutoInstall": true,
-      "installHint": "npm install --prefix <ide-dir> intelephense@1.14.4",
-      "artifacts": {}
+      "installHint": "Download phpactor.phar from github.com/phpactor/phpactor/releases",
+      "artifacts": {
+        "any": {
+          "url": "https://github.com/phpactor/phpactor/releases/download/2026.11.22.0/phpactor.phar",
+          "sha256": "1ae84e18348754a94ad28b14d3ec341aded0d2c082be61e155bc33fc42690659",
+          "archiveKind": "binary",
+          "entrypointRelPath": "bin/phpactor"
+        }
+      }
     },
     {
       "id": "ruby-lsp",
@@ -156,7 +163,7 @@
       "artifacts": {
         "any": {
           "url": "https://github.com/fwcd/kotlin-language-server/releases/download/1.3.13/server.zip",
-          "sha256": "9c25c89e4b62335483a764d9eb2b9f11a9c5a97f36647a6cc58f0841b74d8e5f",
+          "sha256": "4fe7d71d087b307c7869036171bd9d8c6a4284cd7c25b89098b0a24eb2d9b6d2",
           "archiveKind": "zip",
           "entrypointRelPath": "server/bin/kotlin-language-server"
         }
@@ -289,25 +296,31 @@
       "artifacts": {
         "macos-arm64": {
           "url": "https://github.com/LuaLS/lua-language-server/releases/download/3.13.6/lua-language-server-3.13.6-darwin-arm64.tar.gz",
-          "sha256": "11f5cc8b2a8401f74df2c567ef7f1e7db16c9f9dc7a4e6b7a4a4c1d28c25a011",
+          "sha256": "e2cbe217a155ceb952dbf7fed544be212a3ce8315dde317c617b5002d29fe596",
           "archiveKind": "tarGz",
           "entrypointRelPath": "bin/lua-language-server"
         },
         "macos-x64": {
           "url": "https://github.com/LuaLS/lua-language-server/releases/download/3.13.6/lua-language-server-3.13.6-darwin-x64.tar.gz",
-          "sha256": "22a6cd9c3b9502e85ef3d678fg8f2e8ec27d0a0ed8b5f7c8b5b5d2e39d36b122",
+          "sha256": "2edb4963816d26a6515b19a1e2743a28327427fb8dfec81eb76fc7b70c12e215",
           "archiveKind": "tarGz",
           "entrypointRelPath": "bin/lua-language-server"
         },
         "linux-x64": {
           "url": "https://github.com/LuaLS/lua-language-server/releases/download/3.13.6/lua-language-server-3.13.6-linux-x64.tar.gz",
-          "sha256": "33b7de0d4c0613f96fg4e789ab9a3f9fd38e1b1fe9c6a8d9c6c6e3f4ae47c233",
+          "sha256": "347cb07e609cb84d9731c04603340ae749d8abe802f1ad50607383ab0e865366",
+          "archiveKind": "tarGz",
+          "entrypointRelPath": "bin/lua-language-server"
+        },
+        "linux-arm64": {
+          "url": "https://github.com/LuaLS/lua-language-server/releases/download/3.13.6/lua-language-server-3.13.6-linux-arm64.tar.gz",
+          "sha256": "32a8c21b1af4dde6487fa5ea370a0a317e1e1fdd68bf1d4340793edd1e130034",
           "archiveKind": "tarGz",
           "entrypointRelPath": "bin/lua-language-server"
         },
         "windows-x64": {
           "url": "https://github.com/LuaLS/lua-language-server/releases/download/3.13.6/lua-language-server-3.13.6-win32-x64.zip",
-          "sha256": "44c8ef1e5d1724a07ab5f890bc0b4a0ae49f2c2af0d7b9e0d7d7f4a5bf58d344",
+          "sha256": "91263646cd27cd9215ff00dba3046274acf3191f1295899e9be7bb2c5d9e86f7",
           "archiveKind": "zip",
           "entrypointRelPath": "bin/lua-language-server.exe"
         }
@@ -334,20 +347,32 @@
       "installHint": "brew install zls",
       "artifacts": {
         "macos-arm64": {
-          "url": "https://github.com/zigtools/zls/releases/download/0.14.0/zls-aarch64-macos.tar.gz",
-          "sha256": "55d9fa2f6e2835b18bc6a901cd1c5b1bf50a3d3ba1e8c0f1e8e8a5b6ca69e455",
-          "archiveKind": "tarGz",
+          "url": "https://github.com/zigtools/zls/releases/download/0.14.0/zls-aarch64-macos.tar.xz",
+          "sha256": "dfb627e1f9603583678f552d8035a12dce878215c0a507b32d6f1b9d074d6c4d",
+          "archiveKind": "tarXz",
+          "entrypointRelPath": "zls"
+        },
+        "macos-x64": {
+          "url": "https://github.com/zigtools/zls/releases/download/0.14.0/zls-x86_64-macos.tar.xz",
+          "sha256": "baee69e4645deeccb42970b4a01f573592209dc1cf72e32893c59ca06af511dc",
+          "archiveKind": "tarXz",
           "entrypointRelPath": "zls"
         },
         "linux-x64": {
-          "url": "https://github.com/zigtools/zls/releases/download/0.14.0/zls-x86_64-linux.tar.gz",
-          "sha256": "66e0ab3a7f3946c29cd7b012de2d6c2ca61b4e4cb2f9d1a2f9f9b6c7db70f566",
-          "archiveKind": "tarGz",
+          "url": "https://github.com/zigtools/zls/releases/download/0.14.0/zls-x86_64-linux.tar.xz",
+          "sha256": "661f8d402ba3dc9b04b6e9bc3026495be7b838d2f18d148db2bd98bd699c1360",
+          "archiveKind": "tarXz",
+          "entrypointRelPath": "zls"
+        },
+        "linux-arm64": {
+          "url": "https://github.com/zigtools/zls/releases/download/0.14.0/zls-aarch64-linux.tar.xz",
+          "sha256": "d85f4679af3961db149ead8a355eab4652c3e738eecaad69174cab5f1a1196cc",
+          "archiveKind": "tarXz",
           "entrypointRelPath": "zls"
         },
         "windows-x64": {
           "url": "https://github.com/zigtools/zls/releases/download/0.14.0/zls-x86_64-windows.zip",
-          "sha256": "77f1bc4b8a4057d30de8c123ef3e7d3db72c5f5dc3a0e2b3a0a0c7d8ec81a677",
+          "sha256": "10bb73102bab4d2fa9fd00ef48ad84ff2332b91e7fc449de751676367fe7dfd2",
           "archiveKind": "zip",
           "entrypointRelPath": "zls.exe"
         }
@@ -375,25 +400,31 @@
       "artifacts": {
         "macos-arm64": {
           "url": "https://releases.hashicorp.com/terraform-ls/0.36.4/terraform-ls_0.36.4_darwin_arm64.zip",
-          "sha256": "88a2cd5c9b5168e41ef9d234fa4f8e4ec83d6a6ed4b1f3c4b1b1d8e9fd92b788",
+          "sha256": "e79024c704c48fa3ce50a541153c2d26b9e8b0a851a6f18dc1c81cd57d419532",
           "archiveKind": "zip",
           "entrypointRelPath": "terraform-ls"
         },
         "macos-x64": {
           "url": "https://releases.hashicorp.com/terraform-ls/0.36.4/terraform-ls_0.36.4_darwin_amd64.zip",
-          "sha256": "99b3de6d0c6279f52fa0e345ab5a9f5fd94e7b7fe5c2a4d5c2c2e9faae03c899",
+          "sha256": "b2922591ab77cce52f29e1a6ed99ed7d46124dfbd84073d7eaea06115bb4abad",
           "archiveKind": "zip",
           "entrypointRelPath": "terraform-ls"
         },
         "linux-x64": {
           "url": "https://releases.hashicorp.com/terraform-ls/0.36.4/terraform-ls_0.36.4_linux_amd64.zip",
-          "sha256": "aab4ef7e1d7380a63ab1f456bc6b0a6ae05f8c8af6d3b5e6d3d3faabbf14d9aa",
+          "sha256": "8af4152d5dfe6502a7a36beefecad3ce999b774fb09767ad44dec9ca96fa9223",
+          "archiveKind": "zip",
+          "entrypointRelPath": "terraform-ls"
+        },
+        "linux-arm64": {
+          "url": "https://releases.hashicorp.com/terraform-ls/0.36.4/terraform-ls_0.36.4_linux_arm64.zip",
+          "sha256": "26bb91c2e8d9f41f35a1cfffd2ead80c7f8db04c7b21c9331f36366732b85fa0",
           "archiveKind": "zip",
           "entrypointRelPath": "terraform-ls"
         },
         "windows-x64": {
           "url": "https://releases.hashicorp.com/terraform-ls/0.36.4/terraform-ls_0.36.4_windows_amd64.zip",
-          "sha256": "bbc5fa8f2e8491b74bc2a567cd7c1b7bf16a9d9ba7e4c6f7e4e4abbcca25eabb",
+          "sha256": "cc1074568b513d2cd7ccb5d2bf49d208f8e69901ba14bff3348eb1406a370faf",
           "archiveKind": "zip",
           "entrypointRelPath": "terraform-ls.exe"
         }

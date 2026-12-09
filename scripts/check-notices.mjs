@@ -29,6 +29,9 @@ const requiredAttributions = [
   'rustls',
   'tokio-tungstenite',
   'wasmi',
+  'wasmtime',
+  'tree-sitter-wasm',
+  'lzma-rust2',
   'zip',
   'agent-client-protocol',
 ];

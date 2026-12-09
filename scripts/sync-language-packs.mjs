@@ -124,7 +124,7 @@ const PACK_SPECS = [
     autoClosingPairs: [['{', '}'], ['[', ']'], ['(', ')'], ['"', '"'], ["'", "'"]],
     tabSize: 4,
     useTabs: false,
-    lspServerIds: ['intelephense'],
+    lspServerIds: ['phpactor'],
   },
   {
     id: 'ruby',

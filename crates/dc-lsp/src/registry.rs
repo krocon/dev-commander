@@ -1,6 +1,6 @@
 //! Versioned, data-driven LSP Server Registry (`crates/dc-lsp/data/lsp-registry.json`).
 //!
-//! Covers 30+ language servers (including `gopls`, `clangd`, `csharp-ls`, `intelephense`,
+//! Covers 30+ language servers (including `gopls`, `clangd`, `csharp-ls`, `phpactor`,
 //! `ruby-lsp`, `kotlin-lsp`, `sourcekit-lsp`, `bash-language-server`, `yaml-language-server`,
 //! `taplo`, `dockerfile-language-server`, `lua-language-server`, `zls`, `terraform-ls`,
 //! `vue-language-server`, `eslint`, plus TypeScript/Rust/Python/Java/Web/SQL/GraphQL/Protobuf),
@@ -26,6 +26,7 @@ const INSTALLED_SERVERS_LOCKFILE: &str = "installed-servers.json";
 #[serde(rename_all = "camelCase")]
 pub enum LspArchiveKind {
     TarGz,
+    TarXz,
     Zip,
     Binary,
 }
@@ -431,7 +432,7 @@ mod tests {
             "gopls",
             "clangd",
             "csharp-ls",
-            "intelephense",
+            "phpactor",
             "ruby-lsp",
             "kotlin-lsp",
             "sourcekit-lsp",
@@ -458,6 +459,106 @@ mod tests {
         let gopls = find_registry_entry("gopls").expect("gopls entry");
         assert!(gopls.matches_file_path(Path::new("cmd/app/main.go")));
         assert!(!gopls.matches_file_path(Path::new("src/main.rs")));
+
+        // Verify PHP server is MIT-licensed phpactor (no mislabeled proprietary server)
+        let php = find_registry_entry("phpactor").expect("phpactor entry");
+        assert_eq!(php.license, "MIT");
+    }
+
+    #[test]
+    fn all_github_release_artifacts_have_valid_https_urls_formats_and_sha256_hex() {
+        let entries = lsp_registry_entries().expect("parse embedded lsp-registry.json");
+        let mut artifact_count = 0usize;
+        for entry in entries {
+            if entry.install_strategy == LspInstallStrategy::GithubRelease {
+                assert!(
+                    !entry.artifacts.is_empty(),
+                    "githubRelease server '{}' must define at least one artifact",
+                    entry.id
+                );
+            }
+            for (platform, artifact) in &entry.artifacts {
+                artifact_count += 1;
+                assert!(
+                    artifact.url.starts_with("https://"),
+                    "{} ({platform}): URL must be https://, got {}",
+                    entry.id,
+                    artifact.url
+                );
+                let sha = artifact.sha256.as_str();
+                assert_eq!(
+                    sha.len(),
+                    64,
+                    "{} ({platform}): sha256 must be 64 hex chars, got {}",
+                    entry.id,
+                    sha.len()
+                );
+                assert!(
+                    sha.chars()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                    "{} ({platform}): sha256 contains non-lowercase-hex char: {sha}",
+                    entry.id
+                );
+                // Reject trivially synthetic repeating-character or repeating-byte patterns
+                let first_byte = &sha[0..2];
+                assert!(
+                    !(sha.chars().all(|c| c == sha.chars().next().unwrap_or('0'))
+                        || sha
+                            .as_bytes()
+                            .chunks(2)
+                            .all(|chunk| chunk == first_byte.as_bytes())),
+                    "{} ({platform}): sha256 appears synthetic: {sha}",
+                    entry.id
+                );
+                // Reject obviously ascending fake nibble templates (e.g. matching 0..2 == 62..64)
+                let distinct_chars: std::collections::BTreeSet<char> = sha.chars().collect();
+                assert!(
+                    distinct_chars.len() >= 10,
+                    "{} ({platform}): sha256 has implausibly low entropy: {sha}",
+                    entry.id
+                );
+                // Verify URL extension matches declared archiveKind
+                match artifact.archive_kind {
+                    LspArchiveKind::Zip => assert!(
+                        artifact.url.ends_with(".zip"),
+                        "{} ({platform}): zip archiveKind mismatch for URL {}",
+                        entry.id,
+                        artifact.url
+                    ),
+                    LspArchiveKind::TarGz => assert!(
+                        artifact.url.ends_with(".tar.gz") || artifact.url.ends_with(".tgz"),
+                        "{} ({platform}): tarGz archiveKind mismatch for URL {}",
+                        entry.id,
+                        artifact.url
+                    ),
+                    LspArchiveKind::TarXz => assert!(
+                        artifact.url.ends_with(".tar.xz"),
+                        "{} ({platform}): tarXz archiveKind mismatch for URL {}",
+                        entry.id,
+                        artifact.url
+                    ),
+                    LspArchiveKind::Binary => assert!(
+                        !artifact.url.ends_with(".zip")
+                            && !artifact.url.ends_with(".tar.gz")
+                            && !artifact.url.ends_with(".tar.xz"),
+                        "{} ({platform}): binary archiveKind must not point to compressed archive {}",
+                        entry.id,
+                        artifact.url
+                    ),
+                }
+                assert!(
+                    !artifact.entrypoint_rel_path.trim().is_empty()
+                        && !artifact.entrypoint_rel_path.contains(".."),
+                    "{} ({platform}): invalid entrypointRelPath {}",
+                    entry.id,
+                    artifact.entrypoint_rel_path
+                );
+            }
+        }
+        assert!(
+            artifact_count >= 15,
+            "expected >= 15 verified release artifacts across githubRelease servers, got {artifact_count}"
+        );
     }
 
     #[test]
