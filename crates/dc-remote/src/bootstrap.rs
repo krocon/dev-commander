@@ -275,12 +275,14 @@ where
 
             let remote_dir = format!("{remote_home}/.dev-commander/server/{REMOTE_SERVER_VERSION}");
             let default_bin_path = format!("{remote_dir}/dc-server");
-            let dest_bin_path = remote_server_path
+            let dest_bin_path = match remote_server_path
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(String::from)
-                .unwrap_or(default_bin_path);
+            {
+                Some(custom) => crate::transport::validate_remote_path(custom)?,
+                None => default_bin_path,
+            };
             let sha_sidecar_path = format!("{dest_bin_path}.sha256");
 
             // Check existing installed binary version & SHA-256 on target.
@@ -566,13 +568,23 @@ async fn run_argv_output(argv: &[String], stdin_bytes: Option<&[u8]>) -> DcResul
     if let Some(payload) = stdin_bytes
         && let Some(mut stdin) = child.stdin.take()
     {
-        stdin.write_all(payload).await.map_err(|err| {
+        tokio::time::timeout(BOOTSTRAP_CMD_TIMEOUT, async {
+            stdin.write_all(payload).await?;
+            stdin.shutdown().await
+        })
+        .await
+        .map_err(|_| {
+            DcError::new(
+                DcErrorCode::Cancelled,
+                format!("Timed out uploading bootstrap payload to '{}'", argv[0]),
+            )
+        })?
+        .map_err(|err| {
             DcError::new(
                 DcErrorCode::IoError,
                 format!("Failed writing bootstrap payload to '{}': {err}", argv[0]),
             )
         })?;
-        let _ = stdin.shutdown().await;
     }
 
     let output = tokio::time::timeout(BOOTSTRAP_CMD_TIMEOUT, child.wait_with_output())

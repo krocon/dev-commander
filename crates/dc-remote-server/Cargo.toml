@@ -12,6 +12,7 @@ name = "dc-server"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 dc-acp.workspace = true
 dc-ai.workspace = true
 dc-core.workspace = true

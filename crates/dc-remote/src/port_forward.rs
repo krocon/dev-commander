@@ -1,17 +1,114 @@
 //! Automatic port-forwarding coordinator for Remote Workspaces, integrated directly with
 //! the IDE's existing Ports Monitor (`dc_core::ListeningPortInfo`).
+//!
+//! - **SSH:** Launches hardened `ssh -N -T -o ExitOnForwardFailure=yes [-F <cfg>] [-p <port>]
+//!   [-i <id>] [-J <jump>] -L 127.0.0.1:<local>:127.0.0.1:<remote> -- <dest>` child tunnels.
+//! - **Dev Container:** Spawns a real local `tokio::net::TcpListener` on `127.0.0.1:<local>`
+//!   and tunnels every accepted TCP stream over the single multiplexed `dc-server` channel
+//!   (`tcp.open` / `tcp.write` / `tcp.close` + `stream: "tcp"` events), supporting ANY
+//!   dynamically started port inside the container without `docker run -p`.
+//! - **Reconnect:** `restore_all` cleanly tears down dead tunnels and re-establishes every
+//!   active forward after reconnection.
 
+use crate::client::RemoteWorkspaceClient;
 use crate::protocol::{RemotePortForwardInfo, RemoteTargetSpec};
-use crate::ssh::{SshHostConfig, SshTunnelKind, SshTunnelManager, SshTunnelSpec};
+use crate::ssh::SshTunnelManager;
+use crate::transport::{ssh_bin, validate_ssh_file_path, validate_ssh_token};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use dc_core::{DcError, DcErrorCode, DcResult, ListeningPortInfo};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::net::TcpListener;
+use std::net::TcpListener as StdTcpListener;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener as AsyncTcpListener, TcpStream};
+use tokio::process::{Child, Command};
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
+
+static NEXT_TCP_TUNNEL_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Builds a hardened, option-injection-safe OpenSSH `-L` local port-forwarding argv vector
+/// honoring `-F <ssh_config_file>`, `-p`, `-i`, `-J`, and `host_name` (even when `user` is `None`).
+#[allow(clippy::too_many_arguments)]
+pub fn build_ssh_port_forward_argv(
+    host_alias: &str,
+    host_name: Option<&str>,
+    user: Option<&str>,
+    port: Option<u16>,
+    identity_file: Option<&str>,
+    proxy_jump: Option<&str>,
+    ssh_config_file: Option<&str>,
+    local_port: u16,
+    remote_port: u16,
+) -> DcResult<Vec<String>> {
+    let alias = validate_ssh_token(host_alias, "hostAlias")?;
+    let mut argv = vec![
+        ssh_bin().to_string(),
+        "-N".to_string(),
+        "-T".to_string(),
+        "-o".to_string(),
+        "BatchMode=yes".to_string(),
+        "-o".to_string(),
+        "ExitOnForwardFailure=yes".to_string(),
+        "-o".to_string(),
+        "ServerAliveInterval=15".to_string(),
+        "-o".to_string(),
+        "ServerAliveCountMax=3".to_string(),
+    ];
+
+    if let Some(cfg) = ssh_config_file.map(str::trim).filter(|s| !s.is_empty()) {
+        argv.push("-F".to_string());
+        argv.push(validate_ssh_file_path(cfg, "sshConfigFile")?);
+    }
+    if let Some(p) = port.filter(|&p| p > 0) {
+        argv.push("-p".to_string());
+        argv.push(p.to_string());
+    }
+    if let Some(id) = identity_file.map(str::trim).filter(|s| !s.is_empty()) {
+        argv.push("-i".to_string());
+        argv.push(validate_ssh_file_path(id, "identityFile")?);
+    }
+    if let Some(jump) = proxy_jump.map(str::trim).filter(|s| !s.is_empty()) {
+        argv.push("-J".to_string());
+        argv.push(validate_ssh_token(jump, "proxyJump")?);
+    }
+
+    argv.push("-L".to_string());
+    argv.push(format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"));
+
+    let target_host = if ssh_config_file.is_some() {
+        alias
+    } else if let Some(hn) = host_name.map(str::trim).filter(|s| !s.is_empty()) {
+        validate_ssh_token(hn, "hostName")?
+    } else {
+        alias
+    };
+    let destination = if let Some(u) = user.map(str::trim).filter(|s| !s.is_empty()) {
+        let clean_u = validate_ssh_token(u, "user")?;
+        if target_host.contains('@') {
+            target_host
+        } else {
+            format!("{clean_u}@{target_host}")
+        }
+    } else {
+        target_host
+    };
+
+    argv.push("--".to_string());
+    argv.push(destination);
+    Ok(argv)
+}
 
 /// Manages active automatic and manual port forwards for the current remote workspace.
 pub struct RemotePortForwardManager {
     ssh_tunnels: Arc<SshTunnelManager>,
     forwards: Mutex<BTreeMap<u16, RemotePortForwardInfo>>,
+    ssh_children: Mutex<BTreeMap<u16, Child>>,
+    proxy_tasks: Mutex<BTreeMap<u16, JoinHandle<()>>>,
 }
 
 impl Default for RemotePortForwardManager {
@@ -25,15 +122,17 @@ impl RemotePortForwardManager {
         Self {
             ssh_tunnels,
             forwards: Mutex::new(BTreeMap::new()),
+            ssh_children: Mutex::new(BTreeMap::new()),
+            proxy_tasks: Mutex::new(BTreeMap::new()),
         }
     }
 
     /// Picks `preferred_port` on `127.0.0.1` if free, otherwise allocates an ephemeral local port.
     pub fn choose_available_local_port(preferred_port: u16) -> DcResult<u16> {
-        if preferred_port >= 1024 && TcpListener::bind(("127.0.0.1", preferred_port)).is_ok() {
+        if preferred_port >= 1024 && StdTcpListener::bind(("127.0.0.1", preferred_port)).is_ok() {
             return Ok(preferred_port);
         }
-        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|err| {
+        let listener = StdTcpListener::bind(("127.0.0.1", 0)).map_err(|err| {
             DcError::new(
                 DcErrorCode::IoError,
                 format!("Failed to allocate local loopback port for forwarding: {err}"),
@@ -46,8 +145,7 @@ impl RemotePortForwardManager {
         Ok(port)
     }
 
-    /// Forwards `remote_port` on `target` to `127.0.0.1:<local_port>` (reusing an existing
-    /// forward when already active).
+    /// Synchronous port-forward entry point (for SSH/WSL/DirectStdio without an async TCP proxy).
     pub fn forward_port(
         &self,
         target: &RemoteTargetSpec,
@@ -79,40 +177,120 @@ impl RemotePortForwardManager {
                 port,
                 identity_file,
                 proxy_jump,
-                forward_agent,
+                ssh_config_file,
                 ..
             } => {
                 let lp = Self::choose_available_local_port(desired_local)?;
-                let ssh_host = SshHostConfig {
-                    alias: host_alias.clone(),
-                    host_name: host_name.clone(),
-                    user: user.clone(),
-                    port: *port,
-                    identity_file: identity_file.clone(),
-                    proxy_jump: proxy_jump.clone(),
-                    forward_agent: *forward_agent,
-                    local_forwards: Vec::new(),
-                    remote_forwards: Vec::new(),
-                };
-                let spec = SshTunnelSpec {
-                    id: format!("remote-auto-{remote_port}"),
-                    kind: SshTunnelKind::Local,
-                    bind_address: Some("127.0.0.1".to_string()),
-                    local_port: lp,
-                    remote_host: Some("127.0.0.1".to_string()),
-                    remote_port: Some(remote_port),
-                    label: Some(format!("Remote :{remote_port}")),
-                };
-                self.ssh_tunnels.start_tunnel(&ssh_host, spec)?;
+                let argv = build_ssh_port_forward_argv(
+                    host_alias,
+                    host_name.as_deref(),
+                    user.as_deref(),
+                    *port,
+                    identity_file.as_deref(),
+                    proxy_jump.as_deref(),
+                    ssh_config_file.as_deref(),
+                    lp,
+                    remote_port,
+                )?;
+                let mut cmd = Command::new(&argv[0]);
+                cmd.args(&argv[1..])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+                let child = cmd.spawn().map_err(|err| {
+                    DcError::new(
+                        DcErrorCode::IoError,
+                        format!("Failed to launch SSH port forward: {err}"),
+                    )
+                })?;
+                if let Ok(mut children) = self.ssh_children.lock() {
+                    if let Some(mut old) = children.remove(&remote_port) {
+                        let _ = old.start_kill();
+                    }
+                    children.insert(remote_port, child);
+                }
                 lp
             }
-            // DevContainer (published via docker -p), WSL (Windows localhostForwarding), and
-            // DirectStdio share or map loopback ports directly.
             RemoteTargetSpec::DevContainer { .. }
             | RemoteTargetSpec::Wsl { .. }
             | RemoteTargetSpec::DirectStdio { .. } => desired_local,
         };
 
+        Ok(self.record_forward(remote_port, local_port, process_name, auto_forwarded))
+    }
+
+    /// Async port-forward entry point supporting real multiplexed TCP tunneling for Dev Containers
+    /// (and any target with an active [`RemoteWorkspaceClient`]) as well as hardened SSH `-F` tunnels.
+    pub async fn forward_port_async(
+        &self,
+        target: &RemoteTargetSpec,
+        client: Option<Arc<RemoteWorkspaceClient>>,
+        remote_port: u16,
+        preferred_local_port: Option<u16>,
+        process_name: &str,
+        auto_forwarded: bool,
+    ) -> DcResult<RemotePortForwardInfo> {
+        if remote_port == 0 {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "Remote port must be between 1 and 65535",
+            ));
+        }
+
+        if let Ok(guard) = self.forwards.lock()
+            && let Some(existing) = guard.get(&remote_port)
+            && existing.active
+        {
+            return Ok(existing.clone());
+        }
+
+        if matches!(target, RemoteTargetSpec::DevContainer { .. })
+            && let Some(active_client) = client
+        {
+            let desired = preferred_local_port.unwrap_or(remote_port);
+            let listener = match AsyncTcpListener::bind(("127.0.0.1", desired)).await {
+                Ok(l) => l,
+                Err(_) => AsyncTcpListener::bind(("127.0.0.1", 0))
+                    .await
+                    .map_err(|err| {
+                        DcError::new(
+                            DcErrorCode::IoError,
+                            format!("Failed binding DevContainer local forward port: {err}"),
+                        )
+                    })?,
+            };
+            let local_port = listener
+                .local_addr()
+                .map_err(|err| DcError::new(DcErrorCode::IoError, err.to_string()))?
+                .port();
+
+            let handle = spawn_multiplexed_tcp_forwarder(listener, active_client, remote_port);
+            if let Ok(mut tasks) = self.proxy_tasks.lock() {
+                if let Some(old) = tasks.remove(&remote_port) {
+                    old.abort();
+                }
+                tasks.insert(remote_port, handle);
+            }
+            return Ok(self.record_forward(remote_port, local_port, process_name, auto_forwarded));
+        }
+
+        self.forward_port(
+            target,
+            remote_port,
+            preferred_local_port,
+            process_name,
+            auto_forwarded,
+        )
+    }
+
+    fn record_forward(
+        &self,
+        remote_port: u16,
+        local_port: u16,
+        process_name: &str,
+        auto_forwarded: bool,
+    ) -> RemotePortForwardInfo {
         let info = RemotePortForwardInfo {
             remote_port,
             local_port,
@@ -126,11 +304,10 @@ impl RemotePortForwardManager {
             auto_forwarded,
             active: true,
         };
-
         if let Ok(mut guard) = self.forwards.lock() {
             guard.insert(remote_port, info.clone());
         }
-        Ok(info)
+        info
     }
 
     /// Reconciles listening ports reported by `dc-server` (`ports.detect_listening`), automatically
@@ -153,10 +330,78 @@ impl RemotePortForwardManager {
         self.list_forwards()
     }
 
+    /// Async reconciliation using [`Self::forward_port_async`] so DevContainer ports bind real
+    /// multiplexed loopback TCP forwarders.
+    pub async fn reconcile_detected_ports_async(
+        &self,
+        target: &RemoteTargetSpec,
+        client: Option<Arc<RemoteWorkspaceClient>>,
+        detected: &[ListeningPortInfo],
+        auto_forward: bool,
+    ) -> Vec<RemotePortForwardInfo> {
+        for item in detected {
+            if item.port < 1024 || item.port == 22 {
+                continue;
+            }
+            if auto_forward {
+                let _ = self
+                    .forward_port_async(
+                        target,
+                        client.clone(),
+                        item.port,
+                        Some(item.port),
+                        &item.process_name,
+                        true,
+                    )
+                    .await;
+            }
+        }
+        self.list_forwards()
+    }
+
+    /// Tears down stale tunnel processes/listeners from a dropped session and re-establishes
+    /// every previously active port forward after reconnect.
+    pub async fn restore_all(
+        &self,
+        target: &RemoteTargetSpec,
+        client: Option<Arc<RemoteWorkspaceClient>>,
+    ) -> usize {
+        let previous = self.list_forwards();
+        self.stop_all();
+        let mut restored = 0usize;
+        for entry in previous {
+            if self
+                .forward_port_async(
+                    target,
+                    client.clone(),
+                    entry.remote_port,
+                    Some(entry.local_port),
+                    &entry.process_name,
+                    entry.auto_forwarded,
+                )
+                .await
+                .is_ok()
+            {
+                restored += 1;
+            }
+        }
+        restored
+    }
+
     /// Stops forwarding a single remote port.
     pub fn stop_forward(&self, remote_port: u16) -> DcResult<bool> {
         let tunnel_id = format!("remote-auto-{remote_port}");
         let _ = self.ssh_tunnels.stop_tunnel(&tunnel_id);
+        if let Ok(mut children) = self.ssh_children.lock()
+            && let Some(mut child) = children.remove(&remote_port)
+        {
+            let _ = child.start_kill();
+        }
+        if let Ok(mut tasks) = self.proxy_tasks.lock()
+            && let Some(handle) = tasks.remove(&remote_port)
+        {
+            handle.abort();
+        }
         let removed = self
             .forwards
             .lock()
@@ -165,7 +410,7 @@ impl RemotePortForwardManager {
         Ok(removed)
     }
 
-    /// Stops all active remote port forwards (called on disconnect).
+    /// Stops all active remote port forwards (called on disconnect or before restore).
     pub fn stop_all(&self) {
         let ports: Vec<u16> = self
             .forwards
@@ -178,6 +423,16 @@ impl RemotePortForwardManager {
             .unwrap_or_default();
         for port in ports {
             let _ = self.ssh_tunnels.stop_tunnel(&format!("remote-auto-{port}"));
+        }
+        if let Ok(mut children) = self.ssh_children.lock() {
+            for (_, mut child) in std::mem::take(&mut *children) {
+                let _ = child.start_kill();
+            }
+        }
+        if let Ok(mut tasks) = self.proxy_tasks.lock() {
+            for (_, handle) in std::mem::take(&mut *tasks) {
+                handle.abort();
+            }
         }
     }
 
@@ -209,12 +464,147 @@ impl RemotePortForwardManager {
     }
 }
 
+fn spawn_multiplexed_tcp_forwarder(
+    listener: AsyncTcpListener,
+    client: Arc<RemoteWorkspaceClient>,
+    remote_port: u16,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _peer)) = listener.accept().await else {
+                break;
+            };
+            if !client.is_connected() {
+                break;
+            }
+            let c = Arc::clone(&client);
+            tokio::spawn(async move {
+                bridge_tcp_stream_over_remote_client(stream, c, remote_port).await;
+            });
+        }
+    })
+}
+
+async fn bridge_tcp_stream_over_remote_client(
+    stream: TcpStream,
+    client: Arc<RemoteWorkspaceClient>,
+    remote_port: u16,
+) {
+    let _ = stream.set_nodelay(true);
+    let tid = format!("tun-{}", NEXT_TCP_TUNNEL_ID.fetch_add(1, Ordering::Relaxed));
+    let mut events_rx = client.subscribe_events();
+
+    if client
+        .request::<Value>("tcp.open", json!({ "tunnelId": tid, "port": remote_port }))
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    let (mut local_read, mut local_write) = stream.into_split();
+    let tid_down = tid.clone();
+    let down_task = tokio::spawn(async move {
+        loop {
+            match events_rx.recv().await {
+                Ok(ev) if ev.stream == "tcp" && ev.session_id == tid_down => {
+                    match ev.payload.get("kind").and_then(Value::as_str) {
+                        Some("data") => {
+                            if let Some(b64) = ev.payload.get("dataBase64").and_then(Value::as_str)
+                                && let Ok(bytes) = BASE64.decode(b64)
+                                && local_write.write_all(&bytes).await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Some("closed") => break,
+                        _ => {}
+                    }
+                }
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+        let _ = local_write.shutdown().await;
+    });
+
+    let mut buf = vec![0u8; 32 * 1024];
+    loop {
+        match local_read.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let encoded = BASE64.encode(&buf[..n]);
+                if client
+                    .request::<Value>(
+                        "tcp.write",
+                        json!({ "tunnelId": tid, "dataBase64": encoded }),
+                    )
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    let _ = client
+        .request::<Value>("tcp.close", json!({ "tunnelId": tid }))
+        .await;
+    down_task.abort();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn auto_forwards_detected_ports_and_converts_to_ports_monitor_rows() {
+    fn builds_ssh_port_forward_argv_with_config_file_and_hostname_without_user() {
+        let argv_cfg = build_ssh_port_forward_argv(
+            "devbox",
+            Some("10.0.0.9"),
+            Some("dev"),
+            Some(2222),
+            Some("/tmp/id_ed25519"),
+            Some("bastion"),
+            Some("/tmp/custom_ssh_config"),
+            8080,
+            3000,
+        )
+        .expect("ssh forward argv with -F");
+        assert!(
+            argv_cfg
+                .windows(2)
+                .any(|w| w == ["-F", "/tmp/custom_ssh_config"])
+        );
+        assert!(
+            argv_cfg
+                .windows(2)
+                .any(|w| w == ["-L", "127.0.0.1:8080:127.0.0.1:3000"])
+        );
+        assert!(argv_cfg.contains(&"ExitOnForwardFailure=yes".to_string()));
+        let dd = argv_cfg.iter().position(|a| a == "--").expect("--");
+        assert_eq!(argv_cfg[dd + 1], "dev@devbox");
+
+        let argv_no_user = build_ssh_port_forward_argv(
+            "devbox",
+            Some("10.0.0.9"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            8080,
+            3000,
+        )
+        .expect("ssh forward argv without user");
+        let dd2 = argv_no_user.iter().position(|a| a == "--").expect("--");
+        assert_eq!(argv_no_user[dd2 + 1], "10.0.0.9");
+    }
+
+    #[tokio::test]
+    async fn auto_forwards_detected_ports_restores_after_reconnect_and_converts_to_monitor_rows() {
         let mgr = RemotePortForwardManager::default();
         let target = RemoteTargetSpec::DirectStdio {
             label: Some("test-remote".to_string()),
@@ -245,6 +635,11 @@ mod tests {
         assert_eq!(forwards[0].remote_port, 5173);
         assert_eq!(forwards[0].local_port, 5173);
         assert!(forwards[0].auto_forwarded);
+
+        // Reconnect restoration preserves all previously active port forwards cleanly.
+        let restored = mgr.restore_all(&target, None).await;
+        assert_eq!(restored, 1);
+        assert_eq!(mgr.list_forwards().len(), 1);
 
         let monitor_rows = mgr.as_listening_port_infos("Remote: test-remote");
         assert_eq!(monitor_rows.len(), 1);

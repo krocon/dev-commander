@@ -179,25 +179,25 @@ pub fn build_ssh_exec_argv(
         argv.push("-A".to_string());
     }
 
-    // When `ssh_config_file` or a concrete `alias` is provided, prefer `alias` so OpenSSH
-    // honors HostName/User/ProxyCommand/IdentityAgent from config; only qualify with user@
-    // when an explicit user was provided and alias isn't already qualified.
-    let destination = if let Some(explicit_user) = user.map(str::trim).filter(|s| !s.is_empty()) {
-        let clean_user = validate_ssh_token(explicit_user, "user")?;
-        let target = if ssh_config_file.is_some() {
-            alias
-        } else if let Some(hn) = host_name.map(str::trim).filter(|s| !s.is_empty()) {
-            validate_ssh_token(hn, "hostName")?
-        } else {
-            alias
-        };
-        if target.contains('@') {
-            target
-        } else {
-            format!("{clean_user}@{target}")
-        }
+    // When `ssh_config_file` is explicitly provided, prefer `alias` so OpenSSH honors
+    // HostName/User/ProxyCommand/IdentityAgent from that config. Otherwise honor `host_name`
+    // even when `user` is `None` (falling back to `alias`).
+    let target_host = if ssh_config_file.is_some() {
+        alias
+    } else if let Some(hn) = host_name.map(str::trim).filter(|s| !s.is_empty()) {
+        validate_ssh_token(hn, "hostName")?
     } else {
         alias
+    };
+    let destination = if let Some(explicit_user) = user.map(str::trim).filter(|s| !s.is_empty()) {
+        let clean_user = validate_ssh_token(explicit_user, "user")?;
+        if target_host.contains('@') {
+            target_host
+        } else {
+            format!("{clean_user}@{target_host}")
+        }
+    } else {
+        target_host
     };
 
     argv.push("--".to_string());
@@ -286,6 +286,61 @@ pub fn resolve_local_dc_server_binary(explicit: Option<&str>) -> DcResult<PathBu
     ))
 }
 
+/// Extracts a safe relative suffix from `$HOME/<suffix>` or `~/<suffix>` so remote
+/// shells can expand `$HOME` safely without shell injection or literal `'$HOME'`.
+fn extract_home_relative_suffix(path: &str) -> DcResult<Option<String>> {
+    let suffix = path
+        .strip_prefix("$HOME/")
+        .or_else(|| path.strip_prefix("~/"));
+    let Some(raw) = suffix else {
+        return Ok(None);
+    };
+    let clean = validate_remote_path(raw)?;
+    if clean.starts_with('/')
+        || clean
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(DcError::new(
+            DcErrorCode::InvalidPath,
+            format!("Unsafe home-relative remote server path '{path}'"),
+        ));
+    }
+    Ok(Some(clean))
+}
+
+fn validate_direct_stdio_binary_name(bin: &Path) -> DcResult<()> {
+    let raw = bin.to_string_lossy();
+    let name = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if name == "dc-server" || name == "dc-server.exe" {
+        Ok(())
+    } else {
+        Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "DirectStdio only permits executing the bundled 'dc-server' binary",
+            bin,
+        ))
+    }
+}
+
+/// Validates that a DirectStdio server executable is genuinely `dc-server` (or `dc-server.exe`)
+/// in production builds, blocking arbitrary executable invocation via IPC.
+fn validate_direct_stdio_binary(bin: &Path) -> DcResult<()> {
+    if cfg!(test)
+        || std::env::var_os("DC_REMOTE_ALLOW_CUSTOM_SERVER_BIN")
+            .and_then(|v| v.into_string().ok())
+            .as_deref()
+            == Some("1")
+    {
+        return Ok(());
+    }
+    validate_direct_stdio_binary_name(bin)
+}
+
 /// Builds the full `(program, args)` launch command to start `dc-server --stdio` for any target.
 pub fn build_server_launch_argv(
     target: &RemoteTargetSpec,
@@ -294,6 +349,7 @@ pub fn build_server_launch_argv(
     trusted: bool,
 ) -> DcResult<Vec<String>> {
     let clean_ws = validate_remote_path(workspace_root)?;
+    let clean_bin = validate_remote_path(remote_server_binary)?;
     let trust_flag = if trusted { "true" } else { "false" };
 
     match target {
@@ -308,12 +364,21 @@ pub fn build_server_launch_argv(
             ssh_config_file,
             ..
         } => {
-            let remote_cmd = format!(
-                "{} --stdio --workspace {} --trusted {}",
-                shell_single_quote(remote_server_binary),
-                shell_single_quote(&clean_ws),
-                trust_flag
-            );
+            let remote_cmd = if let Some(home_suffix) = extract_home_relative_suffix(&clean_bin)? {
+                format!(
+                    "exec \"$HOME\"/{} --stdio --workspace {} --trusted {}",
+                    shell_single_quote(&home_suffix),
+                    shell_single_quote(&clean_ws),
+                    trust_flag
+                )
+            } else {
+                format!(
+                    "exec {} --stdio --workspace {} --trusted {}",
+                    shell_single_quote(&clean_bin),
+                    shell_single_quote(&clean_ws),
+                    trust_flag
+                )
+            };
             build_ssh_exec_argv(
                 host_alias,
                 host_name.as_deref(),
@@ -340,25 +405,49 @@ pub fn build_server_launch_argv(
                         "Dev Container requires an active containerId before starting dc-server",
                     )
                 })?;
-            let cmd = vec![
-                remote_server_binary.to_string(),
-                "--stdio".to_string(),
-                "--workspace".to_string(),
-                clean_ws.clone(),
-                "--trusted".to_string(),
-                trust_flag.to_string(),
-            ];
+            let cmd = if let Some(home_suffix) = extract_home_relative_suffix(&clean_bin)? {
+                vec![
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    "exec \"$HOME/$1\" --stdio --workspace \"$2\" --trusted \"$3\"".to_string(),
+                    "_".to_string(),
+                    home_suffix,
+                    clean_ws.clone(),
+                    trust_flag.to_string(),
+                ]
+            } else {
+                vec![
+                    clean_bin,
+                    "--stdio".to_string(),
+                    "--workspace".to_string(),
+                    clean_ws.clone(),
+                    "--trusted".to_string(),
+                    trust_flag.to_string(),
+                ]
+            };
             build_docker_exec_argv(cid, remote_user.as_deref(), Some(&clean_ws), &cmd)
         }
         RemoteTargetSpec::Wsl { distro, user, .. } => {
-            let cmd = vec![
-                remote_server_binary.to_string(),
-                "--stdio".to_string(),
-                "--workspace".to_string(),
-                clean_ws,
-                "--trusted".to_string(),
-                trust_flag.to_string(),
-            ];
+            let cmd = if let Some(home_suffix) = extract_home_relative_suffix(&clean_bin)? {
+                vec![
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    "exec \"$HOME/$1\" --stdio --workspace \"$2\" --trusted \"$3\"".to_string(),
+                    "_".to_string(),
+                    home_suffix,
+                    clean_ws,
+                    trust_flag.to_string(),
+                ]
+            } else {
+                vec![
+                    clean_bin,
+                    "--stdio".to_string(),
+                    "--workspace".to_string(),
+                    clean_ws,
+                    "--trusted".to_string(),
+                    trust_flag.to_string(),
+                ]
+            };
             build_wsl_exec_argv(distro, user.as_deref(), &cmd)
         }
         RemoteTargetSpec::DirectStdio {
@@ -373,6 +462,7 @@ pub fn build_server_launch_argv(
             } else {
                 resolve_local_dc_server_binary(server_binary.as_deref())?
             };
+            validate_direct_stdio_binary(&bin)?;
             let mut argv = vec![
                 bin.to_string_lossy().into_owned(),
                 "--stdio".to_string(),
@@ -381,14 +471,27 @@ pub fn build_server_launch_argv(
                 "--trusted".to_string(),
                 trust_flag.to_string(),
             ];
-            for arg in extra_args {
-                if arg.chars().any(|ch| ch.is_control()) {
+            if !extra_args.is_empty() {
+                let allow_extra = cfg!(test)
+                    || std::env::var_os("DC_REMOTE_ALLOW_CUSTOM_SERVER_BIN")
+                        .and_then(|v| v.into_string().ok())
+                        .as_deref()
+                        == Some("1");
+                if !allow_extra {
                     return Err(DcError::new(
-                        DcErrorCode::InvalidInput,
-                        "DirectStdio extra_args must not contain control characters",
+                        DcErrorCode::PermissionDenied,
+                        "DirectStdio extra_args are restricted in production builds",
                     ));
                 }
-                argv.push(arg.clone());
+                for arg in extra_args {
+                    if arg.chars().any(|ch| ch.is_control()) {
+                        return Err(DcError::new(
+                            DcErrorCode::InvalidInput,
+                            "DirectStdio extra_args must not contain control characters",
+                        ));
+                    }
+                    argv.push(arg.clone());
+                }
             }
             Ok(argv)
         }
@@ -487,5 +590,79 @@ mod tests {
             "dc_app-1.2"
         );
         assert_eq!(shell_single_quote("it's/a path"), "'it'\"'\"'s/a path'");
+    }
+
+    #[test]
+    fn expands_home_relative_server_path_safely_and_uses_hostname_without_user() {
+        // Niedrig-17: host_name honored even when user is None (and ssh_config_file is None)
+        let ssh_argv = build_ssh_exec_argv(
+            "my-alias",
+            Some("192.168.10.20"),
+            None,
+            Some(2222),
+            None,
+            None,
+            false,
+            None,
+            "echo ok",
+        )
+        .expect("ssh argv");
+        let dd_idx = ssh_argv.iter().position(|a| a == "--").expect("--");
+        assert_eq!(ssh_argv[dd_idx + 1], "192.168.10.20");
+
+        // Hoch-6: `$HOME/.dev-commander/server/...` expands "$HOME" safely without literal `'$HOME'`
+        let ssh_target = RemoteTargetSpec::Ssh {
+            host_alias: "devbox".to_string(),
+            host_name: Some("10.0.0.5".to_string()),
+            user: None,
+            port: Some(22),
+            identity_file: None,
+            proxy_jump: None,
+            forward_agent: false,
+            ssh_config_file: None,
+            remote_server_path: None,
+        };
+        let launch_ssh = build_server_launch_argv(
+            &ssh_target,
+            "$HOME/.dev-commander/server/1.0.0/dc-server",
+            "/srv/app",
+            true,
+        )
+        .expect("ssh launch");
+        let remote_cmd = launch_ssh.last().expect("remote cmd");
+        assert!(remote_cmd.starts_with("exec \"$HOME\"/'.dev-commander/server/1.0.0/dc-server'"));
+        assert!(!remote_cmd.contains("'$HOME"));
+
+        let dc_target = RemoteTargetSpec::DevContainer {
+            name: "dev".to_string(),
+            container_id: Some("ctr-1".to_string()),
+            config_path: None,
+            local_workspace_root: None,
+            image: None,
+            remote_user: None,
+            remote_server_path: None,
+        };
+        let launch_dc = build_server_launch_argv(
+            &dc_target,
+            "$HOME/.dev-commander/server/1.0.0/dc-server",
+            "/workspaces/app",
+            true,
+        )
+        .expect("dc launch");
+        assert!(launch_dc.contains(&"sh".to_string()));
+        assert!(launch_dc.contains(&".dev-commander/server/1.0.0/dc-server".to_string()));
+        assert!(!launch_dc.iter().any(|a| a.starts_with("'$HOME")));
+
+        // Traversal inside home-relative path MUST be rejected
+        assert!(
+            build_server_launch_argv(&ssh_target, "$HOME/../../etc/passwd", "/srv/app", true)
+                .is_err()
+        );
+
+        // Niedrig-16: DirectStdio binary name check blocks arbitrary executables
+        assert!(validate_direct_stdio_binary_name(Path::new("/usr/local/bin/dc-server")).is_ok());
+        assert!(validate_direct_stdio_binary_name(Path::new("C:\\bin\\dc-server.exe")).is_ok());
+        assert!(validate_direct_stdio_binary_name(Path::new("/bin/sh")).is_err());
+        assert!(validate_direct_stdio_binary_name(Path::new("/usr/bin/python3")).is_err());
     }
 }

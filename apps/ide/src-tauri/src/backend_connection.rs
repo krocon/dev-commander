@@ -443,7 +443,7 @@ impl BackendConnectionManager {
                 | RemoteTargetSpec::Wsl {
                     remote_server_path, ..
                 } => remote_server_path.clone().unwrap_or_else(|| {
-                    format!("$HOME/.dev-commander/remote-server/{REMOTE_SERVER_VERSION}/dc-server")
+                    format!("$HOME/.dev-commander/server/{REMOTE_SERVER_VERSION}/dc-server")
                 }),
             }
         };
@@ -566,11 +566,14 @@ impl BackendConnectionManager {
                         let target = sess_ports.target();
                         let pf = sess_ports.port_forwards();
                         let prev_len = pf.list_forwards().len();
-                        let updated = tokio::task::spawn_blocking(move || {
-                            pf.reconcile_detected_ports(&target, &detected, true)
-                        })
-                        .await
-                        .unwrap_or_default();
+                        let updated = pf
+                            .reconcile_detected_ports_async(
+                                &target,
+                                Some(Arc::clone(&client_ports)),
+                                &detected,
+                                true,
+                            )
+                            .await;
                         if updated.len() != prev_len {
                             mgr_ports.emit_lifecycle(RemoteLifecycleEvent::PortsUpdated {
                                 ports: updated,
@@ -701,7 +704,20 @@ impl BackendConnectionManager {
             .iter()
             .map(|s| s.path.clone().unwrap_or_else(|| s.buffer_id.clone()))
             .collect();
-        let restored_buffers = client.rehydrate_dirty_buffers(&snapshots).await?;
+        let restored_buffers = match client.rehydrate_dirty_buffers(&snapshots).await {
+            Ok(n) => n,
+            Err(err) => {
+                client.shutdown().await;
+                if let Ok(mut m) = sess.meta.write() {
+                    m.phase = RemoteConnectionPhase::Disconnected;
+                    m.last_error = Some(err.message.clone());
+                }
+                self.emit_lifecycle(RemoteLifecycleEvent::StateChanged {
+                    status: sess.status_dto(),
+                });
+                return Err(err);
+            }
+        };
 
         let ready = client.ready_info().clone();
         let upgraded_from = report_opt
@@ -723,10 +739,21 @@ impl BackendConnectionManager {
             *cguard = Some(Arc::clone(&client));
         }
 
+        // Re-establish all previously active port forwards against the freshly connected transport.
+        let target = sess.target();
+        let restored_ports = sess
+            .port_forwards
+            .restore_all(&target, Some(Arc::clone(&client)))
+            .await;
+
         self.spawn_session_monitors(Arc::clone(&sess), client, config_dir.to_path_buf());
 
         let status = sess.status_dto();
-        let restored_ports = sess.port_forwards.list_forwards().len();
+        if restored_ports > 0 {
+            self.emit_lifecycle(RemoteLifecycleEvent::PortsUpdated {
+                ports: sess.port_forwards.list_forwards(),
+            });
+        }
         self.emit_lifecycle(RemoteLifecycleEvent::Reconnected {
             status: status.clone(),
             restored_buffers,

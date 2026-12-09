@@ -9,6 +9,7 @@ pub mod handlers_agents;
 pub mod handlers_dev_tools;
 pub mod handlers_editor;
 pub mod handlers_fs_editor;
+pub mod handlers_tcp_tunnel;
 pub mod state;
 
 pub use state::{RemoteServerConfig, RemoteServerState};
@@ -41,7 +42,10 @@ pub async fn dispatch_request(
     {
         return Ok(val);
     }
-    if let Some(val) = handlers_agents::dispatch_agents(state, method, params).await? {
+    if let Some(val) = handlers_agents::dispatch_agents(state, method, params.clone()).await? {
+        return Ok(val);
+    }
+    if let Some(val) = handlers_tcp_tunnel::dispatch_tcp_tunnel(state, method, params).await? {
         return Ok(val);
     }
     Err(DcError::new(

@@ -271,12 +271,18 @@ pub async fn remote_forward_port(
         .map_err(join_err)??;
     let target = sess.target();
     let pf = sess.port_forwards();
+    let client_opt = sess.active_client().await.ok();
     let proc_label = process_name.unwrap_or_else(|| "manual-forward".to_string());
-    let info = tokio::task::spawn_blocking(move || {
-        pf.forward_port(&target, remote_port, local_port, &proc_label, false)
-    })
-    .await
-    .map_err(join_err)??;
+    let info = pf
+        .forward_port_async(
+            &target,
+            client_opt,
+            remote_port,
+            local_port,
+            &proc_label,
+            false,
+        )
+        .await?;
     state
         .connection
         .emit_lifecycle(RemoteLifecycleEvent::PortsUpdated {

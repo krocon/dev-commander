@@ -51,6 +51,7 @@ pub struct RemoteServerState {
     pub lsp_relay_started: AtomicBool,
     pub acp_manager: Arc<AcpSessionManager>,
     pub bg_jobs: Arc<BackgroundJobManager>,
+    pub tcp_tunnels: Arc<tokio::sync::Mutex<HashMap<String, tokio::net::tcp::OwnedWriteHalf>>>,
     out_tx: mpsc::UnboundedSender<WirePayload>,
 }
 
@@ -74,6 +75,7 @@ impl RemoteServerState {
             lsp_relay_started: AtomicBool::new(false),
             acp_manager: Arc::new(AcpSessionManager::new()),
             bg_jobs: Arc::new(BackgroundJobManager::new()),
+            tcp_tunnels: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             out_tx,
         }
     }

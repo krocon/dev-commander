@@ -1291,6 +1291,7 @@ dependencies = [
 name = "dc-remote"
 version = "1.0.0"
 dependencies = [
+ "base64 0.22.1",
  "dc-core",
  "serde",
  "serde_json",
@@ -1304,6 +1305,7 @@ dependencies = [
 name = "dc-remote-server"
 version = "1.0.0"
 dependencies = [
+ "base64 0.22.1",
  "dc-acp",
  "dc-ai",
  "dc-core",
