@@ -1,17 +1,19 @@
 use crate::commands::{BackendState, app_config_dir};
 use dc_core::{
     CrashReportExportResult, CrashReportPreview, CrashReportSource, CrashReportStore,
-    CrashReportSummary, DEFAULT_UPDATER_PUBKEY, DcError, DcErrorCode, DcResult,
-    MAX_UPDATE_ARTIFACT_BYTES, RecoveryBufferEntry, RecoveryJournal, ReleaseSettings,
+    CrashReportSubmitResult, CrashReportSummary, DEFAULT_UPDATER_PUBKEY, DcError, DcErrorCode,
+    DcResult, MAX_UPDATE_ARTIFACT_BYTES, RecoveryBufferEntry, RecoveryJournal, ReleaseSettings,
     ReleaseStatusSnapshot, UnsavedRestartMode, UpdateChannel, UpdateCheckOutcome,
     UpdateCheckStatus, UpdateInstallOutcome, UpdateInstallRequest, UpdateStageResult,
     VerifiedUpdateArtifact, WebViewCrashInput, check_for_update_with_options,
     current_updater_target, download_and_verify_update_artifact, evaluate_updater_policy,
-    load_release_settings, save_release_settings,
+    evaluate_updater_policy_async, is_newer_version, load_release_settings, save_release_settings,
+    submit_scrubbed_crash_report,
 };
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -194,19 +196,42 @@ pub async fn updater_check(
     Ok(outcome)
 }
 
-#[tauri::command]
-pub async fn updater_verify_and_stage(
-    manifest: Option<UpdateCheckOutcome>,
-    state: State<'_, BackendState>,
-) -> DcResult<UpdateStageResult> {
-    let candidate = manifest
-        .or_else(|| state.updater_runtime.last_check())
-        .ok_or_else(|| {
-            DcError::new(
-                DcErrorCode::NotFound,
-                "No pending update metadata available. Run Check for Updates first.",
-            )
-        })?;
+/// Resolves the update manifest candidate for staging.
+///
+/// In production builds (`allow_override == false`), caller-supplied manifest overrides
+/// are strictly forbidden (prevents WebView SSRF/redirect to arbitrary URLs); only the
+/// Rust-verified `last_check` from `updater_check` is trusted, and `is_newer_version` is
+/// enforced against `current_version`.
+pub(crate) fn resolve_stage_candidate(
+    override_manifest: Option<UpdateCheckOutcome>,
+    stored: Option<UpdateCheckOutcome>,
+    current_version: &str,
+    allow_override: bool,
+) -> DcResult<UpdateCheckOutcome> {
+    let candidate = if allow_override {
+        override_manifest.or(stored)
+    } else {
+        if let Some(ref supplied) = override_manifest {
+            let matches_stored = stored.as_ref().is_some_and(|s| {
+                s.available_version == supplied.available_version
+                    && s.download_url == supplied.download_url
+                    && s.signature == supplied.signature
+            });
+            if !matches_stored {
+                return Err(DcError::new(
+                    DcErrorCode::PermissionDenied,
+                    "Caller-supplied update manifests are forbidden in production builds; run updater_check first.",
+                ));
+            }
+        }
+        stored
+    }
+    .ok_or_else(|| {
+        DcError::new(
+            DcErrorCode::NotFound,
+            "No pending update metadata available. Run Check for Updates first.",
+        )
+    })?;
 
     if candidate.status != UpdateCheckStatus::Available {
         return Err(DcError::new(
@@ -214,6 +239,36 @@ pub async fn updater_verify_and_stage(
             format!("Update cannot be staged in state {:?}", candidate.status),
         ));
     }
+
+    let version = candidate.available_version.as_deref().ok_or_else(|| {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            "Update manifest missing target version",
+        )
+    })?;
+    if !is_newer_version(current_version, version) {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!(
+                "Refusing to stage update version '{version}': must be strictly newer than installed '{current_version}'."
+            ),
+        ));
+    }
+    Ok(candidate)
+}
+
+#[tauri::command]
+pub async fn updater_verify_and_stage(
+    manifest: Option<UpdateCheckOutcome>,
+    state: State<'_, BackendState>,
+) -> DcResult<UpdateStageResult> {
+    let allow_override = cfg!(any(test, all(debug_assertions, feature = "desktop-e2e")));
+    let candidate = resolve_stage_candidate(
+        manifest,
+        state.updater_runtime.last_check(),
+        env!("CARGO_PKG_VERSION"),
+        allow_override,
+    )?;
 
     let version = candidate.available_version.clone().ok_or_else(|| {
         DcError::new(
@@ -266,20 +321,16 @@ pub async fn updater_verify_and_stage(
 
 fn snapshot_dirty_buffers_for_hot_exit(
     config_dir: &std::path::Path,
-    state: &BackendState,
+    workspace_root: Option<PathBuf>,
+    editors: &dc_editor_core::EditorSessionStore,
+    editor_titles: &Mutex<HashMap<String, String>>,
 ) -> DcResult<u32> {
-    let workspace_root = state
-        .active_workspace_root()
-        .unwrap_or_else(|| config_dir.join("default-workspace"));
+    let workspace_root = workspace_root.unwrap_or_else(|| config_dir.join("default-workspace"));
     let journal = RecoveryJournal::new(config_dir, &workspace_root);
-    let titles = state
-        .editor_titles
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
+    let titles = editor_titles.lock().map(|g| g.clone()).unwrap_or_default();
 
     let mut saved_count: u32 = 0;
-    for (buffer_id, handle) in state.editors.snapshot_handles() {
+    for (buffer_id, handle) in editors.snapshot_handles() {
         let snapshot = {
             let Ok(session) = handle.lock() else {
                 continue;
@@ -323,6 +374,30 @@ fn snapshot_dirty_buffers_for_hot_exit(
     Ok(saved_count)
 }
 
+/// Validates dirty-buffer protection before restarting into an installed update.
+/// Returns `Ok(true)` when a Hot-Exit snapshot must be written, `Ok(false)` when safe to proceed,
+/// and `Err` whenever dirty buffers remain under `AbortIfDirty` or `SavedAll`.
+pub(crate) fn validate_unsaved_restart_guard(
+    has_dirty: bool,
+    mode: UnsavedRestartMode,
+) -> DcResult<bool> {
+    if !has_dirty {
+        return Ok(false);
+    }
+    match mode {
+        UnsavedRestartMode::AbortIfDirty => Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Unsaved changes detected. Confirm Save All, Hot-Exit Snapshot, or Discard before restarting.",
+        )),
+        UnsavedRestartMode::SavedAll => Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "RequiresConfirmation: unsaved changes remain after Save All (for example untitled or failed saves). Confirm Hot-Exit Snapshot or Discard before restarting.",
+        )),
+        UnsavedRestartMode::HotExitSnapshot => Ok(true),
+        UnsavedRestartMode::DiscardConfirmed => Ok(false),
+    }
+}
+
 #[tauri::command]
 pub async fn updater_install_and_restart(
     request: UpdateInstallRequest,
@@ -330,7 +405,7 @@ pub async fn updater_install_and_restart(
     state: State<'_, BackendState>,
 ) -> DcResult<UpdateInstallOutcome> {
     let dir = app_config_dir();
-    let policy = evaluate_updater_policy(&dir);
+    let policy = evaluate_updater_policy_async(dir.clone(), None).await?;
     if policy.disabled {
         return Err(DcError::new(
             DcErrorCode::PermissionDenied,
@@ -357,21 +432,25 @@ pub async fn updater_install_and_restart(
     }
 
     let has_dirty = state.has_any_unsaved_changes();
-    let mut hot_exit_saved_count = 0u32;
-    if has_dirty {
-        match request.unsaved_mode {
-            UnsavedRestartMode::AbortIfDirty => {
-                return Err(DcError::new(
-                    DcErrorCode::InvalidInput,
-                    "Unsaved changes detected. Confirm Save All, Hot-Exit Snapshot, or Discard before restarting.",
-                ));
-            }
-            UnsavedRestartMode::HotExitSnapshot => {
-                hot_exit_saved_count = snapshot_dirty_buffers_for_hot_exit(&dir, &state)?;
-            }
-            UnsavedRestartMode::DiscardConfirmed | UnsavedRestartMode::SavedAll => {}
-        }
-    }
+    let needs_hot_exit = validate_unsaved_restart_guard(has_dirty, request.unsaved_mode)?;
+    let hot_exit_saved_count = if needs_hot_exit {
+        let dir_for_hot_exit = dir.clone();
+        let ws_root = state.active_workspace_root();
+        let editors = Arc::clone(&state.editors);
+        let editor_titles = Arc::clone(&state.editor_titles);
+        tokio::task::spawn_blocking(move || {
+            snapshot_dirty_buffers_for_hot_exit(
+                &dir_for_hot_exit,
+                ws_root,
+                &editors,
+                &editor_titles,
+            )
+        })
+        .await
+        .map_err(join_err)??
+    } else {
+        0
+    };
 
     // In loopback desktop-e2e / test mode, stop before replacing the debug binary on disk.
     if is_loopback_test_mode() {
@@ -429,6 +508,16 @@ pub async fn updater_install_and_restart(
                 "No signed update package found on remote channel",
             )
         })?;
+
+    if update.version != staged_ver {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!(
+                "Remote update version '{}' changed after staging '{}' (TOCTOU protection); re-verify before installing.",
+                update.version, staged_ver
+            ),
+        ));
+    }
 
     update
         .download_and_install(|_, _| {}, || {})
@@ -530,6 +619,26 @@ pub async fn crash_report_export(
 }
 
 #[tauri::command]
+pub async fn crash_report_submit(
+    report_id: String,
+    confirmed: bool,
+) -> DcResult<CrashReportSubmitResult> {
+    let dir = app_config_dir();
+    let dir_for_settings = dir.clone();
+    let settings = tokio::task::spawn_blocking(move || load_release_settings(&dir_for_settings))
+        .await
+        .map_err(join_err)??;
+    submit_scrubbed_crash_report(
+        &dir,
+        &report_id,
+        &settings,
+        confirmed,
+        is_loopback_test_mode(),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn crash_report_delete(report_id: String) -> DcResult<bool> {
     let dir = app_config_dir();
     tokio::task::spawn_blocking(move || CrashReportStore::new(&dir).delete_report(&report_id))
@@ -602,6 +711,13 @@ pub fn build_release_ipc_fixture() -> serde_json::Value {
         byte_length: 128,
         scrubbed_json: "{\"id\":\"crash-1765296000000-1\"}".to_string(),
     };
+    let crash_submit = CrashReportSubmitResult {
+        report_id: "crash-1765296000000-1".to_string(),
+        endpoint: "https://crash.example.org/v1/reports".to_string(),
+        http_status: 202,
+        byte_length: 128,
+        scrubbed_json: "{\"id\":\"crash-1765296000000-1\"}".to_string(),
+    };
     serde_json::json!({
         "statusSnapshot": status,
         "checkOutcome": check_outcome,
@@ -611,6 +727,7 @@ pub fn build_release_ipc_fixture() -> serde_json::Value {
         "crashSummary": crash_summary,
         "crashPreview": crash_preview,
         "crashExport": crash_export,
+        "crashSubmit": crash_submit,
     })
 }
 
@@ -645,8 +762,13 @@ mod tests {
             .insert("buf-dirty-1".to_string(), session)
             .expect("insert session");
 
-        let saved_count =
-            snapshot_dirty_buffers_for_hot_exit(tmp.path(), &state).expect("hot exit snapshot");
+        let saved_count = snapshot_dirty_buffers_for_hot_exit(
+            tmp.path(),
+            state.active_workspace_root(),
+            &state.editors,
+            &state.editor_titles,
+        )
+        .expect("hot exit snapshot");
         assert_eq!(saved_count, 1);
 
         let journal = RecoveryJournal::new(tmp.path(), &ws);
@@ -656,6 +778,70 @@ mod tests {
         assert!(corrupt.is_empty());
         assert_eq!(buffers.len(), 1);
         assert!(buffers[0].content.contains("// unsaved edit"));
+    }
+
+    #[test]
+    fn production_stage_candidate_rejects_caller_override_and_downgrade() {
+        let trusted = UpdateCheckOutcome {
+            status: UpdateCheckStatus::Available,
+            current_version: "1.0.0".to_string(),
+            available_version: Some("1.1.0".to_string()),
+            channel: UpdateChannel::Stable,
+            target: "darwin-aarch64".to_string(),
+            release_notes: "notes".to_string(),
+            pub_date: None,
+            download_url: Some(
+                "https://github.com/krocon/dev-commander/releases/download/v1.1.0/app.tar.gz"
+                    .to_string(),
+            ),
+            signature: Some("sig-trusted".to_string()),
+            policy: dc_core::UpdaterPolicyStatus::default(),
+            message: "ok".to_string(),
+        };
+        let spoofed = UpdateCheckOutcome {
+            download_url: Some("https://evil.example.com/payload.tar.gz".to_string()),
+            ..trusted.clone()
+        };
+
+        // Production (allow_override = false) MUST reject caller-supplied foreign manifest.
+        let err = resolve_stage_candidate(Some(spoofed), Some(trusted.clone()), "1.0.0", false)
+            .expect_err("caller override must be rejected in production");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+        // Production rejects downgrade or same-version replay.
+        let downgrade = UpdateCheckOutcome {
+            available_version: Some("1.0.0".to_string()),
+            ..trusted.clone()
+        };
+        let err = resolve_stage_candidate(None, Some(downgrade), "1.0.0", false)
+            .expect_err("same-version replay must be rejected");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+        // Production accepts Rust-stored strictly newer check.
+        let ok = resolve_stage_candidate(None, Some(trusted), "1.0.0", false)
+            .expect("stored newer check is allowed");
+        assert_eq!(ok.available_version.as_deref(), Some("1.1.0"));
+    }
+
+    #[test]
+    fn unsaved_restart_guard_rejects_saved_all_when_dirty_buffers_remain() {
+        let err = validate_unsaved_restart_guard(true, UnsavedRestartMode::SavedAll)
+            .expect_err("SavedAll must fail when dirty buffers still exist");
+        assert_eq!(err.code, DcErrorCode::InvalidInput);
+        assert!(err.message.contains("RequiresConfirmation"));
+
+        let err2 = validate_unsaved_restart_guard(true, UnsavedRestartMode::AbortIfDirty)
+            .expect_err("AbortIfDirty must fail when dirty buffers exist");
+        assert_eq!(err2.code, DcErrorCode::InvalidInput);
+
+        assert!(
+            validate_unsaved_restart_guard(true, UnsavedRestartMode::HotExitSnapshot)
+                .expect("hot exit")
+        );
+        assert!(
+            !validate_unsaved_restart_guard(false, UnsavedRestartMode::SavedAll)
+                .expect("clean saved all")
+        );
     }
 
     #[tokio::test]

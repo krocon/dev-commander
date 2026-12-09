@@ -12,6 +12,7 @@ import type {
   CrashReportSummary,
   CrashReportPreview,
   CrashReportExportResult,
+  CrashReportSubmitResult,
   AcpPromptTurnResult,
   AcpRegistrySettings,
   AcpSessionInfo,
@@ -318,6 +319,7 @@ export interface RustIpcContractFixtures {
     crashSummary: CrashReportSummary;
     crashPreview: CrashReportPreview;
     crashExport: CrashReportExportResult;
+    crashSubmit: CrashReportSubmitResult;
   };
   requests: {
     launchConfiguration: LaunchConfiguration;
@@ -3066,6 +3068,13 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
     crashExport: {
       reportId: 'crash-1765296000000-1',
       exportPath: '<HOME>/crash-exports/crash-1765296000000-1.json',
+      byteLength: 128,
+      scrubbedJson: '{"id":"crash-1765296000000-1"}',
+    },
+    crashSubmit: {
+      reportId: 'crash-1765296000000-1',
+      endpoint: 'https://crash.example.org/v1/reports',
+      httpStatus: 202,
       byteLength: 128,
       scrubbedJson: '{"id":"crash-1765296000000-1"}',
     },

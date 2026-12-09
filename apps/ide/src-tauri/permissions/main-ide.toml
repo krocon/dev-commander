@@ -608,5 +608,6 @@ permissions = [
   "allow-crash-report-list",
   "allow-crash-report-preview",
   "allow-crash-report-export",
+  "allow-crash-report-submit",
   "allow-crash-report-delete",
 ]

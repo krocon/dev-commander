@@ -844,6 +844,7 @@ function main() {
         'allow-updater-verify-and-stage',
         'allow-updater-install-and-restart',
         'allow-crash-report-export',
+        'allow-crash-report-submit',
         'allow-crash-report-delete',
       ];
       for (const forbidden of forbiddenInDetached) {

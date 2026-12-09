@@ -605,6 +605,7 @@ export const IDE_IPC_COMMANDS = [
   'crash_report_list',
   'crash_report_preview',
   'crash_report_export',
+  'crash_report_submit',
   'crash_report_delete',
 ] as const;
 
@@ -1860,6 +1861,14 @@ export interface CrashReportPreview {
 
 export type CrashReportSource =
   'rustPanic' | 'webViewError' | 'unhandledRejection' | 'backendError';
+
+export interface CrashReportSubmitResult {
+  reportId: string;
+  endpoint: string;
+  httpStatus: number;
+  byteLength: number;
+  scrubbedJson: string;
+}
 
 export interface CrashReportSummary {
   id: string;

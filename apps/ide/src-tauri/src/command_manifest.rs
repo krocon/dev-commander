@@ -606,5 +606,6 @@ pub const APP_COMMANDS: &[&str] = &[
     "crash_report_list",
     "crash_report_preview",
     "crash_report_export",
+    "crash_report_submit",
     "crash_report_delete",
 ];

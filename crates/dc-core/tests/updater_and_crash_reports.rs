@@ -4,7 +4,8 @@ use dc_core::{
     ENTERPRISE_POLICY_FILE_NAME, ReleaseSettings, UpdateChannel, UpdateCheckStatus,
     UpdaterPolicySource, check_for_update_with_options, decode_minisign_public_key,
     download_and_verify_update_artifact, evaluate_updater_policy_with_env, is_newer_version,
-    load_release_settings, read_log_entries, save_release_settings, scrub_crash_text_with_context,
+    is_public_routable_ip, load_release_settings, read_log_entries, save_release_settings,
+    scrub_crash_text_with_context, submit_scrubbed_crash_report, validate_crash_submit_endpoint,
     validate_updater_url, verify_minisign_signature,
 };
 use ring::rand::SystemRandom;
@@ -514,4 +515,109 @@ fn crash_report_store_persists_rotates_logs_previews_and_exports() {
     // Delete works.
     assert!(store.delete_report(latest_id).expect("delete"));
     assert_eq!(store.list_summaries().expect("list after delete").len(), 2);
+}
+
+#[tokio::test]
+async fn crash_report_submit_enforces_opt_in_confirmation_https_ssrf_and_no_redirects() {
+    use std::net::IpAddr;
+
+    // SSRF IP classification checks.
+    assert!(!is_public_routable_ip(
+        "127.0.0.1".parse::<IpAddr>().expect("ip")
+    ));
+    assert!(!is_public_routable_ip(
+        "10.0.0.1".parse::<IpAddr>().expect("ip")
+    ));
+    assert!(!is_public_routable_ip(
+        "169.254.169.254".parse::<IpAddr>().expect("ip")
+    ));
+    assert!(!is_public_routable_ip(
+        "192.168.1.5".parse::<IpAddr>().expect("ip")
+    ));
+    assert!(!is_public_routable_ip("::1".parse::<IpAddr>().expect("ip")));
+    assert!(is_public_routable_ip(
+        "1.1.1.1".parse::<IpAddr>().expect("ip")
+    ));
+
+    assert!(validate_crash_submit_endpoint("http://example.com/crash", false).is_err());
+    assert!(validate_crash_submit_endpoint("https://user:pass@example.com/crash", false).is_err());
+
+    let tmp = TempDir::new().expect("tempdir");
+    let store = CrashReportStore::new(tmp.path());
+    let rec = store
+        .record_crash(
+            CrashReportSource::WebViewError,
+            "Submit test at /Users/alice/app.ts with sk-ant-1234567890abcdef",
+            "stack",
+            "ctx",
+            &["/Users/alice"],
+        )
+        .expect("record");
+
+    let server = spawn_loopback_http_server(vec![
+        (
+            "/ingest".to_string(),
+            200,
+            vec![("Content-Type".to_string(), "application/json".to_string())],
+            b"{\"accepted\":true}".to_vec(),
+        ),
+        (
+            "/redirect".to_string(),
+            302,
+            vec![(
+                "Location".to_string(),
+                "https://example.com/other".to_string(),
+            )],
+            vec![],
+        ),
+    ])
+    .await;
+
+    // 1. Default opt-in false -> PermissionDenied.
+    let mut settings = ReleaseSettings {
+        crash_reporting_opt_in: false,
+        crash_report_endpoint: Some(format!("{server}/ingest")),
+        ..ReleaseSettings::default()
+    };
+    let err = submit_scrubbed_crash_report(tmp.path(), &rec.id, &settings, true, true)
+        .await
+        .expect_err("opt-in false must be rejected");
+    assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+    // 2. Opt-in true but confirmed false -> PermissionDenied.
+    settings.crash_reporting_opt_in = true;
+    let err = submit_scrubbed_crash_report(tmp.path(), &rec.id, &settings, false, true)
+        .await
+        .expect_err("unconfirmed submit must be rejected");
+    assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+    // 3. Production SSRF guard rejects https://127.0.0.1 even with opt-in + confirmed.
+    let ssrf_settings = ReleaseSettings {
+        crash_reporting_opt_in: true,
+        crash_report_endpoint: Some("https://127.0.0.1:4443/ingest".to_string()),
+        ..ReleaseSettings::default()
+    };
+    let err = submit_scrubbed_crash_report(tmp.path(), &rec.id, &ssrf_settings, true, false)
+        .await
+        .expect_err("non-public IP must be blocked in production");
+    assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+    // 4. Redirect -> forbidden (Policy::none).
+    let redir_settings = ReleaseSettings {
+        crash_reporting_opt_in: true,
+        crash_report_endpoint: Some(format!("{server}/redirect")),
+        ..ReleaseSettings::default()
+    };
+    let err = submit_scrubbed_crash_report(tmp.path(), &rec.id, &redir_settings, true, true)
+        .await
+        .expect_err("redirect must be rejected");
+    assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+    // 5. Valid opt-in + confirmed submission succeeds and transmits scrubbed JSON only.
+    let res = submit_scrubbed_crash_report(tmp.path(), &rec.id, &settings, true, true)
+        .await
+        .expect("valid scrubbed submit succeeds");
+    assert_eq!(res.http_status, 200);
+    assert!(!res.scrubbed_json.contains("alice"));
+    assert!(!res.scrubbed_json.contains("sk-ant-123456"));
 }

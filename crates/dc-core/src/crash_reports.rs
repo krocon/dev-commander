@@ -2,12 +2,15 @@ use crate::diagnostics::{LogLevel, RotatingLogger};
 use crate::error::{DcError, DcErrorCode, DcResult};
 use crate::fs::atomic_write_bytes;
 use crate::security::redact_secrets_in_text;
+use crate::updater::ReleaseSettings;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use url::Url;
 
 pub const CRASH_REPORTS_DIR_NAME: &str = "crash-reports";
 pub const CRASH_EXPORTS_DIR_NAME: &str = "exports";
@@ -92,6 +95,16 @@ pub struct CrashReportPreview {
 pub struct CrashReportExportResult {
     pub report_id: String,
     pub export_path: String,
+    pub byte_length: u64,
+    pub scrubbed_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CrashReportSubmitResult {
+    pub report_id: String,
+    pub endpoint: String,
+    pub http_status: u16,
     pub byte_length: u64,
     pub scrubbed_json: String,
 }
@@ -561,4 +574,229 @@ impl CrashReportStore {
         std::fs::remove_file(&path).map_err(|err| DcError::from_io(err, &path))?;
         Ok(true)
     }
+
+    pub fn mark_exported(&self, report_id: &str) -> DcResult<CrashReportRecord> {
+        let mut record = self.load_record(report_id)?;
+        record.exported = true;
+        let scrubbed_json = serde_json::to_string_pretty(&record).map_err(|err| {
+            DcError::new(
+                DcErrorCode::Internal,
+                format!("Failed to serialize crash report: {err}"),
+            )
+        })?;
+        let stored_path = self.reports_dir.join(format!("{}.json", record.id));
+        atomic_write_bytes(&stored_path, scrubbed_json.as_bytes())?;
+        Ok(record)
+    }
+}
+
+/// Returns `true` iff `ip` is globally routable (rejects loopback, RFC1918 private,
+/// CGNAT, link-local, ULA, unspecified, multicast, documentation, and IPv4-mapped non-public IPs).
+pub fn is_public_routable_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => is_public_v6(v6),
+    }
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || a == 0
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 198 && (b == 18 || b == 19))
+        || a >= 240)
+}
+
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_v4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    let is_ula = (seg0 & 0xfe00) == 0xfc00;
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || is_ula || is_link_local)
+}
+
+/// Validates a crash-report submission endpoint (strictly HTTPS, no embedded credentials;
+/// loopback HTTP is permitted only in test/desktop-e2e mode).
+pub fn validate_crash_submit_endpoint(raw: &str, allow_loopback_http: bool) -> DcResult<Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "No crash report endpoint configured; use Export Report as File instead.",
+        ));
+    }
+    let parsed = Url::parse(trimmed).map_err(|err| {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Invalid crash report endpoint URL: {err}"),
+        )
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            "Crash report endpoint URL must not contain embedded credentials",
+        ));
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Crash report endpoint URL is missing a host",
+        ));
+    };
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http"
+            if allow_loopback_http
+                && matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]") =>
+        {
+            Ok(parsed)
+        }
+        other => Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!("Crash report endpoint scheme '{other}' is forbidden; HTTPS is required"),
+        )),
+    }
+}
+
+/// Submits an already-scrubbed local crash report to the user's configured HTTPS endpoint.
+/// Enforces: opt-in enabled, explicit preview confirmation, HTTPS-only, zero redirects, and
+/// public-IP SSRF validation (with loopback allowed only in test mode).
+pub async fn submit_scrubbed_crash_report(
+    config_dir: &Path,
+    report_id: &str,
+    settings: &ReleaseSettings,
+    confirmed: bool,
+    allow_loopback_http: bool,
+) -> DcResult<CrashReportSubmitResult> {
+    if !settings.crash_reporting_opt_in {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            "Crash report submission is disabled (opt-in required in Settings > Updates & Privacy).",
+        ));
+    }
+    if !confirmed {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            "Crash report submission requires explicit preview confirmation.",
+        ));
+    }
+    let endpoint_raw = settings.crash_report_endpoint.as_deref().unwrap_or("");
+    let endpoint_url = validate_crash_submit_endpoint(endpoint_raw, allow_loopback_http)?;
+
+    let host = endpoint_url.host_str().unwrap_or("");
+    let port = endpoint_url.port_or_known_default().unwrap_or(443);
+    if !allow_loopback_http {
+        if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+            if !is_public_routable_ip(ip) {
+                return Err(DcError::new(
+                    DcErrorCode::PermissionDenied,
+                    format!("Refusing crash report submission to non-public IP '{ip}'"),
+                ));
+            }
+        } else {
+            let addrs = tokio::net::lookup_host((host, port)).await.map_err(|err| {
+                DcError::new(
+                    DcErrorCode::IoError,
+                    format!("Failed to resolve crash report endpoint host '{host}': {err}"),
+                )
+            })?;
+            let mut saw_any = false;
+            for sock in addrs {
+                saw_any = true;
+                if !is_public_routable_ip(sock.ip()) {
+                    return Err(DcError::new(
+                        DcErrorCode::PermissionDenied,
+                        format!(
+                            "Refusing crash report submission: host '{host}' resolved to non-public IP '{}'",
+                            sock.ip()
+                        ),
+                    ));
+                }
+            }
+            if !saw_any {
+                return Err(DcError::new(
+                    DcErrorCode::IoError,
+                    format!("Crash report endpoint host '{host}' resolved to no addresses"),
+                ));
+            }
+        }
+    }
+
+    let cfg_dir_preview = config_dir.to_path_buf();
+    let id_for_preview = report_id.to_string();
+    let preview = tokio::task::spawn_blocking(move || {
+        CrashReportStore::new(&cfg_dir_preview).preview_report(&id_for_preview)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(format!("DevCommander/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::Internal,
+                format!("Failed to initialize crash submission HTTP client: {err}"),
+            )
+        })?;
+
+    let response = client
+        .post(endpoint_url.clone())
+        .header("Content-Type", "application/json")
+        .body(preview.scrubbed_json.clone())
+        .send()
+        .await
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to submit crash report: {err}"),
+            )
+        })?;
+
+    let status = response.status();
+    if status.is_redirection() {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!(
+                "Crash report endpoint attempted HTTP {} redirect (redirects are forbidden)",
+                status.as_u16()
+            ),
+        ));
+    }
+    if !status.is_success() {
+        return Err(DcError::new(
+            DcErrorCode::IoError,
+            format!(
+                "Crash report endpoint rejected submission with HTTP {}",
+                status.as_u16()
+            ),
+        ));
+    }
+
+    let cfg_dir_mark = config_dir.to_path_buf();
+    let id_for_mark = preview.summary.id.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        CrashReportStore::new(&cfg_dir_mark).mark_exported(&id_for_mark)
+    })
+    .await;
+
+    Ok(CrashReportSubmitResult {
+        report_id: preview.summary.id,
+        endpoint: endpoint_url.to_string(),
+        http_status: status.as_u16(),
+        byte_length: preview.scrubbed_json.len() as u64,
+        scrubbed_json: preview.scrubbed_json,
+    })
 }

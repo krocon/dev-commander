@@ -36,9 +36,10 @@ pub use cli::{
 };
 pub use crash_reports::{
     CRASH_EXPORTS_DIR_NAME, CRASH_REPORTS_DIR_NAME, CrashReportExportResult, CrashReportPreview,
-    CrashReportRecord, CrashReportSource, CrashReportStore, CrashReportSummary, MAX_CRASH_REPORTS,
-    MAX_SINGLE_REPORT_BYTES, ScrubResult, WebViewCrashInput, scrub_crash_text,
-    scrub_crash_text_with_context,
+    CrashReportRecord, CrashReportSource, CrashReportStore, CrashReportSubmitResult,
+    CrashReportSummary, MAX_CRASH_REPORTS, MAX_SINGLE_REPORT_BYTES, ScrubResult, WebViewCrashInput,
+    is_public_routable_ip, scrub_crash_text, scrub_crash_text_with_context,
+    submit_scrubbed_crash_report, validate_crash_submit_endpoint,
 };
 pub use diagnostics::{
     DiagnosticsBundleReport, LogEntry, LogLevel, ProcessResourceSnapshot, RotatingLogger,
@@ -158,9 +159,9 @@ pub use updater::{
     UpdateInstallRequest, UpdateStageResult, UpdaterManifest, UpdaterPlatformEntry,
     UpdaterPolicySource, UpdaterPolicyStatus, VerifiedUpdateArtifact,
     check_for_update_with_options, current_updater_target, decode_minisign_public_key,
-    download_and_verify_update_artifact, evaluate_updater_policy, evaluate_updater_policy_with_env,
-    is_newer_version, load_release_settings, save_release_settings, validate_updater_url,
-    verify_minisign_signature,
+    download_and_verify_update_artifact, evaluate_updater_policy, evaluate_updater_policy_async,
+    evaluate_updater_policy_with_env, is_newer_version, load_release_settings,
+    save_release_settings, validate_updater_url, verify_minisign_signature,
 };
 pub use workspace::{
     DirectoryMark, MAX_RECENT_PROJECTS, ProjectMetadata, WORKSPACE_FILE_NAME, WorkspaceState,

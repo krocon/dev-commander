@@ -619,6 +619,19 @@ fn resolve_platform_entry<'a>(
     None
 }
 
+/// Async wrapper offloading `policy.json` disk reads to `tokio::task::spawn_blocking`.
+pub async fn evaluate_updater_policy_async(
+    config_dir: std::path::PathBuf,
+    env_override: Option<String>,
+) -> DcResult<UpdaterPolicyStatus> {
+    tokio::task::spawn_blocking(move || match env_override.as_deref() {
+        Some(v) => evaluate_updater_policy_with_env(&config_dir, Some(v)),
+        None => evaluate_updater_policy(&config_dir),
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+}
+
 /// Checks the configured updater endpoint for a newer signed release.
 #[allow(clippy::too_many_arguments)]
 pub async fn check_for_update_with_options(
@@ -631,10 +644,11 @@ pub async fn check_for_update_with_options(
     allow_loopback_http: bool,
     policy_env_override: Option<&str>,
 ) -> DcResult<UpdateCheckOutcome> {
-    let policy = match policy_env_override {
-        Some(v) => evaluate_updater_policy_with_env(config_dir, Some(v)),
-        None => evaluate_updater_policy(config_dir),
-    };
+    let policy = evaluate_updater_policy_async(
+        config_dir.to_path_buf(),
+        policy_env_override.map(str::to_string),
+    )
+    .await?;
     let target = target_override
         .unwrap_or(current_updater_target())
         .to_string();
@@ -762,10 +776,11 @@ pub async fn download_and_verify_update_artifact(
     max_bytes: usize,
     policy_env_override: Option<&str>,
 ) -> DcResult<VerifiedUpdateArtifact> {
-    let policy = match policy_env_override {
-        Some(v) => evaluate_updater_policy_with_env(config_dir, Some(v)),
-        None => evaluate_updater_policy(config_dir),
-    };
+    let policy = evaluate_updater_policy_async(
+        config_dir.to_path_buf(),
+        policy_env_override.map(str::to_string),
+    )
+    .await?;
     if policy.disabled {
         return Err(DcError::new(
             DcErrorCode::PermissionDenied,

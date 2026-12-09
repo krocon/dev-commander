@@ -700,6 +700,7 @@ pub fn run() {
             release_commands::crash_report_list,
             release_commands::crash_report_preview,
             release_commands::crash_report_export,
+            release_commands::crash_report_submit,
             release_commands::crash_report_delete,
         ])
         .build(tauri::generate_context!())
