@@ -396,13 +396,8 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
         return;
       }
       if (isDesktopRuntime()) {
-        setTimeout(() => {
-          if (!this.destroyed) {
-            void this.loadAiAssistant().then((s) =>
-              s?.ensureMcpEventSubscriptions().then(() => s.refreshIdeMcpState()),
-            );
-          }
-        }, 1200);
+        const svc = await this.loadAiAssistant();
+        await svc?.ensureMcpEventSubscriptions();
       }
     },
     refreshIdeMcpState: async (): Promise<void> => {
