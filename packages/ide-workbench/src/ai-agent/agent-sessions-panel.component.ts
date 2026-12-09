@@ -143,6 +143,91 @@ interface SessionRowDisplay {
         </div>
       }
 
+      <!-- Live Pending Approvals (Built-in Tool / Plan / Budget & ACP Permission Gates) -->
+      @if (sessionsSvc.pendingApprovalList().length > 0) {
+        <section
+          class="dc-as-approvals-stack"
+          aria-label="Pending Agent Approvals"
+          data-testid="agent-sessions-pending-approvals"
+        >
+          @for (
+            appr of sessionsSvc.pendingApprovalList();
+            track appr.sessionId + ':' + appr.approvalId
+          ) {
+            <div
+              class="dc-as-approval-card"
+              role="alert"
+              [attr.data-approval-session-id]="appr.sessionId"
+              [attr.data-approval-id]="appr.approvalId"
+            >
+              <div class="dc-as-approval-head">
+                <strong>{{ appr.title }}</strong>
+                <span class="dc-as-tag">{{ appr.approvalKind }}</span>
+                @if (appr.toolName) {
+                  <span class="dc-as-mono">{{ appr.toolName }}</span>
+                }
+              </div>
+              @if (appr.commandOrDiffPreview) {
+                <pre class="dc-as-approval-preview">{{ appr.commandOrDiffPreview }}</pre>
+              }
+              @if (appr.planMarkdown) {
+                <pre class="dc-as-approval-preview">{{ appr.planMarkdown }}</pre>
+              }
+              @if (appr.budgetSpentUsd != null) {
+                <span class="dc-as-muted">
+                  Spent: USD {{ appr.budgetSpentUsd.toFixed(4) }}
+                  @if (appr.budgetLimitUsd != null) {
+                    / Limit: USD {{ appr.budgetLimitUsd.toFixed(2) }}
+                  }
+                </span>
+              }
+              <div class="dc-as-approval-actions">
+                @if (appr.acpOptions.length > 0) {
+                  @for (opt of appr.acpOptions; track opt.optionId) {
+                    <button
+                      type="button"
+                      class="dc-as-btn"
+                      [class.primary]="opt.kind.startsWith('allow')"
+                      [class.danger]="opt.kind.startsWith('reject')"
+                      data-testid="session-approval-option"
+                      [attr.data-option-id]="opt.optionId"
+                      (click)="sessionsSvc.respondToApproval(appr, { optionId: opt.optionId })"
+                    >
+                      {{ opt.name }}
+                    </button>
+                  }
+                  <button
+                    type="button"
+                    class="dc-as-btn danger"
+                    data-testid="session-approval-cancel"
+                    (click)="sessionsSvc.respondToApproval(appr, { cancelled: true })"
+                  >
+                    Cancel
+                  </button>
+                } @else {
+                  <button
+                    type="button"
+                    class="dc-as-btn primary"
+                    data-testid="session-approval-approve"
+                    (click)="sessionsSvc.respondToApproval(appr, { approved: true })"
+                  >
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    class="dc-as-btn danger"
+                    data-testid="session-approval-reject"
+                    (click)="sessionsSvc.respondToApproval(appr, { approved: false })"
+                  >
+                    Reject
+                  </button>
+                }
+              </div>
+            </div>
+          }
+        </section>
+      }
+
       <!-- New Task / Multi-Agent Composer Drawer -->
       @if (sessionsSvc.composerOpen()) {
         <form
@@ -531,10 +616,31 @@ interface SessionRowDisplay {
                   @if (diff.files.length === 0) {
                     <p class="dc-as-muted">No file changes relative to base commit yet.</p>
                   } @else {
+                    <div class="dc-as-review-progress" data-testid="review-accept-progress">
+                      <span>
+                        Review progress: {{ diff.acceptedHunkCount ?? 0 }}/{{
+                          diff.totalHunkCount ?? 0
+                        }}
+                        hunks accepted ({{ diff.acceptedFiles?.length ?? 0 }}/{{
+                          diff.files.length
+                        }}
+                        files)
+                      </span>
+                    </div>
                     @for (file of diff.files; track file.filePath) {
-                      <article class="dc-as-diff-file" [attr.data-file-path]="file.filePath">
+                      <article
+                        class="dc-as-diff-file"
+                        [class.dc-as-accepted]="file.status === 'accepted'"
+                        [attr.data-file-path]="file.filePath"
+                        [attr.data-review-status]="file.status"
+                      >
                         <div class="dc-as-diff-file-head">
                           <span class="dc-as-mono">{{ file.filePath }}</span>
+                          @if (file.status === 'accepted') {
+                            <span class="dc-as-accepted-badge" data-testid="file-accepted-badge">
+                              Accepted
+                            </span>
+                          }
                           <span class="dc-as-muted">
                             +{{ file.addedLines }} / -{{ file.removedLines }}
                           </span>
@@ -578,7 +684,12 @@ interface SessionRowDisplay {
                         </div>
 
                         @for (hunk of file.hunks; track hunk.id) {
-                          <div class="dc-as-hunk" [attr.data-hunk-id]="hunk.id">
+                          <div
+                            class="dc-as-hunk"
+                            [class.dc-as-accepted]="hunk.status === 'accepted'"
+                            [attr.data-hunk-id]="hunk.id"
+                            [attr.data-review-status]="hunk.status"
+                          >
                             <div class="dc-as-hunk-head">
                               <span class="dc-as-mono">
                                 @@ -{{ hunk.oldStart }},{{ hunk.oldLines }} +{{ hunk.newStart }},{{
@@ -586,6 +697,14 @@ interface SessionRowDisplay {
                                 }}
                                 @@
                               </span>
+                              @if (hunk.status === 'accepted') {
+                                <span
+                                  class="dc-as-accepted-badge"
+                                  data-testid="hunk-accepted-badge"
+                                >
+                                  Accepted
+                                </span>
+                              }
                               <div class="dc-as-row-actions">
                                 <button
                                   type="button"
@@ -700,6 +819,31 @@ interface SessionRowDisplay {
                     {{ formatDuration(sess.durationMs) }}</span
                   >
                 </div>
+                @if (sessionsSvc.compareDiffs()[sess.id]; as cmpDiff) {
+                  <div class="dc-as-compare-diff" data-testid="compare-session-diff">
+                    @if (cmpDiff.files.length === 0) {
+                      <span class="dc-as-muted">No changed files relative to base commit.</span>
+                    } @else {
+                      @for (file of cmpDiff.files; track file.filePath) {
+                        <div class="dc-as-compare-file">
+                          <div class="dc-as-compare-file-head">
+                            <span class="dc-as-mono">{{ file.filePath }}</span>
+                            <span class="dc-as-muted">
+                              +{{ file.addedLines }} / -{{ file.removedLines }}
+                            </span>
+                          </div>
+                          @if (file.hunks.length > 0) {
+                            <pre class="dc-as-compare-hunk">{{
+                              formatHunkCode(file.hunks[0].oldText, file.hunks[0].newText)
+                            }}</pre>
+                          }
+                        </div>
+                      }
+                    }
+                  </div>
+                } @else {
+                  <span class="dc-as-muted">Diff preview loads automatically in Compare view.</span>
+                }
                 <div class="dc-as-compare-actions">
                   <button type="button" class="dc-as-btn" (click)="openReviewFor(sess.id)">
                     Inspect Diff
@@ -1134,6 +1278,102 @@ interface SessionRowDisplay {
       color: var(--dc-text-muted);
       font-size: 11px;
     }
+
+    .dc-as-approvals-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+    }
+
+    .dc-as-approval-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      border: 1px solid var(--dc-warning, var(--dc-accent));
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-elevated);
+    }
+
+    .dc-as-approval-head,
+    .dc-as-approval-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .dc-as-tag {
+      padding: 1px 6px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      font-size: 10px;
+      text-transform: uppercase;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-as-approval-preview,
+    .dc-as-compare-hunk {
+      margin: 0;
+      padding: 6px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-base);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      max-height: 120px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+
+    .dc-as-review-progress {
+      padding: 4px 8px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-as-accepted {
+      border-color: var(--dc-success, var(--dc-accent));
+    }
+
+    .dc-as-accepted-badge {
+      padding: 1px 6px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-success, var(--dc-accent));
+      color: var(--dc-success, var(--dc-accent));
+      font-size: 10px;
+      font-weight: 600;
+    }
+
+    .dc-as-compare-diff {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 220px;
+      overflow: auto;
+    }
+
+    .dc-as-compare-file {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-sm);
+      padding: 4px 6px;
+      background: var(--dc-bg-elevated);
+    }
+
+    .dc-as-compare-file-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
   `,
 })
 export class AgentSessionsPanelComponent {
@@ -1298,6 +1538,8 @@ export class AgentSessionsPanelComponent {
       if (sid) {
         void this.sessionsSvc.loadReviewDiff(sid);
       }
+    } else if (view === 'compare') {
+      void this.sessionsSvc.loadCompareDiffs();
     }
   }
 
@@ -1468,7 +1710,10 @@ export class AgentSessionsPanelComponent {
     }
     if (res.hasConflicts && res.conflictingFiles.length > 0) {
       this.conflictResolveRequested.emit({
-        workspaceRoot: this.workspaceRoot().trim() || this.sessionsSvc.workspaceRoot().trim(),
+        workspaceRoot:
+          res.conflictRoot ||
+          this.workspaceRoot().trim() ||
+          this.sessionsSvc.workspaceRoot().trim(),
         sessionId,
         conflictingFiles: res.conflictingFiles,
         strategy,

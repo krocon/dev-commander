@@ -640,6 +640,91 @@ const QUICK_GOALS: readonly string[] = [
         </div>
       }
 
+      @if (agent.activeManagedSessionId(); as managedId) {
+        <div
+          class="dc-ag-banner dc-ag-banner-info"
+          role="status"
+          data-testid="managed-session-banner"
+          [attr.data-managed-session-id]="managedId"
+        >
+          <span>
+            Managed Session: <strong>{{ agent.activeManagedSessionTitle() ?? managedId }}</strong>
+            @if (agent.activeManagedSessionBranch(); as br) {
+              ({{ br }})
+            }
+          </span>
+          <button
+            type="button"
+            class="dc-ag-mini-btn"
+            data-testid="exit-managed-session"
+            (click)="agent.exitManagedSession()"
+          >
+            Exit Session
+          </button>
+        </div>
+      }
+
+      @if (agent.activeManagedPendingApproval(); as mAppr) {
+        <div
+          class="dc-ag-plan-gate"
+          role="alert"
+          data-testid="managed-session-approval-card"
+          [attr.data-approval-id]="mAppr.approvalId"
+        >
+          <div class="dc-ag-plan-gate-head">
+            <div class="dc-ag-approval-copy">
+              <dc-icon name="shield" [size]="14" tone="accent" />
+              <span class="dc-ag-approval-title">{{ mAppr.title }}</span>
+              <span class="dc-ag-tag">{{ mAppr.approvalKind }}</span>
+            </div>
+            <div class="dc-ag-row-actions">
+              @if (mAppr.acpOptions.length > 0) {
+                @for (opt of mAppr.acpOptions; track opt.optionId) {
+                  <button
+                    type="button"
+                    class="dc-ag-mini-btn"
+                    [class.dc-ag-mini-primary]="opt.kind.startsWith('allow')"
+                    data-testid="managed-approval-option"
+                    [attr.data-option-id]="opt.optionId"
+                    (click)="agent.respondToManagedApproval({ optionId: opt.optionId })"
+                  >
+                    {{ opt.name }}
+                  </button>
+                }
+                <button
+                  type="button"
+                  class="dc-ag-mini-btn"
+                  data-testid="managed-approval-cancel"
+                  (click)="agent.respondToManagedApproval({ cancelled: true })"
+                >
+                  Cancel
+                </button>
+              } @else {
+                <button
+                  type="button"
+                  class="dc-ag-mini-btn dc-ag-mini-primary"
+                  data-testid="managed-approval-approve"
+                  (click)="agent.respondToManagedApproval({ approved: true })"
+                >
+                  Approve
+                </button>
+                <button
+                  type="button"
+                  class="dc-ag-mini-btn"
+                  data-testid="managed-approval-reject"
+                  (click)="agent.respondToManagedApproval({ approved: false })"
+                >
+                  Reject
+                </button>
+              }
+            </div>
+          </div>
+          @if (mAppr.commandOrDiffPreview) {
+            <pre class="dc-ag-code-preview">{{ mAppr.commandOrDiffPreview }}</pre>
+          }
+        </div>
+      }
+
       @if (agent.pendingPlanApproval(); as planReq) {
         <div class="dc-ag-plan-gate" role="alert">
           <div class="dc-ag-plan-gate-head">

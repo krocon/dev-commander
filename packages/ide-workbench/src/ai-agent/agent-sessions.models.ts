@@ -69,6 +69,27 @@ export interface AgentSessionGlobalSettings {
   readonly defaultGates: SessionGateConfig;
 }
 
+export interface SessionApprovalOption {
+  readonly optionId: string;
+  readonly name: string;
+  readonly kind: string;
+}
+
+export interface PendingSessionApproval {
+  readonly sessionId: string;
+  readonly approvalId: string;
+  readonly approvalKind: 'tool' | 'plan' | 'budget' | 'acp_permission' | string;
+  readonly agentKind: AgentSessionKind;
+  readonly title: string;
+  readonly toolName?: string | null;
+  readonly commandOrDiffPreview?: string | null;
+  readonly planMarkdown?: string | null;
+  readonly budgetSpentUsd?: number | null;
+  readonly budgetLimitUsd?: number | null;
+  readonly acpSessionId?: string | null;
+  readonly acpOptions: readonly SessionApprovalOption[];
+}
+
 export interface ManagedSessionSummary {
   readonly id: string;
   readonly title: string;
@@ -96,6 +117,7 @@ export interface ManagedSessionSummary {
   readonly comparisonGroupId?: string | null;
   readonly entrySource?: string | null;
   readonly pullRequestUrl?: string | null;
+  readonly pendingApproval?: PendingSessionApproval | null;
 }
 
 export interface ManagedAgentSession extends ManagedSessionSummary {
@@ -118,6 +140,8 @@ export interface ManagedAgentSession extends ManagedSessionSummary {
   readonly copiedIgnoredFiles: readonly string[];
   readonly integratedAtMs?: number | null;
   readonly integrationStrategy?: SessionIntegrationStrategy | null;
+  readonly acceptedReviewFiles?: readonly string[];
+  readonly acceptedReviewHunks?: readonly string[];
 }
 
 export interface CreateAgentSessionRequest {
@@ -208,6 +232,10 @@ export interface SessionReviewDiff {
   readonly files: readonly BackendAiFilePatch[];
   readonly totalAdditions: number;
   readonly totalDeletions: number;
+  readonly acceptedFiles?: readonly string[];
+  readonly acceptedHunks?: readonly string[];
+  readonly acceptedHunkCount?: number;
+  readonly totalHunkCount?: number;
 }
 
 export interface SessionIntegrationResult {
@@ -215,6 +243,7 @@ export interface SessionIntegrationResult {
   readonly strategy: SessionIntegrationStrategy;
   readonly hasConflicts: boolean;
   readonly conflictingFiles: readonly string[];
+  readonly conflictRoot?: string | null;
   readonly commitHash?: string | null;
   readonly output: string;
 }
@@ -235,10 +264,7 @@ export type AgentSessionHubEvent =
   | {
       readonly kind: 'approvalRequested';
       readonly sessionId: string;
-      readonly requestId: string;
-      readonly title: string;
-      readonly preview?: string | null;
-      readonly agentKind: AgentSessionKind;
+      readonly approval: PendingSessionApproval;
     }
   | {
       readonly kind: 'gatesUpdated';
@@ -324,6 +350,19 @@ export interface AgentSessionsBackendApi {
     commitMessage?: string | null,
   ): Promise<SessionIntegrationResult>;
   createPullRequest(request: SessionCreatePrRequest): Promise<CreatePullRequestResult>;
+  respondToolApproval?(sessionId: string, callId: string, approved: boolean): Promise<boolean>;
+  respondPlanApproval?(
+    sessionId: string,
+    action: 'approve' | 'revise' | 'reject',
+    feedback?: string | null,
+  ): Promise<boolean>;
+  respondBudgetApproval?(sessionId: string, continueRun: boolean): Promise<boolean>;
+  respondAcpPermission?(
+    sessionId: string,
+    requestId: string,
+    optionId: string | null,
+    cancelled: boolean,
+  ): Promise<boolean>;
 }
 
 export const AGENT_SESSIONS_BACKEND_API = new InjectionToken<AgentSessionsBackendApi | null>(

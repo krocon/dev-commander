@@ -1,6 +1,8 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import { ApiProviderConfig, DiscoveredModelsResult, ModelCatalogEntry } from '../ai/ai.models';
+import { AgentSessionHubEvent, PendingSessionApproval } from './agent-sessions.models';
+import { AgentSessionsService } from './agent-sessions.service';
 import {
   findCatalogModel,
   getCatalogModelsForProviderKind,
@@ -475,9 +477,26 @@ function guessLanguage(relPath: string): string {
 export class AiAgentService {
   private readonly backend = inject(AI_AGENT_BACKEND_API, { optional: true }) ?? null;
   private readonly runtime = inject(DesktopRuntimeService);
+  private readonly sessionsHub = inject(AgentSessionsService, { optional: true });
   private seq = 200;
   private activeSessionId: string | null = null;
   private lastBackendChangeSet: BackendAiChangeSet | null = null;
+  private managedHubUnsubscribe: (() => void) | null = null;
+  private readonly managedFallbackApproval = signal<PendingSessionApproval | null>(null);
+
+  readonly activeManagedSessionId = signal<string | null>(null);
+  readonly activeManagedSessionWorkspace = signal<string | null>(null);
+  readonly activeManagedSessionTitle = signal<string | null>(null);
+  readonly activeManagedSessionBranch = signal<string | null>(null);
+  readonly activeManagedSessionWorktree = signal<string | null>(null);
+  readonly activeManagedPendingApproval = computed<PendingSessionApproval | null>(() => {
+    const sid = this.activeManagedSessionId();
+    if (!sid) {
+      return null;
+    }
+    const hubApproval = this.sessionsHub?.pendingApprovals()[sid] ?? null;
+    return hubApproval ?? this.managedFallbackApproval();
+  });
 
   readonly isLiveMode = computed<boolean>(() => this.backend !== null);
   readonly isDesktopRuntime = computed<boolean>(
@@ -732,6 +751,17 @@ export class AiAgentService {
       return;
     }
     this.workspaceRoot.set(normalized);
+    // Preserve an open managed session belonging to this workspace when the Agent Panel mounts lazily.
+    if (
+      this.activeManagedSessionId() &&
+      normalized &&
+      this.activeManagedSessionWorkspace() === normalized
+    ) {
+      void this.refreshSessions();
+      void this.refreshAcpAgents();
+      return;
+    }
+    this.exitManagedSession();
     this.activeSessionId = null;
     if (this.activeAcpSessionId) {
       const prevAcp = this.activeAcpSessionId;
@@ -800,6 +830,7 @@ export class AiAgentService {
   }
 
   startNewSession(): void {
+    this.exitManagedSession();
     this.activePersistedSessionId.set(null);
     this.lastBackendChangeSet = null;
     this.planState.set('none');
@@ -1118,6 +1149,27 @@ export class AiAgentService {
   runGoal(goal: string): void {
     const trimmed = goal.trim();
     if (!trimmed) {
+      return;
+    }
+
+    // Strict worktree confinement: when a managed session from the Agent Sessions Center is open,
+    // follow-up prompts MUST route via `agent_session_send_prompt` inside that session's worktree
+    // and NEVER against the main workspace root.
+    const managedId = this.activeManagedSessionId();
+    if (managedId && this.sessionsHub) {
+      this.activeGoal.set(trimmed);
+      this.runStatus.set('running');
+      this.errorMessage.set(null);
+      void this.sessionsHub.sendPrompt(managedId, trimmed).then((updated) => {
+        if (updated) {
+          if (this.activeManagedSessionId() === managedId) {
+            this.transcript.set(updated.transcript);
+          }
+        } else if (this.sessionsHub?.errorMessage()) {
+          this.errorMessage.set(this.sessionsHub.errorMessage());
+          this.runStatus.set('idle');
+        }
+      });
       return;
     }
 
@@ -3151,24 +3203,92 @@ export class AiAgentService {
   /**
    * Switches the active Agent Panel view to a managed session from the Agent Sessions Center
    * without stopping or cancelling any other running background sessions.
+   *
+   * Hydrates any live `pendingApproval` and subscribes to live hub events so approvals,
+   * transcript updates, and worktree-confined follow-up prompts stay synchronized.
    */
   openManagedSession(session: {
     readonly id: string;
+    readonly workspaceRoot?: string | null;
     readonly title: string;
     readonly effectiveRoot: string;
+    readonly branchName?: string | null;
+    readonly worktreePath?: string | null;
     readonly agentKind: 'builtIn' | 'acp';
     readonly agentId: string;
     readonly status: string;
     readonly initialPrompt: string;
     readonly transcript: readonly AgentTranscriptEntry[];
     readonly changeSet?: BackendAiChangeSet | null;
+    readonly pendingApproval?: PendingSessionApproval | null;
   }): void {
+    this.managedHubUnsubscribe?.();
+    this.managedHubUnsubscribe = null;
+
+    const sessionWs = session.workspaceRoot?.trim() || this.workspaceRoot().trim() || null;
     this.activeSessionId = session.id;
     this.activePersistedSessionId.set(session.id);
+    this.activeManagedSessionId.set(session.id);
+    this.activeManagedSessionWorkspace.set(sessionWs);
+    this.activeManagedSessionTitle.set(session.title);
+    this.activeManagedSessionBranch.set(session.branchName ?? null);
+    this.activeManagedSessionWorktree.set(session.worktreePath ?? session.effectiveRoot);
     this.activeGoal.set(session.initialPrompt);
     this.transcript.set(session.transcript);
+    this.streamingAssistantText.set('');
+    this.streamingThinkingText.set('');
     this.selectedAgentBackend.set(session.agentKind === 'acp' ? session.agentId : 'builtin');
-    switch (session.status) {
+    this.applyManagedStatus(session.status);
+
+    const initialApproval =
+      session.pendingApproval ?? this.sessionsHub?.pendingApprovals()[session.id] ?? null;
+    this.managedFallbackApproval.set(initialApproval);
+
+    if (session.changeSet) {
+      this.ingestBackendChangeSet(session.changeSet, session.effectiveRoot);
+    }
+    this.errorMessage.set(null);
+
+    if (this.sessionsHub) {
+      this.managedHubUnsubscribe = this.sessionsHub.addHubEventListener((ev) =>
+        this.handleManagedHubEvent(session.id, ev),
+      );
+    }
+  }
+
+  /** Detaches the Agent Panel from a managed worktree session back to regular workspace mode. */
+  exitManagedSession(): void {
+    this.managedHubUnsubscribe?.();
+    this.managedHubUnsubscribe = null;
+    this.activeManagedSessionId.set(null);
+    this.activeManagedSessionWorkspace.set(null);
+    this.activeManagedSessionTitle.set(null);
+    this.activeManagedSessionBranch.set(null);
+    this.activeManagedSessionWorktree.set(null);
+    this.managedFallbackApproval.set(null);
+  }
+
+  /** Resolves the pending Built-in or ACP approval of the currently open managed session. */
+  async respondToManagedApproval(choice: {
+    readonly approved?: boolean;
+    readonly optionId?: string | null;
+    readonly cancelled?: boolean;
+    readonly feedback?: string | null;
+  }): Promise<boolean> {
+    const approval = this.activeManagedPendingApproval();
+    if (!approval || !this.sessionsHub) {
+      return false;
+    }
+    const ok = await this.sessionsHub.respondToApproval(approval, choice);
+    if (ok) {
+      this.managedFallbackApproval.set(null);
+      this.runStatus.set('running');
+    }
+    return ok;
+  }
+
+  private applyManagedStatus(status: string): void {
+    switch (status) {
       case 'running':
         this.runStatus.set('running');
         break;
@@ -3186,10 +3306,56 @@ export class AiAgentService {
         this.runStatus.set('idle');
         break;
     }
-    if (session.changeSet) {
-      this.ingestBackendChangeSet(session.changeSet, session.effectiveRoot);
+  }
+
+  private handleManagedHubEvent(targetSessionId: string, ev: AgentSessionHubEvent): void {
+    if (this.activeManagedSessionId() !== targetSessionId) {
+      return;
     }
-    this.errorMessage.set(null);
+    switch (ev.kind) {
+      case 'sessionUpdated':
+        if (ev.session.id === targetSessionId) {
+          this.applyManagedStatus(ev.session.status);
+          if (ev.session.pendingApproval) {
+            this.managedFallbackApproval.set(ev.session.pendingApproval);
+          } else if (ev.session.status !== 'awaitingApproval') {
+            this.managedFallbackApproval.set(null);
+          }
+        }
+        break;
+      case 'transcriptAppended':
+        if (ev.sessionId === targetSessionId) {
+          this.transcript.update((prev) =>
+            prev.some((e) => e.id === ev.entry.id) ? prev : [...prev, ev.entry],
+          );
+          if (ev.entry.kind === 'assistant') {
+            this.streamingAssistantText.set('');
+          }
+        }
+        break;
+      case 'streamDelta':
+        if (ev.sessionId === targetSessionId) {
+          if (ev.channel === 'thinking') {
+            this.streamingThinkingText.update((t) => t + ev.text);
+          } else {
+            this.streamingAssistantText.update((t) => t + ev.text);
+          }
+        }
+        break;
+      case 'approvalRequested':
+        if (ev.sessionId === targetSessionId) {
+          this.runStatus.set('awaitingApproval');
+          this.managedFallbackApproval.set(ev.approval);
+        }
+        break;
+      case 'sessionDeleted':
+        if (ev.sessionId === targetSessionId) {
+          this.exitManagedSession();
+        }
+        break;
+      default:
+        break;
+    }
   }
 
   private nextId(prefix: string): string {

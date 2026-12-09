@@ -2450,6 +2450,55 @@ export class TauriAgentSessionsBackend implements AgentSessionsBackendApi {
   async createPullRequest(request: SessionCreatePrRequest): Promise<CreatePullRequestResult> {
     return invokeCommand<CreatePullRequestResult>('agent_session_create_pr', { request });
   }
+
+  async respondToolApproval(
+    sessionId: string,
+    callId: string,
+    approved: boolean,
+  ): Promise<boolean> {
+    return invokeCommand<boolean>('ai_agent_respond_approval', {
+      sessionId,
+      callId,
+      approved,
+    });
+  }
+
+  async respondPlanApproval(
+    sessionId: string,
+    action: 'approve' | 'revise' | 'reject',
+    feedback?: string | null,
+  ): Promise<boolean> {
+    return invokeCommand<boolean>('ai_agent_respond_plan', {
+      sessionId,
+      action,
+      feedback: feedback ?? null,
+      modifiedSteps: null,
+    });
+  }
+
+  async respondBudgetApproval(sessionId: string, continueRun: boolean): Promise<boolean> {
+    return invokeCommand<boolean>('ai_agent_respond_budget', {
+      sessionId,
+      continueRun,
+      addTokens: null,
+      addCostUsd: null,
+      addDurationSecs: null,
+    });
+  }
+
+  async respondAcpPermission(
+    sessionId: string,
+    requestId: string,
+    optionId: string | null,
+    cancelled: boolean,
+  ): Promise<boolean> {
+    return invokeCommand<boolean>('acp_respond_permission', {
+      sessionId,
+      requestId,
+      optionId,
+      cancelled,
+    });
+  }
 }
 
 export function createAgentSessionsBackend(): AgentSessionsBackendApi | null {

@@ -5,7 +5,6 @@ import {
   AGENT_SESSIONS_BACKEND_API,
   AgentSessionGlobalSettings,
   AgentSessionHubEvent,
-  AgentSessionKind,
   CreateAgentSessionRequest,
   CreatePullRequestResult,
   DEFAULT_AGENT_SESSION_SETTINGS,
@@ -14,6 +13,7 @@ import {
   ManagedSessionStatus,
   ManagedSessionSummary,
   NewAgentTaskDraft,
+  PendingSessionApproval,
   SessionCreatePrRequest,
   SessionGateConfig,
   SessionGateSuiteResult,
@@ -25,13 +25,7 @@ import {
   createDefaultGateSuite,
 } from './agent-sessions.models';
 
-export interface PendingSessionApprovalNotice {
-  readonly sessionId: string;
-  readonly requestId: string;
-  readonly title: string;
-  readonly preview?: string | null;
-  readonly agentKind: AgentSessionKind;
-}
+export type PendingSessionApprovalNotice = PendingSessionApproval;
 
 export type AgentSessionsSubView = 'table' | 'review' | 'compare' | 'settings';
 
@@ -62,6 +56,7 @@ export class AgentSessionsService {
   private previewSeq = 1;
   private osNotifier: OsNotificationDispatcher = defaultOsNotificationDispatcher;
   private readonly lastStatusBySession = new Map<string, ManagedSessionStatus>();
+  private readonly hubEventListeners = new Set<(ev: AgentSessionHubEvent) => void>();
 
   readonly workspaceRoot = signal<string>('');
   readonly settings = signal<AgentSessionGlobalSettings>(DEFAULT_AGENT_SESSION_SETTINGS);
@@ -80,7 +75,10 @@ export class AgentSessionsService {
   readonly composerOpen = signal<boolean>(false);
   readonly composerDraft = signal<NewAgentTaskDraft | null>(null);
 
-  readonly pendingApprovals = signal<Readonly<Record<string, PendingSessionApprovalNotice>>>({});
+  readonly pendingApprovals = signal<Readonly<Record<string, PendingSessionApproval>>>({});
+  readonly pendingApprovalList = computed<readonly PendingSessionApproval[]>(() =>
+    Object.values(this.pendingApprovals()),
+  );
 
   /** Holds session awaiting explicit user confirmation before `force: true` worktree deletion. */
   readonly pendingForceDelete = signal<{
@@ -138,6 +136,98 @@ export class AgentSessionsService {
   /** Allows tests to observe OS notification dispatches deterministically. */
   setOsNotificationDispatcher(fn: OsNotificationDispatcher): void {
     this.osNotifier = fn;
+  }
+
+  /** Subscribes a secondary view (such as `<dc-ai-agent-panel>`) to live hub events. */
+  addHubEventListener(listener: (ev: AgentSessionHubEvent) => void): () => void {
+    this.hubEventListeners.add(listener);
+    return () => {
+      this.hubEventListeners.delete(listener);
+    };
+  }
+
+  /** Resolves a pending Built-in or ACP approval directly via the real backend IPC commands. */
+  async respondToApproval(
+    approval: PendingSessionApproval,
+    choice: {
+      readonly approved?: boolean;
+      readonly optionId?: string | null;
+      readonly cancelled?: boolean;
+      readonly feedback?: string | null;
+    },
+  ): Promise<boolean> {
+    this.errorMessage.set(null);
+    let resolved = false;
+    try {
+      if (this.backend) {
+        if (approval.approvalKind === 'acp_permission' || approval.agentKind === 'acp') {
+          const targetSessionId = approval.acpSessionId ?? approval.sessionId;
+          const cancelled = choice.cancelled === true || choice.approved === false;
+          const optionId = cancelled
+            ? null
+            : (choice.optionId ?? approval.acpOptions[0]?.optionId ?? null);
+          if (this.backend.respondAcpPermission) {
+            resolved = await this.backend.respondAcpPermission(
+              targetSessionId,
+              approval.approvalId,
+              optionId,
+              cancelled,
+            );
+          }
+        } else if (approval.approvalKind === 'plan') {
+          if (this.backend.respondPlanApproval) {
+            const action = choice.approved === false || choice.cancelled ? 'reject' : 'approve';
+            resolved = await this.backend.respondPlanApproval(
+              approval.sessionId,
+              action,
+              choice.feedback ?? null,
+            );
+          }
+        } else if (approval.approvalKind === 'budget') {
+          if (this.backend.respondBudgetApproval) {
+            const continueRun = choice.approved !== false && !choice.cancelled;
+            resolved = await this.backend.respondBudgetApproval(approval.sessionId, continueRun);
+          }
+        } else if (this.backend.respondToolApproval) {
+          const approved = choice.approved !== false && !choice.cancelled;
+          resolved = await this.backend.respondToolApproval(
+            approval.sessionId,
+            approval.approvalId,
+            approved,
+          );
+        }
+      } else if (!this.desktopRuntime.isDesktopRuntime()) {
+        resolved = true;
+      }
+
+      if (resolved) {
+        this.clearPendingApproval(approval.sessionId);
+        this.patchSummaryStatus(approval.sessionId, 'running', null);
+        this.lastNotice.set(
+          choice.cancelled || choice.approved === false
+            ? `Rejected approval for ${approval.title}.`
+            : `Approved: ${approval.title}.`,
+        );
+      }
+      return resolved;
+    } catch (err: unknown) {
+      this.errorMessage.set(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
+  private clearPendingApproval(sessionId: string): void {
+    this.pendingApprovals.update((prev) => {
+      if (!prev[sessionId]) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+    if (this.activeSessionDetail()?.id === sessionId) {
+      this.activeSessionDetail.update((cur) => (cur ? { ...cur, pendingApproval: null } : cur));
+    }
   }
 
   async bindWorkspace(root: string): Promise<void> {
@@ -205,9 +295,14 @@ export class AgentSessionsService {
     this.loading.set(true);
     try {
       const list = await this.backend.listSessions(ws, this.includeArchived());
+      const hydratedApprovals: Record<string, PendingSessionApproval> = {};
       for (const s of list) {
         this.lastStatusBySession.set(s.id, s.status);
+        if (s.pendingApproval) {
+          hydratedApprovals[s.id] = s.pendingApproval;
+        }
       }
+      this.pendingApprovals.set(hydratedApprovals);
       this.sessions.set(list);
       if (this.selectedSessionId() && !list.some((s) => s.id === this.selectedSessionId())) {
         this.selectedSessionId.set(list[0]?.id ?? null);
@@ -237,6 +332,14 @@ export class AgentSessionsService {
     try {
       const full = await this.backend.getSession(ws, sessionId);
       this.activeSessionDetail.set(full);
+      if (full.pendingApproval) {
+        this.pendingApprovals.update((prev) => ({
+          ...prev,
+          [full.id]: full.pendingApproval as PendingSessionApproval,
+        }));
+      } else {
+        this.clearPendingApproval(full.id);
+      }
       this.upsertSummary(full);
       return full;
     } catch (err: unknown) {
@@ -321,6 +424,7 @@ export class AgentSessionsService {
       }
       this.composerOpen.set(false);
       this.activeSubView.set('compare');
+      await this.loadCompareDiffs(list.map((s) => s.id));
       return list;
     }
     try {
@@ -334,6 +438,7 @@ export class AgentSessionsService {
       }
       this.composerOpen.set(false);
       this.activeSubView.set('compare');
+      await this.loadCompareDiffs(list.map((s) => s.id));
       return list;
     } catch (err: unknown) {
       this.errorMessage.set(err instanceof Error ? err.message : String(err));
@@ -469,6 +574,11 @@ export class AgentSessionsService {
       this.errorMessage.set(msg);
       return null;
     }
+  }
+
+  async loadCompareDiffs(sessionIds?: readonly string[]): Promise<void> {
+    const ids = sessionIds ?? this.activeComparisonSessions().map((s) => s.id);
+    await Promise.all(ids.map((id) => this.loadReviewDiff(id)));
   }
 
   async loadReviewDiff(sessionId: string): Promise<SessionReviewDiff | null> {
@@ -621,18 +731,19 @@ export class AgentSessionsService {
         if (this.activeSessionDetail()?.id === ev.session.id) {
           this.activeSessionDetail.update((cur) => (cur ? { ...cur, ...ev.session } : cur));
         }
-        if (ev.session.status !== 'awaitingApproval') {
-          this.pendingApprovals.update((prev) => {
-            if (!prev[ev.session.id]) {
-              return prev;
-            }
-            const next = { ...prev };
-            delete next[ev.session.id];
-            return next;
-          });
+        if (ev.session.pendingApproval) {
+          this.pendingApprovals.update((prev) => ({
+            ...prev,
+            [ev.session.id]: ev.session.pendingApproval as PendingSessionApproval,
+          }));
+        } else if (ev.session.status !== 'awaitingApproval') {
+          this.clearPendingApproval(ev.session.id);
         }
         if (prevStatus !== ev.session.status) {
           this.notifyOnStatusTransition(ev.session);
+          if (ev.session.status === 'completed' && this.activeSubView() === 'compare') {
+            void this.loadReviewDiff(ev.session.id);
+          }
         }
         break;
       }
@@ -647,14 +758,20 @@ export class AgentSessionsService {
       case 'approvalRequested': {
         this.pendingApprovals.update((prev) => ({
           ...prev,
-          [ev.sessionId]: {
-            sessionId: ev.sessionId,
-            requestId: ev.requestId,
-            title: ev.title,
-            preview: ev.preview,
-            agentKind: ev.agentKind,
-          },
+          [ev.sessionId]: ev.approval,
         }));
+        if (this.activeSessionDetail()?.id === ev.sessionId) {
+          this.activeSessionDetail.update((cur) =>
+            cur
+              ? {
+                  ...cur,
+                  status: 'awaitingApproval',
+                  statusDetail: ev.approval.title,
+                  pendingApproval: ev.approval,
+                }
+              : cur,
+          );
+        }
         break;
       }
       case 'gatesUpdated': {
@@ -669,10 +786,18 @@ export class AgentSessionsService {
       case 'sessionDeleted': {
         this.sessions.update((prev) => prev.filter((s) => s.id !== ev.sessionId));
         this.lastStatusBySession.delete(ev.sessionId);
+        this.clearPendingApproval(ev.sessionId);
         break;
       }
       case 'streamDelta':
         break;
+    }
+    for (const listener of this.hubEventListeners) {
+      try {
+        listener(ev);
+      } catch {
+        // Isolate subscriber errors so the hub event loop stays healthy.
+      }
     }
   }
 

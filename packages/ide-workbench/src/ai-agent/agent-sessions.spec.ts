@@ -14,6 +14,7 @@ import {
   InlineReviewCommentRequest,
   ManagedAgentSession,
   ManagedSessionSummary,
+  PendingSessionApproval,
   SessionCreatePrRequest,
   SessionGateConfig,
   SessionGateSuiteResult,
@@ -25,6 +26,8 @@ import {
 } from './agent-sessions.models';
 import { AgentSessionsPanelComponent } from './agent-sessions-panel.component';
 import { AgentSessionsService } from './agent-sessions.service';
+import { AI_AGENT_BACKEND_API, AiAgentBackendApi } from './ai-agent.models';
+import { AiAgentService } from './ai-agent.service';
 
 function makeSummary(overrides: Partial<ManagedSessionSummary> = {}): ManagedSessionSummary {
   const now = 1_700_000_000_000;
@@ -94,6 +97,14 @@ function createFakeBackend(): {
     inlineComments: InlineReviewCommentRequest[];
     multiRequests: StartMultiAgentRequest[];
     gates: Array<{ sessionId: string; gates: SessionGateConfig }>;
+    sendPrompts: Array<{ workspaceRoot: string; sessionId: string; prompt: string }>;
+    acpApprovals: Array<{
+      sessionId: string;
+      requestId: string;
+      optionId: string | null;
+      cancelled: boolean;
+    }>;
+    toolApprovals: Array<{ sessionId: string; callId: string; approved: boolean }>;
   };
 } {
   let listener: ((ev: AgentSessionHubEvent) => void) | null = null;
@@ -103,6 +114,14 @@ function createFakeBackend(): {
     inlineComments: [] as InlineReviewCommentRequest[],
     multiRequests: [] as StartMultiAgentRequest[],
     gates: [] as Array<{ sessionId: string; gates: SessionGateConfig }>,
+    sendPrompts: [] as Array<{ workspaceRoot: string; sessionId: string; prompt: string }>,
+    acpApprovals: [] as Array<{
+      sessionId: string;
+      requestId: string;
+      optionId: string | null;
+      cancelled: boolean;
+    }>,
+    toolApprovals: [] as Array<{ sessionId: string; callId: string; approved: boolean }>,
   };
 
   const sessionsMap = new Map<string, ManagedAgentSession>();
@@ -163,7 +182,11 @@ function createFakeBackend(): {
         return created;
       });
     }),
-    sendPrompt: vi.fn(async (_ws, id) => sessionsMap.get(id) ?? s1),
+    sendPrompt: vi.fn(async (ws, id, prompt) => {
+      calls.sendPrompts.push({ workspaceRoot: ws, sessionId: id, prompt });
+      const cur = sessionsMap.get(id) ?? s1;
+      return { ...cur, status: 'running' as const };
+    }),
     stopSession: vi.fn(async (_ws, id) => {
       const cur = sessionsMap.get(id) ?? s1;
       const next = { ...cur, status: 'cancelled' as const };
@@ -248,15 +271,47 @@ function createFakeBackend(): {
       totalAdditions: 1,
       totalDeletions: 0,
     })),
-    applyReviewDecision: vi.fn(async (_ws, sessionId): Promise<SessionReviewDiff> => ({
-      sessionId,
-      effectiveRoot: '/config/worktrees/hash/asess-1',
-      baseCommit: 'abc1234',
-      branchName: 'agent/fix-auth-bug-1',
-      files: [],
-      totalAdditions: 0,
-      totalDeletions: 0,
-    })),
+    applyReviewDecision: vi.fn(
+      async (_ws, sessionId, filePath, hunkId, decision): Promise<SessionReviewDiff> => ({
+        sessionId,
+        effectiveRoot: '/config/worktrees/hash/asess-1',
+        baseCommit: 'abc1234',
+        branchName: 'agent/fix-auth-bug-1',
+        files:
+          decision === 'accept'
+            ? [
+                {
+                  filePath,
+                  originalContent: 'export const a = 1;\n',
+                  proposedContent: 'export const a = 1;\nexport const b = 2;\n',
+                  addedLines: 1,
+                  removedLines: 0,
+                  hunks: [
+                    {
+                      id: hunkId ?? 'hunk-0-L1-1',
+                      oldStart: 1,
+                      oldLines: 1,
+                      newStart: 1,
+                      newLines: 2,
+                      oldText: '',
+                      newText: 'export const b = 2;',
+                      status: 'accepted',
+                    },
+                  ],
+                  status: 'accepted',
+                  preAppliedOnDisk: true,
+                  existedBefore: true,
+                },
+              ]
+            : [],
+        totalAdditions: decision === 'accept' ? 1 : 0,
+        totalDeletions: 0,
+        acceptedFiles: decision === 'accept' ? [filePath] : [],
+        acceptedHunks: decision === 'accept' ? [`${filePath}::${hunkId ?? 'hunk-0-L1-1'}`] : [],
+        acceptedHunkCount: decision === 'accept' ? 1 : 0,
+        totalHunkCount: decision === 'accept' ? 1 : 0,
+      }),
+    ),
     sendInlineComment: vi.fn(async (req: InlineReviewCommentRequest) => {
       calls.inlineComments.push(req);
       const cur = sessionsMap.get(req.sessionId) ?? s1;
@@ -312,6 +367,16 @@ function createFakeBackend(): {
         output: 'https://github.com/krocon/dev-commander/pull/42',
       }),
     ),
+    respondToolApproval: vi.fn(async (sessionId, callId, approved) => {
+      calls.toolApprovals.push({ sessionId, callId, approved });
+      return true;
+    }),
+    respondPlanApproval: vi.fn(async () => true),
+    respondBudgetApproval: vi.fn(async () => true),
+    respondAcpPermission: vi.fn(async (sessionId, requestId, optionId, cancelled) => {
+      calls.acpApprovals.push({ sessionId, requestId, optionId, cancelled });
+      return true;
+    }),
   };
 
   return {
@@ -503,5 +568,146 @@ describe('AgentSessionsService & AgentSessionsPanelComponent (Prompt 015)', () =
       expect(svc.composerOpen()).toBe(true);
       expect(svc.composerDraft()?.entrySource).toBe(entrySource);
     }
+  });
+
+  it('renders and resolves live ACP & Built-in approvals, shows accept progress and compare diffs, and keeps openManagedSession follow-ups confined to agent_session_send_prompt', async () => {
+    const { backend, emit, calls } = createFakeBackend();
+    const runAgentLoopSpy = vi.fn();
+    const acpSendPromptSpy = vi.fn();
+    const fakeAiBackend = {
+      runAgentLoop: runAgentLoopSpy,
+      acpSendPrompt: acpSendPromptSpy,
+    } as unknown as AiAgentBackendApi;
+
+    TestBed.configureTestingModule({
+      imports: [AgentSessionsPanelComponent],
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: AGENT_SESSIONS_BACKEND_API, useValue: backend },
+        { provide: AI_AGENT_BACKEND_API, useValue: fakeAiBackend },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(AgentSessionsPanelComponent);
+    fixture.componentRef.setInput('workspaceRoot', '/workspace/app');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const svc = fixture.componentInstance.sessionsSvc;
+    const aiAgentSvc = TestBed.inject(AiAgentService);
+
+    // 1. Live ACP ApprovalRequested with explicit acpOptions renders buttons and calls acp_respond_permission
+    const acpApproval: PendingSessionApproval = {
+      sessionId: 'asess-1',
+      approvalId: 'perm-req-77',
+      approvalKind: 'acp_permission',
+      agentKind: 'acp',
+      title: 'Write src/math.ts',
+      toolName: 'edit',
+      commandOrDiffPreview: '+ export function mul(a, b) { return a * b; }',
+      acpSessionId: 'asess-1',
+      acpOptions: [
+        { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+      ],
+    };
+    emit({
+      kind: 'approvalRequested',
+      sessionId: 'asess-1',
+      approval: acpApproval,
+    });
+    fixture.detectChanges();
+
+    const optionBtn = fixture.nativeElement.querySelector(
+      '[data-testid="session-approval-option"][data-option-id="allow_once"]',
+    ) as HTMLButtonElement | null;
+    expect(optionBtn).not.toBeNull();
+    optionBtn!.click();
+    await fixture.whenStable();
+
+    expect(calls.acpApprovals).toEqual([
+      {
+        sessionId: 'asess-1',
+        requestId: 'perm-req-77',
+        optionId: 'allow_once',
+        cancelled: false,
+      },
+    ]);
+    expect(svc.pendingApprovalList().length).toBe(0);
+
+    // 2. openManagedSession hydrates approval state, receives live hub updates, and routes
+    //    follow-up prompts via agent_session_send_prompt (NEVER against main workspace!)
+    const builtInApproval: PendingSessionApproval = {
+      sessionId: 'asess-1',
+      approvalId: 'call-99',
+      approvalKind: 'tool',
+      agentKind: 'builtIn',
+      title: 'Approve RunCommand',
+      toolName: 'RunCommand',
+      commandOrDiffPreview: 'pnpm test',
+      acpOptions: [],
+    };
+    aiAgentSvc.openManagedSession(
+      makeFullSession({
+        id: 'asess-1',
+        status: 'awaitingApproval',
+        pendingApproval: builtInApproval,
+      }),
+    );
+    expect(aiAgentSvc.activeManagedSessionId()).toBe('asess-1');
+    expect(aiAgentSvc.activeManagedPendingApproval()?.approvalId).toBe('call-99');
+
+    await aiAgentSvc.respondToManagedApproval({ approved: true });
+    expect(calls.toolApprovals).toEqual([
+      { sessionId: 'asess-1', callId: 'call-99', approved: true },
+    ]);
+    expect(aiAgentSvc.activeManagedPendingApproval()).toBeNull();
+
+    // Follow-up prompt in Agent Panel MUST call agent_session_send_prompt, NEVER main workspace loops!
+    aiAgentSvc.runGoal('Add unit test for mul() in worktree');
+    await fixture.whenStable();
+    expect(calls.sendPrompts).toEqual([
+      {
+        workspaceRoot: '/workspace/app',
+        sessionId: 'asess-1',
+        prompt: 'Add unit test for mul() in worktree',
+      },
+    ]);
+    expect(runAgentLoopSpy).not.toHaveBeenCalled();
+    expect(acpSendPromptSpy).not.toHaveBeenCalled();
+
+    // 3. Review accept decision renders visible accepted badge and progress counter
+    await svc.loadReviewDiff('asess-1');
+    await svc.applyReviewDecision('asess-1', 'src/math.ts', 'hunk-0-L1-1', 'accept');
+    svc.activeSubView.set('review');
+    fixture.detectChanges();
+    const progressEl = fixture.nativeElement.querySelector(
+      '[data-testid="review-accept-progress"]',
+    ) as HTMLElement | null;
+    expect(progressEl?.textContent).toContain('1/1');
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="hunk-accepted-badge"]'),
+    ).not.toBeNull();
+
+    // 4. Multi-Agent Compare renders side-by-side diffs from compareDiffs
+    await svc.startMultiAgent({
+      workspaceRoot: '/workspace/app',
+      title: 'Compare Test',
+      prompt: 'Compare implementations',
+      targets: [
+        { agentKind: 'acp', agentId: 'project:fake-acp', agentLabel: 'Agent A' },
+        { agentKind: 'acp', agentId: 'project:fake-acp', agentLabel: 'Agent B' },
+      ],
+      worktreeBasePolicy: 'cleanHead',
+      mode: 'execute',
+      approvalPolicy: 'ask',
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const diffBlocks = fixture.nativeElement.querySelectorAll(
+      '[data-testid="compare-session-diff"]',
+    );
+    expect(diffBlocks.length).toBe(2);
+    expect(diffBlocks[0]?.textContent).toContain('src/math.ts');
   });
 });

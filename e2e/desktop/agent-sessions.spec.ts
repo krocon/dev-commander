@@ -124,7 +124,8 @@ test.describe('Real Desktop E2E: Parallel Agent Sessions, Worktrees, Review, Tes
         `,
       );
 
-      // Immediately launch Session B (parallel in a SECOND isolated worktree) editing the SAME `src/math.ts`!
+      // Immediately launch Session B (parallel in a SECOND isolated worktree) editing the SAME `src/math.ts`
+      // WITHOUT `auto-edit` so it hits a real ACP `session/request_permission` approval gate!
       await app.waitFor(
         `
           return !document.querySelector('#dc-as-composer');
@@ -155,7 +156,7 @@ test.describe('Real Desktop E2E: Parallel Agent Sessions, Worktrees, Review, Tes
           const opt = Array.from(sel.options).find((o) => (o.textContent || '').includes('Fake ACP Parallel'));
           title.value = 'Parallel Beta Task';
           title.dispatchEvent(new Event('input', { bubbles: true }));
-          prompt.value = 'Add parallelBeta helper [auto-edit:src/math.ts:parallelBeta]';
+          prompt.value = 'Add parallelBeta helper [edit:src/math.ts:parallelBeta]';
           prompt.dispatchEvent(new Event('input', { bubbles: true }));
           iso.value = 'worktree';
           iso.dispatchEvent(new Event('change', { bubbles: true }));
@@ -163,6 +164,19 @@ test.describe('Real Desktop E2E: Parallel Agent Sessions, Worktrees, Review, Tes
           sel.dispatchEvent(new Event('change', { bubbles: true }));
           document.querySelector('#dc-as-composer-submit').click();
         `,
+      );
+
+      // 2b. Session B enters `AwaitingApproval` -> real ACP permission button renders -> click Allow once!
+      await app.waitFor(
+        `
+          const optBtn = document.querySelector('[data-testid="session-approval-option"][data-option-id="allow_once"]');
+          if (!optBtn) return false;
+          optBtn.click();
+          return true;
+        `,
+        {},
+        20_000,
+        200,
       );
 
       // 3. Wait for BOTH parallel sessions to complete in the GuiExpert Table!
@@ -186,6 +200,61 @@ test.describe('Real Desktop E2E: Parallel Agent Sessions, Worktrees, Review, Tes
         250,
       );
 
+      // 3b. Open Session B in `<dc-ai-agent-panel>` and send a follow-up prompt via the Agent Panel UI:
+      //     MUST route via `agent_session_send_prompt` inside Session B's worktree (NEVER main repo)!
+      await app.evalAsync(
+        `
+          const openBtn = document.querySelector('#dc-as-act-open');
+          if (!openBtn) throw new Error('#dc-as-act-open not found');
+          openBtn.click();
+        `,
+      );
+      await app.waitFor(
+        `
+          const banner = document.querySelector('[data-testid="managed-session-banner"]');
+          const input = document.querySelector('#dc-ag-goal-input');
+          return !!banner && (banner.textContent || '').includes('agent/parallel-beta-task-') && !!input;
+        `,
+        {},
+        15_000,
+        200,
+      );
+      await app.evalAsync(
+        `
+          const input = document.querySelector('#dc-ag-goal-input');
+          input.value = 'Add parallelGamma helper [auto-edit:src/math.ts:parallelGamma]';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        `,
+      );
+      await app.waitFor(
+        `
+          const submit = document.querySelector('.dc-ag-goal-bar button[type="submit"]');
+          if (!submit || submit.disabled) return false;
+          submit.click();
+          return true;
+        `,
+        {},
+        5_000,
+        100,
+      );
+      await app.waitFor(
+        `
+          const agTxt = document.querySelector('dc-ai-agent-panel')?.textContent || '';
+          const gridText = document.querySelector('dc-agent-sessions-panel dc-data-grid')?.textContent || '';
+          const pendingBanner = document.querySelector('[data-testid="agent-sessions-pending-approvals"]');
+          const completedMatches = (gridText.match(/Completed/g) || []).length;
+          return (
+            !pendingBanner &&
+            agTxt.includes('parallelGamma') &&
+            agTxt.includes('EDIT_APPLIED:src/math.ts:option=auto') &&
+            completedMatches >= 2
+          );
+        `,
+        {},
+        20_000,
+        250,
+      );
+
       // Main workspace `src/math.ts` MUST still be 100% untouched before Merge!
       expect(fixture.readFile('src/math.ts')).toBe(originalMath);
 
@@ -201,11 +270,29 @@ test.describe('Real Desktop E2E: Parallel Agent Sessions, Worktrees, Review, Tes
         `
           const pane = document.querySelector('#dc-as-review-pane');
           const txt = pane?.textContent || '';
-          return txt.includes('src/math.ts') && txt.includes('parallelBeta');
+          return txt.includes('src/math.ts') && txt.includes('parallelBeta') && txt.includes('parallelGamma');
         `,
         {},
         15_000,
         200,
+      );
+
+      // Verify visible Accept File feedback in Review UI
+      await app.evalAsync(
+        `
+          const btns = Array.from(document.querySelectorAll('#dc-as-review-pane button'));
+          const acceptBtn = btns.find((b) => (b.textContent || '').trim() === 'Accept File');
+          if (!acceptBtn) throw new Error('Accept File button not found');
+          acceptBtn.click();
+        `,
+      );
+      await app.waitFor(
+        `
+          return !!document.querySelector('[data-testid="file-accepted-badge"]');
+        `,
+        {},
+        10_000,
+        150,
       );
 
       // 5. Execute the REAL Tests Gate (`dc-test` / Vitest) inside the isolated worktree!
@@ -246,9 +333,11 @@ test.describe('Real Desktop E2E: Parallel Agent Sessions, Worktrees, Review, Tes
         200,
       );
 
-      // Verify on-disk merged file in main repo contains `parallelBeta` and NOT `parallelAlpha`!
+      // Verify on-disk merged file in main repo contains BOTH `parallelBeta` (approved via UI)
+      // AND `parallelGamma` (follow-up via Agent Panel -> agent_session_send_prompt), and NOT `parallelAlpha`!
       const mergedMath = fixture.readFile('src/math.ts');
       expect(mergedMath).toContain('export function parallelBeta(a: number, b: number): number');
+      expect(mergedMath).toContain('export function parallelGamma(a: number, b: number): number');
       expect(mergedMath).not.toContain('parallelAlpha');
     } finally {
       if (app) {
