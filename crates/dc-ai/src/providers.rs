@@ -231,6 +231,10 @@ impl HttpAiProvider for AnthropicProvider {
                 }
             }
         }
+        let image_attachments = request.context.included_image_attachments();
+        if !image_attachments.is_empty() {
+            append_anthropic_images(&mut messages, &image_attachments);
+        }
 
         let caching_enabled =
             request.enable_prompt_caching && entry.is_none_or(|e| e.supports_prompt_caching);
@@ -619,6 +623,11 @@ fn build_openai_responses_request(
         }
     }
 
+    let image_attachments = request.context.included_image_attachments();
+    if !image_attachments.is_empty() {
+        append_openai_responses_images(&mut input_items, &image_attachments);
+    }
+
     let thinking_mode = entry
         .map(|e| e.thinking_mode)
         .unwrap_or(ModelThinkingMode::OpenAiReasoningOptional);
@@ -806,6 +815,10 @@ impl HttpAiProvider for GeminiProvider {
                     contents.push(serialize_gemini_message("model", msg));
                 }
             }
+        }
+        let image_attachments = request.context.included_image_attachments();
+        if !image_attachments.is_empty() {
+            append_gemini_images(&mut contents, &image_attachments);
         }
 
         let mut system_parts = Vec::new();
@@ -1106,6 +1119,151 @@ pub fn http_provider_for_kind(kind: HttpProviderKind) -> Box<dyn HttpAiProvider>
     }
 }
 
+fn append_anthropic_images(messages: &mut Vec<Value>, images: &[(&str, &str, &str)]) {
+    let image_blocks: Vec<Value> = images
+        .iter()
+        .map(|(mime, b64, _)| {
+            json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": mime,
+                    "data": b64,
+                }
+            })
+        })
+        .collect();
+    if let Some(last_user) = messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        && let Some(map) = last_user.as_object_mut()
+    {
+        let mut blocks = match map.remove("content") {
+            Some(Value::Array(arr)) => arr,
+            Some(Value::String(s)) if !s.is_empty() => vec![json!({ "type": "text", "text": s })],
+            _ => Vec::new(),
+        };
+        blocks.extend(image_blocks);
+        map.insert("content".to_string(), Value::Array(blocks));
+        return;
+    }
+    messages.push(json!({
+        "role": "user",
+        "content": image_blocks,
+    }));
+}
+
+fn append_openai_responses_images(input_items: &mut Vec<Value>, images: &[(&str, &str, &str)]) {
+    let image_blocks: Vec<Value> = images
+        .iter()
+        .map(|(mime, b64, _)| {
+            json!({
+                "type": "input_image",
+                "image_url": format!("data:{mime};base64,{b64}"),
+            })
+        })
+        .collect();
+    if let Some(last_user) = input_items
+        .iter_mut()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        && let Some(map) = last_user.as_object_mut()
+    {
+        let mut blocks = match map.remove("content") {
+            Some(Value::Array(arr)) => arr,
+            Some(Value::String(s)) if !s.is_empty() => {
+                vec![json!({ "type": "input_text", "text": s })]
+            }
+            _ => Vec::new(),
+        };
+        blocks.extend(image_blocks);
+        map.insert("content".to_string(), Value::Array(blocks));
+        return;
+    }
+    input_items.push(json!({
+        "role": "user",
+        "content": image_blocks,
+    }));
+}
+
+fn append_gemini_images(contents: &mut Vec<Value>, images: &[(&str, &str, &str)]) {
+    let image_parts: Vec<Value> = images
+        .iter()
+        .map(|(mime, b64, _)| {
+            json!({
+                "inlineData": {
+                    "mimeType": mime,
+                    "data": b64,
+                }
+            })
+        })
+        .collect();
+    if let Some(last_user) = contents
+        .iter_mut()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        && let Some(parts) = last_user.get_mut("parts").and_then(Value::as_array_mut)
+    {
+        parts.extend(image_parts);
+        return;
+    }
+    contents.push(json!({
+        "role": "user",
+        "parts": image_parts,
+    }));
+}
+
+fn append_openai_chat_images(
+    messages: &mut Vec<Value>,
+    images: &[(&str, &str, &str)],
+    include_ollama_images_field: bool,
+) {
+    let image_blocks: Vec<Value> = images
+        .iter()
+        .map(|(mime, b64, _)| {
+            json!({
+                "type": "image_url",
+                "image_url": {
+                    "url": format!("data:{mime};base64,{b64}"),
+                }
+            })
+        })
+        .collect();
+    let raw_b64_list: Vec<Value> = images
+        .iter()
+        .map(|(_, b64, _)| Value::String((*b64).to_string()))
+        .collect();
+
+    if let Some(last_user) = messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        && let Some(map) = last_user.as_object_mut()
+    {
+        let mut blocks = match map.remove("content") {
+            Some(Value::Array(arr)) => arr,
+            Some(Value::String(s)) if !s.is_empty() => vec![json!({ "type": "text", "text": s })],
+            _ => Vec::new(),
+        };
+        blocks.extend(image_blocks);
+        map.insert("content".to_string(), Value::Array(blocks));
+        if include_ollama_images_field {
+            map.insert("images".to_string(), Value::Array(raw_b64_list));
+        }
+        return;
+    }
+
+    let mut msg = json!({
+        "role": "user",
+        "content": image_blocks,
+    });
+    if include_ollama_images_field && let Some(map) = msg.as_object_mut() {
+        map.insert("images".to_string(), Value::Array(raw_b64_list));
+    }
+    messages.push(msg);
+}
+
 fn resolve_model<'a>(config: &'a HttpProviderConfig, request: &'a AiChatRequest) -> &'a str {
     if request.model.trim().is_empty() {
         config.model()
@@ -1232,6 +1390,11 @@ fn build_openai_chat_completions_request(
                 }
             }
         }
+    }
+
+    let image_attachments = request.context.included_image_attachments();
+    if !image_attachments.is_empty() {
+        append_openai_chat_images(&mut messages, &image_attachments, !is_openai_cloud);
     }
 
     let mut body = json!({

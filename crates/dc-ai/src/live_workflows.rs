@@ -120,15 +120,61 @@ where
     run_agent_loop_v2(req, ctx, emit).await
 }
 
-/// Executes a streaming AI Chat turn with configurable system prompt, automatic workspace
-/// project rules (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`), catalog-driven output token limit,
-/// optional extended/adaptive thinking, and bounded read-only workspace tools
-/// (`read_file`, `search_workspace`, `list_symbols`).
+/// Executes a streaming AI Chat turn with configurable system prompt, automatic multi-format
+/// project & user rules (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursor/rules/*`, `.cursorrules`,
+/// `.github/copilot-instructions.md`, `.github/instructions/*`, user rules), confirmed project
+/// memories, catalog-driven output token limit, optional extended/adaptive thinking, and bounded
+/// read-only workspace tools (`read_file`, `codebase_search`, `search_workspace`, `list_symbols`).
 ///
 /// Routes via [`ResolvedAiRoute`] so CLI providers use `stream_claude_cli_chat` and HTTP
 /// providers use `AiHttpTransport`.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_streaming_chat_with_read_tools<F>(
+    provider_config: &ApiProviderConfig,
+    model_override: &str,
+    api_key: Option<&str>,
+    messages: Vec<ChatMessage>,
+    context: ContextBundle,
+    custom_system_prompt: Option<&str>,
+    thinking: Option<ThinkingConfig>,
+    enable_read_tools: bool,
+    workspace_root: Option<&Path>,
+    index_db_path: Option<&Path>,
+    ignore_rules: Option<&AiIgnoreRules>,
+    transport: &AiHttpTransport,
+    cancel: &CancellationHandle,
+    on_chunk: F,
+) -> DcResult<AiStreamResult>
+where
+    F: FnMut(AiStreamChunk),
+{
+    run_streaming_chat_with_context_options(
+        provider_config,
+        model_override,
+        api_key,
+        messages,
+        context,
+        custom_system_prompt,
+        thinking,
+        enable_read_tools,
+        workspace_root,
+        index_db_path,
+        ignore_rules,
+        &[],
+        None,
+        None,
+        transport,
+        cancel,
+        on_chunk,
+    )
+    .await
+}
+
+/// Full-featured streaming AI Chat entrypoint accepting user-wide rules and semantic embedding
+/// configuration for hybrid `codebase_search`. Always resolves fresh multi-format rules and
+/// replaces any legacy `ProjectRules` item so nested/glob/user rules are never bypassed.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_streaming_chat_with_context_options<F>(
     provider_config: &ApiProviderConfig,
     model_override: &str,
     api_key: Option<&str>,
@@ -140,6 +186,9 @@ pub async fn run_streaming_chat_with_read_tools<F>(
     workspace_root: Option<&Path>,
     index_db_path: Option<&Path>,
     ignore_rules: Option<&AiIgnoreRules>,
+    user_rules: &[UserRuleEntry],
+    embed_config: Option<&dc_index::EmbeddingConfig>,
+    embed_api_key: Option<&str>,
     transport: &AiHttpTransport,
     cancel: &CancellationHandle,
     mut on_chunk: F,
@@ -149,25 +198,33 @@ where
 {
     let route = ResolvedAiRoute::for_workflow(provider_config, AiWorkflow::Chat)?;
 
-    // Merge multi-format rules (root + nested AGENTS/CLAUDE/GEMINI, .cursorrules, .cursor/rules/*,
-    // .github/copilot-instructions.md, .github/instructions/*) and confirmed project memories when
-    // not already attached.
-    let has_rules = context
-        .items
-        .iter()
-        .any(|item| item.kind == ContextItemKind::ProjectRules);
+    // ALWAYS resolve full multi-format rules (root + nested AGENTS/CLAUDE/GEMINI, .cursorrules,
+    // .cursor/rules/*, .github/copilot-instructions.md, .github/instructions/*, user rules) and
+    // replace any stale/legacy `ProjectRules` items so a legacy root-only item never bypasses
+    // nested/glob/user rules!
     let referenced_paths: Vec<String> = context
         .items
         .iter()
+        .filter(|item| item.kind != ContextItemKind::ProjectRules)
         .filter_map(|item| item.path.clone())
         .collect();
-    if !has_rules
-        && let Some(ws) = workspace_root
-        && ws.is_dir()
-        && let Ok(report) = resolve_effective_rules(Some(ws), &referenced_paths, &[])
-    {
-        for rule_item in report.to_context_items() {
-            context.add_item(rule_item);
+    if workspace_root.is_some_and(Path::is_dir) || !user_rules.is_empty() {
+        let ws_opt = workspace_root.filter(|p| p.is_dir());
+        let ws_owned = ws_opt.map(Path::to_path_buf);
+        let refs_owned = referenced_paths.clone();
+        let user_owned = user_rules.to_vec();
+        if let Ok(Ok(report)) = tokio::task::spawn_blocking(move || {
+            resolve_effective_rules(ws_owned.as_deref(), &refs_owned, &user_owned)
+        })
+        .await
+        {
+            context
+                .items
+                .retain(|item| item.kind != ContextItemKind::ProjectRules);
+            context.recalculate_total_bytes();
+            for rule_item in report.to_context_items() {
+                context.add_item(rule_item);
+            }
         }
     }
     let has_memory = context
@@ -177,10 +234,17 @@ where
     if !has_memory
         && let Some(ws) = workspace_root
         && ws.is_dir()
-        && let Ok(notes) = list_project_memories(ws, ignore_rules)
     {
-        for mem_item in memories_to_context_items(&notes) {
-            context.add_item(mem_item);
+        let ws_owned = ws.to_path_buf();
+        let ignore_owned = ignore_rules.cloned();
+        if let Ok(Ok(notes)) = tokio::task::spawn_blocking(move || {
+            list_project_memories(&ws_owned, ignore_owned.as_ref())
+        })
+        .await
+        {
+            for mem_item in memories_to_context_items(&notes) {
+                context.add_item(mem_item);
+            }
         }
     }
 
@@ -479,6 +543,8 @@ where
                         ws_root,
                         &owned_ignore,
                         index_db_path,
+                        embed_config,
+                        embed_api_key,
                         &call.name,
                         &call.arguments,
                         &mut excluded_by_ignore,
@@ -1173,10 +1239,13 @@ fn summarize_chat_tool_invocation(name: &str, args: &Value) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_chat_read_tool(
     workspace_root: &Path,
     ignore_rules: &AiIgnoreRules,
     index_db_path: Option<&Path>,
+    embed_config: Option<&dc_index::EmbeddingConfig>,
+    embed_api_key: Option<&str>,
     name: &str,
     args: &Value,
     excluded_by_ignore: &mut usize,
@@ -1188,8 +1257,8 @@ async fn execute_chat_read_tool(
                 workspace_root,
                 ignore_rules,
                 index_db_path,
-                None,
-                None,
+                embed_config,
+                embed_api_key,
                 args,
             )
             .await

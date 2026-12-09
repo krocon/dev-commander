@@ -767,6 +767,26 @@ impl ContextBundle {
         self.items.iter().filter(|item| item.included)
     }
 
+    /// Returns all included multimodal image attachments `(mime_type, base64_data, label)`.
+    pub fn included_image_attachments(&self) -> Vec<(&str, &str, &str)> {
+        self.included_items()
+            .filter_map(|item| {
+                let b64 = item
+                    .image_base64
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                let mime = item
+                    .mime_type
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("image/png");
+                Some((mime, b64, item.label.as_str()))
+            })
+            .collect()
+    }
+
     /// Renders all included context items into a deterministic prompt section.
     pub fn render_prompt_section(&self) -> String {
         let mut out = String::new();

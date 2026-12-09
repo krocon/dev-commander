@@ -75,7 +75,7 @@ pub use chat_store::{
 pub use memory::{
     MemoryProposal, PROJECT_MEMORY_REL_DIR, ProjectMemoryNote, SaveProjectMemoryRequest,
     delete_project_memory, list_project_memories, memories_to_context_items, sanitize_memory_slug,
-    save_project_memory,
+    save_project_memory, validate_memory_slug,
 };
 pub use mentions::{
     ActiveSelectionSnapshot, DEFAULT_MAX_MENTION_BYTES, MAX_IMAGE_ATTACHMENT_BYTES,
@@ -115,7 +115,8 @@ pub use live_workflows::{
     AsyncToolApprover, DEFAULT_CHAT_SYSTEM_PROMPT, LiveAgentSessionResult,
     answer_codebase_question_live, builtin_chat_read_tool_specs, generate_doc_comment_live,
     generate_inline_code_live, generate_inline_code_live_with_rules, run_ai_code_review_live,
-    run_ai_code_review_live_with_rules, run_live_agent_session, run_streaming_chat_with_read_tools,
+    run_ai_code_review_live_with_rules, run_live_agent_session,
+    run_streaming_chat_with_context_options, run_streaming_chat_with_read_tools,
     suggest_terminal_command_live,
 };
 

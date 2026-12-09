@@ -217,6 +217,7 @@ pub enum AgentToolKind {
     StopCommand,
     SubagentTask,
     SubmitPlan,
+    ProposeMemory,
     McpTool,
 }
 
@@ -238,6 +239,7 @@ impl AgentToolKind {
                 | Self::GetCommandOutput
                 | Self::SubagentTask
                 | Self::SubmitPlan
+                | Self::ProposeMemory
         )
     }
 
@@ -666,6 +668,9 @@ pub enum AgentEvent {
     },
     ChangeSetProposed {
         change_set: AiChangeSet,
+    },
+    MemoryProposed {
+        proposal: crate::memory::MemoryProposal,
     },
     CheckpointCreated {
         checkpoint: AgentCheckpoint,

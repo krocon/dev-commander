@@ -157,6 +157,7 @@ pub fn map_tool_name_to_kind(name: &str) -> AgentToolKind {
         "stop_command" => AgentToolKind::StopCommand,
         "task" => AgentToolKind::SubagentTask,
         "submit_plan" => AgentToolKind::SubmitPlan,
+        "propose_memory" => AgentToolKind::ProposeMemory,
         _ if name.starts_with("mcp__") => AgentToolKind::McpTool,
         _ => AgentToolKind::RunShellCommand,
     }
@@ -324,6 +325,25 @@ pub fn builtin_agent_tool_specs_v2(mode: AgentMode, allow_subagents: bool) -> Ve
             }),
         });
     }
+
+    specs.push(LlmToolSpec {
+        name: "propose_memory".to_string(),
+        description: "Proposes a project memory note (to be saved under .dc/memory/ ONLY after explicit user confirmation in the UI). NEVER writes to disk directly.".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "Concise memory title" },
+                "content": { "type": "string", "description": "Markdown body capturing the durable project rule or decision" },
+                "tags": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional short tags"
+                },
+                "reason": { "type": "string", "description": "Why this note is useful across future sessions" }
+            },
+            "required": ["title", "content"]
+        }),
+    });
 
     match mode {
         AgentMode::Plan => {

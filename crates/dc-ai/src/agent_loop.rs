@@ -88,6 +88,8 @@ pub struct AgentLoopV2Request {
     pub read_only_subagent: bool,
     pub user_rules: Vec<UserRuleEntry>,
     pub extra_context: ContextBundle,
+    pub embed_config: Option<dc_index::EmbeddingConfig>,
+    pub embed_api_key: Option<String>,
 }
 
 impl AgentLoopV2Request {
@@ -103,6 +105,8 @@ impl AgentLoopV2Request {
             read_only_subagent: false,
             user_rules: Vec::new(),
             extra_context: ContextBundle::default(),
+            embed_config: None,
+            embed_api_key: None,
         }
     }
 }
@@ -521,7 +525,7 @@ where
         // Build deterministic tool list for the current mode.
         let mut tools = if req.read_only_subagent {
             let mut ro = builtin_agent_tool_specs_v2(AgentMode::Plan, allow_subagents);
-            ro.retain(|t| t.name != "submit_plan");
+            ro.retain(|t| t.name != "submit_plan" && t.name != "propose_memory");
             ro
         } else {
             let mut list = builtin_agent_tool_specs_v2(current_mode, allow_subagents);
@@ -966,6 +970,8 @@ where
                         ctx.engine,
                         &staged_snapshot,
                         ctx.index_db_path,
+                        req.embed_config.as_ref(),
+                        req.embed_api_key.as_deref(),
                         tool_host,
                         &bg_jobs,
                         ctx.provider_config,
@@ -1100,6 +1106,111 @@ where
                     tool_name: Some(call_req.name.clone()),
                     content: reason,
                     is_error: true,
+                });
+                continue;
+            }
+
+            // Special non-writing control tool: `propose_memory` (NEVER writes to disk; requires user confirmation!)
+            if call_req.name == "propose_memory" {
+                let raw_title = call_req
+                    .arguments
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let raw_content = call_req
+                    .arguments
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let raw_reason = call_req
+                    .arguments
+                    .get("reason")
+                    .or_else(|| call_req.arguments.get("rationale"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Proposed by AI Agent for future sessions")
+                    .trim();
+                let tags: Vec<String> = call_req
+                    .arguments
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                if raw_title.is_empty() || raw_content.is_empty() {
+                    let err_msg = "propose_memory requires non-empty title and content".to_string();
+                    emit_ev(AgentEvent::ToolCallBlocked {
+                        call_id: call_req.id.clone(),
+                        tool: AgentToolKind::ProposeMemory,
+                        reason: err_msg.clone(),
+                    });
+                    tool_result_blocks.push(ChatContentBlock::ToolResult {
+                        tool_use_id: call_req.id.clone(),
+                        tool_name: Some(call_req.name.clone()),
+                        content: err_msg,
+                        is_error: true,
+                    });
+                    continue;
+                }
+
+                let (clean_title, red1) = redact_agent_secrets(raw_title);
+                let (clean_content, red2) = redact_agent_secrets(raw_content);
+                let (clean_reason, red3) = redact_agent_secrets(raw_reason);
+                redacted_secrets = redacted_secrets
+                    .saturating_add(red1)
+                    .saturating_add(red2)
+                    .saturating_add(red3);
+
+                let suggested_slug = crate::memory::sanitize_memory_slug(&clean_title);
+                let proposal = crate::memory::MemoryProposal {
+                    id: format!("memprop-{}-{}", call_req.id, now_epoch_ms()),
+                    suggested_slug: suggested_slug.clone(),
+                    title: clean_title.clone(),
+                    content: clean_content,
+                    tags,
+                    rationale: clean_reason,
+                };
+                emit_ev(AgentEvent::MemoryProposed {
+                    proposal: proposal.clone(),
+                });
+                let reply = format!(
+                    "Memory proposal queued for user confirmation (slug='{suggested_slug}'; NOT written to .dc/memory/ until explicitly confirmed by the user)."
+                );
+                let record = AgentToolCall {
+                    id: call_req.id.clone(),
+                    tool: AgentToolKind::ProposeMemory,
+                    arguments: call_req.arguments.clone(),
+                    approved: true,
+                    blocked_reason: None,
+                    output_preview: Some(reply.clone()),
+                    approval_preview: None,
+                };
+                all_tool_calls.push(record.clone());
+                emit_ev(AgentEvent::ToolCallCompleted { call: record });
+                transcript.push(AgentTranscriptEntry {
+                    id: next_transcript_id("memprop"),
+                    kind: AgentTranscriptKind::ToolCall,
+                    timestamp_ms: now_epoch_ms(),
+                    text: format!("Proposed project memory: {clean_title}"),
+                    tool_name: Some("propose_memory".to_string()),
+                    call_id: Some(call_req.id.clone()),
+                    status: Some("queued".to_string()),
+                    checkpoint_id: None,
+                    arguments_preview: Some(truncate_inline(&call_req.arguments.to_string(), 220)),
+                    output_preview: Some(reply.clone()),
+                });
+                tool_result_blocks.push(ChatContentBlock::ToolResult {
+                    tool_use_id: call_req.id.clone(),
+                    tool_name: Some(call_req.name.clone()),
+                    content: reply,
+                    is_error: false,
                 });
                 continue;
             }
@@ -2085,6 +2196,8 @@ async fn execute_read_only_tool_call(
     engine: &AgentSessionEngine,
     staged_patches: &BTreeMap<String, AiFilePatch>,
     index_db_path: Option<&Path>,
+    embed_config: Option<&dc_index::EmbeddingConfig>,
+    embed_api_key: Option<&str>,
     tool_host: &dyn AgentToolHost,
     bg_jobs: &BackgroundJobManager,
     provider_config: &ApiProviderConfig,
@@ -2179,9 +2292,15 @@ async fn execute_read_only_tool_call(
         "codebase_search" => {
             let ws = engine.workspace_root();
             let rules = engine.ignore_rules();
-            let outcome =
-                execute_codebase_search(ws, rules, index_db_path, None, None, &call_req.arguments)
-                    .await;
+            let outcome = execute_codebase_search(
+                ws,
+                rules,
+                index_db_path,
+                embed_config,
+                embed_api_key,
+                &call_req.arguments,
+            )
+            .await;
             match outcome {
                 Ok((out, ignored, red)) => ReadToolOutcome {
                     result: Ok(out),
@@ -2505,6 +2624,8 @@ async fn execute_read_only_tool_call(
                 read_only_subagent: true,
                 user_rules: Vec::new(),
                 extra_context: ContextBundle::default(),
+                embed_config: embed_config.cloned(),
+                embed_api_key: embed_api_key.map(ToOwned::to_owned),
             };
             let sub_ctx = AgentLoopV2Context {
                 engine,
@@ -2556,7 +2677,7 @@ async fn execute_read_only_tool_call(
 }
 
 fn is_parallel_read_eligible(call: &LlmToolCallRequest, workspace_trusted: bool) -> bool {
-    if call.name == "submit_plan" {
+    if call.name == "submit_plan" || call.name == "propose_memory" {
         return false;
     }
     let kind = map_tool_name_to_kind(&call.name);

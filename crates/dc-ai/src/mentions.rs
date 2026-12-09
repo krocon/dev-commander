@@ -221,7 +221,9 @@ pub async fn resolve_mention(
         }
         MentionKind::Url => resolve_url_mention(req, max_bytes).await,
         MentionKind::Image => resolve_image_mention(workspace_root, &ignore, req),
-        MentionKind::McpResource => resolve_mcp_mention(req, host, max_bytes),
+        MentionKind::McpResource => {
+            resolve_mcp_mention(workspace_root, &ignore, req, host, max_bytes)
+        }
     }
 }
 
@@ -1279,10 +1281,24 @@ fn is_public_ipv4(v4: Ipv4Addr) -> bool {
 }
 
 fn is_public_ipv6(v6: Ipv6Addr) -> bool {
-    let seg0 = v6.segments()[0];
-    let is_ula = (seg0 & 0xfe00) == 0xfc00;
-    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-    !(v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_ula || is_link_local)
+    let segs = v6.segments();
+    let is_ula = (segs[0] & 0xfe00) == 0xfc00;
+    let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+    let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
+    let is_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b;
+    let is_ipv4_compat = segs[0..6] == [0, 0, 0, 0, 0, 0];
+    let is_documentation = segs[0] == 0x2001 && segs[1] == 0x0db8;
+    let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
+    !(v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        || is_ula
+        || is_link_local
+        || is_site_local
+        || is_nat64
+        || is_ipv4_compat
+        || is_documentation
+        || is_discard)
 }
 
 async fn resolve_url_mention(
@@ -1561,6 +1577,8 @@ fn resolve_image_mention(
 }
 
 fn resolve_mcp_mention(
+    workspace_root: Option<&Path>,
+    ignore: &AiIgnoreRules,
     req: &ResolveMentionRequest,
     host: &MentionHostSnapshot,
     max_bytes: usize,
@@ -1571,6 +1589,23 @@ fn resolve_mcp_mention(
             "MCP resource content was not resolved; ensure the target MCP server is running",
         )
     })?;
+    if let Some(ws) = workspace_root
+        && uri.starts_with("file://")
+        && let Ok(parsed) = reqwest::Url::parse(uri)
+        && let Ok(file_path) = parsed.to_file_path()
+    {
+        let ws_canon = ws.canonicalize().unwrap_or_else(|_| ws.to_path_buf());
+        let file_canon = file_path.canonicalize().unwrap_or(file_path);
+        if let Ok(rel) = file_canon.strip_prefix(&ws_canon) {
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if ignore.is_ignored(&rel_str) {
+                return Err(DcError::new(
+                    DcErrorCode::PermissionDenied,
+                    format!("MCP resource '{uri}' points to ignored path '{rel_str}'"),
+                ));
+            }
+        }
+    }
     let label = req
         .label
         .clone()
@@ -2288,5 +2323,55 @@ mod tests {
         assert!(!is_public_routable_ip(IpAddr::V4(Ipv4Addr::new(
             100, 64, 0, 1
         ))));
+        // IPv6 NAT64, IPv4-compatible, site-local, documentation, discard must all be blocked
+        for blocked_v6 in [
+            "64:ff9b::127.0.0.1",
+            "::127.0.0.1",
+            "fec0::1",
+            "2001:db8::1",
+            "100::1",
+        ] {
+            let ip: IpAddr = blocked_v6.parse().expect("parse v6");
+            assert!(
+                !is_public_routable_ip(ip),
+                "expected IPv6 {blocked_v6} to be blocked"
+            );
+        }
+        assert!(is_public_routable_ip(
+            "2606:2800:220:1:248:1893:25c8:1946".parse().unwrap()
+        ));
+    }
+
+    #[tokio::test]
+    async fn mcp_mention_blocks_file_uri_matched_by_dcaiignore() {
+        let ws = TempDir::new().expect("ws");
+        fs::create_dir_all(ws.path().join("secrets")).expect("mkdir");
+        let secret_file = ws.path().join("secrets/api.key");
+        fs::write(&secret_file, "TOP_SECRET_MCP").expect("write");
+        fs::write(ws.path().join(".dcaiignore"), "secrets/\n").expect("write ignore");
+        let file_uri = reqwest::Url::from_file_path(&secret_file)
+            .expect("file url")
+            .to_string();
+
+        let host = MentionHostSnapshot {
+            mcp_resource_content: Some((
+                "srv-1".to_string(),
+                file_uri,
+                "TOP_SECRET_MCP".to_string(),
+            )),
+            ..Default::default()
+        };
+        let err = resolve_mention(
+            Some(ws.path()),
+            None,
+            &ResolveMentionRequest {
+                kind: Some(MentionKind::McpResource),
+                ..Default::default()
+            },
+            &host,
+        )
+        .await
+        .expect_err("ignored file:// MCP resource must be blocked");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
     }
 }

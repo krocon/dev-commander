@@ -76,6 +76,31 @@ pub struct MemoryProposal {
     pub rationale: String,
 }
 
+/// Validates an explicit user-supplied slug/id, rejecting path traversal or separator characters.
+pub fn validate_memory_slug(raw: &str) -> DcResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Memory slug must not be empty",
+        ));
+    }
+    if trimmed.contains("..") || trimmed.contains('/') || trimmed.contains('\\') {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Invalid memory slug '{trimmed}': path separators and '..' are forbidden"),
+        ));
+    }
+    let clean = sanitize_memory_slug(trimmed);
+    if clean != trimmed.to_ascii_lowercase() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Invalid memory slug '{trimmed}': only [a-z0-9-_] are permitted"),
+        ));
+    }
+    Ok(clean)
+}
+
 /// Sanitizes an arbitrary title or slug into a safe `[a-z0-9-_]+` filename stem (without `.md`).
 pub fn sanitize_memory_slug(raw: &str) -> String {
     let mut out = String::new();
@@ -203,7 +228,12 @@ pub fn save_project_memory(
             workspace_root,
         ));
     }
-    let title = req.title.trim();
+    let title_clean: String = req
+        .title
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n')
+        .collect();
+    let title = title_clean.trim();
     if title.is_empty() {
         return Err(DcError::new(
             DcErrorCode::InvalidInput,
@@ -218,14 +248,21 @@ pub fn save_project_memory(
         ));
     }
 
-    let slug = sanitize_memory_slug(
-        req.slug
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(title),
-    );
+    let slug = match req.slug.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(explicit) => validate_memory_slug(explicit)?,
+        None => sanitize_memory_slug(title),
+    };
     let rel_dir = Path::new(PROJECT_MEMORY_REL_DIR);
-    let rel_file = PathBuf::from(format!("{PROJECT_MEMORY_REL_DIR}/{slug}.md"));
+    let rel_path_str = format!("{PROJECT_MEMORY_REL_DIR}/{slug}.md");
+    if let Ok(ignore) = AiIgnoreRules::load_from_workspace(workspace_root)
+        && ignore.is_ignored(&rel_path_str)
+    {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!("Memory path '{rel_path_str}' is blocked by .dcaiignore/.aiignore"),
+        ));
+    }
+    let rel_file = PathBuf::from(&rel_path_str);
 
     // Verify both `.dc/memory` and target file stay strictly confined inside `workspace_root`.
     let abs_dir = resolve_confined_relative_path(workspace_root, rel_dir)?;
@@ -241,7 +278,13 @@ pub fn save_project_memory(
     let clean_tags: Vec<String> = req
         .tags
         .iter()
-        .map(|t| t.trim().to_string())
+        .map(|t| {
+            t.chars()
+                .filter(|&c| c != '\r' && c != '\n')
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
         .filter(|t| !t.is_empty())
         .collect();
     let updated_at_ms = SystemTime::now()
@@ -273,7 +316,7 @@ pub fn save_project_memory(
 
 /// Deletes a confirmed Markdown note from `<workspace>/.dc/memory/<slug>.md`.
 pub fn delete_project_memory(workspace_root: &Path, slug: &str) -> DcResult<bool> {
-    let clean_slug = sanitize_memory_slug(slug);
+    let clean_slug = validate_memory_slug(slug)?;
     let rel_file = PathBuf::from(format!("{PROJECT_MEMORY_REL_DIR}/{clean_slug}.md"));
     let abs_file = resolve_confined_relative_path(workspace_root, &rel_file)?;
     if !abs_file.is_file() {
@@ -308,11 +351,24 @@ fn render_memory_markdown(
     updated_at_ms: u64,
     body: &str,
 ) -> String {
-    let escaped_title = title.replace('"', "'");
+    let escaped_title = title.replace(['\r', '\n'], " ").replace('"', "'");
     let tags_line = if tags.is_empty() {
         String::new()
     } else {
-        format!("tags: [{}]\n", tags.join(", "))
+        let safe_tags: Vec<String> = tags
+            .iter()
+            .map(|t| {
+                t.replace(['\r', '\n', ',', '[', ']'], " ")
+                    .trim()
+                    .to_string()
+            })
+            .filter(|t| !t.is_empty())
+            .collect();
+        if safe_tags.is_empty() {
+            String::new()
+        } else {
+            format!("tags: [{}]\n", safe_tags.join(", "))
+        }
     };
     format!(
         "---\ntitle: \"{escaped_title}\"\n{tags_line}source: {source}\nupdatedAtMs: {updated_at_ms}\n---\n\n{body}\n"
@@ -411,5 +467,65 @@ mod tests {
         let deleted = delete_project_memory(ws.path(), "build-architecture").expect("delete");
         assert!(deleted);
         assert!(!ws.path().join(".dc/memory/build-architecture.md").exists());
+    }
+
+    #[test]
+    fn memory_rejects_traversal_slugs_sanitizes_frontmatter_newlines_and_enforces_dcaiignore_on_save()
+     {
+        let ws = TempDir::new().expect("ws");
+        save_project_memory(
+            ws.path(),
+            &SaveProjectMemoryRequest {
+                slug: Some("note".to_string()),
+                title: "Safe\nInjected: true".to_string(),
+                content: "Body text".to_string(),
+                tags: vec!["ok\r\nevil: 1".to_string()],
+                source: "user".to_string(),
+            },
+        )
+        .expect("save note");
+
+        // Traversal slugs must be explicitly rejected (NOT stripped to delete `note.md`)!
+        for bad in ["../../note", "../note", "sub/note", "sub\\note", "note..md"] {
+            let del_err =
+                delete_project_memory(ws.path(), bad).expect_err("traversal slug delete must fail");
+            assert_eq!(del_err.code, DcErrorCode::InvalidInput);
+            let save_err = save_project_memory(
+                ws.path(),
+                &SaveProjectMemoryRequest {
+                    slug: Some(bad.to_string()),
+                    title: "Bad".to_string(),
+                    content: "Bad".to_string(),
+                    tags: vec![],
+                    source: "user".to_string(),
+                },
+            )
+            .expect_err("traversal slug save must fail");
+            assert_eq!(save_err.code, DcErrorCode::InvalidInput);
+        }
+        assert!(
+            ws.path().join(".dc/memory/note.md").is_file(),
+            "note.md must survive rejected traversal delete"
+        );
+
+        // Frontmatter must contain zero raw injected newlines in title/tags
+        let raw_md = fs::read_to_string(ws.path().join(".dc/memory/note.md")).expect("read md");
+        assert!(!raw_md.contains("\nInjected: true"));
+        assert!(!raw_md.contains("\nevil: 1"));
+
+        // .dcaiignore blocks saving into ignored memory paths
+        fs::write(ws.path().join(".dcaiignore"), ".dc/memory/secret-note.md\n").expect("ignore");
+        let ignore_err = save_project_memory(
+            ws.path(),
+            &SaveProjectMemoryRequest {
+                slug: Some("secret-note".to_string()),
+                title: "Secret Note".to_string(),
+                content: "Sensitive".to_string(),
+                tags: vec![],
+                source: "user".to_string(),
+            },
+        )
+        .expect_err(".dcaiignore must block save_project_memory");
+        assert_eq!(ignore_err.code, DcErrorCode::PermissionDenied);
     }
 }
