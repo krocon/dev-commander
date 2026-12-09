@@ -23,6 +23,7 @@ import { BreadcrumbSegment, DcIconComponent } from '@dev-commander/ui-kit';
 import {
   EditorWorkspacePanelKind,
   IdeWorkbenchController,
+  WORKBENCH_DOMAIN_SERVICES,
 } from './workbench/ide-workbench.controller';
 import { WorkbenchBottomDockComponent } from './workbench/workbench-bottom-dock.component';
 import { WorkbenchEditorPanelTabComponent } from './workbench/workbench-editor-panel-tab.component';
@@ -51,7 +52,7 @@ export type { EditorWorkspacePanelKind };
     WorkbenchStatusBarComponent,
     WorkbenchToolbarComponent,
   ],
-  providers: [IdeWorkbenchController],
+  providers: [IdeWorkbenchController, ...WORKBENCH_DOMAIN_SERVICES],
   encapsulation: ViewEncapsulation.None,
   templateUrl: './app.html',
   styleUrl: './app.css',
