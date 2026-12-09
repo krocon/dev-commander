@@ -116,6 +116,9 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_git::WorktreeInfo>();
     c.register::<dc_git::CreateGistRequest>();
     c.register::<dc_git::CreateGistResult>();
+    c.register::<dc_git::PullRequestProvider>();
+    c.register::<dc_git::CreatePullRequestRequest>();
+    c.register::<dc_git::CreatePullRequestResult>();
 
     // 5. Shell Console
     c.register::<dc_shell::ShellProfile>();
@@ -252,6 +255,31 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_mcp::IdeMcpClientConfigSnippet>();
     c.register::<dc_mcp::ProjectMcpServerEntry>();
     c.register::<dc_mcp::ExternalMcpImportCandidate>();
+
+    // 9c. Parallel Agent Sessions, Worktrees, Review & Gates (Prompt 015)
+    c.register::<dc_ai::AgentSessionKind>();
+    c.register::<dc_ai::ManagedSessionStatus>();
+    c.register::<dc_ai::SessionIsolationMode>();
+    c.register::<dc_ai::WorktreeBasePolicy>();
+    c.register::<dc_ai::SessionIntegrationStrategy>();
+    c.register::<dc_ai::SessionGateKind>();
+    c.register::<dc_ai::SessionGateStatus>();
+    c.register::<dc_ai::GateCheckResult>();
+    c.register::<dc_ai::SessionGateConfig>();
+    c.register::<dc_ai::SessionGateSuiteResult>();
+    c.register::<dc_ai::AgentSessionGlobalSettings>();
+    c.register::<dc_ai::ManagedAgentSession>();
+    c.register::<dc_ai::ManagedSessionSummary>();
+    c.register::<dc_ai::CreateAgentSessionRequest>();
+    c.register::<dc_ai::MultiAgentTargetSpec>();
+    c.register::<dc_ai::StartMultiAgentRequest>();
+    c.register::<dc_ai::InlineReviewCommentRequest>();
+    c.register::<dc_ai::SessionCreatePrRequest>();
+    c.register::<dc_ai::WorktreeProvisionOutcome>();
+    c.register::<dc_ai::WorktreeDeletionReport>();
+    c.register::<dc_ai::SessionReviewDiff>();
+    c.register::<dc_ai::SessionIntegrationResult>();
+    c.register::<dc_ai::AgentSessionHubEvent>();
 
     // 10. Debug
     c.register::<dc_debug::AdapterTransportKind>();
@@ -1764,6 +1792,91 @@ fn build_contract_fixtures() -> Result<Value, String> {
         workspace_trusted: true,
     };
 
+    // --- Parallel Agent Sessions & Worktrees (Prompt 015) ---
+    let agent_sessions_settings = dc_ai::AgentSessionGlobalSettings::default();
+    let agent_session_summary = dc_ai::ManagedSessionSummary {
+        id: "asess-1001".to_string(),
+        title: "Add multiply helper".to_string(),
+        workspace_root: "/workspace".to_string(),
+        effective_root: "/config/worktrees/abc/asess-1001".to_string(),
+        agent_kind: dc_ai::AgentSessionKind::Acp,
+        agent_id: "project:fake-acp".to_string(),
+        agent_label: "Fake ACP E2E".to_string(),
+        isolation: dc_ai::SessionIsolationMode::Worktree,
+        branch_name: Some("agent/add-multiply-1001".to_string()),
+        worktree_path: Some("/config/worktrees/abc/asess-1001".to_string()),
+        status: dc_ai::ManagedSessionStatus::Completed,
+        status_detail: None,
+        changed_files_count: 1,
+        additions: 4,
+        deletions: 0,
+        gates: dc_ai::SessionGateSuiteResult::default(),
+        used_tokens: 1200,
+        used_cost_usd: 0.012,
+        cost_known: true,
+        duration_ms: 4200,
+        created_at_ms: 1_700_000_000_000,
+        updated_at_ms: 1_700_000_004_200,
+        archived: false,
+        comparison_group_id: Some("cmp-1".to_string()),
+        entry_source: Some("sessionsCenter".to_string()),
+        pull_request_url: None,
+    };
+    let agent_session_review = dc_ai::SessionReviewDiff {
+        session_id: "asess-1001".to_string(),
+        effective_root: "/config/worktrees/abc/asess-1001".to_string(),
+        base_commit: Some("deadbeef".to_string()),
+        branch_name: Some("agent/add-multiply-1001".to_string()),
+        files: vec![dc_ai::AiFilePatch::from_contents(
+            "src/math.ts",
+            "export const x = 1;\n",
+            "export const x = 1;\nexport const y = 2;\n",
+        )],
+        total_additions: 1,
+        total_deletions: 0,
+    };
+    let agent_session_integration = dc_ai::SessionIntegrationResult {
+        integrated: true,
+        strategy: dc_ai::SessionIntegrationStrategy::Merge,
+        has_conflicts: false,
+        conflicting_files: Vec::new(),
+        commit_hash: Some("cafebabe".to_string()),
+        output: "Merge made by the 'ort' strategy.".to_string(),
+    };
+    let agent_session_wt_delete = dc_ai::WorktreeDeletionReport {
+        removed: true,
+        requires_force: false,
+        unmerged_commits: 0,
+        dirty_files: 0,
+        branch_deleted: true,
+        worktree_path: Some("/config/worktrees/abc/asess-1001".to_string()),
+        message: "Removed worktree cleanly.".to_string(),
+    };
+    let agent_session_hub_event = dc_ai::AgentSessionHubEvent::SessionUpdated {
+        session: Box::new(agent_session_summary.clone()),
+    };
+    let req_create_agent_session = dc_ai::CreateAgentSessionRequest {
+        workspace_root: "/workspace".to_string(),
+        title: "Add multiply helper".to_string(),
+        prompt: "Implement multiply".to_string(),
+        agent_kind: dc_ai::AgentSessionKind::BuiltIn,
+        agent_id: "builtin".to_string(),
+        agent_label: Some("Built-in".to_string()),
+        provider_id: None,
+        model: None,
+        isolation: dc_ai::SessionIsolationMode::Worktree,
+        worktree_base_policy: dc_ai::WorktreeBasePolicy::CleanHead,
+        mode: dc_ai::AgentMode::Execute,
+        approval_policy: dc_ai::AgentApprovalPolicy::Ask,
+        budget: None,
+        setup_command_override: None,
+        copy_ignored_files_override: None,
+        gate_config: None,
+        comparison_group_id: None,
+        entry_source: Some("sessionsCenter".to_string()),
+        auto_start: true,
+    };
+
     Ok(json!({
         "ideBackend": {
             "appInfo": ser(&app_info)?,
@@ -1918,6 +2031,14 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "elicitationRequest": ser(&mcp_elicitation_request)?,
             "projectEntry": ser(&mcp_project_entry)?,
         },
+        "agentSessions": {
+            "settings": ser(&agent_sessions_settings)?,
+            "summary": ser(&agent_session_summary)?,
+            "reviewDiff": ser(&agent_session_review)?,
+            "integrationResult": ser(&agent_session_integration)?,
+            "worktreeDeletion": ser(&agent_session_wt_delete)?,
+            "hubEvent": ser(&agent_session_hub_event)?,
+        },
         "requests": {
             "launchConfiguration": ser(&req_launch_config)?,
             "breakpoint": ser(&debug_breakpoint)?,
@@ -1928,6 +2049,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "createGist": ser(&req_create_gist)?,
             "thinkingConfig": ser(&req_thinking_config)?,
             "acpStartSession": ser(&req_acp_start)?,
+            "createAgentSession": ser(&req_create_agent_session)?,
         },
     }))
 }
@@ -1994,6 +2116,8 @@ fn run() -> Result<(), String> {
                ActiveSshTunnelInfo,\n\
                AgentBudgetStatus,\n\
                AgentRollbackResult,\n\
+               AgentSessionGlobalSettings,\n\
+               AgentSessionHubEvent,\n\
                AgentSessionSummary,\n\
                AiCodeReviewFinding,\n\
                ApiExplorerTree,\n\
@@ -2011,6 +2135,7 @@ fn run() -> Result<(), String> {
                ConnectionTestResult,\n\
                ContainerInfo,\n\
                ContainerRunRequest,\n\
+               CreateAgentSessionRequest,\n\
                CreateGistRequest,\n\
                CreateGistResult,\n\
                DaemonStatus,\n\
@@ -2049,6 +2174,7 @@ fn run() -> Result<(), String> {
                LogEntry,\n\
                LspDiagnostic,\n\
                LspServerStatus,\n\
+               ManagedSessionSummary,\n\
                MarketplaceListing,\n\
                MarketplaceSearchResult,\n\
                McpElicitationRequest,\n\
@@ -2069,6 +2195,8 @@ fn run() -> Result<(), String> {
                SandboxStatus,\n\
                ScratchFileEntry,\n\
                SecretFinding,\n\
+               SessionIntegrationResult,\n\
+               SessionReviewDiff,\n\
                SftpEntry,\n\
                ShellProfile,\n\
                ShellSessionInfo,\n\
@@ -2089,6 +2217,7 @@ fn run() -> Result<(), String> {
                WorkspaceState,\n\
                WorkspaceTask,\n\
                WorkspaceTrustState,\n\
+               WorktreeDeletionReport,\n\
              }} from './ipc-types';\n\n\
              export interface RustIpcContractFixtures {{\n\
                ideBackend: {{\n\
@@ -2196,6 +2325,14 @@ fn run() -> Result<(), String> {
                  elicitationRequest: McpElicitationRequest;\n\
                  projectEntry: ProjectMcpServerEntry;\n\
                }};\n\
+               agentSessions: {{\n\
+                 settings: AgentSessionGlobalSettings;\n\
+                 summary: ManagedSessionSummary;\n\
+                 reviewDiff: SessionReviewDiff;\n\
+                 integrationResult: SessionIntegrationResult;\n\
+                 worktreeDeletion: WorktreeDeletionReport;\n\
+                 hubEvent: AgentSessionHubEvent;\n\
+               }};\n\
                requests: {{\n\
                  launchConfiguration: LaunchConfiguration;\n\
                  breakpoint: BreakpointSpec;\n\
@@ -2206,6 +2343,7 @@ fn run() -> Result<(), String> {
                  createGist: CreateGistRequest;\n\
                  thinkingConfig: ThinkingConfig;\n\
                  acpStartSession: AcpStartSessionRequest;\n\
+                 createAgentSession: CreateAgentSessionRequest;\n\
                }};\n\
              }}\n\n\
              export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {pretty};\n"

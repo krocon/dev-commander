@@ -11,6 +11,8 @@ import type {
   ActiveSshTunnelInfo,
   AgentBudgetStatus,
   AgentRollbackResult,
+  AgentSessionGlobalSettings,
+  AgentSessionHubEvent,
   AgentSessionSummary,
   AiCodeReviewFinding,
   ApiExplorerTree,
@@ -28,6 +30,7 @@ import type {
   ConnectionTestResult,
   ContainerInfo,
   ContainerRunRequest,
+  CreateAgentSessionRequest,
   CreateGistRequest,
   CreateGistResult,
   DaemonStatus,
@@ -66,6 +69,7 @@ import type {
   LogEntry,
   LspDiagnostic,
   LspServerStatus,
+  ManagedSessionSummary,
   MarketplaceListing,
   MarketplaceSearchResult,
   McpElicitationRequest,
@@ -86,6 +90,8 @@ import type {
   SandboxStatus,
   ScratchFileEntry,
   SecretFinding,
+  SessionIntegrationResult,
+  SessionReviewDiff,
   SftpEntry,
   ShellProfile,
   ShellSessionInfo,
@@ -106,6 +112,7 @@ import type {
   WorkspaceState,
   WorkspaceTask,
   WorkspaceTrustState,
+  WorktreeDeletionReport,
 } from './ipc-types';
 
 export interface RustIpcContractFixtures {
@@ -222,6 +229,14 @@ export interface RustIpcContractFixtures {
     elicitationRequest: McpElicitationRequest;
     projectEntry: ProjectMcpServerEntry;
   };
+  agentSessions: {
+    settings: AgentSessionGlobalSettings;
+    summary: ManagedSessionSummary;
+    reviewDiff: SessionReviewDiff;
+    integrationResult: SessionIntegrationResult;
+    worktreeDeletion: WorktreeDeletionReport;
+    hubEvent: AgentSessionHubEvent;
+  };
   requests: {
     launchConfiguration: LaunchConfiguration;
     breakpoint: BreakpointSpec;
@@ -232,6 +247,7 @@ export interface RustIpcContractFixtures {
     createGist: CreateGistRequest;
     thinkingConfig: ThinkingConfig;
     acpStartSession: AcpStartSessionRequest;
+    createAgentSession: CreateAgentSessionRequest;
   };
 }
 
@@ -2074,6 +2090,176 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       workspaceTrusted: true,
     },
   },
+  agentSessions: {
+    settings: {
+      maxConcurrentSessions: 4,
+      globalBudgetUsd: 10.0,
+      globalBudgetTokens: 1000000,
+      defaultIsolation: 'worktree',
+      defaultWorktreeBasePolicy: 'cleanHead',
+      copyIgnoredFiles: ['.env', '.env.local'],
+      defaultGates: {
+        runTests: true,
+        runLint: false,
+        runBuild: false,
+      },
+    },
+    summary: {
+      id: 'asess-1001',
+      title: 'Add multiply helper',
+      workspaceRoot: '/workspace',
+      effectiveRoot: '/config/worktrees/abc/asess-1001',
+      agentKind: 'acp',
+      agentId: 'project:fake-acp',
+      agentLabel: 'Fake ACP E2E',
+      isolation: 'worktree',
+      branchName: 'agent/add-multiply-1001',
+      worktreePath: '/config/worktrees/abc/asess-1001',
+      status: 'completed',
+      changedFilesCount: 1,
+      additions: 4,
+      deletions: 0,
+      gates: {
+        tests: {
+          kind: 'tests',
+          enabled: true,
+          status: 'pending',
+          durationMs: 0,
+          summary: 'Not run yet',
+          outputTail: '',
+        },
+        lint: {
+          kind: 'lint',
+          enabled: false,
+          status: 'skipped',
+          durationMs: 0,
+          summary: 'Disabled',
+          outputTail: '',
+        },
+        build: {
+          kind: 'build',
+          enabled: false,
+          status: 'skipped',
+          durationMs: 0,
+          summary: 'Disabled',
+          outputTail: '',
+        },
+        allEnabledPassed: false,
+      },
+      usedTokens: 1200,
+      usedCostUsd: 0.012,
+      costKnown: true,
+      durationMs: 4200,
+      createdAtMs: 1700000000000,
+      updatedAtMs: 1700000004200,
+      archived: false,
+      comparisonGroupId: 'cmp-1',
+      entrySource: 'sessionsCenter',
+    },
+    reviewDiff: {
+      sessionId: 'asess-1001',
+      effectiveRoot: '/config/worktrees/abc/asess-1001',
+      baseCommit: 'deadbeef',
+      branchName: 'agent/add-multiply-1001',
+      files: [
+        {
+          filePath: 'src/math.ts',
+          originalContent: 'export const x = 1;\n',
+          proposedContent: 'export const x = 1;\nexport const y = 2;\n',
+          addedLines: 1,
+          removedLines: 0,
+          hunks: [
+            {
+              id: 'hunk-1',
+              oldStart: 2,
+              oldLines: 0,
+              newStart: 2,
+              newLines: 1,
+              oldText: '',
+              newText: 'export const y = 2;\n',
+              status: 'pending',
+            },
+          ],
+          status: 'pending',
+          preAppliedOnDisk: false,
+        },
+      ],
+      totalAdditions: 1,
+      totalDeletions: 0,
+    },
+    integrationResult: {
+      integrated: true,
+      strategy: 'merge',
+      hasConflicts: false,
+      conflictingFiles: [],
+      commitHash: 'cafebabe',
+      output: "Merge made by the 'ort' strategy.",
+    },
+    worktreeDeletion: {
+      removed: true,
+      requiresForce: false,
+      unmergedCommits: 0,
+      dirtyFiles: 0,
+      branchDeleted: true,
+      worktreePath: '/config/worktrees/abc/asess-1001',
+      message: 'Removed worktree cleanly.',
+    },
+    hubEvent: {
+      kind: 'sessionUpdated',
+      session: {
+        id: 'asess-1001',
+        title: 'Add multiply helper',
+        workspaceRoot: '/workspace',
+        effectiveRoot: '/config/worktrees/abc/asess-1001',
+        agentKind: 'acp',
+        agentId: 'project:fake-acp',
+        agentLabel: 'Fake ACP E2E',
+        isolation: 'worktree',
+        branchName: 'agent/add-multiply-1001',
+        worktreePath: '/config/worktrees/abc/asess-1001',
+        status: 'completed',
+        changedFilesCount: 1,
+        additions: 4,
+        deletions: 0,
+        gates: {
+          tests: {
+            kind: 'tests',
+            enabled: true,
+            status: 'pending',
+            durationMs: 0,
+            summary: 'Not run yet',
+            outputTail: '',
+          },
+          lint: {
+            kind: 'lint',
+            enabled: false,
+            status: 'skipped',
+            durationMs: 0,
+            summary: 'Disabled',
+            outputTail: '',
+          },
+          build: {
+            kind: 'build',
+            enabled: false,
+            status: 'skipped',
+            durationMs: 0,
+            summary: 'Disabled',
+            outputTail: '',
+          },
+          allEnabledPassed: false,
+        },
+        usedTokens: 1200,
+        usedCostUsd: 0.012,
+        costKnown: true,
+        durationMs: 4200,
+        createdAtMs: 1700000000000,
+        updatedAtMs: 1700000004200,
+        archived: false,
+        comparisonGroupId: 'cmp-1',
+        entrySource: 'sessionsCenter',
+      },
+    },
+  },
   requests: {
     launchConfiguration: {
       name: 'Node Debug Target',
@@ -2147,6 +2333,20 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       agentId: 'claude-code',
       workspaceRoot: '/workspace',
       extraEnv: {},
+    },
+    createAgentSession: {
+      workspaceRoot: '/workspace',
+      title: 'Add multiply helper',
+      prompt: 'Implement multiply',
+      agentKind: 'builtIn',
+      agentId: 'builtin',
+      agentLabel: 'Built-in',
+      isolation: 'worktree',
+      worktreeBasePolicy: 'cleanHead',
+      mode: 'execute',
+      approvalPolicy: 'ask',
+      entrySource: 'sessionsCenter',
+      autoStart: true,
     },
   },
 };

@@ -25,7 +25,7 @@ use tauri::State;
 use tauri::ipc::Channel;
 use tokio::sync::broadcast;
 
-fn paths_match(a: &Path, b: &Path) -> bool {
+pub(crate) fn paths_match(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
@@ -130,7 +130,15 @@ impl AcpHost for IdeAcpHost {
 
 /// Resolves the `workspace_root` bound to `session_id` (if active) so dangerous session
 /// commands pass it directly to `require_trusted_workspace_or_active`.
+/// For managed worktree sessions, resolves to the authoritative source workspace root.
 async fn session_workspace_root(session_id: &str, state: &BackendState) -> Option<String> {
+    if let Some(src_ws) = state
+        .session_hub
+        .source_workspace_for_session(session_id)
+        .await
+    {
+        return Some(src_ws);
+    }
     state
         .acp_manager
         .get(session_id)
@@ -149,7 +157,7 @@ fn ensure_public_registry_enabled(user_settings: &AcpRegistrySettings) -> DcResu
     Ok(())
 }
 
-fn resolve_agent_descriptor(
+pub(crate) fn resolve_agent_descriptor(
     discovered: Vec<AcpAgentDescriptor>,
     agent_id: &str,
     user_settings: &AcpRegistrySettings,
@@ -410,7 +418,7 @@ pub async fn acp_stop_session(
     Ok(state.acp_manager.stop_session(&session_id).await)
 }
 
-fn live_ide_mcp_endpoint(state: &BackendState) -> Option<IdeMcpServerEndpoint> {
+pub(crate) fn live_ide_mcp_endpoint(state: &BackendState) -> Option<IdeMcpServerEndpoint> {
     state
         .ide_mcp_server
         .running_endpoint_and_token()

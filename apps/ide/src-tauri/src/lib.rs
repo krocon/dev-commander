@@ -20,6 +20,7 @@ mod lsp_commands;
 mod mcp_commands;
 mod menu;
 mod platform_wave4_commands;
+mod session_commands;
 mod sql_docker_commands;
 mod trust;
 mod wave2_commands;
@@ -615,6 +616,25 @@ pub fn run() {
             platform_wave4_commands::collab_update_ignore_pattern,
             platform_wave4_commands::collab_guest_join,
             platform_wave4_commands::collab_guest_leave,
+            session_commands::agent_session_get_settings,
+            session_commands::agent_session_save_settings,
+            session_commands::agent_session_list,
+            session_commands::agent_session_get,
+            session_commands::agent_session_subscribe_events,
+            session_commands::agent_session_create_and_start,
+            session_commands::agent_session_start_multi,
+            session_commands::agent_session_send_prompt,
+            session_commands::agent_session_stop,
+            session_commands::agent_session_resume,
+            session_commands::agent_session_duplicate,
+            session_commands::agent_session_archive,
+            session_commands::agent_session_delete_worktree,
+            session_commands::agent_session_get_review_diff,
+            session_commands::agent_session_apply_review_decision,
+            session_commands::agent_session_send_inline_comment,
+            session_commands::agent_session_run_gates,
+            session_commands::agent_session_integrate,
+            session_commands::agent_session_create_pr,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {
@@ -624,6 +644,7 @@ pub fn run() {
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 let state = app_handle.state::<commands::BackendState>();
+                state.session_hub.cancel_all_sync();
                 state.acp_manager.stop_all_sync();
                 state.ai_registry.mcp_manager.stop_all_sync();
                 state.ide_mcp_server.stop_sync();

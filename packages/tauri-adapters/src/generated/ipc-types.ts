@@ -530,6 +530,25 @@ export const IDE_IPC_COMMANDS = [
   'collab_update_ignore_pattern',
   'collab_guest_join',
   'collab_guest_leave',
+  'agent_session_get_settings',
+  'agent_session_save_settings',
+  'agent_session_list',
+  'agent_session_get',
+  'agent_session_subscribe_events',
+  'agent_session_create_and_start',
+  'agent_session_start_multi',
+  'agent_session_send_prompt',
+  'agent_session_stop',
+  'agent_session_resume',
+  'agent_session_duplicate',
+  'agent_session_archive',
+  'agent_session_delete_worktree',
+  'agent_session_get_review_diff',
+  'agent_session_apply_review_decision',
+  'agent_session_send_inline_comment',
+  'agent_session_run_gates',
+  'agent_session_integrate',
+  'agent_session_create_pr',
 ] as const;
 
 export type IdeIpcCommandName = (typeof IDE_IPC_COMMANDS)[number];
@@ -795,6 +814,8 @@ export type AdapterDiscoverySource =
 
 export type AdapterTransportKind = 'stdio' | 'tcpServer' | 'tcpAttach';
 
+export type AgentApprovalPolicy = 'ask' | 'allowlist' | 'auto';
+
 export interface AgentBudgetConfig {
   maxTokens: number;
   maxCostUsd?: number | null;
@@ -878,6 +899,35 @@ export interface AgentRollbackResult {
   restoredFiles: number;
   session?: PersistedAgentSession | null;
 }
+
+export interface AgentSessionGlobalSettings {
+  maxConcurrentSessions: number;
+  globalBudgetUsd?: number | null;
+  globalBudgetTokens?: number | null;
+  worktreeBaseDir?: string | null;
+  defaultIsolation: SessionIsolationMode;
+  defaultWorktreeBasePolicy: WorktreeBasePolicy;
+  setupCommand?: string | null;
+  copyIgnoredFiles: string[];
+  defaultGates: SessionGateConfig;
+}
+
+export type AgentSessionHubEvent =
+  | { kind: 'sessionUpdated'; session: ManagedSessionSummary }
+  | { kind: 'transcriptAppended'; session_id: string; entry: AgentTranscriptEntry }
+  | { kind: 'streamDelta'; session_id: string; channel: string; text: string }
+  | {
+      kind: 'approvalRequested';
+      session_id: string;
+      request_id: string;
+      title: string;
+      preview: string | null;
+      agent_kind: AgentSessionKind;
+    }
+  | { kind: 'gatesUpdated'; session_id: string; gates: SessionGateSuiteResult }
+  | { kind: 'sessionDeleted'; session_id: string };
+
+export type AgentSessionKind = 'builtIn' | 'acp';
 
 export type AgentSessionStatus =
   | 'idle'
@@ -1644,6 +1694,28 @@ export type CrdtOp =
   | { kind: 'delete'; op_id: OpId; target: OpId; actor: number }
   | { kind: 'undelete'; op_id: OpId; target: OpId; actor: number };
 
+export interface CreateAgentSessionRequest {
+  workspaceRoot: string;
+  title: string;
+  prompt: string;
+  agentKind: AgentSessionKind;
+  agentId: string;
+  agentLabel?: string | null;
+  providerId?: string | null;
+  model?: string | null;
+  isolation: SessionIsolationMode;
+  worktreeBasePolicy: WorktreeBasePolicy;
+  mode: AgentMode;
+  approvalPolicy: AgentApprovalPolicy;
+  budget?: AgentBudgetConfig | null;
+  setupCommandOverride?: string | null;
+  copyIgnoredFilesOverride?: string[] | null;
+  gateConfig?: SessionGateConfig | null;
+  comparisonGroupId?: string | null;
+  entrySource?: string | null;
+  autoStart: boolean;
+}
+
 export interface CreateGistRequest {
   provider: GistProvider;
   fileName: string;
@@ -1661,6 +1733,23 @@ export interface CreateGistResult {
   visibility: GistVisibility;
   fileName: string;
   isMock: boolean;
+}
+
+export interface CreatePullRequestRequest {
+  title: string;
+  body: string;
+  headBranch: string;
+  baseBranch?: string | null;
+  draft: boolean;
+  pushBranch: boolean;
+}
+
+export interface CreatePullRequestResult {
+  provider: PullRequestProvider;
+  url: string;
+  headBranch: string;
+  baseBranch?: string | null;
+  output: string;
 }
 
 export interface CssBoxEdges {
@@ -2306,6 +2395,16 @@ export interface FunctionComplexityMetric {
   cognitiveComplexity: number;
 }
 
+export interface GateCheckResult {
+  kind: SessionGateKind;
+  enabled: boolean;
+  status: SessionGateStatus;
+  durationMs: number;
+  summary: string;
+  outputTail: string;
+  ranAtMs?: number | null;
+}
+
 export interface GeneratedFile {
   relPath: string;
   content: string;
@@ -2732,6 +2831,16 @@ export interface InlineDebugValue {
   value: string;
   varType?: string | null;
   changed: boolean;
+}
+
+export interface InlineReviewCommentRequest {
+  workspaceRoot: string;
+  sessionId: string;
+  filePath: string;
+  line: number;
+  hunkHeader?: string | null;
+  diffExcerpt?: string | null;
+  comment: string;
 }
 
 export interface InlineSegment {
@@ -3340,6 +3449,94 @@ export interface LspWorkspaceEditPreview {
   warnings: string[];
 }
 
+export interface ManagedAgentSession {
+  id: string;
+  workspaceRoot: string;
+  effectiveRoot: string;
+  title: string;
+  agentKind: AgentSessionKind;
+  agentId: string;
+  agentLabel: string;
+  providerId?: string | null;
+  model?: string | null;
+  acpSessionId?: string | null;
+  isolation: SessionIsolationMode;
+  worktreeBasePolicy: WorktreeBasePolicy;
+  worktreePath?: string | null;
+  branchName?: string | null;
+  baseCommit?: string | null;
+  baseBranch?: string | null;
+  status: ManagedSessionStatus;
+  statusDetail?: string | null;
+  mode: AgentMode;
+  approvalPolicy: AgentApprovalPolicy;
+  createdAtMs: number;
+  updatedAtMs: number;
+  startedAtMs?: number | null;
+  finishedAtMs?: number | null;
+  durationMs: number;
+  usedTokens: number;
+  usedCostUsd: number;
+  costKnown: boolean;
+  budgetConfig: AgentBudgetConfig;
+  changedFilesCount: number;
+  additions: number;
+  deletions: number;
+  gates: SessionGateSuiteResult;
+  gateConfig: SessionGateConfig;
+  comparisonGroupId?: string | null;
+  entrySource?: string | null;
+  initialPrompt: string;
+  transcript: AgentTranscriptEntry[];
+  changeSet?: AiChangeSet | null;
+  setupOutput?: string | null;
+  copiedIgnoredFiles: string[];
+  archived: boolean;
+  integratedAtMs?: number | null;
+  integrationStrategy?: SessionIntegrationStrategy | null;
+  pullRequestUrl?: string | null;
+}
+
+export type ManagedSessionStatus =
+  | 'idle'
+  | 'running'
+  | 'awaitingApproval'
+  | 'awaitingInput'
+  | 'completed'
+  | 'interrupted'
+  | 'cancelled'
+  | 'error'
+  | 'archived';
+
+export interface ManagedSessionSummary {
+  id: string;
+  title: string;
+  workspaceRoot: string;
+  effectiveRoot: string;
+  agentKind: AgentSessionKind;
+  agentId: string;
+  agentLabel: string;
+  isolation: SessionIsolationMode;
+  branchName?: string | null;
+  worktreePath?: string | null;
+  status: ManagedSessionStatus;
+  statusDetail?: string | null;
+  changedFilesCount: number;
+  additions: number;
+  deletions: number;
+  gates: SessionGateSuiteResult;
+  usedTokens: number;
+  usedCostUsd: number;
+  costKnown: boolean;
+  durationMs: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  archived: boolean;
+  comparisonGroupId?: string | null;
+  entrySource?: string | null;
+  pullRequestUrl?: string | null;
+}
+
 export type MarkdownViewMode = 'source' | 'split' | 'preview';
 
 export type MarketplaceCategory =
@@ -3613,6 +3810,14 @@ export type ModelThinkingMode =
   | 'geminiThinkingLevel'
   | 'geminiThinkingBudget';
 
+export interface MultiAgentTargetSpec {
+  agentKind: AgentSessionKind;
+  agentId: string;
+  agentLabel?: string | null;
+  providerId?: string | null;
+  model?: string | null;
+}
+
 export interface NamedLayoutPreset {
   id: string;
   name: string;
@@ -3784,6 +3989,8 @@ export interface ProviderCredentialStatus {
   capabilities: AiProviderCapabilities;
 }
 
+export type PullRequestProvider = 'gitHub' | 'gitLab';
+
 export interface QueryResult {
   columns: string[];
   rows: SqlCellValue[][];
@@ -3942,6 +4149,59 @@ export interface SecretFinding {
 export type ServerDiscoverySource =
   'workspaceNodeModules' | 'workspaceVenv' | 'systemPath' | 'rustup' | 'javaEnv';
 
+export interface SessionCreatePrRequest {
+  workspaceRoot: string;
+  sessionId: string;
+  title: string;
+  body: string;
+  baseBranch?: string | null;
+  draft: boolean;
+  pushBranch: boolean;
+}
+
+export interface SessionGateConfig {
+  runTests: boolean;
+  testsCommand?: string | null;
+  runLint: boolean;
+  lintCommand?: string | null;
+  runBuild: boolean;
+  buildCommand?: string | null;
+}
+
+export type SessionGateKind = 'tests' | 'lint' | 'build';
+
+export type SessionGateStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped';
+
+export interface SessionGateSuiteResult {
+  tests: GateCheckResult;
+  lint: GateCheckResult;
+  build: GateCheckResult;
+  allEnabledPassed: boolean;
+}
+
+export interface SessionIntegrationResult {
+  integrated: boolean;
+  strategy: SessionIntegrationStrategy;
+  hasConflicts: boolean;
+  conflictingFiles: string[];
+  commitHash?: string | null;
+  output: string;
+}
+
+export type SessionIntegrationStrategy = 'merge' | 'rebase' | 'cherryPick';
+
+export type SessionIsolationMode = 'workspace' | 'worktree';
+
+export interface SessionReviewDiff {
+  sessionId: string;
+  effectiveRoot: string;
+  baseCommit?: string | null;
+  branchName?: string | null;
+  files: AiFilePatch[];
+  totalAdditions: number;
+  totalDeletions: number;
+}
+
 export interface SftpEntry {
   name: string;
   path: string;
@@ -4090,6 +4350,18 @@ export interface SsrMatch {
   matchedText: string;
   replacementPreview: string;
   captures: Record<string, string>;
+}
+
+export interface StartMultiAgentRequest {
+  workspaceRoot: string;
+  title: string;
+  prompt: string;
+  targets: MultiAgentTargetSpec[];
+  worktreeBasePolicy: WorktreeBasePolicy;
+  mode: AgentMode;
+  approvalPolicy: AgentApprovalPolicy;
+  gateConfig?: SessionGateConfig | null;
+  entrySource?: string | null;
 }
 
 export interface StaticServerInfo {
@@ -4374,6 +4646,18 @@ export interface WorkspaceTrustState {
   trustAll: boolean;
 }
 
+export type WorktreeBasePolicy = 'cleanHead' | 'stashCopy';
+
+export interface WorktreeDeletionReport {
+  removed: boolean;
+  requiresForce: boolean;
+  unmergedCommits: number;
+  dirtyFiles: number;
+  branchDeleted: boolean;
+  worktreePath?: string | null;
+  message: string;
+}
+
 export interface WorktreeInfo {
   path: string;
   headHash: string;
@@ -4381,6 +4665,16 @@ export interface WorktreeInfo {
   isBare: boolean;
   isMain: boolean;
   isDetached: boolean;
+}
+
+export interface WorktreeProvisionOutcome {
+  worktreePath: string;
+  branchName: string;
+  baseCommit: string;
+  baseBranch?: string | null;
+  stashCopied: boolean;
+  copiedIgnoredFiles: string[];
+  setupOutput?: string | null;
 }
 
 export type ZeroConfigLaunchRequest =

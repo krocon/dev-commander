@@ -14,7 +14,14 @@ import {
   type ActiveSshTunnelInfo,
   type AgentBudgetStatus,
   type AgentRollbackResult,
+  type AgentSessionGlobalSettings,
+  type AgentSessionHubEvent,
   type AgentSessionSummary,
+  type CreateAgentSessionRequest,
+  type ManagedSessionSummary,
+  type SessionIntegrationResult,
+  type SessionReviewDiff,
+  type WorktreeDeletionReport,
   type AiCodeReviewFinding,
   type ApiExplorerTree,
   type AppInfo,
@@ -114,6 +121,7 @@ import { TauriShellBackend } from '@dev-commander/tauri-adapters/shell';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
 import {
+  TauriAgentSessionsBackend,
   TauriAiAgentBackend,
   TauriAiBackend,
   TauriArchitectureBackend,
@@ -1131,5 +1139,56 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect((await backend.discoverProjectMcpServers('/workspace'))[0]?.sourceFile).toBe(
       '.mcp.json',
     );
+  });
+
+  it('29. TauriAgentSessionsBackend maps real Rust Prompt-015 Parallel Agent Sessions, Worktree, Review, Gates & Integration fixtures', async () => {
+    const fx = RUST_IPC_CONTRACT_FIXTURES.agentSessions;
+    const settings = fx.settings satisfies AgentSessionGlobalSettings;
+    const summary = fx.summary satisfies ManagedSessionSummary;
+    const reviewDiff = fx.reviewDiff satisfies SessionReviewDiff;
+    const integration = fx.integrationResult satisfies SessionIntegrationResult;
+    const wtDel = fx.worktreeDeletion satisfies WorktreeDeletionReport;
+    const hubEvent = fx.hubEvent satisfies AgentSessionHubEvent;
+    const createReq = RUST_IPC_CONTRACT_FIXTURES.requests
+      .createAgentSession satisfies CreateAgentSessionRequest;
+
+    expect(createReq.isolation).toBe('worktree');
+    expect(createReq.worktreeBasePolicy).toBe('cleanHead');
+
+    mockTauri((cmd, _args, emitChannel) => {
+      switch (cmd) {
+        case 'agent_session_get_settings':
+          return settings;
+        case 'agent_session_list':
+          return [summary];
+        case 'agent_session_get_review_diff':
+          return reviewDiff;
+        case 'agent_session_integrate':
+          return integration;
+        case 'agent_session_delete_worktree':
+          return wtDel;
+        case 'agent_session_subscribe_events':
+          emitChannel(1, hubEvent);
+          return undefined;
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    const backend = new TauriAgentSessionsBackend();
+    expect((await backend.getSettings()).maxConcurrentSessions).toBe(4);
+    expect((await backend.listSessions('/workspace'))[0]?.branchName).toBe(
+      'agent/add-multiply-1001',
+    );
+    expect((await backend.getReviewDiff('/workspace', 'asess-1001')).files[0]?.filePath).toBe(
+      'src/math.ts',
+    );
+    expect((await backend.integrate('/workspace', 'asess-1001', 'merge')).integrated).toBe(true);
+    expect((await backend.deleteWorktree('/workspace', 'asess-1001', true, false)).removed).toBe(
+      true,
+    );
+    const received: string[] = [];
+    await backend.subscribeEvents((ev) => received.push(ev.kind));
+    expect(received).toEqual(['sessionUpdated']);
   });
 });

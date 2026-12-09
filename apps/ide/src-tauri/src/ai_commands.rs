@@ -46,11 +46,11 @@ use tauri::State;
 use tauri::ipc::Channel;
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 
-struct ActiveAgentControl {
-    cancel: CancellationHandle,
-    pending_approvals: Arc<AsyncMutex<HashMap<String, oneshot::Sender<bool>>>>,
-    pending_plan: Arc<AsyncMutex<Option<oneshot::Sender<AgentPlanDecision>>>>,
-    pending_budget: Arc<AsyncMutex<Option<oneshot::Sender<AgentBudgetDecision>>>>,
+pub(crate) struct ActiveAgentControl {
+    pub(crate) cancel: CancellationHandle,
+    pub(crate) pending_approvals: Arc<AsyncMutex<HashMap<String, oneshot::Sender<bool>>>>,
+    pub(crate) pending_plan: Arc<AsyncMutex<Option<oneshot::Sender<AgentPlanDecision>>>>,
+    pub(crate) pending_budget: Arc<AsyncMutex<Option<oneshot::Sender<AgentBudgetDecision>>>>,
 }
 
 /// Shared native AI, Agent, and MCP runtime owned by [`BackendState`].
@@ -61,7 +61,7 @@ pub struct AiRuntimeRegistry {
     pub inline_completion: Arc<InlineCompletionCoordinator>,
     pub model_discovery: Arc<ModelDiscoveryCache>,
     active_streams: AsyncMutex<HashMap<String, CancellationHandle>>,
-    active_agents: AsyncMutex<HashMap<String, ActiveAgentControl>>,
+    pub(crate) active_agents: Arc<AsyncMutex<HashMap<String, ActiveAgentControl>>>,
     active_claude_login: AsyncMutex<Option<CancellationHandle>>,
     cached_claude_auth: AsyncMutex<Option<CliAuthStatus>>,
     agent_engines: Arc<StdMutex<HashMap<String, AgentSessionEngine>>>,
@@ -78,7 +78,7 @@ impl Default for AiRuntimeRegistry {
             inline_completion: Arc::new(InlineCompletionCoordinator::default()),
             model_discovery: Arc::new(ModelDiscoveryCache::default()),
             active_streams: AsyncMutex::new(HashMap::new()),
-            active_agents: AsyncMutex::new(HashMap::new()),
+            active_agents: Arc::new(AsyncMutex::new(HashMap::new())),
             active_claude_login: AsyncMutex::new(None),
             cached_claude_auth: AsyncMutex::new(None),
             agent_engines: Arc::new(StdMutex::new(HashMap::new())),
@@ -86,11 +86,11 @@ impl Default for AiRuntimeRegistry {
     }
 }
 
-fn history_dir_for_workspace(config_dir: &Path) -> PathBuf {
+pub(crate) fn history_dir_for_workspace(config_dir: &Path) -> PathBuf {
     config_dir.join("local-history")
 }
 
-fn agent_sessions_dir(config_dir: &Path) -> PathBuf {
+pub(crate) fn agent_sessions_dir(config_dir: &Path) -> PathBuf {
     config_dir.join("agent-sessions")
 }
 
@@ -113,13 +113,13 @@ fn paths_match_host(a: &Path, b: &Path) -> bool {
 
 /// Real IDE subsystem host bridging `dc-ai` Agent-Loop v2 tools to live LSP (`dc-lsp`),
 /// native test runner (`dc-test`), and Git (`dc-git`) inside `apps/ide/src-tauri`.
-struct IdeAgentToolHost {
+pub(crate) struct IdeAgentToolHost {
     lsp: Arc<LspOrchestrator>,
     editors: Arc<StdMutex<HashMap<String, EditorSession>>>,
 }
 
 impl IdeAgentToolHost {
-    fn from_state(state: &BackendState) -> Self {
+    pub(crate) fn from_state(state: &BackendState) -> Self {
         Self {
             lsp: Arc::clone(&state.lsp),
             editors: Arc::clone(&state.editors),
@@ -630,7 +630,7 @@ impl AgentToolHost for IdeAgentToolHost {
     }
 }
 
-fn resolve_provider_and_key(
+pub(crate) fn resolve_provider_and_key(
     config_dir: &Path,
     provider_id: Option<&str>,
     workflow: AiWorkflow,

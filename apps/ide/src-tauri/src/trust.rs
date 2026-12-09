@@ -1352,4 +1352,110 @@ mod tests {
         .expect_err("docker_build_image must block relative dockerfile_path escaping context_dir");
         assert_eq!(rel_dockerfile.code, DcErrorCode::PermissionDenied);
     }
+
+    #[tokio::test]
+    async fn restricted_mode_blocks_agent_session_worktree_and_integration_commands() {
+        let cfg = TempDir::new().expect("temp trust dir");
+        let _guard = TestTrustDirGuard::new(cfg.path());
+        let untrusted_dir = TempDir::new().expect("untrusted ws");
+        let untrusted_str = untrusted_dir.path().to_string_lossy().into_owned();
+
+        let app = tauri::test::mock_app();
+        app.manage(BackendState::default());
+        let state = app.state::<BackendState>();
+        state.set_active_workspace_root(Some(untrusted_dir.path().to_path_buf()));
+
+        let err_save = crate::session_commands::agent_session_save_settings(
+            dc_ai::AgentSessionGlobalSettings::default(),
+            state.clone(),
+        )
+        .await
+        .expect_err("agent_session_save_settings must fail in Restricted Mode");
+        assert_eq!(err_save.code, DcErrorCode::PermissionDenied);
+
+        let err_list = crate::session_commands::agent_session_list(
+            untrusted_str.clone(),
+            Some(false),
+            state.clone(),
+        )
+        .await
+        .expect_err("agent_session_list must fail in Restricted Mode");
+        assert_eq!(err_list.code, DcErrorCode::PermissionDenied);
+
+        let err_create = crate::session_commands::agent_session_create_and_start(
+            dc_ai::CreateAgentSessionRequest {
+                workspace_root: untrusted_str.clone(),
+                title: "Blocked".to_string(),
+                prompt: "Do work".to_string(),
+                agent_kind: dc_ai::AgentSessionKind::BuiltIn,
+                agent_id: "builtin".to_string(),
+                agent_label: None,
+                provider_id: None,
+                model: None,
+                isolation: dc_ai::SessionIsolationMode::Worktree,
+                worktree_base_policy: dc_ai::WorktreeBasePolicy::CleanHead,
+                mode: dc_ai::AgentMode::Execute,
+                approval_policy: dc_ai::AgentApprovalPolicy::Ask,
+                budget: None,
+                setup_command_override: None,
+                copy_ignored_files_override: None,
+                gate_config: None,
+                comparison_group_id: None,
+                entry_source: None,
+                auto_start: true,
+            },
+            state.clone(),
+        )
+        .await
+        .expect_err("agent_session_create_and_start must fail in Restricted Mode");
+        assert_eq!(err_create.code, DcErrorCode::PermissionDenied);
+
+        let err_gates = crate::session_commands::agent_session_run_gates(
+            untrusted_str.clone(),
+            "s-1".to_string(),
+            dc_ai::SessionGateConfig::default(),
+            state.clone(),
+        )
+        .await
+        .expect_err("agent_session_run_gates must fail in Restricted Mode");
+        assert_eq!(err_gates.code, DcErrorCode::PermissionDenied);
+
+        let err_integrate = crate::session_commands::agent_session_integrate(
+            untrusted_str.clone(),
+            "s-1".to_string(),
+            dc_ai::SessionIntegrationStrategy::Merge,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("agent_session_integrate must fail in Restricted Mode");
+        assert_eq!(err_integrate.code, DcErrorCode::PermissionDenied);
+
+        let err_del_wt = crate::session_commands::agent_session_delete_worktree(
+            untrusted_str.clone(),
+            "s-1".to_string(),
+            true,
+            true,
+            state.clone(),
+        )
+        .await
+        .expect_err("agent_session_delete_worktree must fail in Restricted Mode");
+        assert_eq!(err_del_wt.code, DcErrorCode::PermissionDenied);
+
+        let err_pr = crate::session_commands::agent_session_create_pr(
+            dc_ai::SessionCreatePrRequest {
+                workspace_root: untrusted_str,
+                session_id: "s-1".to_string(),
+                title: "PR".to_string(),
+                body: "Body".to_string(),
+                base_branch: None,
+                draft: false,
+                push_branch: true,
+            },
+            state,
+        )
+        .await
+        .expect_err("agent_session_create_pr must fail in Restricted Mode");
+        assert_eq!(err_pr.code, DcErrorCode::PermissionDenied);
+    }
 }
