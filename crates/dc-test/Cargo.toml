@@ -9,7 +9,9 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+dc-arch.workspace = true
 dc-core.workspace = true
+dc-lsp.workspace = true
 ignore.workspace = true
 notify.workspace = true
 regex.workspace = true

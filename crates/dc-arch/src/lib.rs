@@ -4,6 +4,7 @@ pub mod algorithms;
 pub mod export;
 pub mod extractor;
 pub mod models;
+pub(crate) mod polyglot;
 
 pub use algorithms::{
     ARCH_RULES_REL_PATH, compute_clustered_positions, compute_coupling_metrics,

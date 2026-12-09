@@ -834,16 +834,7 @@ fn is_test_node(node: &ArchNode) -> bool {
 }
 
 pub(crate) fn is_test_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    let file_name = lower.rsplit('/').next().unwrap_or(&lower);
-    file_name.contains(".spec.")
-        || file_name.contains(".test.")
-        || file_name.ends_with("_test.rs")
-        || file_name.ends_with("_tests.rs")
-        || lower.starts_with("tests/")
-        || lower.contains("/tests/")
-        || lower.starts_with("e2e/")
-        || lower.contains("/e2e/")
+    crate::polyglot::is_polyglot_test_path(path)
 }
 
 fn node_matches_pattern(node_id: &str, node: Option<&ArchNode>, pattern: &str) -> bool {

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// Supported test runner frameworks across JS/TS and Rust workspaces.
+/// Supported test runner frameworks across JS/TS, Rust, Python, Java, Go, .NET, and PHP workspaces.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS,
 )]
@@ -13,10 +13,17 @@ pub enum TestFramework {
     Node,
     Cargo,
     Nextest,
+    Pytest,
+    Unittest,
+    JunitMaven,
+    JunitGradle,
+    GoTest,
+    Dotnet,
+    Phpunit,
 }
 
 impl TestFramework {
-    /// Returns the canonical lowercase identifier for the framework.
+    /// Returns the canonical camelCase identifier for the framework.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Vitest => "vitest",
@@ -25,6 +32,37 @@ impl TestFramework {
             Self::Node => "node",
             Self::Cargo => "cargo",
             Self::Nextest => "nextest",
+            Self::Pytest => "pytest",
+            Self::Unittest => "unittest",
+            Self::JunitMaven => "junitMaven",
+            Self::JunitGradle => "junitGradle",
+            Self::GoTest => "goTest",
+            Self::Dotnet => "dotnet",
+            Self::Phpunit => "phpunit",
+        }
+    }
+
+    /// Parses a user/agent framework hint (case-insensitive, aliases supported).
+    pub fn from_hint(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "vitest" => Some(Self::Vitest),
+            "jest" => Some(Self::Jest),
+            "playwright" | "pw" => Some(Self::Playwright),
+            "node" | "node-test" | "nodetest" | "node_test" => Some(Self::Node),
+            "cargo" | "rust" | "cargo-test" => Some(Self::Cargo),
+            "nextest" | "cargo-nextest" => Some(Self::Nextest),
+            "pytest" | "python" | "py" => Some(Self::Pytest),
+            "unittest" | "py-unittest" | "python-unittest" => Some(Self::Unittest),
+            "junit" | "junit5" | "junit-maven" | "junitmaven" | "maven" | "mvn" | "surefire" => {
+                Some(Self::JunitMaven)
+            }
+            "junit-gradle" | "junitgradle" | "gradle" => Some(Self::JunitGradle),
+            "go" | "gotest" | "go-test" | "go_test" | "golang" => Some(Self::GoTest),
+            "dotnet" | "dotnet-test" | "xunit" | "nunit" | "mstest" | "csharp" | "c#" => {
+                Some(Self::Dotnet)
+            }
+            "phpunit" | "php" => Some(Self::Phpunit),
+            _ => None,
         }
     }
 
@@ -38,6 +76,39 @@ impl TestFramework {
         matches!(
             self,
             Self::Vitest | Self::Jest | Self::Playwright | Self::Node
+        )
+    }
+
+    /// Returns true if this framework executes Python tests.
+    pub fn is_python(self) -> bool {
+        matches!(self, Self::Pytest | Self::Unittest)
+    }
+
+    /// Returns true if this framework executes Java JUnit tests.
+    pub fn is_java(self) -> bool {
+        matches!(self, Self::JunitMaven | Self::JunitGradle)
+    }
+
+    /// Returns true if this framework executes Go tests.
+    pub fn is_go(self) -> bool {
+        matches!(self, Self::GoTest)
+    }
+
+    /// Returns true if this framework executes .NET tests.
+    pub fn is_dotnet(self) -> bool {
+        matches!(self, Self::Dotnet)
+    }
+
+    /// Returns true if this framework executes PHPUnit tests.
+    pub fn is_php(self) -> bool {
+        matches!(self, Self::Phpunit)
+    }
+
+    /// Returns true if this runner supports a native `--watch` / `--continuous` mode.
+    pub fn supports_watch(self) -> bool {
+        matches!(
+            self,
+            Self::Vitest | Self::Jest | Self::Node | Self::JunitGradle | Self::Dotnet
         )
     }
 }
@@ -458,6 +529,10 @@ pub enum CoverageFormat {
     Lcov,
     IstanbulJson,
     LlvmCovJson,
+    CoveragePyJson,
+    CoberturaXml,
+    JacocoXml,
+    GoCoverProfile,
 }
 
 /// Unified code coverage report across LCOV, Istanbul/V8 JSON, and `cargo-llvm-cov` JSON.
@@ -485,6 +560,7 @@ pub enum ImpactReason {
     TestFileModified,
     NamingConvention,
     ImportDependency,
+    ArchImportGraph,
     RustModuleOwnership,
     RustCrateMembership,
     ConfigFallback,

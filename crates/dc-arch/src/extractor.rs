@@ -2,7 +2,8 @@ use crate::algorithms::{finalize_graph_report, is_test_path, load_arch_rules};
 use crate::models::{
     ArchEdge, ArchEdgeKind, ArchGraphLevel, ArchGraphReport, ArchNode, ArchNodeKind, LayoutMode,
 };
-use dc_core::{DcError, DcErrorCode, DcResult, strip_jsonc};
+use crate::polyglot::validate_root_dir;
+use dc_core::{DcResult, strip_jsonc};
 use dc_index::{
     collect_workspace_text_files, detect_language, extract_imports, normalize_rel_path,
 };
@@ -293,11 +294,7 @@ pub fn extract_file_import_graph(root: &Path) -> DcResult<ArchGraphReport> {
         .into_iter()
         .filter_map(|(rel, content)| {
             let lang = detect_language(&rel);
-            if matches!(lang, "typescript" | "javascript" | "rust") {
-                Some((rel, content, lang))
-            } else {
-                None
-            }
+            crate::polyglot::is_graph_source_language(lang).then_some((rel, content, lang))
         })
         .collect();
 
@@ -328,6 +325,13 @@ pub fn extract_file_import_graph(root: &Path) -> DcResult<ArchGraphReport> {
 
     let mut edges = Vec::new();
     let mut seen_edges: HashSet<(String, String, u32)> = HashSet::new();
+    crate::polyglot::append_all_polyglot_edges(
+        root,
+        &source_files,
+        &file_set,
+        &mut seen_edges,
+        &mut edges,
+    );
 
     for (rel, content, lang) in &source_files {
         let imports = extract_imports(rel, lang, content);
@@ -1036,24 +1040,6 @@ pub fn extract_external_lockfile_graph(root: &Path) -> DcResult<ArchGraphReport>
 // ============================================================================
 // Workspace & Manifest Parsers
 // ============================================================================
-
-fn validate_root_dir(root: &Path) -> DcResult<()> {
-    if !root.exists() {
-        return Err(DcError::with_path(
-            DcErrorCode::NotFound,
-            "Workspace directory does not exist",
-            root,
-        ));
-    }
-    if !root.is_dir() {
-        return Err(DcError::with_path(
-            DcErrorCode::InvalidPath,
-            "Workspace path is not a directory",
-            root,
-        ));
-    }
-    Ok(())
-}
 
 fn empty_report(level: ArchGraphLevel) -> ArchGraphReport {
     ArchGraphReport {

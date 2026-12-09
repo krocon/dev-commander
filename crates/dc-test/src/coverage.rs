@@ -9,20 +9,20 @@ use std::fs;
 use std::path::Path;
 
 #[derive(Default)]
-struct FileAccumulator {
-    line_hits: BTreeMap<u32, u64>,
-    branches: BTreeMap<(u32, u32, u32), u64>,
-    functions: BTreeMap<String, u64>,
-    fallback_functions_total: Option<usize>,
-    fallback_functions_covered: Option<usize>,
-    fallback_lines_total: Option<usize>,
-    fallback_lines_covered: Option<usize>,
-    fallback_branches_total: Option<usize>,
-    fallback_branches_covered: Option<usize>,
+pub(crate) struct FileAccumulator {
+    pub(crate) line_hits: BTreeMap<u32, u64>,
+    pub(crate) branches: BTreeMap<(u32, u32, u32), u64>,
+    pub(crate) functions: BTreeMap<String, u64>,
+    pub(crate) fallback_functions_total: Option<usize>,
+    pub(crate) fallback_functions_covered: Option<usize>,
+    pub(crate) fallback_lines_total: Option<usize>,
+    pub(crate) fallback_lines_covered: Option<usize>,
+    pub(crate) fallback_branches_total: Option<usize>,
+    pub(crate) fallback_branches_covered: Option<usize>,
 }
 
 impl FileAccumulator {
-    fn add_line_hit(&mut self, line: u32, hits: u64) {
+    pub(crate) fn add_line_hit(&mut self, line: u32, hits: u64) {
         if line == 0 {
             return;
         }
@@ -32,7 +32,7 @@ impl FileAccumulator {
             .or_insert(hits);
     }
 
-    fn set_max_line_hit(&mut self, line: u32, hits: u64) {
+    pub(crate) fn set_max_line_hit(&mut self, line: u32, hits: u64) {
         if line == 0 {
             return;
         }
@@ -42,7 +42,7 @@ impl FileAccumulator {
             .or_insert(hits);
     }
 
-    fn add_branch_hit(&mut self, line: u32, block: u32, branch: u32, hits: u64) {
+    pub(crate) fn add_branch_hit(&mut self, line: u32, block: u32, branch: u32, hits: u64) {
         if line == 0 {
             return;
         }
@@ -52,11 +52,11 @@ impl FileAccumulator {
             .or_insert(hits);
     }
 
-    fn register_function(&mut self, name: String) {
+    pub(crate) fn register_function(&mut self, name: String) {
         self.functions.entry(name).or_insert(0);
     }
 
-    fn add_function_hit(&mut self, name: String, hits: u64) {
+    pub(crate) fn add_function_hit(&mut self, name: String, hits: u64) {
         self.functions
             .entry(name)
             .and_modify(|cur| *cur = cur.saturating_add(hits))
@@ -162,7 +162,7 @@ impl FileAccumulator {
     }
 }
 
-fn assemble_report(
+pub(crate) fn assemble_report(
     format: CoverageFormat,
     accumulators: BTreeMap<String, FileAccumulator>,
 ) -> CoverageReport {
@@ -583,14 +583,48 @@ pub fn parse_llvm_cov_json(input: &str) -> DcResult<CoverageReport> {
     Ok(assemble_report(CoverageFormat::LlvmCovJson, files))
 }
 
-/// Auto-detects coverage format (LCOV, Istanbul JSON, or `cargo-llvm-cov` JSON) and parses it.
+/// Auto-detects coverage format (LCOV, Istanbul JSON, `cargo-llvm-cov` JSON, `coverage.py` JSON,
+/// Cobertura XML, JaCoCo XML, or Go `coverprofile`) and parses it.
 pub fn parse_coverage_auto(path_hint: Option<&Path>, content: &str) -> DcResult<CoverageReport> {
+    parse_coverage_auto_in_workspace(path_hint, content, None)
+}
+
+/// Auto-detects and parses a coverage report while normalizing paths relative to `workspace_root`.
+pub fn parse_coverage_auto_in_workspace(
+    path_hint: Option<&Path>,
+    content: &str,
+    workspace_root: Option<&Path>,
+) -> DcResult<CoverageReport> {
     let trimmed = content.trim_start();
     if let Some(path) = path_hint
         && let Some(ext) = path.extension().and_then(|e| e.to_str())
-        && (ext.eq_ignore_ascii_case("info") || ext.eq_ignore_ascii_case("lcov"))
     {
-        return parse_lcov(content);
+        if ext.eq_ignore_ascii_case("info") || ext.eq_ignore_ascii_case("lcov") {
+            return parse_lcov(content);
+        }
+        if ext.eq_ignore_ascii_case("out") && trimmed.starts_with("mode:") {
+            return crate::coverage_ext::parse_go_coverprofile(content, workspace_root);
+        }
+    }
+
+    if trimmed.starts_with("mode:") {
+        return crate::coverage_ext::parse_go_coverprofile(content, workspace_root);
+    }
+
+    if trimmed.starts_with('<') {
+        let lower_head: String = trimmed
+            .chars()
+            .take(512)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if lower_head.contains("<report") || lower_head.contains("jacoco") {
+            return crate::coverage_ext::parse_jacoco_xml(content, workspace_root);
+        }
+        if lower_head.contains("<coverage") {
+            return crate::coverage_ext::parse_cobertura_xml(content, workspace_root);
+        }
+        return crate::coverage_ext::parse_jacoco_xml(content, workspace_root)
+            .or_else(|_| crate::coverage_ext::parse_cobertura_xml(content, workspace_root));
     }
 
     if trimmed.starts_with('{') {
@@ -608,6 +642,11 @@ pub fn parse_coverage_auto(path_hint: Option<&Path>, content: &str) -> DcResult<
         {
             return parse_llvm_cov_json(content);
         }
+        if val.get("files").and_then(Value::as_object).is_some()
+            && (val.get("meta").is_some() || val.get("totals").is_some())
+        {
+            return crate::coverage_ext::parse_coverage_py_json(content, workspace_root);
+        }
         return parse_istanbul_json(content);
     }
 
@@ -618,4 +657,13 @@ pub fn parse_coverage_auto(path_hint: Option<&Path>, content: &str) -> DcResult<
 pub fn load_coverage_file(path: &Path) -> DcResult<CoverageReport> {
     let content = fs::read_to_string(path).map_err(|err| DcError::from_io(err, path))?;
     parse_coverage_auto(Some(path), &content)
+}
+
+/// Loads and auto-parses a coverage report file while resolving paths against `workspace_root`.
+pub fn load_coverage_file_in_workspace(
+    path: &Path,
+    workspace_root: &Path,
+) -> DcResult<CoverageReport> {
+    let content = fs::read_to_string(path).map_err(|err| DcError::from_io(err, path))?;
+    parse_coverage_auto_in_workspace(Some(path), &content, Some(workspace_root))
 }

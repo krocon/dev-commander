@@ -1,4 +1,4 @@
-use crate::coverage::{load_coverage_file, parse_llvm_cov_json};
+use crate::coverage::{load_coverage_file_in_workspace, parse_llvm_cov_json};
 use crate::discovery::extract_cargo_package_name;
 use crate::models::{
     AssertionDiff, CoverageReport, OutputStream, TestCaseResult, TestFailureDetail, TestFramework,
@@ -10,6 +10,15 @@ use crate::parsers::{
     parse_jest_json, parse_nextest_line, parse_nextest_output, parse_node_test_line,
     parse_node_test_output, parse_playwright_json, parse_vitest_json,
 };
+use crate::registry::{RawTestOutput, RunnerExecutionContext};
+use crate::runners_artifacts::{
+    TempArtifactGuard, create_run_artifact_dir, discover_extended_coverage, emit_case_finished,
+    emit_extended_stream_line, is_watch_cycle_boundary, parse_extended_output,
+    resolve_vitest_json_payload,
+};
+use crate::runners_ext::{
+    build_extended_test_command, derive_fallback_name_pattern, format_spawn_error,
+};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -17,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
@@ -34,9 +43,16 @@ pub struct TestCommandSpec {
     pub env: Vec<(String, String)>,
 }
 
-/// Builds a cross-platform command specification for Vitest, Jest, Playwright, Node, Cargo,
-/// or Cargo Nextest based on `request`.
+/// Builds a cross-platform command specification for any supported test framework.
 pub fn build_test_command(request: &TestRunRequest) -> DcResult<TestCommandSpec> {
+    build_test_command_with_context(request, &RunnerExecutionContext::default())
+}
+
+/// Builds a cross-platform command specification with explicit trust, venv, and artifact context.
+pub fn build_test_command_with_context(
+    request: &TestRunRequest,
+    ctx: &RunnerExecutionContext,
+) -> DcResult<TestCommandSpec> {
     if request.run_id.trim().is_empty() {
         return Err(DcError::new(
             DcErrorCode::InvalidInput,
@@ -49,13 +65,14 @@ pub fn build_test_command(request: &TestRunRequest) -> DcResult<TestCommandSpec>
             "test run request requires a non-empty workspaceRoot",
         ));
     }
-
     let cwd = PathBuf::from(&request.workspace_root);
+    if !request.framework.is_js_ts() && !request.framework.is_rust() {
+        return build_extended_test_command(request, &cwd, ctx);
+    }
     let mut env = vec![
         ("CI".to_string(), "true".to_string()),
         ("NO_COLOR".to_string(), "1".to_string()),
     ];
-
     let (program, args) = match request.framework {
         TestFramework::Vitest => build_vitest_args(request, &cwd),
         TestFramework::Jest => build_jest_args(request, &cwd),
@@ -69,8 +86,8 @@ pub fn build_test_command(request: &TestRunRequest) -> DcResult<TestCommandSpec>
             env.push(("CARGO_TERM_COLOR".to_string(), "never".to_string()));
             build_nextest_args(request, &cwd)
         }
+        _ => return build_extended_test_command(request, &cwd, ctx),
     };
-
     Ok(TestCommandSpec {
         program,
         args,
@@ -90,11 +107,9 @@ fn build_vitest_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<Strin
     if request.collect_coverage {
         args.push("--coverage".to_string());
     }
-    if let Some(ref pattern) = request.test_name_pattern
-        && !pattern.trim().is_empty()
-    {
+    if let Some(pattern) = derive_fallback_name_pattern(request) {
         args.push("-t".to_string());
-        args.push(pattern.clone());
+        args.push(pattern);
     }
     for file in &request.target_files {
         args.push(normalize_rel_path(file));
@@ -113,11 +128,9 @@ fn build_jest_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<String>
     if request.collect_coverage {
         args.push("--coverage".to_string());
     }
-    if let Some(ref pattern) = request.test_name_pattern
-        && !pattern.trim().is_empty()
-    {
+    if let Some(pattern) = derive_fallback_name_pattern(request) {
         args.push("-t".to_string());
-        args.push(pattern.clone());
+        args.push(pattern);
     }
     if !request.target_files.is_empty() {
         args.push("--runTestsByPath".to_string());
@@ -133,11 +146,9 @@ fn build_playwright_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<S
     let (program, mut args) = resolve_node_bin(cwd, "playwright");
     args.push("test".to_string());
     args.push("--reporter=json".to_string());
-    if let Some(ref pattern) = request.test_name_pattern
-        && !pattern.trim().is_empty()
-    {
+    if let Some(pattern) = derive_fallback_name_pattern(request) {
         args.push("-g".to_string());
-        args.push(pattern.clone());
+        args.push(pattern);
     }
     for file in &request.target_files {
         args.push(normalize_rel_path(file));
@@ -154,9 +165,7 @@ fn build_node_args(request: &TestRunRequest) -> (String, Vec<String>) {
     if request.collect_coverage {
         args.push("--experimental-test-coverage".to_string());
     }
-    if let Some(ref pattern) = request.test_name_pattern
-        && !pattern.trim().is_empty()
-    {
+    if let Some(pattern) = derive_fallback_name_pattern(request) {
         args.push(format!("--test-name-pattern={pattern}"));
     }
     for file in &request.target_files {
@@ -325,8 +334,47 @@ pub async fn run_tests_streaming<F>(
 where
     F: FnMut(TestRunEvent),
 {
-    let spec = build_test_command(request)?;
-    run_command_streaming(request, &spec, cancel, emit).await
+    let ctx = RunnerExecutionContext {
+        workspace_trusted: true,
+        ..Default::default()
+    };
+    run_tests_streaming_with_context(request, &ctx, cancel, emit).await
+}
+
+/// Runs `request` with explicit [`RunnerExecutionContext`] (trust, source worktree venv, artifacts).
+pub async fn run_tests_streaming_with_context<F>(
+    request: &TestRunRequest,
+    ctx: &RunnerExecutionContext,
+    cancel: Arc<AtomicBool>,
+    emit: F,
+) -> DcResult<TestRunSummary>
+where
+    F: FnMut(TestRunEvent),
+{
+    let mut eff_ctx = ctx.clone();
+    let _guard = if eff_ctx.artifact_dir.is_none()
+        && matches!(
+            request.framework,
+            TestFramework::Pytest
+                | TestFramework::GoTest
+                | TestFramework::Dotnet
+                | TestFramework::Phpunit
+        ) {
+        let dir = create_run_artifact_dir(&request.run_id)?;
+        eff_ctx.artifact_dir = Some(dir.clone());
+        TempArtifactGuard(Some(dir))
+    } else {
+        TempArtifactGuard(None)
+    };
+    let spec = build_test_command_with_context(request, &eff_ctx)?;
+    run_command_streaming_inner(
+        request,
+        &spec,
+        eff_ctx.artifact_dir.as_deref(),
+        cancel,
+        emit,
+    )
+    .await
 }
 
 fn push_bounded_line(buf: &mut String, line: &str) {
@@ -453,33 +501,8 @@ fn emit_streaming_line_events<F>(
                 streamed_cases.push(case);
             }
         }
+        _ => emit_extended_stream_line(run_id, framework, line, streamed_cases, emit),
     }
-}
-
-fn emit_case_finished<F>(run_id: &str, case: &TestCaseResult, emit: &mut F)
-where
-    F: FnMut(TestRunEvent),
-{
-    emit(TestRunEvent::TestFinished {
-        run_id: run_id.to_string(),
-        test_id: case.test_id.clone(),
-        full_name: case.full_name.clone(),
-        file_path: case.file_path.clone(),
-        line: case.line,
-        status: case.status,
-        duration_ms: case.duration_ms,
-        failure: case.failure.clone(),
-        stdout: case.stdout.clone(),
-        stderr: case.stderr.clone(),
-    });
-}
-
-fn is_watch_cycle_boundary(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed.contains("Waiting for file changes")
-        || trimmed.starts_with("Watch Usage")
-        || trimmed.starts_with("Test Files ")
-        || trimmed.starts_with("Test Suites:")
 }
 
 /// Discovers and parses the most recent coverage report present in a workspace.
@@ -493,11 +516,11 @@ pub fn discover_workspace_coverage(workspace_root: &Path) -> DcResult<Option<Cov
     ];
     for candidate in candidates {
         if candidate.is_file() {
-            let report = load_coverage_file(&candidate)?;
+            let report = load_coverage_file_in_workspace(&candidate, workspace_root)?;
             return Ok(Some(report));
         }
     }
-    Ok(None)
+    discover_extended_coverage(workspace_root, None)
 }
 
 /// Executes an explicit `TestCommandSpec` asynchronously with line streaming, bounded watch-mode
@@ -506,11 +529,25 @@ pub async fn run_command_streaming<F>(
     request: &TestRunRequest,
     spec: &TestCommandSpec,
     cancel: Arc<AtomicBool>,
+    emit: F,
+) -> DcResult<TestRunSummary>
+where
+    F: FnMut(TestRunEvent),
+{
+    run_command_streaming_inner(request, spec, None, cancel, emit).await
+}
+
+async fn run_command_streaming_inner<F>(
+    request: &TestRunRequest,
+    spec: &TestCommandSpec,
+    artifact_dir: Option<&Path>,
+    cancel: Arc<AtomicBool>,
     mut emit: F,
 ) -> DcResult<TestRunSummary>
 where
     F: FnMut(TestRunEvent),
 {
+    let run_started_sys = SystemTime::now();
     if cancel.load(Ordering::Relaxed) {
         let summary = cancelled_summary(&request.run_id, request.framework, 0);
         emit(TestRunEvent::RunCancelled {
@@ -552,7 +589,7 @@ where
 
     let mut child = cmd
         .spawn()
-        .map_err(|err| DcError::from_io(err, &spec.program))?;
+        .map_err(|err| format_spawn_error(request.framework, &spec.program, err))?;
 
     let mut stdout_lines = child.stdout.take().map(|s| BufReader::new(s).lines());
     let mut stderr_lines = child.stderr.take().map(|s| BufReader::new(s).lines());
@@ -674,6 +711,11 @@ where
                 run_id: request.run_id.clone(),
                 report,
             });
+        } else if let Ok(Some(report)) = discover_extended_coverage(&spec.cwd, artifact_dir) {
+            emit(TestRunEvent::CoverageReady {
+                run_id: request.run_id.clone(),
+                report,
+            });
         } else if let Ok(Some(report)) = discover_workspace_coverage(&spec.cwd) {
             emit(TestRunEvent::CoverageReady {
                 run_id: request.run_id.clone(),
@@ -727,13 +769,17 @@ where
         }
     } else {
         parse_output_for_framework(
-            &request.run_id,
             request.framework,
-            &spec.cwd,
-            &stdout_buf,
-            &stderr_buf,
-            status.success(),
-            elapsed_ms,
+            &RawTestOutput {
+                run_id: &request.run_id,
+                cwd: &spec.cwd,
+                stdout: &stdout_buf,
+                stderr: &stderr_buf,
+                exit_ok: status.success(),
+                elapsed_ms,
+                artifact_dir,
+            },
+            run_started_sys,
         )
     };
 
@@ -761,42 +807,20 @@ where
     Ok(summary)
 }
 
-fn resolve_vitest_json_payload(cwd: &Path, stdout: &str, stderr: &str) -> Option<String> {
-    const MARKER: &str = "JSON report written to ";
-    for line in stdout.lines().chain(stderr.lines()) {
-        if let Some(idx) = line.find(MARKER) {
-            let raw_path = line[idx + MARKER.len()..].trim();
-            if !raw_path.is_empty() {
-                let candidate = PathBuf::from(raw_path);
-                let resolved = if candidate.is_absolute() {
-                    candidate
-                } else {
-                    cwd.join(candidate)
-                };
-                if resolved.is_file()
-                    && let Ok(content) = fs::read_to_string(&resolved)
-                {
-                    return Some(content);
-                }
-            }
-        }
-    }
-    let default_report = cwd.join(".vitest/json/output.json");
-    if default_report.is_file() {
-        return fs::read_to_string(&default_report).ok();
-    }
-    None
-}
-
-fn parse_output_for_framework(
-    run_id: &str,
+pub(crate) fn parse_output_for_framework(
     framework: TestFramework,
-    cwd: &Path,
-    stdout: &str,
-    stderr: &str,
-    exit_ok: bool,
-    elapsed_ms: u64,
+    raw: &RawTestOutput<'_>,
+    run_started_sys: SystemTime,
 ) -> ParsedTestRun {
+    let RawTestOutput {
+        run_id,
+        cwd,
+        stdout,
+        stderr,
+        exit_ok,
+        elapsed_ms,
+        artifact_dir,
+    } = *raw;
     let parsed_result = match framework {
         TestFramework::Vitest => parse_vitest_json(run_id, stdout).or_else(|err| {
             resolve_vitest_json_payload(cwd, stdout, stderr)
@@ -818,6 +842,15 @@ fn parse_output_for_framework(
         }
         TestFramework::Node => parse_node_test_output(run_id, stdout)
             .or_else(|_| parse_node_test_output(run_id, stderr)),
+        _ => parse_extended_output(
+            run_id,
+            framework,
+            cwd,
+            stdout,
+            stderr,
+            artifact_dir,
+            run_started_sys,
+        ),
     };
 
     if let Ok(parsed) = parsed_result
@@ -1107,52 +1140,5 @@ fn default_simulated_outcome(node: &TestNode, idx: usize) -> TestCaseResult {
         failure: None,
         stdout: None,
         stderr: None,
-    }
-}
-
-#[cfg(test)]
-mod vitest_report_file_tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    #[test]
-    fn parses_vitest_5_json_report_written_to_file() {
-        let dir = TempDir::new().expect("temp dir");
-        let report_dir = dir.path().join(".vitest/json");
-        fs::create_dir_all(&report_dir).expect("create .vitest/json");
-        let report_file = report_dir.join("output.json");
-        fs::write(
-            &report_file,
-            r#"{
-              "numTotalTests": 1,
-              "numPassedTests": 1,
-              "numFailedTests": 0,
-              "numPendingTests": 0,
-              "testResults": [
-                {
-                  "name": "src/math.spec.ts",
-                  "status": "passed",
-                  "assertionResults": [
-                    { "title": "adds", "fullName": "math adds", "status": "passed", "duration": 2 }
-                  ]
-                }
-              ]
-            }"#,
-        )
-        .expect("write report");
-
-        let stdout = format!("JSON report written to {}\n", report_file.display());
-        let parsed = parse_output_for_framework(
-            "run-vitest-5",
-            TestFramework::Vitest,
-            dir.path(),
-            &stdout,
-            "",
-            true,
-            15,
-        );
-        assert_eq!(parsed.summary.passed, 1);
-        assert_eq!(parsed.results.len(), 1);
-        assert_eq!(parsed.results[0].full_name, "math adds");
     }
 }

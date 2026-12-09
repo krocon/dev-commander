@@ -89,7 +89,6 @@
     "crates/dc-sql/src/drivers.rs": 1121,
     "crates/dc-sql/src/sql_tools.rs": 1564,
     "crates/dc-test/src/discovery.rs": 1801,
-    "crates/dc-test/src/lib.rs": 1743,
     "crates/dc-test/src/live.rs": 1400,
     "crates/dc-test/src/parsers.rs": 1753,
     "crates/dc-test/src/runner.rs": 1159,

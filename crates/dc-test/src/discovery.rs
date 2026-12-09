@@ -1,8 +1,9 @@
+use crate::discovery_ext::validate_workspace_root;
 use crate::models::{
     DetectedFramework, TestDiscoveryResult, TestFramework, TestNode, TestNodeKind, TestStatus,
     normalize_rel_path,
 };
-use dc_core::{DcError, DcErrorCode, DcResult};
+use dc_core::DcResult;
 use ignore::WalkBuilder;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -23,6 +24,14 @@ const IGNORED_DIRS: &[&str] = &[
     ".nuxt",
     ".turbo",
     ".cache",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".gradle",
+    "vendor",
+    "obj",
 ];
 
 const VITEST_CONFIGS: &[&str] = &[
@@ -166,6 +175,7 @@ pub fn detect_frameworks(workspace_root: &Path) -> DcResult<Vec<DetectedFramewor
         }
     }
 
+    crate::discovery_ext::detect_extended_frameworks(workspace_root, &mut found);
     Ok(found.into_values().collect())
 }
 
@@ -350,24 +360,6 @@ pub fn discover_workspace_tests(workspace_root: &Path) -> DcResult<TestDiscovery
         total_suites,
         total_tests,
     })
-}
-
-fn validate_workspace_root(workspace_root: &Path) -> DcResult<()> {
-    if !workspace_root.exists() {
-        return Err(DcError::with_path(
-            DcErrorCode::NotFound,
-            "workspace root does not exist",
-            workspace_root,
-        ));
-    }
-    if !workspace_root.is_dir() {
-        return Err(DcError::with_path(
-            DcErrorCode::InvalidPath,
-            "workspace root is not a directory",
-            workspace_root,
-        ));
-    }
-    Ok(())
 }
 
 fn rel_path_string(workspace_root: &Path, path: &Path) -> String {
