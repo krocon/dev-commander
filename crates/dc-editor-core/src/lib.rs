@@ -46,8 +46,8 @@ pub use deco::{
 };
 pub use document::{
     CoalesceKind, Document, DocumentChangeRecord, DocumentMutationEvent, EditChange, EditDelta,
-    EditTransaction, EditorPosition, EncodingKind, LineEnding, UndoStack, decode_bytes,
-    detect_line_ending, encode_text,
+    EditTransaction, EditorPosition, EncodingKind, LineEnding, RecentEditEntry, UndoStack,
+    decode_bytes, detect_line_ending, encode_text,
 };
 pub use expected_type::{
     ExpectedTypeCategory, ExpectedTypeContextKind, ExpectedTypeHint, analyze_expected_type,
@@ -108,8 +108,8 @@ pub use ssr::{SsrMatch, structural_replace, structural_search};
 pub use statement_complete::{StatementCompletionEdit, complete_current_statement};
 pub use sticky::{StickyLine, compute_sticky_lines};
 pub use treesitter::{
-    IncrementalTsState, MAX_TREESITTER_BYTES, parse_with_tree_sitter,
-    ts_compute_bracket_color_spans, ts_highlight_line, ts_language_for,
+    EnclosingBlockRange, IncrementalTsState, MAX_TREESITTER_BYTES, parse_with_tree_sitter,
+    ts_compute_bracket_color_spans, ts_enclosing_block, ts_highlight_line, ts_language_for,
 };
 pub use vscode_ops::{
     CaseTransformKind, MoveDirection, MoveGranularity, add_cursor_above, add_cursor_below,
@@ -174,5 +174,60 @@ mod tests {
         let frame_after_redo = session.viewport_frame(1, 10, 0, 80);
         assert_eq!(frame_after_redo.decorations.len(), 1);
         assert_eq!(frame_after_redo.decorations[0].line_number, 3);
+    }
+
+    #[test]
+    fn enclosing_block_resolves_ts_and_rust_functions_with_exact_rope_anchors() {
+        let ts_src = "const a = 1;\n\nfunction computeSum(x: number, y: number): number {\n  const total = x + y;\n  return total;\n}\n\nconst b = 2;\n";
+        let mut ts_session = EditorSession::from_text(ts_src);
+        ts_session.set_language(LanguageId::TypeScript);
+        let block = ts_session
+            .enclosing_block_at(EditorPosition::new(4, 10))
+            .expect("enclosing function block");
+        assert_eq!(block.node_kind, "function_declaration");
+        assert_eq!(block.start_line, 3);
+        assert_eq!(block.start_column, 1);
+        assert_eq!(block.end_line, 6);
+        assert!(block.text.starts_with("function computeSum"));
+        assert!(block.text.ends_with('}'));
+        assert_eq!(&ts_src[block.start_byte..block.end_byte], block.text);
+
+        let rs_src = "fn helper(n: i32) -> i32 {\n    if n > 0 {\n        n * 2\n    } else {\n        0\n    }\n}\n";
+        let mut rs_session = EditorSession::from_text(rs_src);
+        rs_session.set_language(LanguageId::Rust);
+        let rs_block = rs_session
+            .enclosing_block_at(EditorPosition::new(3, 10))
+            .expect("enclosing rust block");
+        assert_eq!(rs_block.node_kind, "if_expression");
+        assert_eq!(
+            &rs_src[rs_block.start_byte..rs_block.end_byte],
+            rs_block.text
+        );
+
+        let mut plain = EditorSession::from_text("just plain text");
+        plain.set_language(LanguageId::PlainText);
+        assert!(
+            plain
+                .enclosing_block_at(EditorPosition::new(1, 3))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn document_records_bounded_recent_edit_history_with_versions() {
+        let mut session = EditorSession::from_text("const count = 1;\nconst next = 2;\n");
+        session.set_caret(EditorPosition::new(1, 15));
+        session.insert_text("0");
+        session.set_caret(EditorPosition::new(2, 14));
+        session.insert_text("5");
+
+        let history = session.recent_edits(10);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].start_line, 1);
+        assert_eq!(history[0].new_text, "0");
+        assert_eq!(history[1].start_line, 2);
+        assert_eq!(history[1].new_text, "5");
+        assert!(history[1].version > history[0].version);
+        assert_eq!(history[1].version, session.document().revision());
     }
 }

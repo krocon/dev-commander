@@ -448,6 +448,9 @@ async fn routing_regression_no_workflow_ever_sends_cli_http_method() {
         base_url: Some(trap_server.base_url.clone()),
         workspace_root: None,
         open_tabs: Vec::new(),
+        recent_edits: Vec::new(),
+        imports: Vec::new(),
+        index_signatures: Vec::new(),
     };
     let fim_err = coordinator
         .complete(&fim_req, Some((&cli_cfg, None)), &transport)

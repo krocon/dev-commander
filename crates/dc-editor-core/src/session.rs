@@ -7,7 +7,7 @@ use crate::brackets::{BracketColorSpan, compute_bracket_color_spans};
 use crate::deco::{Bias, DecorationStore, EditMap, FrameDecoration};
 use crate::document::{
     CoalesceKind, Document, DocumentMutationEvent, EditDelta, EditorPosition, EncodingKind,
-    LineEnding,
+    LineEnding, RecentEditEntry,
 };
 use crate::extras::{
     FrameColorSwatch, detect_runnable_script, extract_css_colors, toggle_block_comment,
@@ -20,7 +20,10 @@ use crate::read_only_encoding::{ReadOnlyReason, detect_read_only_reason};
 use crate::semantic::{
     SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType, merge_semantic_over_syntax,
 };
-use crate::treesitter::{IncrementalTsState, ts_compute_bracket_color_spans, ts_highlight_line};
+use crate::treesitter::{
+    EnclosingBlockRange, IncrementalTsState, ts_compute_bracket_color_spans, ts_enclosing_block,
+    ts_highlight_line,
+};
 use crate::vscode_ops::CaseTransformKind;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
@@ -398,6 +401,18 @@ impl EditorSession {
 
     pub fn document_mut(&mut self) -> &mut Document {
         &mut self.document
+    }
+
+    /// Returns up to `limit` most recent edit history entries on this buffer in chronological order.
+    pub fn recent_edits(&self, limit: usize) -> Vec<RecentEditEntry> {
+        self.document.recent_edits(limit)
+    }
+
+    /// Resolves the enclosing Tree-sitter AST block at `caret` (e.g. function, method, struct,
+    /// or control-flow block) anchored to exact Rope positions and byte offsets.
+    pub fn enclosing_block_at(&mut self, caret: EditorPosition) -> Option<EnclosingBlockRange> {
+        let tree = self.ts_state.ensure_parsed(&self.document)?;
+        ts_enclosing_block(tree, &self.document, caret)
     }
 
     pub fn line_count(&self) -> usize {

@@ -23,11 +23,13 @@ pub enum AiWorkflow {
     Chat,
     InlineCode,
     InlineFim,
+    NextEdit,
     AgentLoop,
     CodeReview,
     DocGeneration,
     TerminalSuggest,
     CodebaseQa,
+    GitWorkflow,
 }
 
 impl AiWorkflow {
@@ -36,11 +38,13 @@ impl AiWorkflow {
             Self::Chat => "AI Chat",
             Self::InlineCode => "Inline Code Generation",
             Self::InlineFim => "Inline FIM Completion",
+            Self::NextEdit => "Next-Edit Prediction",
             Self::AgentLoop => "AI Agent Loop",
             Self::CodeReview => "AI Code Review",
             Self::DocGeneration => "Documentation Generation",
             Self::TerminalSuggest => "Terminal Command Suggestion",
             Self::CodebaseQa => "Codebase Q&A",
+            Self::GitWorkflow => "AI Git Workflow",
         }
     }
 }
@@ -90,13 +94,14 @@ impl AiProviderKind {
         let caps = self.capabilities();
         match workflow {
             AiWorkflow::AgentLoop => caps.supports_agent_loop && caps.supports_tools,
-            AiWorkflow::InlineFim => caps.supports_http_chat,
+            AiWorkflow::InlineFim | AiWorkflow::NextEdit => caps.supports_http_chat,
             AiWorkflow::Chat
             | AiWorkflow::InlineCode
             | AiWorkflow::CodeReview
             | AiWorkflow::DocGeneration
             | AiWorkflow::TerminalSuggest
-            | AiWorkflow::CodebaseQa => caps.supports_http_chat || caps.is_cli,
+            | AiWorkflow::CodebaseQa
+            | AiWorkflow::GitWorkflow => caps.supports_http_chat || caps.is_cli,
         }
     }
 }

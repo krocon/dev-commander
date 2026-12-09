@@ -2580,7 +2580,7 @@ fn extract_return_type(sig_line: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 /// Risk classification badge for terminal commands generated or analyzed by the AI agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum CommandRiskLevel {
     ReadOnly,
@@ -2589,7 +2589,7 @@ pub enum CommandRiskLevel {
 }
 
 /// Platform- and shell-aware terminal command suggestion with mandatory safety metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalAiSuggestion {
     pub command: String,

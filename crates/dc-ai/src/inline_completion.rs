@@ -23,9 +23,10 @@ use crate::models::{
 use crate::providers::AiChatRequest;
 use crate::transport::{AiHttpTransport, CancellationHandle};
 use dc_core::{DcError, DcErrorCode, DcResult};
+use dc_index::WorkspaceIndexStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -36,8 +37,21 @@ pub const DEFAULT_LOCAL_FIM_BASE_URL: &str = "http://127.0.0.1:11434";
 /// Default local FIM model name when none is explicitly configured.
 pub const DEFAULT_LOCAL_FIM_MODEL: &str = "qwen2.5-coder:1.5b";
 
+/// Documented latency target (ms) for Time-to-First-Ghost-Text with a local FIM model.
+pub const TARGET_LOCAL_INLINE_LATENCY_MS: u64 = 300;
+
+/// Documented latency target (ms) for Time-to-First-Ghost-Text with a fast cloud FIM model.
+pub const TARGET_CLOUD_INLINE_LATENCY_MS: u64 = 600;
+
 /// Maximum number of prefix-cache entries kept in memory.
 pub const INLINE_COMPLETION_CACHE_CAPACITY: usize = 128;
+
+const MAX_LATENCY_SAMPLES: usize = 64;
+const MAX_RECENT_EDIT_CONTEXTS: usize = 4;
+const MAX_RECENT_EDIT_CHARS: usize = 240;
+const MAX_IMPORT_LINES: usize = 16;
+const MAX_INDEX_SIGNATURES: usize = 10;
+const MAX_INDEX_SIGNATURES_CHARS: usize = 1_200;
 
 /// Maximum prefix window sent to FIM models (characters).
 pub const MAX_PREFIX_CHARS: usize = 4_000;
@@ -70,7 +84,7 @@ const LOCAL_FIM_MAX_TOKENS_MULTI: u32 = 160;
 const FIM_MAX_TOKENS_SINGLE: u32 = 64;
 
 /// Execution mode for inline ghost-text completions.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum InlineCompletionMode {
     Disabled,
@@ -79,8 +93,77 @@ pub enum InlineCompletionMode {
     CloudFim,
 }
 
+/// Honest 4-state status bar indicator for inline completion availability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum InlineCompletionStatusKind {
+    Local,
+    Cloud,
+    Off,
+    NoModel,
+}
+
+/// Rolling Time-to-First-Ghost-Text latency telemetry for inline completion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineCompletionTelemetry {
+    pub sample_count: u64,
+    pub cache_hits: u64,
+    #[ts(optional = nullable)]
+    pub last_latency_ms: Option<u64>,
+    #[ts(optional = nullable)]
+    pub p50_latency_ms: Option<u64>,
+    #[ts(optional = nullable)]
+    pub p95_latency_ms: Option<u64>,
+    pub target_local_ms: u64,
+    pub target_cloud_ms: u64,
+}
+
+impl Default for InlineCompletionTelemetry {
+    fn default() -> Self {
+        Self {
+            sample_count: 0,
+            cache_hits: 0,
+            last_latency_ms: None,
+            p50_latency_ms: None,
+            p95_latency_ms: None,
+            target_local_ms: TARGET_LOCAL_INLINE_LATENCY_MS,
+            target_cloud_ms: TARGET_CLOUD_INLINE_LATENCY_MS,
+        }
+    }
+}
+
+/// Honest status snapshot returned to the status bar & onboarding prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineCompletionStatusDto {
+    pub state: InlineCompletionStatusKind,
+    pub configured_mode: InlineCompletionMode,
+    #[ts(optional = nullable)]
+    pub active_model: Option<String>,
+    #[ts(optional = nullable)]
+    pub active_provider_label: Option<String>,
+    pub local_models_count: usize,
+    pub cloud_provider_available: bool,
+    #[ts(optional = nullable)]
+    pub cloud_provider_label: Option<String>,
+    /// `true` ONLY when local FIM has no reachable model AND a cloud provider is configured
+    /// AND the user has not yet explicitly opted in. Never silently enables cloud mode.
+    pub cloud_opt_in_recommended: bool,
+    pub telemetry: InlineCompletionTelemetry,
+}
+
+/// Compact recently-edited code location sent as additional FIM context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineCompletionRecentEdit {
+    pub file_path: String,
+    pub line: usize,
+    pub snippet: String,
+}
+
 /// Compact header context from another open editor tab.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineCompletionOpenTabContext {
     pub path: String,
@@ -89,7 +172,7 @@ pub struct InlineCompletionOpenTabContext {
 }
 
 /// Request payload for inline FIM / ghost-text completion.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineCompletionRequest {
     pub request_id: String,
@@ -107,15 +190,25 @@ pub struct InlineCompletionRequest {
     #[serde(default = "default_max_candidates")]
     pub max_candidates: u8,
     #[serde(default)]
+    #[ts(optional = nullable)]
     pub model: Option<String>,
     #[serde(default)]
+    #[ts(optional = nullable)]
     pub provider_id: Option<String>,
     #[serde(default)]
+    #[ts(optional = nullable)]
     pub base_url: Option<String>,
     #[serde(default)]
+    #[ts(optional = nullable)]
     pub workspace_root: Option<String>,
     #[serde(default)]
     pub open_tabs: Vec<InlineCompletionOpenTabContext>,
+    #[serde(default)]
+    pub recent_edits: Vec<InlineCompletionRecentEdit>,
+    #[serde(default)]
+    pub imports: Vec<String>,
+    #[serde(default)]
+    pub index_signatures: Vec<String>,
 }
 
 fn default_multiline() -> bool {
@@ -127,7 +220,7 @@ fn default_max_candidates() -> u8 {
 }
 
 /// Single post-processed inline ghost-text suggestion candidate.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineCompletionCandidate {
     pub text: String,
@@ -138,7 +231,7 @@ pub struct InlineCompletionCandidate {
 }
 
 /// Result returned by [`InlineCompletionCoordinator::complete`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineCompletionResponse {
     pub request_id: String,
@@ -151,7 +244,7 @@ pub struct InlineCompletionResponse {
 }
 
 /// Discovered local Ollama FIM/coder model descriptor.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalFimModelInfo {
     pub name: String,
@@ -394,6 +487,69 @@ fn build_sanitized_context(
 
     let mut header_preamble = String::new();
     let comment_sig = comment_prefix_for_language(&request.language);
+
+    // 1. Imports from the current file (when outside the bounded prefix window).
+    let mut included_imports = 0usize;
+    for raw_imp in &request.imports {
+        if included_imports >= MAX_IMPORT_LINES {
+            break;
+        }
+        let trimmed_imp = raw_imp.trim();
+        if trimmed_imp.is_empty() || clean_prefix.contains(trimmed_imp) {
+            continue;
+        }
+        let (clean_imp, imp_red) = redact_agent_secrets(trimmed_imp);
+        redacted_secrets = redacted_secrets.saturating_add(imp_red);
+        header_preamble.push_str(&format!("{comment_sig} Import: {clean_imp}\n"));
+        included_imports += 1;
+    }
+
+    // 2. Symbol signatures resolved from dc-index (already .dcaiignore-filtered, still redacted here).
+    let mut sig_chars = 0usize;
+    for sig in request.index_signatures.iter().take(MAX_INDEX_SIGNATURES) {
+        let trimmed_sig = sig.trim();
+        if trimmed_sig.is_empty() {
+            continue;
+        }
+        let (clean_sig, sig_red) = redact_agent_secrets(trimmed_sig);
+        redacted_secrets = redacted_secrets.saturating_add(sig_red);
+        if sig_chars + clean_sig.len() > MAX_INDEX_SIGNATURES_CHARS {
+            break;
+        }
+        header_preamble.push_str(&format!("{comment_sig} Symbol: {clean_sig}\n"));
+        sig_chars += clean_sig.len();
+    }
+
+    // 3. Recently edited code locations (strictly .dcaiignore-filtered & secret-redacted).
+    let mut included_edits = 0usize;
+    for edit in &request.recent_edits {
+        if included_edits >= MAX_RECENT_EDIT_CONTEXTS {
+            break;
+        }
+        if edit.file_path.trim().is_empty()
+            || is_inline_path_excluded(&edit.file_path, ignore_rules)
+        {
+            continue;
+        }
+        let clipped = truncate_suffix_window(&edit.snippet, MAX_RECENT_EDIT_CHARS, 6);
+        let (clean_snip, edit_red) = redact_agent_secrets(&clipped);
+        redacted_secrets = redacted_secrets.saturating_add(edit_red);
+        let trimmed = clean_snip.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        header_preamble.push_str(&format!(
+            "{comment_sig} Recent edit: {}:{}\n",
+            edit.file_path,
+            edit.line.max(1)
+        ));
+        for line in trimmed.lines() {
+            header_preamble.push_str(&format!("{comment_sig} {line}\n"));
+        }
+        included_edits += 1;
+    }
+
+    // 4. Open editor tabs.
     let mut included_tabs = 0usize;
     for tab in &request.open_tabs {
         if included_tabs >= MAX_OPEN_TABS {
@@ -431,6 +587,195 @@ fn build_sanitized_context(
         suffix: clean_suffix,
         redacted_secrets,
     })
+}
+
+/// Extracts bounded import/use lines from a source file for extended inline-completion context.
+pub fn extract_imports_from_source(source: &str, language: &str) -> Vec<String> {
+    let lang = language.to_ascii_lowercase();
+    let mut out = Vec::new();
+    for line in source.lines().take(120) {
+        let trimmed = line.trim();
+        let is_import = match lang.as_str() {
+            "rust" | "rs" => trimmed.starts_with("use ") || trimmed.starts_with("pub use "),
+            "python" | "py" => trimmed.starts_with("import ") || trimmed.starts_with("from "),
+            "java" => trimmed.starts_with("import "),
+            _ => {
+                trimmed.starts_with("import ")
+                    || trimmed.starts_with("export ") && trimmed.contains(" from ")
+                    || (trimmed.starts_with("const ") && trimmed.contains("require("))
+            }
+        };
+        if is_import {
+            out.push(trimmed.chars().take(160).collect());
+            if out.len() >= MAX_IMPORT_LINES {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Queries `dc-index` for relevant symbol signatures referenced by `imports` or `prefix_tail`,
+/// strictly filtering `.dcaiignore` / sensitive files and redacting any accidental secrets.
+pub fn collect_index_signatures_for_completion(
+    workspace_root: &Path,
+    index_db_path: Option<&Path>,
+    current_file_path: &str,
+    imports: &[String],
+    prefix_tail: &str,
+    ignore_rules: Option<&AiIgnoreRules>,
+) -> Vec<String> {
+    if !workspace_root.is_dir() {
+        return Vec::new();
+    }
+    let Some(db_path) = index_db_path else {
+        return Vec::new();
+    };
+    if !db_path.is_file() {
+        return Vec::new();
+    }
+    let Ok(store) = WorkspaceIndexStore::open(db_path) else {
+        return Vec::new();
+    };
+
+    let mut terms: BTreeSet<String> = BTreeSet::new();
+    for imp in imports {
+        for tok in imp.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            if tok.len() >= 3
+                && !matches!(
+                    tok,
+                    "import" | "from" | "export" | "type" | "const" | "use" | "crate" | "pub"
+                )
+            {
+                terms.insert(tok.to_string());
+            }
+        }
+    }
+    for tok in prefix_tail
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .rev()
+        .take(12)
+    {
+        if tok.len() >= 3 && tok.chars().next().is_some_and(char::is_alphabetic) {
+            terms.insert(tok.to_string());
+        }
+    }
+
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut signatures = Vec::new();
+    let norm_current = current_file_path.replace('\\', "/");
+
+    for term in terms.into_iter().take(6) {
+        let Ok(hits) = store.search_symbols(&term, 4) else {
+            continue;
+        };
+        for sym in hits {
+            let norm_rel = sym.rel_path.replace('\\', "/");
+            if norm_rel == norm_current
+                || norm_current.ends_with(&format!("/{norm_rel}"))
+                || is_inline_path_excluded(&norm_rel, ignore_rules)
+            {
+                continue;
+            }
+            let entry = format!("{:?} {} ({}:{})", sym.kind, sym.name, norm_rel, sym.line);
+            let (clean, _) = redact_agent_secrets(&entry);
+            if seen.insert(clean.clone()) {
+                signatures.push(clean);
+                if signatures.len() >= MAX_INDEX_SIGNATURES {
+                    return signatures;
+                }
+            }
+        }
+    }
+    signatures
+}
+
+/// Evaluates the honest 4-state inline completion status (`local` / `cloud` / `off` / `noModel`)
+/// and whether an explicit opt-in Cloud-Completion onboarding prompt should be offered.
+pub fn evaluate_inline_completion_status(
+    configured_mode: InlineCompletionMode,
+    cloud_opt_in_accepted: bool,
+    local_models: &[LocalFimModelInfo],
+    configured_local_model: Option<&str>,
+    cloud_provider_label: Option<&str>,
+    cloud_model: Option<&str>,
+    telemetry: InlineCompletionTelemetry,
+) -> InlineCompletionStatusDto {
+    let cloud_available = cloud_provider_label.is_some();
+    match configured_mode {
+        InlineCompletionMode::Disabled => InlineCompletionStatusDto {
+            state: InlineCompletionStatusKind::Off,
+            configured_mode,
+            active_model: None,
+            active_provider_label: None,
+            local_models_count: local_models.len(),
+            cloud_provider_available: cloud_available,
+            cloud_provider_label: cloud_provider_label.map(ToOwned::to_owned),
+            cloud_opt_in_recommended: false,
+            telemetry,
+        },
+        InlineCompletionMode::LocalFim => {
+            if let Some(first) = local_models.first() {
+                let model_name = configured_local_model
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| first.name.clone());
+                InlineCompletionStatusDto {
+                    state: InlineCompletionStatusKind::Local,
+                    configured_mode,
+                    active_model: Some(model_name),
+                    active_provider_label: Some("Local FIM (Ollama)".to_string()),
+                    local_models_count: local_models.len(),
+                    cloud_provider_available: cloud_available,
+                    cloud_provider_label: cloud_provider_label.map(ToOwned::to_owned),
+                    cloud_opt_in_recommended: false,
+                    telemetry,
+                }
+            } else {
+                InlineCompletionStatusDto {
+                    state: InlineCompletionStatusKind::NoModel,
+                    configured_mode,
+                    active_model: None,
+                    active_provider_label: None,
+                    local_models_count: 0,
+                    cloud_provider_available: cloud_available,
+                    cloud_provider_label: cloud_provider_label.map(ToOwned::to_owned),
+                    // Offer opt-in ONLY when no local model runs, a cloud provider IS configured,
+                    // and the user has not already consented.
+                    cloud_opt_in_recommended: cloud_available && !cloud_opt_in_accepted,
+                    telemetry,
+                }
+            }
+        }
+        InlineCompletionMode::CloudFim => {
+            if cloud_available {
+                InlineCompletionStatusDto {
+                    state: InlineCompletionStatusKind::Cloud,
+                    configured_mode,
+                    active_model: cloud_model.map(ToOwned::to_owned),
+                    active_provider_label: cloud_provider_label.map(ToOwned::to_owned),
+                    local_models_count: local_models.len(),
+                    cloud_provider_available: true,
+                    cloud_provider_label: cloud_provider_label.map(ToOwned::to_owned),
+                    cloud_opt_in_recommended: false,
+                    telemetry,
+                }
+            } else {
+                InlineCompletionStatusDto {
+                    state: InlineCompletionStatusKind::NoModel,
+                    configured_mode,
+                    active_model: None,
+                    active_provider_label: None,
+                    local_models_count: local_models.len(),
+                    cloud_provider_available: false,
+                    cloud_provider_label: None,
+                    cloud_opt_in_recommended: false,
+                    telemetry,
+                }
+            }
+        }
+    }
 }
 
 /// Strips markdown fences, leaked FIM control tokens, trailing suffix overlap, and enforces line limits.
@@ -921,13 +1266,22 @@ pub async fn detect_local_fim_models(
         let Some(name) = entry.get("name").and_then(Value::as_str) else {
             continue;
         };
-        let size_bytes = entry.get("size").and_then(Value::as_u64).unwrap_or(0);
+        let lower_name = name.to_ascii_lowercase();
         let family = entry
             .get("details")
             .and_then(|d| d.get("family"))
             .and_then(Value::as_str)
             .unwrap_or("unknown")
             .to_string();
+        let lower_family = family.to_ascii_lowercase();
+        // Skip pure embedding models (e.g. bge-m3, nomic-embed-text, bert) which cannot perform FIM.
+        if lower_name.contains("embed")
+            || lower_name.starts_with("bge-")
+            || lower_family.contains("bert")
+        {
+            continue;
+        }
+        let size_bytes = entry.get("size").and_then(Value::as_u64).unwrap_or(0);
         let (supports_native_fim, recommended) = is_fim_coder_model(name, &family);
         out.push(LocalFimModelInfo {
             name: name.to_string(),
@@ -954,11 +1308,58 @@ struct CoordinatorState {
     in_flight_by_request: HashMap<String, CancellationHandle>,
 }
 
-/// Coordinates per-buffer request cancellation and the 128-entry LRU continuation cache across
-/// concurrent Tauri inline-completion invocations.
+#[derive(Default)]
+struct LatencyMetrics {
+    samples: VecDeque<u64>,
+    sample_count: u64,
+    cache_hits: u64,
+    last_latency_ms: Option<u64>,
+}
+
+impl LatencyMetrics {
+    fn record(&mut self, latency_ms: u64, from_cache: bool) {
+        self.sample_count = self.sample_count.saturating_add(1);
+        if from_cache {
+            self.cache_hits = self.cache_hits.saturating_add(1);
+        }
+        self.last_latency_ms = Some(latency_ms);
+        if self.samples.len() >= MAX_LATENCY_SAMPLES {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(latency_ms);
+    }
+
+    fn snapshot(&self) -> InlineCompletionTelemetry {
+        let mut sorted: Vec<u64> = self.samples.iter().copied().collect();
+        sorted.sort_unstable();
+        let p50 = percentile(&sorted, 50);
+        let p95 = percentile(&sorted, 95);
+        InlineCompletionTelemetry {
+            sample_count: self.sample_count,
+            cache_hits: self.cache_hits,
+            last_latency_ms: self.last_latency_ms,
+            p50_latency_ms: p50,
+            p95_latency_ms: p95,
+            target_local_ms: TARGET_LOCAL_INLINE_LATENCY_MS,
+            target_cloud_ms: TARGET_CLOUD_INLINE_LATENCY_MS,
+        }
+    }
+}
+
+fn percentile(sorted: &[u64], pct: usize) -> Option<u64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let idx = ((sorted.len().saturating_sub(1)) * pct) / 100;
+    sorted.get(idx).copied()
+}
+
+/// Coordinates per-buffer request cancellation, latency telemetry, and the 128-entry LRU
+/// continuation cache across concurrent Tauri inline-completion invocations.
 pub struct InlineCompletionCoordinator {
     cache: StdMutex<InlineCompletionLruCache>,
     state: Arc<StdMutex<CoordinatorState>>,
+    metrics: StdMutex<LatencyMetrics>,
 }
 
 impl Default for InlineCompletionCoordinator {
@@ -972,6 +1373,21 @@ impl InlineCompletionCoordinator {
         Self {
             cache: StdMutex::new(InlineCompletionLruCache::new(cache_capacity)),
             state: Arc::new(StdMutex::new(CoordinatorState::default())),
+            metrics: StdMutex::new(LatencyMetrics::default()),
+        }
+    }
+
+    /// Returns a snapshot of measured Time-to-First-Ghost-Text latency telemetry.
+    pub fn telemetry_snapshot(&self) -> InlineCompletionTelemetry {
+        self.metrics
+            .lock()
+            .map(|m| m.snapshot())
+            .unwrap_or_default()
+    }
+
+    fn record_latency(&self, latency_ms: u64, from_cache: bool) {
+        if let Ok(mut m) = self.metrics.lock() {
+            m.record(latency_ms, from_cache);
         }
     }
 
@@ -1085,6 +1501,7 @@ impl InlineCompletionCoordinator {
         if let Ok(mut cache) = self.cache.lock()
             && let Some(cached) = cache.lookup_or_continue(cache_key)
         {
+            self.record_latency(0, true);
             return Ok(InlineCompletionResponse {
                 request_id: request.request_id.clone(),
                 candidates: cached,
@@ -1171,6 +1588,11 @@ impl InlineCompletionCoordinator {
             cache.insert(cache_key, candidates.clone());
         }
 
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        if !candidates.is_empty() {
+            self.record_latency(elapsed_ms, false);
+        }
+
         Ok(InlineCompletionResponse {
             request_id: request.request_id.clone(),
             candidates,
@@ -1178,7 +1600,7 @@ impl InlineCompletionCoordinator {
             from_cache: false,
             excluded_by_ignore: false,
             redacted_secrets: sanitized.redacted_secrets,
-            latency_ms: started.elapsed().as_millis() as u64,
+            latency_ms: elapsed_ms,
         })
     }
 
@@ -1559,6 +1981,9 @@ mod tests {
                     header: "export interface User { id: string; }".to_string(),
                 },
             ],
+            recent_edits: Vec::new(),
+            imports: Vec::new(),
+            index_signatures: Vec::new(),
         };
 
         let ctx = build_sanitized_context(&req, Some(&rules)).expect("allowed file");
@@ -1718,6 +2143,9 @@ mod tests {
             base_url: Some(base_url.clone()),
             workspace_root: None,
             open_tabs: Vec::new(),
+            recent_edits: Vec::new(),
+            imports: Vec::new(),
+            index_signatures: Vec::new(),
         };
 
         let resp = coordinator
@@ -1827,6 +2255,9 @@ mod tests {
             base_url: Some(openai_url.clone()),
             workspace_root: None,
             open_tabs: Vec::new(),
+            recent_edits: Vec::new(),
+            imports: Vec::new(),
+            index_signatures: Vec::new(),
         };
         let fast_resp = coordinator
             .complete(&fast_req, None, &transport)
@@ -1851,6 +2282,9 @@ mod tests {
             base_url: Some(openai_url.clone()),
             workspace_root: None,
             open_tabs: Vec::new(),
+            recent_edits: Vec::new(),
+            imports: Vec::new(),
+            index_signatures: Vec::new(),
         };
         let coord_bg = Arc::clone(&coordinator);
         let transport_bg = transport.clone();
@@ -1877,6 +2311,9 @@ mod tests {
             base_url: Some(openai_url),
             workspace_root: None,
             open_tabs: Vec::new(),
+            recent_edits: Vec::new(),
+            imports: Vec::new(),
+            index_signatures: Vec::new(),
         };
         let newer_resp = coordinator
             .complete(&newer_req, None, &transport)
@@ -1909,6 +2346,9 @@ mod tests {
             base_url: Some("http://127.0.0.1:1".to_string()),
             workspace_root: None,
             open_tabs: Vec::new(),
+            recent_edits: Vec::new(),
+            imports: Vec::new(),
+            index_signatures: Vec::new(),
         };
         let resp = coordinator
             .complete(&req, None, &transport)

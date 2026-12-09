@@ -8,12 +8,14 @@ pub mod catalog;
 pub mod chat_store;
 pub mod claude_cli;
 pub mod credentials;
+pub mod git_workflows;
 pub mod inline_completion;
 pub mod live_workflows;
 pub mod mcp;
 pub mod memory;
 pub mod mentions;
 pub mod models;
+pub mod next_edit;
 pub mod providers;
 pub mod rules;
 pub mod sandbox;
@@ -29,16 +31,32 @@ pub use catalog::{
     parse_openai_models_response,
 };
 
+pub use git_workflows::{
+    CommitStyleAnalysis, DEFAULT_GIT_DIFF_MAX_TOKENS, GitBranchReviewResult,
+    GitCommitMessageResult, GitCommitStyle, GitExplainChangesResult, GitMergeSuggestionResult,
+    GitPrDescriptionResult, SanitizedGitDiff, explain_git_changes_live,
+    generate_commit_message_live, generate_pr_description_live, infer_commit_style,
+    prepare_sanitized_git_diff, review_git_branch_diff_live,
+    suggest_merge_conflict_resolution_live,
+};
 pub use inline_completion::{
     DEFAULT_LOCAL_FIM_BASE_URL, DEFAULT_LOCAL_FIM_MODEL, FimTokenTemplate,
     INLINE_COMPLETION_CACHE_CAPACITY, InlineCompletionCacheKey, InlineCompletionCandidate,
     InlineCompletionCoordinator, InlineCompletionLruCache, InlineCompletionMode,
-    InlineCompletionOpenTabContext, InlineCompletionRequest, InlineCompletionResponse,
-    LocalFimModelInfo, MAX_MULTI_LINE_LINES, MAX_PREFIX_CHARS, MAX_PREFIX_LINES,
-    MAX_SINGLE_LINE_LINES, MAX_SUFFIX_CHARS, MAX_SUFFIX_LINES, build_cloud_fim_chat_request,
-    build_ollama_fim_payload, build_openai_fim_payload, detect_local_fim_models,
+    InlineCompletionOpenTabContext, InlineCompletionRecentEdit, InlineCompletionRequest,
+    InlineCompletionResponse, InlineCompletionStatusDto, InlineCompletionStatusKind,
+    InlineCompletionTelemetry, LocalFimModelInfo, MAX_MULTI_LINE_LINES, MAX_PREFIX_CHARS,
+    MAX_PREFIX_LINES, MAX_SINGLE_LINE_LINES, MAX_SUFFIX_CHARS, MAX_SUFFIX_LINES,
+    TARGET_CLOUD_INLINE_LATENCY_MS, TARGET_LOCAL_INLINE_LATENCY_MS, build_cloud_fim_chat_request,
+    build_ollama_fim_payload, build_openai_fim_payload, collect_index_signatures_for_completion,
+    detect_local_fim_models, evaluate_inline_completion_status, extract_imports_from_source,
     is_inline_path_excluded, is_sensitive_inline_path, post_process_completion,
     truncate_prefix_window, truncate_suffix_window, validate_local_fim_url,
+};
+pub use next_edit::{
+    NextEditCoordinator, NextEditHistoryEntry, NextEditMode, NextEditOpenFileWindow,
+    NextEditProposal, NextEditRejectReason, NextEditRequest, NextEditResponse,
+    build_next_edit_prompt, parse_next_edit_proposal, validate_next_edit_proposal,
 };
 
 pub use agent::{
@@ -112,12 +130,13 @@ pub use worktree::{
 };
 
 pub use live_workflows::{
-    AsyncToolApprover, DEFAULT_CHAT_SYSTEM_PROMPT, LiveAgentSessionResult,
-    answer_codebase_question_live, builtin_chat_read_tool_specs, generate_doc_comment_live,
+    AsyncToolApprover, DEFAULT_CHAT_SYSTEM_PROMPT, InlineEditScopeMode, InlineEditStreamEvent,
+    InlineEditTurn, LiveAgentSessionResult, TerminalErrorFixResult, answer_codebase_question_live,
+    builtin_chat_read_tool_specs, explain_and_fix_terminal_output_live, generate_doc_comment_live,
     generate_inline_code_live, generate_inline_code_live_with_rules, run_ai_code_review_live,
     run_ai_code_review_live_with_rules, run_live_agent_session,
     run_streaming_chat_with_context_options, run_streaming_chat_with_read_tools,
-    suggest_terminal_command_live,
+    stream_inline_edit_live, suggest_terminal_command_live,
 };
 
 pub use claude_cli::{

@@ -7,6 +7,7 @@ use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes};
 use encoding_rs::{EUC_KR, Encoding, GB18030, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
 use ropey::{Rope, RopeBuilder};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_UNDO_ENTRIES: usize = 512;
 const UNDO_COALESCE_WINDOW_MS: u64 = 750;
+const MAX_RECENT_EDIT_HISTORY: usize = 16;
+const MAX_RECENT_EDIT_SNIPPET_BYTES: usize = 2048;
+
+/// Bounded per-buffer edit history record anchored to a monotonic document revision.
+/// Used by Next-Edit prediction and extended Inline-Completion context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentEditEntry {
+    pub version: u64,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub old_text: String,
+    pub new_text: String,
+    pub timestamp_ms: u64,
+}
 
 /// Line ending convention preserved on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
@@ -519,6 +535,7 @@ pub struct Document {
     next_state_id: u64,
     undo: UndoStack,
     pending_changes: Vec<DocumentMutationEvent>,
+    recent_edits: VecDeque<RecentEditEntry>,
 }
 
 impl Document {
@@ -536,6 +553,7 @@ impl Document {
             next_state_id: 1,
             undo: UndoStack::new(),
             pending_changes: Vec::new(),
+            recent_edits: VecDeque::with_capacity(MAX_RECENT_EDIT_HISTORY),
         }
     }
 
@@ -575,6 +593,7 @@ impl Document {
         self.next_state_id = 1;
         self.undo.clear();
         self.pending_changes.clear();
+        self.recent_edits.clear();
         self.pending_changes.push(DocumentMutationEvent::FullReset);
         Ok(())
     }
@@ -758,6 +777,7 @@ impl Document {
             next_state_id: 1,
             undo: UndoStack::new(),
             pending_changes: Vec::new(),
+            recent_edits: VecDeque::with_capacity(MAX_RECENT_EDIT_HISTORY),
         })
     }
 
@@ -969,6 +989,37 @@ impl Document {
         self.pending_changes.clear();
     }
 
+    /// Returns up to `limit` most recent buffer edit history entries in chronological order.
+    pub fn recent_edits(&self, limit: usize) -> Vec<RecentEditEntry> {
+        if limit == 0 || self.recent_edits.is_empty() {
+            return Vec::new();
+        }
+        let skip = self.recent_edits.len().saturating_sub(limit);
+        self.recent_edits.iter().skip(skip).cloned().collect()
+    }
+
+    fn push_recent_edit(
+        &mut self,
+        version: u64,
+        start_line: usize,
+        end_line: usize,
+        old_text: &str,
+        new_text: &str,
+    ) {
+        let entry = RecentEditEntry {
+            version,
+            start_line: start_line.max(1),
+            end_line: end_line.max(start_line.max(1)),
+            old_text: truncate_utf8_bytes(old_text, MAX_RECENT_EDIT_SNIPPET_BYTES),
+            new_text: truncate_utf8_bytes(new_text, MAX_RECENT_EDIT_SNIPPET_BYTES),
+            timestamp_ms: now_millis(),
+        };
+        if self.recent_edits.len() >= MAX_RECENT_EDIT_HISTORY {
+            self.recent_edits.pop_front();
+        }
+        self.recent_edits.push_back(entry);
+    }
+
     /// Applies a single replacement `[start_char, end_char) -> replacement` and pushes to undo history.
     pub fn replace_range(
         &mut self,
@@ -1057,13 +1108,27 @@ impl Document {
         let before_state_id = self.state_id;
         let after_state_id = self.mint_state_id();
         self.state_id = after_state_id;
+        let next_revision = self.revision.saturating_add(1);
+        for change in &recorded {
+            let start_pos = self.char_to_pos(change.start_char);
+            let added_lines = change.new_text.matches('\n').count();
+            let removed_lines = change.old_text.matches('\n').count();
+            let end_line = start_pos.line + added_lines.max(removed_lines);
+            self.push_recent_edit(
+                next_revision,
+                start_pos.line,
+                end_line,
+                &change.old_text,
+                &change.new_text,
+            );
+        }
         self.undo.push(EditTransaction {
             changes: recorded,
             coalesce,
             before_state_id,
             after_state_id,
         });
-        self.revision = self.revision.saturating_add(1);
+        self.revision = next_revision;
         deltas
     }
 
@@ -1110,6 +1175,22 @@ impl Document {
         }
         self.state_id = tx.before_state_id;
         self.revision = self.revision.saturating_add(1);
+        let rev = self.revision;
+        for change in &tx.changes {
+            let start_pos = self.char_to_pos(change.start_char.min(self.rope.len_chars()));
+            let span = change
+                .old_text
+                .matches('\n')
+                .count()
+                .max(change.new_text.matches('\n').count());
+            self.push_recent_edit(
+                rev,
+                start_pos.line,
+                start_pos.line + span,
+                &change.new_text,
+                &change.old_text,
+            );
+        }
         Some(deltas)
     }
 
@@ -1147,8 +1228,35 @@ impl Document {
         }
         self.state_id = tx.after_state_id;
         self.revision = self.revision.saturating_add(1);
+        let rev = self.revision;
+        for change in &tx.changes {
+            let start_pos = self.char_to_pos(change.start_char.min(self.rope.len_chars()));
+            let span = change
+                .old_text
+                .matches('\n')
+                .count()
+                .max(change.new_text.matches('\n').count());
+            self.push_recent_edit(
+                rev,
+                start_pos.line,
+                start_pos.line + span,
+                &change.old_text,
+                &change.new_text,
+            );
+        }
         Some(deltas)
     }
+}
+
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut end = max_bytes.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
 }
 
 fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {

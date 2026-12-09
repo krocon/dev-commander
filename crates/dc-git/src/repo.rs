@@ -892,6 +892,83 @@ impl GitRepo {
         }
     }
 
+    /// Returns the full unified diff of currently staged changes (`git diff --cached`).
+    pub fn diff_staged_unified(&self) -> DcResult<String> {
+        self.run_git(&["diff", "--cached", "--no-color", "--no-ext-diff"])
+    }
+
+    /// Returns the unified diff between `base_rev` and `head_rev` (prefers merge-base `...` diff,
+    /// falling back to `..` when repos have unrelated histories).
+    pub fn diff_between_revs_unified(&self, base_rev: &str, head_rev: &str) -> DcResult<String> {
+        validate_ref_arg(base_rev)?;
+        validate_ref_arg(head_rev)?;
+        let triple = format!("{}...{}", base_rev.trim(), head_rev.trim());
+        match self.run_git(&["diff", "--no-color", "--no-ext-diff", &triple]) {
+            Ok(diff) => Ok(diff),
+            Err(_) => {
+                let double = format!("{}..{}", base_rev.trim(), head_rev.trim());
+                self.run_git(&["diff", "--no-color", "--no-ext-diff", &double])
+            }
+        }
+    }
+
+    /// Returns the unified diff for either a single commit hash (`git show`) or a commit range
+    /// (`a..b` / `a...b` via `git diff`).
+    pub fn diff_commit_or_range_unified(&self, target: &str) -> DcResult<String> {
+        let trimmed = target.trim();
+        validate_ref_arg(trimmed)?;
+        if trimmed.contains("..") {
+            self.run_git(&["diff", "--no-color", "--no-ext-diff", trimmed])
+        } else {
+            self.run_git(&[
+                "show",
+                "--no-color",
+                "--no-ext-diff",
+                "--patch",
+                "--stat",
+                trimmed,
+            ])
+        }
+    }
+
+    /// Returns up to `limit` recent commit subjects (`%s`) on `HEAD` (empty on unborn repos).
+    pub fn recent_commit_subjects(&self, limit: usize) -> DcResult<Vec<String>> {
+        let capped = limit.clamp(1, 100);
+        let limit_str = capped.to_string();
+        let out = self.run_git_raw(&["log", "-n", &limit_str, "--format=%s"])?;
+        if !out.success {
+            return Ok(Vec::new());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect())
+    }
+
+    /// Returns up to `limit` commit subjects (`%s`) reachable from `head_rev` but not `base_rev`.
+    pub fn commit_subjects_between(
+        &self,
+        base_rev: &str,
+        head_rev: &str,
+        limit: usize,
+    ) -> DcResult<Vec<String>> {
+        validate_ref_arg(base_rev)?;
+        validate_ref_arg(head_rev)?;
+        let capped = limit.clamp(1, 100);
+        let limit_str = capped.to_string();
+        let range = format!("{}..{}", base_rev.trim(), head_rev.trim());
+        let out = self.run_git_raw(&["log", "-n", &limit_str, "--format=%s", &range])?;
+        if !out.success {
+            return Ok(Vec::new());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect())
+    }
+
     fn run_conflict_aware_op(&self, args: &[&str]) -> DcResult<MergeBranchResult> {
         let out = self.run_git_raw(args)?;
         let combined = format!(

@@ -1156,6 +1156,7 @@ dependencies = [
 name = "dc-tauri-bridge"
 version = "1.0.0"
 dependencies = [
+ "dc-ai",
  "dc-core",
  "dc-diff",
  "dc-editor-core",

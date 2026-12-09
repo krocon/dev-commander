@@ -6,10 +6,27 @@
 
 use crate::ast::{AstNode, AstNodeKind, SelectionRange};
 use crate::brackets::BracketColorSpan;
-use crate::document::Document;
+use crate::document::{Document, EditorPosition};
 use crate::highlight::{HighlightSpan, LanguageId, TokenKind};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tree_sitter::{InputEdit, Language, Node, Parser, Point, Tree};
+
+/// Semantic Tree-sitter enclosing block anchored by exact Rope positions and byte offsets.
+/// Used by Inline-Edit without selection to edit the enclosing function, class, or block node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EnclosingBlockRange {
+    pub node_kind: String,
+    pub start_line: usize,
+    pub start_column: usize,
+    pub end_line: usize,
+    pub end_column: usize,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub text: String,
+    pub buffer_version: u64,
+}
 
 /// Guardrail above which eager Tree-sitter full parsing is deferred so huge multi-MB files
 /// stay within the `< 5 ms` viewport frame budget.
@@ -1889,6 +1906,121 @@ pub fn ts_selection_ancestors(
         current = node.parent();
     }
     out
+}
+
+/// Returns `true` if a Tree-sitter node kind represents a meaningful editable semantic block
+/// (function, method, class, struct, impl, control-flow block, or element) for Inline-Edit.
+fn is_editable_enclosing_block_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_declaration"
+            | "function_expression"
+            | "generator_function_declaration"
+            | "arrow_function"
+            | "method_definition"
+            | "class_declaration"
+            | "interface_declaration"
+            | "type_alias_declaration"
+            | "enum_declaration"
+            | "if_statement"
+            | "for_statement"
+            | "for_in_statement"
+            | "while_statement"
+            | "switch_statement"
+            | "try_statement"
+            | "function_item"
+            | "impl_item"
+            | "struct_item"
+            | "enum_item"
+            | "trait_item"
+            | "mod_item"
+            | "match_expression"
+            | "if_expression"
+            | "loop_expression"
+            | "for_expression"
+            | "while_expression"
+            | "function_definition"
+            | "class_definition"
+            | "method_declaration"
+            | "constructor_declaration"
+            | "jsx_element"
+            | "jsx_self_closing_element"
+            | "element"
+            | "rule_set"
+            | "object"
+            | "statement_block"
+            | "block"
+    )
+}
+
+/// Resolves the tightest meaningful Tree-sitter AST block enclosing `caret`, anchored to exact
+/// Rope 1-based `(line, column)` coordinates and UTF-8 byte offsets `[start_byte, end_byte)`.
+#[must_use]
+pub fn ts_enclosing_block(
+    ts_tree: &Tree,
+    doc: &Document,
+    caret: EditorPosition,
+) -> Option<EnclosingBlockRange> {
+    let rope = doc.rope();
+    if rope.len_bytes() == 0 {
+        return None;
+    }
+    let char_idx = doc.pos_to_char(caret);
+    let byte_idx = rope.char_to_byte(char_idx).min(rope.len_bytes());
+    let row = caret
+        .line
+        .saturating_sub(1)
+        .min(doc.line_count().saturating_sub(1));
+    let line_start_byte = rope.line_to_byte(row);
+    let col_byte = byte_idx.saturating_sub(line_start_byte);
+    let point = Point::new(row, col_byte);
+
+    let root = ts_tree.root_node();
+    let mut current = root.descendant_for_point_range(point, point);
+    let mut fallback_block: Option<Node<'_>> = None;
+
+    while let Some(node) = current {
+        let kind = node.kind();
+        let is_root = node.parent().is_none();
+        if !is_root && is_editable_enclosing_block_kind(kind) {
+            if matches!(kind, "block" | "statement_block" | "object") {
+                if fallback_block.is_none() {
+                    fallback_block = Some(node);
+                }
+            } else {
+                return build_enclosing_block_range(node, doc);
+            }
+        }
+        current = node.parent();
+    }
+
+    fallback_block.and_then(|node| build_enclosing_block_range(node, doc))
+}
+
+fn build_enclosing_block_range(node: Node<'_>, doc: &Document) -> Option<EnclosingBlockRange> {
+    let rope = doc.rope();
+    let total_bytes = rope.len_bytes();
+    let start_byte = node.start_byte().min(total_bytes);
+    let end_byte = node.end_byte().clamp(start_byte, total_bytes);
+    if start_byte >= end_byte {
+        return None;
+    }
+    let start_char = rope.byte_to_char(start_byte);
+    let end_char = rope.byte_to_char(end_byte);
+    let start_pos = doc.char_to_pos(start_char);
+    let end_pos = doc.char_to_pos(end_char);
+    let text = doc.slice_chars(start_char, end_char);
+    Some(EnclosingBlockRange {
+        node_kind: node.kind().to_string(),
+        start_line: start_pos.line,
+        start_column: start_pos.column,
+        end_line: end_pos.line,
+        end_column: end_pos.column,
+        start_byte,
+        end_byte,
+        text,
+        buffer_version: doc.revision(),
+    })
 }
 
 fn line_col_to_point(line_1: usize, col_0: usize, lines: &[String]) -> Point {
