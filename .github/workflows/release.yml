@@ -37,7 +37,7 @@ jobs:
         with:
           tool: cargo-audit
       - run: pnpm install --frozen-lockfile
-      - run: pnpm boundaries:check && pnpm ipc:check && pnpm ipc:types:check && pnpm icons:check && pnpm version:check && pnpm notices:check
+      - run: pnpm boundaries:check && pnpm ipc:check && pnpm ipc:types:check && pnpm icons:check && pnpm version:check && pnpm notices:check && pnpm release:scripts:test
       - name: Security Audit Gate (pnpm audit + cargo audit)
         shell: bash
         run: |
@@ -56,7 +56,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
@@ -75,6 +75,13 @@ jobs:
             exit 1
           fi
 
+          # Fail-closed placeholder pubkey guard on tagged releases: refuse to ship placeholder key EFCDAB8967452301.
+          PLACEHOLDER_TOKEN="RUZDREFCODk2NzQ1MjMwMQ"
+          if grep -Fq "$PLACEHOLDER_TOKEN" apps/ide/src-tauri/tauri.conf.json || grep -Fq "$PLACEHOLDER_TOKEN" crates/dc-core/src/updater.rs; then
+            echo "::error::Refusing to publish release tag ${GITHUB_REF_NAME} with placeholder updater public key (EFCDAB8967452301). Replace plugins.updater.pubkey and DEFAULT_UPDATER_PUBKEY with the owner's production public key first."
+            exit 1
+          fi
+
           # Fail-closed gate for tagged releases: macOS Developer-ID signing, notarization,
           # and Tauri Auto-Updater signing key are mandatory. Windows Authenticode remains
           # an optional hook until a Windows certificate is configured by the owner.
@@ -89,11 +96,11 @@ jobs:
             HAS_APPLE_ID_AUTH="true"
           fi
           HAS_APPLE_API_AUTH="false"
-          if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY_PATH" ]; then
+          if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY_P8" ]; then
             HAS_APPLE_API_AUTH="true"
           fi
           if [ "$HAS_APPLE_ID_AUTH" != "true" ] && [ "$HAS_APPLE_API_AUTH" != "true" ]; then
-            MISSING+=("APPLE_ID+APPLE_PASSWORD+APPLE_TEAM_ID (or APPLE_API_KEY+APPLE_API_ISSUER+APPLE_API_KEY_PATH)")
+            MISSING+=("APPLE_ID+APPLE_PASSWORD+APPLE_TEAM_ID (or APPLE_API_KEY+APPLE_API_ISSUER+APPLE_API_KEY_P8)")
           fi
 
           if [ "${#MISSING[@]}" -gt 0 ]; then
@@ -192,13 +199,32 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           BUNDLE_ROOT="target/${{ matrix.target }}/release/bundle"
           mkdir -p release-artifacts
+
+          # Materialize App Store Connect .p8 API key into a secure temporary file when configured.
+          APPLE_P8_TMP=""
+          cleanup_p8() {
+            if [ -n "$APPLE_P8_TMP" ] && [ -f "$APPLE_P8_TMP" ]; then
+              rm -f "$APPLE_P8_TMP"
+            fi
+          }
+          trap cleanup_p8 EXIT
+          if [ -n "${APPLE_API_KEY_P8:-}" ]; then
+            APPLE_P8_TMP="$(mktemp "${RUNNER_TEMP:-/tmp}/AuthKey.XXXXXX.p8")"
+            chmod 600 "$APPLE_P8_TMP"
+            if printf '%s' "$APPLE_API_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+              printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_P8_TMP"
+            else
+              printf '%s' "$APPLE_API_KEY_P8" | base64 -d > "$APPLE_P8_TMP"
+            fi
+            export APPLE_API_KEY_PATH="$APPLE_P8_TMP"
+          fi
 
           stage_app_bundles() {
             if [ -d "$BUNDLE_ROOT" ]; then
@@ -220,7 +246,9 @@ jobs:
                   -name '*.deb' -o \
                   -name '*.rpm' \
                 \) -print0 | while IFS= read -r -d '' file; do
-                  cp -f "$file" "release-artifacts/$(basename "$file")"
+                  # Normalize spaces to dots to match GitHub Releases asset URLs and packaging manifests.
+                  norm_name="$(basename "$file" | sed -E 's/[[:space:]]+/./g')"
+                  cp -f "$file" "release-artifacts/${norm_name}"
                 done
             fi
           }
@@ -255,6 +283,12 @@ jobs:
         env:
           IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && 'true' || 'false' }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
           set -euo pipefail
           if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
@@ -266,18 +300,51 @@ jobs:
             exit 0
           fi
 
-          APP_BUNDLE="target/${{ matrix.target }}/release/bundle/macos/Dev Commander.app"
-          test -d "$APP_BUNDLE"
-          codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
-          xcrun stapler staple "$APP_BUNDLE" || true
-          xcrun stapler validate "$APP_BUNDLE"
-          spctl --assess --type exec --verbose=4 "$APP_BUNDLE"
+          APPLE_P8_TMP=""
+          cleanup_notary_p8() {
+            if [ -n "$APPLE_P8_TMP" ] && [ -f "$APPLE_P8_TMP" ]; then
+              rm -f "$APPLE_P8_TMP"
+            fi
+          }
+          trap cleanup_notary_p8 EXIT
+          if [ -n "${APPLE_API_KEY_P8:-}" ]; then
+            APPLE_P8_TMP="$(mktemp "${RUNNER_TEMP:-/tmp}/NotaryKey.XXXXXX.p8")"
+            chmod 600 "$APPLE_P8_TMP"
+            if printf '%s' "$APPLE_API_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+              printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_P8_TMP"
+            else
+              printf '%s' "$APPLE_API_KEY_P8" | base64 -d > "$APPLE_P8_TMP"
+            fi
+          fi
+
+          notarize_dmg() {
+            local dmg_file="$1"
+            if [ -n "$APPLE_P8_TMP" ] && [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+              xcrun notarytool submit "$dmg_file" --key "$APPLE_P8_TMP" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait
+            else
+              xcrun notarytool submit "$dmg_file" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+            fi
+          }
+
+          APP_DIR="target/${{ matrix.target }}/release/bundle/macos"
+          APP_COUNT=0
+          while IFS= read -r -d '' app_bundle; do
+            APP_COUNT=$((APP_COUNT + 1))
+            echo "Verifying signed & notarized app bundle: ${app_bundle}"
+            codesign --verify --deep --strict --verbose=2 "$app_bundle"
+            xcrun stapler staple "$app_bundle" || true
+            xcrun stapler validate "$app_bundle"
+            spctl --assess --type exec --verbose=4 "$app_bundle"
+          done < <(find "$APP_DIR" -maxdepth 1 -type d -name '*.app' -print0)
+          test "$APP_COUNT" -eq 5
 
           for dmg in release-artifacts/*.dmg; do
-            xcrun stapler staple "$dmg" || true
+            echo "Notarizing & stapling DMG: ${dmg}"
+            notarize_dmg "$dmg"
+            xcrun stapler staple "$dmg"
             xcrun stapler validate "$dmg"
           done
-          echo "macOS Developer-ID signing, notarization, stapling, and Gatekeeper spctl verification PASSED."
+          echo "macOS Developer-ID signing, notarization, stapling, and Gatekeeper spctl verification PASSED for all 5 apps and DMGs."
 
       - name: Optional Windows Authenticode signing hook (non-blocking if unconfigured)
         if: runner.os == 'Windows' && inputs.dry_run != true
@@ -523,7 +590,9 @@ jobs:
         run: |
           set -euo pipefail
           cd dist-release
-          sha256sum $(find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' ! -name 'RELEASE_NOTES.md' -printf '%f\n' | sort) > SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' ! -name 'RELEASE_NOTES.md' -printf '%f\0' \
+            | sort -z \
+            | xargs -0 sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release

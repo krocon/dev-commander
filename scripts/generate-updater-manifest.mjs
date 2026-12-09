@@ -59,6 +59,17 @@ function inferPlatformKeys(filename) {
 }
 
 /**
+ * Normalizes a release asset filename to match GitHub Releases' automatic space-to-dot
+ * asset normalization (e.g. `Dev Commander_1.0.0_universal.app.tar.gz` ->
+ * `Dev.Commander_1.0.0_universal.app.tar.gz`).
+ * @param {string} filename
+ * @returns {string}
+ */
+export function normalizeGitHubAssetFilename(filename) {
+  return String(filename ?? '').trim().replace(/\s+/g, '.');
+}
+
+/**
  * Builds the Tauri v2 updater JSON manifest object from an artifact directory.
  */
 export function buildUpdaterManifest({
@@ -92,7 +103,8 @@ export function buildUpdaterManifest({
     const keys = inferPlatformKeys(name);
     if (keys.length === 0) continue;
 
-    const encodedFile = encodeURIComponent(name);
+    const normalizedName = normalizeGitHubAssetFilename(name);
+    const encodedFile = encodeURIComponent(normalizedName);
     for (const key of keys) {
       platforms[key] = {
         signature,
@@ -150,6 +162,12 @@ function main() {
   });
 
   const platformCount = Object.keys(manifest.platforms).length;
+  if (platformCount === 0) {
+    console.error(
+      `Updater manifest generation FAILED: 0 signed Dev Commander updater artifacts found in ${opts.artifactsDir}.`,
+    );
+    process.exit(1);
+  }
   fs.mkdirSync(path.dirname(opts.out), { recursive: true });
   fs.writeFileSync(opts.out, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
   console.log(

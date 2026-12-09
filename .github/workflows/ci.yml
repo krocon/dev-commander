@@ -51,8 +51,8 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify versions and third-party notices
-        run: pnpm version:check && pnpm notices:check
+      - name: Verify versions, third-party notices, and release scripts
+        run: pnpm version:check && pnpm notices:check && pnpm release:scripts:test
 
       - name: Security dependency audit (Linux primary runner)
         if: runner.os == 'Linux'

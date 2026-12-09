@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { extractReleaseNotesForVersion } from './extract-release-notes.mjs';
-import { buildUpdaterManifest } from './generate-updater-manifest.mjs';
+import {
+  buildUpdaterManifest,
+  normalizeGitHubAssetFilename,
+} from './generate-updater-manifest.mjs';
 import { generateCycloneDxSbom } from './generate-sbom.mjs';
 
 test('extractReleaseNotesForVersion extracts ONLY the requested version from CHANGELOG.md', () => {
@@ -99,4 +103,60 @@ test('generateCycloneDxSbom produces valid CycloneDX 1.5 JSON for Cargo.lock and
   assert.equal(sbom.metadata.component.version, '1.0.0');
   assert.ok(sbom.components.some((c) => c.purl.startsWith('pkg:cargo/')));
   assert.ok(sbom.components.some((c) => c.purl.startsWith('pkg:npm/')));
+});
+
+test('buildUpdaterManifest normalizes spaces to dots for GitHub Release URLs (never %20)', () => {
+  assert.equal(
+    normalizeGitHubAssetFilename('Dev Commander_1.0.0_universal.app.tar.gz'),
+    'Dev.Commander_1.0.0_universal.app.tar.gz',
+  );
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-manifest-spaces-'));
+  try {
+    const spaced = 'Dev Commander.app.tar.gz';
+    fs.writeFileSync(path.join(dir, spaced), 'binary');
+    fs.writeFileSync(path.join(dir, `${spaced}.sig`), 'SIG_SPACED');
+
+    const manifest = buildUpdaterManifest({
+      version: '1.0.0',
+      tag: 'v1.0.0',
+      artifactsDir: dir,
+      notes: 'notes',
+      pubDate: '2026-12-09T16:00:00Z',
+    });
+
+    const darwinUrl = manifest.platforms['darwin-aarch64'].url;
+    assert.ok(darwinUrl.endsWith('/Dev.Commander.app.tar.gz'), `unexpected url: ${darwinUrl}`);
+    assert.ok(!darwinUrl.includes('%20'), `url must not contain %20: ${darwinUrl}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('generate-updater-manifest CLI fails closed (exit != 0) when platformCount === 0', () => {
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-manifest-empty-'));
+  const outFile = path.join(emptyDir, 'latest.json');
+  try {
+    const scriptPath = path.resolve(import.meta.dirname, 'generate-updater-manifest.mjs');
+    const res = spawnSync(
+      process.execPath,
+      [
+        scriptPath,
+        '--version',
+        '1.0.0',
+        '--tag',
+        'v1.0.0',
+        '--artifacts-dir',
+        emptyDir,
+        '--out',
+        outFile,
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.notEqual(res.status, 0, 'CLI must exit non-zero when 0 signed platforms are present');
+    assert.match(res.stderr, /0 signed Dev Commander updater artifacts/i);
+    assert.equal(fs.existsSync(outFile), false);
+  } finally {
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
 });

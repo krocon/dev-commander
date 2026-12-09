@@ -8,10 +8,10 @@
   <!-- Loopback servers (127.0.0.1) for IDE MCP Server, Web Studio preview (41730-41737), and Live Share host -->
   <key>com.apple.security.network.server</key>
   <true/>
-  <!-- Required by WKWebView JavaScriptCore JIT and wasmtime JIT for bundled Tree-sitter .wasm language packs under Hardened Runtime -->
+  <!-- Required by wasmtime (Cranelift JIT for bundled Tree-sitter .wasm language packs) under macOS Hardened Runtime -->
   <key>com.apple.security.cs.allow-jit</key>
   <true/>
-  <!-- Required by WKWebView and wasmtime writable/executable JIT pages under Hardened Runtime -->
+  <!-- Required by wasmtime writable/executable JIT code pages under macOS Hardened Runtime -->
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
   <true/>
 </dict>

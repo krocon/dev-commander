@@ -49,7 +49,7 @@
     "macOS": {
       "minimumSystemVersion": "12.0",
       "hardenedRuntime": true,
-      "entitlements": "../../ide/src-tauri/Entitlements.plist",
+      "entitlements": "../../ide/src-tauri/Entitlements-minimal.plist",
       "signingIdentity": null
     }
   }
