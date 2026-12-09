@@ -15,6 +15,10 @@ use crate::extras::{
 };
 use crate::folding::{FoldRange, compute_fold_ranges};
 use crate::highlight::{HighlightSpan, Highlighter, LanguageId, TokenKind};
+use crate::language_pack::{
+    detect_language_pack_id_for_path, extract_folds_with_pack_query,
+    highlight_line_with_pack_query, language_id_for_pack_id, pack_id_for_language_id,
+};
 use crate::postfix::expand_postfix;
 use crate::read_only_encoding::{ReadOnlyReason, detect_read_only_reason};
 use crate::semantic::{
@@ -211,6 +215,9 @@ pub struct ViewportFrame {
     #[serde(default)]
     pub read_only: bool,
     pub language: LanguageId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub language_pack_id: Option<String>,
     pub indent_style: IndentStyle,
     /// Primary caret head position (kept for direct status bar & backwards compatibility).
     pub caret: EditorPosition,
@@ -308,9 +315,21 @@ impl EditorSession {
 
     pub fn from_document(document: Document) -> Self {
         let first_line = (document.line_count() > 0).then(|| document.line_text(0));
-        let language = LanguageId::from_path_and_content(document.path(), first_line.as_deref());
+        let detected_pack =
+            detect_language_pack_id_for_path(document.path(), first_line.as_deref());
+        let language = match detected_pack.as_deref() {
+            Some(pack_id) => {
+                let mapped = language_id_for_pack_id(pack_id);
+                if mapped != LanguageId::PlainText {
+                    mapped
+                } else {
+                    LanguageId::from_path_and_content(document.path(), first_line.as_deref())
+                }
+            }
+            None => LanguageId::from_path_and_content(document.path(), first_line.as_deref()),
+        };
         let indent_style = IndentStyle::default_for_language(language);
-        let mut ts_state = IncrementalTsState::new(language);
+        let mut ts_state = IncrementalTsState::new_with_pack(language, detected_pack);
         let _ = ts_state.ensure_parsed(&document);
         Self {
             document,
@@ -511,6 +530,11 @@ impl EditorSession {
         // Skip expensive full-document AST fold extraction on huge files (> 25k lines).
         if self.document.line_count() > 25_000 {
             self.fold_ranges.clear();
+        } else if let (Some(pack), Some(tree)) =
+            (self.ts_state.compiled_pack(), self.ts_state.tree())
+            && pack.folds.is_some()
+        {
+            self.fold_ranges = extract_folds_with_pack_query(pack, tree, &self.document.text());
         } else {
             self.fold_ranges = compute_fold_ranges(&self.document.text(), self.language());
         }
@@ -944,6 +968,10 @@ impl EditorSession {
         self.highlighter.language()
     }
 
+    pub fn language_pack_id(&self) -> Option<&str> {
+        self.ts_state.pack_id()
+    }
+
     pub fn set_language(&mut self, language: LanguageId) {
         if language == LanguageId::Java && self.indent_style == IndentStyle::default() {
             self.indent_style = IndentStyle::default_for_language(language);
@@ -951,12 +979,47 @@ impl EditorSession {
         self.highlighter.set_language(language);
         self.ts_state.set_language(language);
         self.semantic_tokens.clear();
+        self.fold_ranges_rev = None;
         if language == LanguageId::Python && self.indent_style == IndentStyle::default() {
             self.indent_style = IndentStyle {
                 use_tabs: false,
                 size: 4,
             };
         }
+        let _ = self.ts_state.ensure_parsed(&self.document);
+    }
+
+    /// Binds this session to an explicit language pack ID (e.g. a `dc-ext` installed WASM pack)
+    /// and reparses incrementally.
+    pub fn set_language_pack(&mut self, pack_id: Option<String>) {
+        let lang = pack_id
+            .as_deref()
+            .map(language_id_for_pack_id)
+            .unwrap_or(LanguageId::PlainText);
+        self.highlighter.set_language(lang);
+        self.ts_state.set_language_pack(lang, pack_id);
+        self.semantic_tokens.clear();
+        self.fold_ranges_rev = None;
+        let _ = self.ts_state.ensure_parsed(&self.document);
+    }
+
+    /// Re-detects and reloads the language pack for this buffer's path (called when a language
+    /// pack is installed, enabled, disabled, or uninstalled via `dc-ext`).
+    pub fn reload_language_pack(&mut self) {
+        let first_line = (self.document.line_count() > 0).then(|| self.document.line_text(0));
+        let detected_pack =
+            detect_language_pack_id_for_path(self.document.path(), first_line.as_deref());
+        let lang = detected_pack
+            .as_deref()
+            .map(language_id_for_pack_id)
+            .filter(|&l| l != LanguageId::PlainText)
+            .unwrap_or_else(|| {
+                LanguageId::from_path_and_content(self.document.path(), first_line.as_deref())
+            });
+        self.highlighter.set_language(lang);
+        self.ts_state.invalidate();
+        self.ts_state.set_language_pack(lang, detected_pack);
+        self.fold_ranges_rev = None;
         let _ = self.ts_state.ensure_parsed(&self.document);
     }
 
@@ -1444,7 +1507,31 @@ impl EditorSession {
             let (line_spans, next_state) = if raw_len <= MAX_FULL_LINE_LEX_CHARS {
                 let full_line = self.document.line_text(line_idx);
                 let col_end = first_col.saturating_add(visible_cols);
-                let res = if let Some(ts_tree) = self.ts_state.tree() {
+                let res = if let (Some(pack), Some(ts_tree)) =
+                    (self.ts_state.compiled_pack(), self.ts_state.tree())
+                {
+                    let raw_ts_spans = highlight_line_with_pack_query(
+                        pack,
+                        ts_tree,
+                        self.document.rope(),
+                        line_idx,
+                        &full_line,
+                    );
+                    let frame_spans = if has_semantics {
+                        clip_merged_spans(
+                            &merge_semantic_over_syntax(
+                                &raw_ts_spans,
+                                &self.semantic_tokens,
+                                line_idx,
+                            ),
+                            first_col,
+                            col_end,
+                        )
+                    } else {
+                        clip_syntax_spans(&raw_ts_spans, first_col, col_end)
+                    };
+                    (frame_spans, lex_state)
+                } else if let Some(ts_tree) = self.ts_state.tree() {
                     let raw_ts_spans =
                         ts_highlight_line(ts_tree, &full_line, line_idx, self.language());
                     let frame_spans = if has_semantics {
@@ -1606,6 +1693,11 @@ impl EditorSession {
             document_revision: self.document.revision(),
             read_only: self.read_only,
             language: self.language(),
+            language_pack_id: self
+                .ts_state
+                .pack_id()
+                .map(str::to_owned)
+                .or_else(|| pack_id_for_language_id(self.language()).map(str::to_owned)),
             indent_style: self.indent_style,
             caret: self.primary_caret().head,
             carets: self.carets.clone(),

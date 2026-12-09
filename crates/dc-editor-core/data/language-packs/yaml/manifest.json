@@ -1,0 +1,72 @@
+{
+  "id": "yaml",
+  "name": "YAML",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/tree-sitter-grammars/tree-sitter-yaml",
+  "fileAssociations": {
+    "extensions": [
+      "yaml",
+      "yml"
+    ],
+    "filenames": [
+      ".clang-format",
+      ".prettierrc.yml",
+      ".prettierrc.yaml"
+    ],
+    "shebangs": []
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "yaml",
+    "wasmPath": "tree-sitter-yaml.wasm.gz",
+    "sha256": "81dd56ecfadd34b62181f996e52cff6d3c4c026d7fbff6a201323a9abe8b2580"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "#",
+    "blockComment": null,
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 2,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "yaml-language-server"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

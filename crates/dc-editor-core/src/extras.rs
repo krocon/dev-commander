@@ -23,9 +23,25 @@ pub fn comment_style_for(language: LanguageId) -> CommentStyle {
         | LanguageId::TypeScript
         | LanguageId::Java
         | LanguageId::Rust
-        | LanguageId::Json => CommentStyle {
+        | LanguageId::Json
+        | LanguageId::Go
+        | LanguageId::C
+        | LanguageId::Cpp
+        | LanguageId::CSharp
+        | LanguageId::Php
+        | LanguageId::Kotlin
+        | LanguageId::Swift
+        | LanguageId::Protobuf => CommentStyle {
             line: Some("//"),
             block: Some(("/*", "*/")),
+        },
+        LanguageId::Zig => CommentStyle {
+            line: Some("//"),
+            block: None,
+        },
+        LanguageId::Lua => CommentStyle {
+            line: Some("--"),
+            block: Some(("--[[", "]]")),
         },
         LanguageId::Sql => CommentStyle {
             line: Some("--"),
@@ -35,16 +51,28 @@ pub fn comment_style_for(language: LanguageId) -> CommentStyle {
             line: None,
             block: Some(("/*", "*/")),
         },
-        LanguageId::Html | LanguageId::Xml | LanguageId::Markdown | LanguageId::Svelte => {
-            CommentStyle {
-                line: None,
-                block: Some(("<!--", "-->")),
-            }
-        }
+        LanguageId::Html
+        | LanguageId::Xml
+        | LanguageId::Markdown
+        | LanguageId::Svelte
+        | LanguageId::Vue => CommentStyle {
+            line: None,
+            block: Some(("<!--", "-->")),
+        },
+        LanguageId::Ruby => CommentStyle {
+            line: Some("#"),
+            block: Some(("=begin", "=end")),
+        },
+        LanguageId::Hcl => CommentStyle {
+            line: Some("#"),
+            block: Some(("/*", "*/")),
+        },
         LanguageId::Python
         | LanguageId::Dockerfile
         | LanguageId::Toml
         | LanguageId::Yaml
+        | LanguageId::Bash
+        | LanguageId::GraphQl
         | LanguageId::Http => CommentStyle {
             line: Some("#"),
             block: None,

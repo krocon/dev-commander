@@ -1,0 +1,79 @@
+{
+  "id": "zig",
+  "name": "Zig",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/tree-sitter-grammars/tree-sitter-zig",
+  "fileAssociations": {
+    "extensions": [
+      "zig",
+      "zon"
+    ],
+    "filenames": [
+      "build.zig",
+      "build.zig.zon"
+    ],
+    "shebangs": []
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "zig",
+    "wasmPath": "tree-sitter-zig.wasm.gz",
+    "sha256": "c239344ce2612c87937445deb27af5083476fea7842b7bad6cf34c4db446c48a"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "//",
+    "blockComment": null,
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 4,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "zls"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

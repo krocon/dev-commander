@@ -1,0 +1,85 @@
+{
+  "id": "cpp",
+  "name": "C++",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/tree-sitter/tree-sitter-cpp",
+  "fileAssociations": {
+    "extensions": [
+      "cpp",
+      "cc",
+      "cxx",
+      "hpp",
+      "hh",
+      "hxx",
+      "ipp",
+      "tpp"
+    ],
+    "filenames": [],
+    "shebangs": []
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "cpp",
+    "wasmPath": "tree-sitter-cpp.wasm.gz",
+    "sha256": "285a0d1da90e6cdea639ddf1b925ebca567d24b68d13c418ea92f5a6b7c099dd"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "//",
+    "blockComment": [
+      "/*",
+      "*/"
+    ],
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 4,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "clangd"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

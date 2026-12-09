@@ -8,6 +8,10 @@ use crate::ast::{AstNode, AstNodeKind, SelectionRange};
 use crate::brackets::BracketColorSpan;
 use crate::document::{Document, EditorPosition};
 use crate::highlight::{HighlightSpan, LanguageId, TokenKind};
+use crate::language_pack::{
+    CompiledLanguagePack, extract_ast_nodes_with_pack_query, get_or_load_wasm_pack,
+    pack_id_for_language_id, parse_rope_with_wasm_pack, parse_str_with_wasm_pack, with_wasm_parser,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tree_sitter::{InputEdit, Language, Node, Parser, Point, Tree};
@@ -32,7 +36,10 @@ pub struct EnclosingBlockRange {
 /// stay within the `< 5 ms` viewport frame budget.
 pub const MAX_TREESITTER_BYTES: usize = 2 * 1024 * 1024;
 
-/// Returns the Tree-sitter [`Language`] grammar for `lang`, if available.
+/// Returns the compiled-in native Tree-sitter [`Language`] grammar for `lang`, if available.
+///
+/// WASM-backed languages (the 19 bundled packs + `dc-ext` extension packs) are resolved via
+/// [`crate::language_pack::get_or_load_wasm_pack`].
 #[must_use]
 pub fn ts_language_for(lang: LanguageId) -> Option<Language> {
     match lang {
@@ -42,20 +49,15 @@ pub fn ts_language_for(lang: LanguageId) -> Option<Language> {
         LanguageId::Rust => Some(tree_sitter_rust::LANGUAGE.into()),
         LanguageId::Python => Some(tree_sitter_python::LANGUAGE.into()),
         LanguageId::Json => Some(tree_sitter_json::LANGUAGE.into()),
-        LanguageId::Html | LanguageId::Svelte => Some(tree_sitter_html::LANGUAGE.into()),
+        LanguageId::Html => Some(tree_sitter_html::LANGUAGE.into()),
         LanguageId::Css => Some(tree_sitter_css::LANGUAGE.into()),
         LanguageId::Sql => Some(tree_sitter_sequel::LANGUAGE.into()),
         LanguageId::Markdown => Some(tree_sitter_md::LANGUAGE.into()),
-        LanguageId::Xml
-        | LanguageId::PlainText
-        | LanguageId::Dockerfile
-        | LanguageId::Toml
-        | LanguageId::Yaml
-        | LanguageId::Http => None,
+        _ => None,
     }
 }
 
-/// Parses `text` with Tree-sitter (optionally reusing `old_tree` for incremental reparsing).
+/// Parses `text` with Tree-sitter (native or WASM language pack), optionally reusing `old_tree`.
 #[must_use]
 pub fn parse_with_tree_sitter(
     text: &str,
@@ -65,10 +67,16 @@ pub fn parse_with_tree_sitter(
     if text.len() > MAX_TREESITTER_BYTES {
         return None;
     }
-    let language = ts_language_for(lang)?;
-    let mut parser = Parser::new();
-    parser.set_language(&language).ok()?;
-    parser.parse(text, old_tree)
+    if let Some(language) = ts_language_for(lang) {
+        let mut parser = Parser::new();
+        parser.set_language(&language).ok()?;
+        return parser.parse(text, old_tree);
+    }
+    let pack_id = pack_id_for_language_id(lang)?;
+    parse_str_with_wasm_pack(pack_id, text, old_tree)
+        .ok()
+        .flatten()
+        .map(|(_, tree)| tree)
 }
 
 /// Incrementally reparses `new_text` from `old_tree` using `Tree::edit` over the changed line span.
@@ -85,7 +93,6 @@ pub fn incremental_reparse_text(
     if new_text.len() > MAX_TREESITTER_BYTES {
         return None;
     }
-    let language = ts_language_for(lang)?;
     let mut edited = old_tree.clone();
 
     let start_row = edit_start_line.saturating_sub(1);
@@ -111,15 +118,26 @@ pub fn incremental_reparse_text(
     };
     edited.edit(&input_edit);
 
-    let mut parser = Parser::new();
-    parser.set_language(&language).ok()?;
-    parser.parse(new_text, Some(&edited))
+    if let Some(language) = ts_language_for(lang) {
+        let mut parser = Parser::new();
+        parser.set_language(&language).ok()?;
+        return parser.parse(new_text, Some(&edited));
+    }
+    let pack_id = pack_id_for_language_id(lang)?;
+    let pack = get_or_load_wasm_pack(pack_id).ok()??;
+    with_wasm_parser(&pack.language, |parser| {
+        parser.parse(new_text, Some(&edited))
+    })
+    .ok()
+    .flatten()
 }
 
 /// Incremental Tree-sitter session cache attached to an [`crate::EditorSession`].
 #[derive(Debug, Clone, Default)]
 pub struct IncrementalTsState {
     language: LanguageId,
+    pack_id: Option<String>,
+    compiled_pack: Option<Arc<CompiledLanguagePack>>,
     tree: Option<Arc<Tree>>,
     dirty: bool,
 }
@@ -127,22 +145,53 @@ pub struct IncrementalTsState {
 impl IncrementalTsState {
     #[must_use]
     pub fn new(language: LanguageId) -> Self {
+        let pack_id = pack_id_for_language_id(language).map(str::to_owned);
         Self {
             language,
+            pack_id,
+            compiled_pack: None,
+            tree: None,
+            dirty: true,
+        }
+    }
+
+    #[must_use]
+    pub fn new_with_pack(language: LanguageId, pack_id: Option<String>) -> Self {
+        let effective_pack =
+            pack_id.or_else(|| pack_id_for_language_id(language).map(str::to_owned));
+        Self {
+            language,
+            pack_id: effective_pack,
+            compiled_pack: None,
             tree: None,
             dirty: true,
         }
     }
 
     pub fn set_language(&mut self, language: LanguageId) {
-        if self.language != language {
+        let next_pack = pack_id_for_language_id(language).map(str::to_owned);
+        if self.language != language || self.pack_id != next_pack {
             self.language = language;
+            self.pack_id = next_pack;
+            self.compiled_pack = None;
+            self.tree = None;
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_language_pack(&mut self, language: LanguageId, pack_id: Option<String>) {
+        let next_pack = pack_id.or_else(|| pack_id_for_language_id(language).map(str::to_owned));
+        if self.language != language || self.pack_id != next_pack {
+            self.language = language;
+            self.pack_id = next_pack;
+            self.compiled_pack = None;
             self.tree = None;
             self.dirty = true;
         }
     }
 
     pub fn invalidate(&mut self) {
+        self.compiled_pack = None;
         self.tree = None;
         self.dirty = true;
     }
@@ -150,6 +199,16 @@ impl IncrementalTsState {
     #[must_use]
     pub fn tree(&self) -> Option<&Tree> {
         self.tree.as_deref()
+    }
+
+    #[must_use]
+    pub fn pack_id(&self) -> Option<&str> {
+        self.pack_id.as_deref()
+    }
+
+    #[must_use]
+    pub fn compiled_pack(&self) -> Option<&CompiledLanguagePack> {
+        self.compiled_pack.as_deref()
     }
 
     /// Snapshot `(start_byte, old_end_byte, start_point, old_end_point)` BEFORE applying edits
@@ -214,17 +273,29 @@ impl IncrementalTsState {
     pub fn ensure_parsed(&mut self, doc: &Document) -> Option<&Tree> {
         if doc.len_bytes() > MAX_TREESITTER_BYTES {
             self.tree = None;
+            self.compiled_pack = None;
             self.dirty = false;
             return None;
         }
         if !self.dirty && self.tree.is_some() {
             return self.tree.as_deref();
         }
+        let rope = doc.rope();
+        let old = self.tree.as_deref();
+
+        // Check WASM language pack first if pack_id is an extension or bundled WASM pack.
+        if let Some(pack_id) = self.pack_id.as_deref()
+            && let Ok(Some((pack, parsed))) = parse_rope_with_wasm_pack(pack_id, rope, old)
+        {
+            self.compiled_pack = Some(pack);
+            self.tree = Some(Arc::new(parsed));
+            self.dirty = false;
+            return self.tree.as_deref();
+        }
+
         let language = ts_language_for(self.language)?;
         let mut parser = Parser::new();
         parser.set_language(&language).ok()?;
-        let rope = doc.rope();
-        let old = self.tree.as_deref();
         let parsed = parser.parse_with_options(
             &mut |byte_offset, _pos| {
                 if byte_offset >= rope.len_bytes() {
@@ -237,6 +308,7 @@ impl IncrementalTsState {
             old,
             None,
         )?;
+        self.compiled_pack = None;
         self.tree = Some(Arc::new(parsed));
         self.dirty = false;
         self.tree.as_deref()
@@ -352,11 +424,18 @@ pub fn build_ast_children_from_ts(
         LanguageId::Rust => project_rust_children(root, text, lines, false),
         LanguageId::Python => project_python_children(root, text, lines, false),
         LanguageId::Json => project_json_root(root, text, lines),
-        LanguageId::Html | LanguageId::Svelte => project_html_children(root, text, lines),
+        LanguageId::Html => project_html_children(root, text, lines),
         LanguageId::Css => project_css_children(root, text, lines),
         LanguageId::Sql => project_sql_children(root, text, lines),
         LanguageId::Markdown => project_markdown_children(root, text, lines),
-        _ => Vec::new(),
+        other => {
+            if let Some(pack_id) = pack_id_for_language_id(other)
+                && let Ok(Some(pack)) = get_or_load_wasm_pack(pack_id)
+            {
+                return extract_ast_nodes_with_pack_query(&pack, ts_tree, text);
+            }
+            Vec::new()
+        }
     }
 }
 

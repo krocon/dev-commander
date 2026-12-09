@@ -1,0 +1,88 @@
+{
+  "id": "ruby",
+  "name": "Ruby",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/tree-sitter/tree-sitter-ruby",
+  "fileAssociations": {
+    "extensions": [
+      "rb",
+      "rake",
+      "gemspec",
+      "ru"
+    ],
+    "filenames": [
+      "Gemfile",
+      "Rakefile",
+      "Guardfile",
+      "Vagrantfile"
+    ],
+    "shebangs": [
+      "ruby"
+    ]
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "ruby",
+    "wasmPath": "tree-sitter-ruby.wasm.gz",
+    "sha256": "db6b357418d4154402e48b497dfa9128d592cf9c559bff1ea1e3fcfe3a3b8d56"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "#",
+    "blockComment": [
+      "=begin",
+      "=end"
+    ],
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 2,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "ruby-lsp"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

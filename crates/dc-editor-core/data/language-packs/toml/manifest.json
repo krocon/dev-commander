@@ -1,0 +1,72 @@
+{
+  "id": "toml",
+  "name": "TOML",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/tree-sitter-grammars/tree-sitter-toml",
+  "fileAssociations": {
+    "extensions": [
+      "toml"
+    ],
+    "filenames": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "pyproject.toml",
+      "rust-toolchain.toml"
+    ],
+    "shebangs": []
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "toml",
+    "wasmPath": "tree-sitter-toml.wasm.gz",
+    "sha256": "2c3205cdd7a9e8d85547a2a9ad13fa760cc1012f7a6e65f898a5ae5d919c7175"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "#",
+    "blockComment": null,
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 2,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "taplo"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

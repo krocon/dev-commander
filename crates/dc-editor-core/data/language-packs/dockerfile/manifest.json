@@ -1,0 +1,69 @@
+{
+  "id": "dockerfile",
+  "name": "Dockerfile",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/camdencheek/tree-sitter-dockerfile",
+  "fileAssociations": {
+    "extensions": [
+      "dockerfile",
+      "containerfile"
+    ],
+    "filenames": [
+      "Dockerfile",
+      "Dockerfile.*",
+      "Containerfile",
+      "Containerfile.*"
+    ],
+    "shebangs": []
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "dockerfile",
+    "wasmPath": "tree-sitter-dockerfile.wasm.gz",
+    "sha256": "399e9593d71b57707445f63c2557255ab866135b197a28cb0cbcd8384593eca9"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": null,
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "#",
+    "blockComment": null,
+    "brackets": [
+      [
+        "[",
+        "]"
+      ],
+      [
+        "{",
+        "}"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "[",
+        "]"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 4,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "dockerfile-language-server"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

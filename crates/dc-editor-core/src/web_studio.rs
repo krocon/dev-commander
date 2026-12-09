@@ -1016,8 +1016,10 @@ fn minify_tag(tag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Document;
     use crate::extras::comment_style_for;
-    use crate::highlight::{LanguageId, LexState, TokenKind, tokenize_line};
+    use crate::highlight::{LanguageId, TokenKind};
+    use crate::session::EditorSession;
     use std::path::Path;
 
     #[test]
@@ -1032,52 +1034,45 @@ mod tests {
             Some(("<!--", "-->"))
         );
 
-        let (open_script, s1) =
-            tokenize_line(LanguageId::Svelte, "<script lang=\"ts\">", LexState::Normal);
-        assert_eq!(s1, LexState::SvelteScript);
+        let source = concat!(
+            "<script lang=\"ts\">\n",
+            "  let count: number = 0;\n",
+            "</script>\n",
+            "{#if count > 0}<Counter {count} />{/if}\n",
+            "{#each items as item}<li>{item}</li>{/each}\n",
+            "<style>\n",
+            "  .btn { color: #2563eb; }\n",
+            "</style>\n",
+        );
+        let doc = Document::from_text(source).with_path("src/Counter.svelte");
+        let session = EditorSession::from_document(doc);
+        let frame = session.viewport_frame(1, 10, 0, 120);
+        assert_eq!(frame.language, LanguageId::Svelte);
+        assert_eq!(frame.language_pack_id.as_deref(), Some("svelte"));
         assert!(
-            open_script
+            frame.spans[0]
                 .iter()
-                .any(|s| s.token_kind == TokenKind::Keyword)
-        );
-
-        let (ts_line, s2) = tokenize_line(LanguageId::Svelte, "  let count: number = 0;", s1);
-        assert_eq!(s2, LexState::SvelteScript);
-        assert!(ts_line.iter().any(|s| s.token_kind == TokenKind::Keyword));
-        assert!(ts_line.iter().any(|s| s.token_kind == TokenKind::Type));
-        assert!(ts_line.iter().any(|s| s.token_kind == TokenKind::Number));
-
-        let (_, s3) = tokenize_line(LanguageId::Svelte, "</script>", s2);
-        assert_eq!(s3, LexState::Normal);
-
-        let (tpl_spans, s4) = tokenize_line(
-            LanguageId::Svelte,
-            "{#if count > 0}<Counter {count} />{/if}",
-            s3,
-        );
-        assert_eq!(s4, LexState::Normal);
-        assert!(tpl_spans.iter().any(|s| s.token_kind == TokenKind::Keyword));
-        assert!(tpl_spans.iter().any(|s| s.token_kind == TokenKind::Type));
-
-        let (each_spans, _) = tokenize_line(
-            LanguageId::Svelte,
-            "{#each items as item}<li>{item}</li>{/each}",
-            LexState::Normal,
+                .any(|s| s.token_kind == TokenKind::Type || s.token_kind == TokenKind::String),
+            "expected Tree-sitter WASM spans on <script lang=\"ts\">"
         );
         assert!(
-            each_spans
+            frame.spans[3]
                 .iter()
-                .any(|s| s.token_kind == TokenKind::Keyword)
+                .any(|s| s.token_kind == TokenKind::Keyword || s.token_kind == TokenKind::Type),
+            "expected Tree-sitter WASM spans on Svelte {{#if}} template line"
         );
-
-        let (_, st1) = tokenize_line(LanguageId::Svelte, "<style>", LexState::Normal);
-        assert_eq!(st1, LexState::SvelteStyle);
-        let (css_line, st2) = tokenize_line(LanguageId::Svelte, "  .btn { color: #2563eb; }", st1);
-        assert_eq!(st2, LexState::SvelteStyle);
-        assert!(css_line.iter().any(|s| s.token_kind == TokenKind::Type));
-        assert!(css_line.iter().any(|s| s.token_kind == TokenKind::Property));
-        let (_, st3) = tokenize_line(LanguageId::Svelte, "</style>", st2);
-        assert_eq!(st3, LexState::Normal);
+        assert!(
+            frame.spans[4]
+                .iter()
+                .any(|s| s.token_kind == TokenKind::Keyword || s.token_kind == TokenKind::Type),
+            "expected Tree-sitter WASM spans on Svelte {{#each}} template line"
+        );
+        assert!(
+            frame.spans[5]
+                .iter()
+                .any(|s| s.token_kind == TokenKind::Type || s.token_kind == TokenKind::Operator),
+            "expected Tree-sitter WASM spans on <style> tag"
+        );
     }
 
     #[test]

@@ -1,0 +1,78 @@
+{
+  "id": "hcl",
+  "name": "Terraform / HCL",
+  "version": "2.0.4",
+  "license": "Apache-2.0",
+  "upstream": "https://github.com/MichaHoffmann/tree-sitter-hcl",
+  "fileAssociations": {
+    "extensions": [
+      "tf",
+      "tfvars",
+      "hcl"
+    ],
+    "filenames": [
+      ".terraform.lock.hcl"
+    ],
+    "shebangs": []
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "hcl",
+    "wasmPath": "tree-sitter-hcl.wasm.gz",
+    "sha256": "524c1d9c5be1a4feea42afdccbb84a3bb7629e98470b188e9c022e0676b5cc24"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "#",
+    "blockComment": [
+      "/*",
+      "*/"
+    ],
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ]
+    ],
+    "tabSize": 2,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "terraform-ls"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

@@ -15,6 +15,7 @@ pub mod folding;
 pub mod gutter;
 pub mod highlight;
 pub mod hippie;
+pub mod language_pack;
 pub mod ops;
 pub mod path_completion;
 pub mod postfix;
@@ -66,6 +67,20 @@ pub use gutter::{
 pub use highlight::{HighlightSpan, Highlighter, LanguageId, LexState, TokenKind, tokenize_line};
 pub use hippie::{
     HippieCandidate, HippieCompletionResult, HippieCycleSession, collect_hippie_candidates,
+};
+pub use language_pack::{
+    BUNDLED_WASM_PACK_IDS, CompiledLanguagePack, GrammarRuntimeKind, LanguageEditorConfig,
+    LanguageFileAssociations, LanguageGrammarSpec, LanguagePackManifest, LanguagePackPayload,
+    LanguagePackQuerySources, LanguagePackRegistry, LanguagePackSource, LanguagePackStatus,
+    LanguagePackSuggestion, LanguageQueryPaths, MAX_WASM_GRAMMAR_BYTES, PackOutlineSymbol,
+    capture_name_to_token_kind, decompress_wasm_bytes, detect_language_pack_id_for_path,
+    extract_ast_nodes_with_pack_query, extract_folds_with_pack_query,
+    extract_outline_symbols_for_pack, extract_outline_symbols_with_pack_query,
+    get_or_load_wasm_pack, global_language_pack_registry, highlight_line_str_with_pack_query,
+    highlight_line_with_pack_query, is_wasm_builtin_language, language_id_for_pack_id,
+    list_language_packs, pack_id_for_language_id, parse_rope_with_wasm_pack,
+    parse_str_with_wasm_pack, sha256_hex, suggest_language_pack_for_path,
+    validate_wasm_language_pack, with_wasm_parser,
 };
 pub use ops::{
     convert_indents, duplicate_line_or_selection, expand_word_selection, indent_lines, join_lines,

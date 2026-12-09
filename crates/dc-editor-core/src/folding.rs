@@ -36,6 +36,19 @@ pub struct FoldRange {
 /// Computes all foldable regions for `text` and `lang` combining AST scopes, `#region` pairs,
 /// consecutive import/use blocks, comment blocks, and indentation fallbacks.
 pub fn compute_fold_ranges(text: &str, lang: LanguageId) -> Vec<FoldRange> {
+    if let Some(pack_id) = crate::language_pack::pack_id_for_language_id(lang)
+        && let Ok(Some((pack, tree))) =
+            crate::language_pack::parse_str_with_wasm_pack(pack_id, text, None)
+        && pack.folds.is_some()
+    {
+        let mut ranges = crate::language_pack::extract_folds_with_pack_query(&pack, &tree, text);
+        let lines: Vec<&str> = text
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        collect_region_folds(&lines, &mut ranges);
+        return dedup_and_sort_folds(ranges);
+    }
     let lines: Vec<&str> = text
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))

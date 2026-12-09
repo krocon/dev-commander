@@ -1,0 +1,82 @@
+{
+  "id": "php",
+  "name": "PHP",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/tree-sitter/tree-sitter-php",
+  "fileAssociations": {
+    "extensions": [
+      "php",
+      "phtml",
+      "php5"
+    ],
+    "filenames": [],
+    "shebangs": [
+      "php"
+    ]
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "php",
+    "wasmPath": "tree-sitter-php.wasm.gz",
+    "sha256": "d2e6951899eb5df9e04bfbf67292a708ca61d595387bc064fc837829de2da453"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "//",
+    "blockComment": [
+      "/*",
+      "*/"
+    ],
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 4,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "intelephense"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

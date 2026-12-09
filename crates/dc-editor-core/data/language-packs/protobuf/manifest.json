@@ -1,0 +1,74 @@
+{
+  "id": "protobuf",
+  "name": "Protobuf",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/treywood/tree-sitter-proto",
+  "fileAssociations": {
+    "extensions": [
+      "proto"
+    ],
+    "filenames": [],
+    "shebangs": []
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "proto",
+    "wasmPath": "tree-sitter-proto.wasm.gz",
+    "sha256": "b88505e11719079c88ee0599b5fd79d666b3396def0b1c5dbb6d937cce3878e9"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "//",
+    "blockComment": [
+      "/*",
+      "*/"
+    ],
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ]
+    ],
+    "tabSize": 2,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "protols"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

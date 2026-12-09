@@ -1,0 +1,83 @@
+{
+  "id": "svelte",
+  "name": "Svelte",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/tree-sitter-grammars/tree-sitter-svelte",
+  "fileAssociations": {
+    "extensions": [
+      "svelte"
+    ],
+    "filenames": [],
+    "shebangs": []
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "svelte",
+    "wasmPath": "tree-sitter-svelte.wasm.gz",
+    "sha256": "467625d8f3000fc0910642926578adedcea310a958678584d6e7431943ce6b1a"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": null,
+    "blockComment": [
+      "<!--",
+      "-->"
+    ],
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "<",
+        ">"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 2,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "svelte-language-server",
+    "eslint"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

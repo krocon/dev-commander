@@ -1,0 +1,81 @@
+{
+  "id": "go",
+  "name": "Go",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/tree-sitter/tree-sitter-go",
+  "fileAssociations": {
+    "extensions": [
+      "go"
+    ],
+    "filenames": [
+      "go.mod",
+      "go.work"
+    ],
+    "shebangs": []
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "go",
+    "wasmPath": "tree-sitter-go.wasm.gz",
+    "sha256": "fd9af2da4da88b2537d4a33ce4739dd478cc5b141fdce4cdcf9a0e464b91b614"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "//",
+    "blockComment": [
+      "/*",
+      "*/"
+    ],
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "`",
+        "`"
+      ]
+    ],
+    "tabSize": 4,
+    "useTabs": true
+  },
+  "lspServerIds": [
+    "gopls"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

@@ -1,0 +1,79 @@
+{
+  "id": "csharp",
+  "name": "C#",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/tree-sitter/tree-sitter-c-sharp",
+  "fileAssociations": {
+    "extensions": [
+      "cs",
+      "csx"
+    ],
+    "filenames": [],
+    "shebangs": []
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "c_sharp",
+    "wasmPath": "tree-sitter-c_sharp.wasm.gz",
+    "sha256": "608208861b5cacee3805c486109e05cdfcf508988c303199cbba4628b8ed4151"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": null,
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "//",
+    "blockComment": [
+      "/*",
+      "*/"
+    ],
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 4,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "csharp-ls"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

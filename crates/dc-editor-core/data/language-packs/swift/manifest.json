@@ -1,0 +1,78 @@
+{
+  "id": "swift",
+  "name": "Swift",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/alex-pinkus/tree-sitter-swift",
+  "fileAssociations": {
+    "extensions": [
+      "swift"
+    ],
+    "filenames": [
+      "Package.swift"
+    ],
+    "shebangs": [
+      "swift"
+    ]
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "swift",
+    "wasmPath": "tree-sitter-swift.wasm.gz",
+    "sha256": "3553bb4258b20fe3514c12a6e68d990036b9446e528283ec6ab79ede8854e791"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": "textobjects.scm"
+  },
+  "editorConfig": {
+    "lineComment": "//",
+    "blockComment": [
+      "/*",
+      "*/"
+    ],
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ]
+    ],
+    "tabSize": 4,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "sourcekit-lsp"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

@@ -1,0 +1,72 @@
+{
+  "id": "graphql",
+  "name": "GraphQL",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/bkegley/tree-sitter-graphql",
+  "fileAssociations": {
+    "extensions": [
+      "graphql",
+      "gql"
+    ],
+    "filenames": [],
+    "shebangs": []
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "graphql",
+    "wasmPath": "tree-sitter-graphql.wasm.gz",
+    "sha256": "5fb7e8610369e582e7592cc04c3fa66e0a5a02235d89dae887e6afeb1af8be07"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "#",
+    "blockComment": null,
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ]
+    ],
+    "tabSize": 2,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "graphql-language-service-cli"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

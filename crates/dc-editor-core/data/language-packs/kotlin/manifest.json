@@ -1,0 +1,81 @@
+{
+  "id": "kotlin",
+  "name": "Kotlin",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/fwcd/tree-sitter-kotlin",
+  "fileAssociations": {
+    "extensions": [
+      "kt",
+      "kts"
+    ],
+    "filenames": [],
+    "shebangs": [
+      "kotlin"
+    ]
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "kotlin",
+    "wasmPath": "tree-sitter-kotlin.wasm.gz",
+    "sha256": "82f658c6d6e07f0c2a421ab7e1308763fffa16627c7d10e9dd9f6f9a4f9ff25a"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": null,
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "//",
+    "blockComment": [
+      "/*",
+      "*/"
+    ],
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 4,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "kotlin-lsp"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

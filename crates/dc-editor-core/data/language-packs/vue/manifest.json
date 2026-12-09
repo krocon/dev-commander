@@ -1,0 +1,83 @@
+{
+  "id": "vue",
+  "name": "Vue",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/tree-sitter-grammars/tree-sitter-vue",
+  "fileAssociations": {
+    "extensions": [
+      "vue"
+    ],
+    "filenames": [],
+    "shebangs": []
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "vue",
+    "wasmPath": "tree-sitter-vue.wasm.gz",
+    "sha256": "03bb3cec6e0f674f8648eb4b9d756ef18f780036cda5693ac25a7f238ebc08c5"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": null,
+    "blockComment": [
+      "<!--",
+      "-->"
+    ],
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "<",
+        ">"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 2,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "vue-language-server",
+    "eslint"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

@@ -1,0 +1,93 @@
+{
+  "id": "bash",
+  "name": "Bash / Shell",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/tree-sitter/tree-sitter-bash",
+  "fileAssociations": {
+    "extensions": [
+      "sh",
+      "bash",
+      "zsh",
+      "ksh",
+      "mksh"
+    ],
+    "filenames": [
+      ".bashrc",
+      ".bash_profile",
+      ".zshrc",
+      ".zprofile",
+      ".profile",
+      "PKGBUILD"
+    ],
+    "shebangs": [
+      "sh",
+      "bash",
+      "zsh",
+      "dash",
+      "ash",
+      "ksh"
+    ]
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "bash",
+    "wasmPath": "tree-sitter-bash.wasm.gz",
+    "sha256": "5daf3f2ac1cea01a64cfd6878ef7d247310925a4c62238eb4b8c1feb5dce355a"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "#",
+    "blockComment": null,
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 2,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "bash-language-server"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}

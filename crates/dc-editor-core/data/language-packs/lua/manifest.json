@@ -1,0 +1,81 @@
+{
+  "id": "lua",
+  "name": "Lua",
+  "version": "2.0.4",
+  "license": "MIT",
+  "upstream": "https://github.com/tree-sitter-grammars/tree-sitter-lua",
+  "fileAssociations": {
+    "extensions": [
+      "lua"
+    ],
+    "filenames": [],
+    "shebangs": [
+      "lua",
+      "luajit"
+    ]
+  },
+  "grammar": {
+    "kind": "wasm",
+    "symbolName": "lua",
+    "wasmPath": "tree-sitter-lua.wasm.gz",
+    "sha256": "aedb69dbe1d27c031dde44e40e4ebb3c709adc51097be9f4114c60d6bd0262a4"
+  },
+  "queries": {
+    "highlights": "highlights.scm",
+    "folds": "folds.scm",
+    "indents": "indents.scm",
+    "injections": "injections.scm",
+    "outline": "outline.scm",
+    "textobjects": null
+  },
+  "editorConfig": {
+    "lineComment": "--",
+    "blockComment": [
+      "--[[",
+      "]]"
+    ],
+    "brackets": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ]
+    ],
+    "autoClosingPairs": [
+      [
+        "{",
+        "}"
+      ],
+      [
+        "[",
+        "]"
+      ],
+      [
+        "(",
+        ")"
+      ],
+      [
+        "\"",
+        "\""
+      ],
+      [
+        "'",
+        "'"
+      ]
+    ],
+    "tabSize": 2,
+    "useTabs": false
+  },
+  "lspServerIds": [
+    "lua-language-server"
+  ],
+  "source": "builtInWasm",
+  "enabled": true
+}
