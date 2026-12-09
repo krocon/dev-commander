@@ -22,6 +22,7 @@ import { ContextMenuComponent, DcIconComponent, ToastHostComponent } from '@dev-
 import { CommandPaletteComponent } from '@dev-commander/ui-kit/command-palette';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 import { WorkbenchActionModalsComponent } from './workbench-action-modals.component';
+import { WorkbenchRemoteDialogsComponent } from './workbench-remote-dialogs.component';
 import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.component';
 
 @Component({
@@ -44,6 +45,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     ToastHostComponent,
     UpdateReleaseDialogComponent,
     WorkbenchActionModalsComponent,
+    WorkbenchRemoteDialogsComponent,
     WorkspaceEditPreviewModalComponent,
     WorkspaceTrustPromptComponent,
   ],
@@ -109,6 +111,12 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           [saveAllBeforeRestart]="wb.saveAllEditorBuffers"
           (closed)="wb.updateDialogOpen.set(false)"
         />
+      }
+    }
+
+    @if (wb.remoteFolderPickerOpen() || wb.remoteReconnectDialogOpen()) {
+      @defer (when wb.remoteFolderPickerOpen() || wb.remoteReconnectDialogOpen()) {
+        <dc-workbench-remote-dialogs />
       }
     }
 

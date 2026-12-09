@@ -43,7 +43,11 @@ pub enum RemoteConnectionPhase {
 
 /// Concrete remote target specification for SSH, Dev Container, WSL, or direct stdio `dc-server`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum RemoteTargetSpec {
     Ssh {
         host_alias: String,
@@ -369,7 +373,11 @@ pub struct WslDistroInfo {
 
 /// Streaming lifecycle events delivered from Rust to the Angular workbench over a Tauri `Channel`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum RemoteLifecycleEvent {
     StateChanged {
         status: RemoteConnectionStatusDto,

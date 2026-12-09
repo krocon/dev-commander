@@ -1652,4 +1652,37 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(list.find((r) => r.id === 'junitGradle')?.supportsWatch).toBe(true);
     expect(list.find((r) => r.id === 'goTest')?.coverageFormats).toContain('goCoverProfile');
   });
+
+  it('37. TauriRemoteK8sBackend deserializes real Rust Prompt 026 remote workspace fixtures', async () => {
+    const rw = RUST_IPC_CONTRACT_FIXTURES.remoteWorkspace;
+    expect(rw.remoteConnectionStatus.kind).toBe('local');
+    expect(rw.remoteBootstrapReport.targetPlatform).toBe('linux-x86_64');
+    expect(rw.remoteBootstrapReport.sha256).toHaveLength(64);
+    expect(rw.remoteReconnectResult.restoredBuffers).toBe(1);
+    expect(rw.wslDistro.name).toBe('Ubuntu-24.04');
+
+    mockTauri((cmd) => {
+      switch (cmd) {
+        case 'remote_connection_status':
+          return rw.remoteConnectionStatus;
+        case 'remote_bootstrap_server':
+          return rw.remoteBootstrapReport;
+        case 'remote_reconnect_workspace':
+          return rw.remoteReconnectResult;
+        case 'remote_list_wsl_distros':
+          return [rw.wslDistro];
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    const backend = new TauriRemoteK8sBackend();
+    expect((await backend.getRemoteConnectionStatus()).label).toBe('Local');
+    expect(
+      (await backend.bootstrapRemoteServer({ kind: 'ssh', hostAlias: 'devbox' }, '/srv/app', false))
+        .uploaded,
+    ).toBe(true);
+    expect((await backend.reconnectRemoteWorkspace()).restoredBufferPaths).toEqual(['src/main.ts']);
+    expect((await backend.listWslDistros())[0]?.wslVersion).toBe(2);
+  });
 });

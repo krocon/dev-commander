@@ -2744,7 +2744,7 @@ fn run() -> Result<(), String> {
                ProviderCredentialStatus,\n\
                QueryResult,\n\
                RecoveryBufferEntry,\n\
-               RemotePresence,\n\
+               RemoteBootstrapReport, RemoteConnectionStatusDto, RemotePresence, RemoteReconnectResult,\n\
                ResolveMentionRequest,\n\
                ResolvedRulesReport,\n\
                SafeDeleteReport,\n\
@@ -2767,7 +2767,7 @@ fn run() -> Result<(), String> {
                ThemeDescriptor,\n\
                ThinkingConfig,\n\
                TodoEntry,\n\
-               WasmSecurityProbeResult,\n\
+               WasmSecurityProbeResult, WslDistroInfo,\n\
                WorkspaceLayout,\n\
                WorkspacePackagesReport,\n\
                WorkspaceSearchHit,\n\

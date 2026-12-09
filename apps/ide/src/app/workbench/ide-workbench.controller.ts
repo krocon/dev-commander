@@ -51,6 +51,7 @@ import {
   ToastService,
 } from '@dev-commander/ui-kit';
 import { AppInfo, IdeBackendApi, ShellProfile } from '../core/backend/ide-backend.api';
+import { BackendConnectionService } from '../core/backend/backend-connection.service';
 import {
   EditorWorkspacePanelKind,
   FileCompareHandle,
@@ -149,6 +150,14 @@ export class IdeWorkbenchController {
   readonly profilerService = this.lazyServices.profilerService;
   readonly marketplaceService = this.lazyServices.marketplaceService;
   readonly remoteService = this.lazyServices.remoteService;
+  readonly backendConnection = inject(BackendConnectionService);
+  readonly remoteFolderPickerOpen = signal<boolean>(false);
+  readonly remoteReconnectDialogOpen = signal<boolean>(false);
+  readonly remoteStatusBarLabel = computed<string>(() =>
+    this.backendConnection.isRemote()
+      ? this.backendConnection.statusLabel()
+      : this.remoteService.activeTransportLabel(),
+  );
   readonly architectureService = this.lazyServices.architectureService;
   readonly collabService = this.lazyServices.collabService;
   readonly commandHistory = inject(CommandHistoryService);
@@ -562,6 +571,8 @@ export class IdeWorkbenchController {
   readonly onRemotePodShell = bind(this.tools, 'onRemotePodShell');
   readonly onRemoteYamlDiff = bind(this.tools, 'onRemoteYamlDiff');
   readonly onRemoteFileCompare = bind(this.tools, 'onRemoteFileCompare');
+  readonly openRemoteFolderPicker = bind(this.tools, 'openRemoteFolderPicker');
+  readonly onRemoteStatusPillClick = bind(this.tools, 'onRemoteStatusPillClick');
   readonly onArchOpenLocation = bind(this.tools, 'onArchOpenLocation');
   readonly onArchRunAffectedTests = bind(this.tools, 'onArchRunAffectedTests');
   readonly onCollabOpenLocation = bind(this.tools, 'onCollabOpenLocation');

@@ -48,6 +48,7 @@
     "./marketplace": "./src/entrypoints/marketplace.ts",
     "./marketplace-service": "./src/entrypoints/marketplace-service.ts",
     "./remote": "./src/entrypoints/remote.ts",
+    "./remote-dialogs": "./src/entrypoints/remote-dialogs.ts",
     "./remote-service": "./src/entrypoints/remote-service.ts",
     "./architecture": "./src/entrypoints/architecture.ts",
     "./architecture-service": "./src/entrypoints/architecture-service.ts",

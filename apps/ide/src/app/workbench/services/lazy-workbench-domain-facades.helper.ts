@@ -644,6 +644,8 @@ export function createToolDomainFacades(
   const remoteService = {
     workspaceTrusted: remoteTrusted.asReadonly(),
     activeTransportLabel: computed(() => refs.remote()?.activeTransportLabel() ?? 'Local'),
+    sshHosts: computed(() => refs.remote()?.sshHosts() ?? []),
+    devContainers: computed(() => refs.remote()?.devContainers() ?? []),
     setWorkspaceTrusted: (trusted: boolean): void => {
       remoteTrusted.set(trusted);
       host.getLoaded('remote', refs.remote)?.setWorkspaceTrusted(trusted);

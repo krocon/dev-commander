@@ -33,15 +33,17 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           <span>Panel: {{ wb.activeBottomToolLabel() }}</span>
         </button>
         <button
+          id="dc-remote-status-pill"
           type="button"
           class="status-pill status-priority-med"
-          [class.status-pill-remote]="wb.remoteService.activeTransportLabel() !== 'Local'"
+          [class.status-pill-remote]="wb.remoteStatusBarLabel() !== 'Local'"
+          [class.status-pill-warn]="wb.backendConnection.isDisconnected()"
           aria-label="Remote workspace transport"
-          dcTooltip="Active Remote Transport (SSH / Dev Container / Local)"
-          (click)="wb.selectBottomTool('remote')"
+          dcTooltip="Active Remote Workspace (SSH / Dev Container / WSL / Local) — click to open folder on host"
+          (click)="wb.onRemoteStatusPillClick()"
         >
           <dc-icon name="cloud" [size]="11" />
-          <span>{{ wb.remoteService.activeTransportLabel() }}</span>
+          <span>{{ wb.remoteStatusBarLabel() }}</span>
         </button>
         <button
           type="button"

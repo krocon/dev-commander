@@ -7,8 +7,16 @@ import type {
   K8sServiceInfo as RustK8sServiceInfo,
   K8sWorkloadInfo as RustK8sWorkloadInfo,
   KubeConfigSummary as RustKubeConfigSummary,
+  RemoteBootstrapReport as RustRemoteBootstrapReport,
+  RemoteConnectionStatusDto as RustRemoteConnectionStatusDto,
+  RemoteDirEntry as RustRemoteDirEntry,
+  RemoteLifecycleEvent as RustRemoteLifecycleEvent,
+  RemotePortForwardInfo as RustRemotePortForwardInfo,
+  RemoteRecentProject as RustRemoteRecentProject,
+  RemoteReconnectResult as RustRemoteReconnectResult,
   SftpEntry as RustSftpEntry,
   SshHostConfig as RustSshHostConfig,
+  WslDistroInfo as RustWslDistroInfo,
 } from '@dev-commander/tauri-adapters/ipc-types';
 import {
   DevContainerItem,
@@ -18,10 +26,20 @@ import {
   K8sSecretRow,
   K8sWorkloadRow,
   KubeContextOption,
+  RemoteBootstrapReportItem,
+  RemoteConnectWorkspaceRequest,
+  RemoteConnectionStatus,
+  RemoteDirItem,
+  RemoteForwardedPortItem,
   RemoteK8sBackendApi,
+  RemoteRecentProjectItem,
+  RemoteReconnectResultItem,
+  RemoteTargetSpecItem,
+  RemoteWorkspaceLifecycleEvent,
   SftpRemoteEntry,
   SshHostItem,
   SshTunnelItem,
+  WslDistroItem,
 } from '@dev-commander/ide-workbench/tokens';
 import { createIpcChannel, invokeCommand, isDesktopRuntime } from '../ipc';
 
@@ -543,6 +561,186 @@ export class TauriRemoteK8sBackend implements RemoteK8sBackendApi {
       }[]
     >('k8s_list_port_forwards');
     return rows.map((r) => ({ ...r }));
+  }
+
+  // Prompt 026: Real Remote Workspaces (`dc-server` over SSH / Dev Container / WSL / stdio)
+
+  async getRemoteConnectionStatus(): Promise<RemoteConnectionStatus> {
+    const dto = await invokeCommand<RustRemoteConnectionStatusDto>('remote_connection_status');
+    return mapRustRemoteStatus(dto);
+  }
+
+  async subscribeRemoteEvents(
+    onEvent: (event: RemoteWorkspaceLifecycleEvent) => void,
+  ): Promise<void> {
+    const channel = createIpcChannel<RustRemoteLifecycleEvent>((ev) => {
+      onEvent(mapRustRemoteLifecycleEvent(ev));
+    });
+    await invokeCommand<void>('remote_subscribe_events', { onEvent: channel });
+  }
+
+  async listRecentRemoteProjects(): Promise<readonly RemoteRecentProjectItem[]> {
+    const rows = await invokeCommand<RustRemoteRecentProject[]>('remote_list_recent_projects');
+    return rows.map(mapRustRecentProject);
+  }
+
+  async removeRecentRemoteProject(projectId: string): Promise<readonly RemoteRecentProjectItem[]> {
+    const rows = await invokeCommand<RustRemoteRecentProject[]>('remote_remove_recent_project', {
+      projectId,
+    });
+    return rows.map(mapRustRecentProject);
+  }
+
+  async listWslDistros(): Promise<readonly WslDistroItem[]> {
+    const rows = await invokeCommand<RustWslDistroInfo[]>('remote_list_wsl_distros');
+    return rows.map((d) => ({ ...d }));
+  }
+
+  async bootstrapRemoteServer(
+    target: RemoteTargetSpecItem,
+    remotePath: string,
+    forceUpgrade = false,
+  ): Promise<RemoteBootstrapReportItem> {
+    const rep = await invokeCommand<RustRemoteBootstrapReport>('remote_bootstrap_server', {
+      target,
+      remotePath,
+      forceUpgrade,
+    });
+    return {
+      targetPlatform: rep.targetPlatform,
+      remoteBinaryPath: rep.remoteBinaryPath,
+      clientVersion: rep.clientVersion,
+      serverVersion: rep.serverVersion,
+      sha256: rep.sha256,
+      uploaded: rep.uploaded,
+      upgradedFromVersion: rep.upgradedFromVersion ?? null,
+    };
+  }
+
+  async connectRemoteWorkspace(
+    request: RemoteConnectWorkspaceRequest,
+  ): Promise<RemoteConnectionStatus> {
+    const dto = await invokeCommand<RustRemoteConnectionStatusDto>('remote_connect_workspace', {
+      request: {
+        target: request.target,
+        remotePath: request.remotePath,
+        autoBootstrap: request.autoBootstrap ?? true,
+        allowVersionUpgrade: request.allowVersionUpgrade ?? true,
+        autoForwardPorts: request.autoForwardPorts ?? true,
+      },
+    });
+    return mapRustRemoteStatus(dto);
+  }
+
+  async disconnectRemoteWorkspace(): Promise<RemoteConnectionStatus> {
+    const dto = await invokeCommand<RustRemoteConnectionStatusDto>('remote_disconnect_workspace');
+    return mapRustRemoteStatus(dto);
+  }
+
+  async reconnectRemoteWorkspace(): Promise<RemoteReconnectResultItem> {
+    const res = await invokeCommand<RustRemoteReconnectResult>('remote_reconnect_workspace');
+    return {
+      status: mapRustRemoteStatus(res.status),
+      restoredBuffers: res.restoredBuffers,
+      restoredBufferPaths: [...res.restoredBufferPaths],
+      restoredPorts: res.restoredPorts,
+      upgradedFromVersion: res.upgradedFromVersion ?? null,
+    };
+  }
+
+  async browseRemoteHostDirs(
+    target: RemoteTargetSpecItem,
+    path?: string,
+  ): Promise<readonly RemoteDirItem[]> {
+    const rows = await invokeCommand<RustRemoteDirEntry[]>('remote_browse_host_dirs', {
+      target,
+      path: path ?? null,
+    });
+    return rows.map((e) => ({
+      name: e.name,
+      path: e.path,
+      isDir: e.isDir,
+      sizeBytes: Number(e.sizeBytes),
+    }));
+  }
+
+  async listRemoteForwardedPorts(): Promise<readonly RemoteForwardedPortItem[]> {
+    const rows = await invokeCommand<RustRemotePortForwardInfo[]>('remote_list_forwarded_ports');
+    return rows.map((p) => ({ ...p }));
+  }
+
+  async forwardRemotePort(
+    remotePort: number,
+    localPort?: number | null,
+    processName?: string | null,
+  ): Promise<RemoteForwardedPortItem> {
+    const info = await invokeCommand<RustRemotePortForwardInfo>('remote_forward_port', {
+      remotePort,
+      localPort: localPort ?? null,
+      processName: processName ?? null,
+    });
+    return { ...info };
+  }
+
+  async stopRemoteForwardedPort(remotePort: number): Promise<boolean> {
+    return invokeCommand<boolean>('remote_stop_forwarded_port', { remotePort });
+  }
+}
+
+function mapRustRemoteStatus(dto: RustRemoteConnectionStatusDto): RemoteConnectionStatus {
+  return {
+    kind: dto.kind,
+    phase: dto.phase,
+    label: dto.label,
+    authority: dto.authority ?? null,
+    remoteWorkspaceRoot: dto.remoteWorkspaceRoot ?? null,
+    trustUri: dto.trustUri ?? null,
+    target: (dto.target ?? null) as RemoteTargetSpecItem | null,
+    serverVersion: dto.serverVersion ?? null,
+    clientVersion: dto.clientVersion,
+    targetPlatform: dto.targetPlatform ?? null,
+    serverPid: dto.serverPid ?? null,
+    lastError: dto.lastError ?? null,
+    protectedDirtyBuffers: dto.protectedDirtyBuffers,
+    forwardedPortsCount: dto.forwardedPortsCount,
+    workspaceTrusted: dto.workspaceTrusted,
+  };
+}
+
+function mapRustRecentProject(row: RustRemoteRecentProject): RemoteRecentProjectItem {
+  return {
+    id: row.id,
+    name: row.name,
+    label: row.label,
+    trustUri: row.trustUri,
+    remotePath: row.remotePath,
+    target: row.target as RemoteTargetSpecItem,
+    lastOpenedMs: Number(row.lastOpenedMs),
+  };
+}
+
+function mapRustRemoteLifecycleEvent(ev: RustRemoteLifecycleEvent): RemoteWorkspaceLifecycleEvent {
+  switch (ev.kind) {
+    case 'stateChanged':
+      return { kind: 'stateChanged', status: mapRustRemoteStatus(ev.status) };
+    case 'bootstrapProgress':
+      return { kind: 'bootstrapProgress', stage: ev.stage, message: ev.message };
+    case 'disconnected':
+      return {
+        kind: 'disconnected',
+        reason: ev.reason,
+        protectedDirtyBuffers: ev.protectedDirtyBuffers,
+        dirtyPaths: [...ev.dirtyPaths],
+      };
+    case 'reconnected':
+      return {
+        kind: 'reconnected',
+        status: mapRustRemoteStatus(ev.status),
+        restoredBuffers: ev.restoredBuffers,
+        restoredPorts: ev.restoredPorts,
+      };
+    case 'portsUpdated':
+      return { kind: 'portsUpdated', ports: ev.ports.map((p) => ({ ...p })) };
   }
 }
 

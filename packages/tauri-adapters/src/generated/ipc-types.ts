@@ -5111,12 +5111,12 @@ export interface RemoteDirtyBufferSnapshot {
 export type RemoteLifecycleEvent =
   | { kind: 'stateChanged'; status: RemoteConnectionStatusDto }
   | { kind: 'bootstrapProgress'; stage: string; message: string }
-  | { kind: 'disconnected'; reason: string; protected_dirty_buffers: number; dirty_paths: string[] }
+  | { kind: 'disconnected'; reason: string; protectedDirtyBuffers: number; dirtyPaths: string[] }
   | {
       kind: 'reconnected';
       status: RemoteConnectionStatusDto;
-      restored_buffers: number;
-      restored_ports: number;
+      restoredBuffers: number;
+      restoredPorts: number;
     }
   | { kind: 'portsUpdated'; ports: RemotePortForwardInfo[] };
 
@@ -5165,32 +5165,32 @@ export type RemoteTargetKind = 'local' | 'ssh' | 'devContainer' | 'wsl' | 'direc
 export type RemoteTargetSpec =
   | {
       kind: 'ssh';
-      host_alias: string;
-      host_name?: string | null;
+      hostAlias: string;
+      hostName?: string | null;
       user?: string | null;
       port?: number | null;
-      identity_file?: string | null;
-      proxy_jump?: string | null;
-      forward_agent: boolean;
-      ssh_config_file?: string | null;
-      remote_server_path?: string | null;
+      identityFile?: string | null;
+      proxyJump?: string | null;
+      forwardAgent: boolean;
+      sshConfigFile?: string | null;
+      remoteServerPath?: string | null;
     }
   | {
       kind: 'devContainer';
       name: string;
-      container_id?: string | null;
-      config_path?: string | null;
-      local_workspace_root?: string | null;
+      containerId?: string | null;
+      configPath?: string | null;
+      localWorkspaceRoot?: string | null;
       image?: string | null;
-      remote_user?: string | null;
-      remote_server_path?: string | null;
+      remoteUser?: string | null;
+      remoteServerPath?: string | null;
     }
-  | { kind: 'wsl'; distro: string; user?: string | null; remote_server_path?: string | null }
+  | { kind: 'wsl'; distro: string; user?: string | null; remoteServerPath?: string | null }
   | {
       kind: 'directStdio';
       label?: string | null;
-      server_binary?: string | null;
-      extra_args: string[];
+      serverBinary?: string | null;
+      extraArgs: string[];
     };
 
 export interface ReplacePreviewItem {

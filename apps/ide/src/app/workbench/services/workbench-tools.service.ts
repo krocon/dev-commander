@@ -416,6 +416,33 @@ export class WorkbenchToolsService {
     });
   }
 
+  private remoteSessionInitialized = false;
+
+  async initializeRemoteSession(): Promise<void> {
+    if (this.remoteSessionInitialized || this.wb.destroyRef.destroyed) {
+      return;
+    }
+    this.remoteSessionInitialized = true;
+    const mod = await import('./workbench-remote.helper');
+    if (this.wb.destroyRef.destroyed) {
+      return;
+    }
+    await mod.initializeRemoteSessionRuntime(this.wb);
+  }
+
+  openRemoteFolderPicker(): void {
+    this.wb.remoteFolderPickerOpen.set(true);
+    void this.initializeRemoteSession();
+  }
+
+  onRemoteStatusPillClick(): void {
+    if (this.wb.backendConnection.isDisconnected()) {
+      this.wb.remoteReconnectDialogOpen.set(true);
+      return;
+    }
+    this.openRemoteFolderPicker();
+  }
+
   onArchOpenLocation(loc: ArchOpenLocationEvent): void {
     void this.wb.openFileInEditor(loc.filePath, loc.lineNumber, 1);
   }

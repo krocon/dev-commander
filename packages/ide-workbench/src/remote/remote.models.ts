@@ -1,4 +1,18 @@
 import { InjectionToken } from '@angular/core';
+import {
+  RemoteBootstrapReportItem,
+  RemoteConnectWorkspaceRequest,
+  RemoteConnectionStatus,
+  RemoteDirItem,
+  RemoteForwardedPortItem,
+  RemoteRecentProjectItem,
+  RemoteReconnectResultItem,
+  RemoteTargetSpecItem,
+  RemoteWorkspaceLifecycleEvent,
+  WslDistroItem,
+} from './remote-session.models';
+
+export * from './remote-session.models';
 export type WorkspaceTransportMode = 'Local' | 'SshRemote' | 'DevContainer';
 
 export type RemotePanelTab = 'sshSftp' | 'devContainers' | 'kubernetes';
@@ -234,6 +248,31 @@ export interface RemoteK8sBackendApi {
     kind: string,
     name: string,
   ): Promise<string>;
+  // Prompt 026: Real Remote Workspaces (`dc-server` over SSH / Dev Container / WSL / stdio)
+  getRemoteConnectionStatus?(): Promise<RemoteConnectionStatus>;
+  subscribeRemoteEvents?(onEvent: (event: RemoteWorkspaceLifecycleEvent) => void): Promise<void>;
+  listRecentRemoteProjects?(): Promise<readonly RemoteRecentProjectItem[]>;
+  removeRecentRemoteProject?(projectId: string): Promise<readonly RemoteRecentProjectItem[]>;
+  listWslDistros?(): Promise<readonly WslDistroItem[]>;
+  bootstrapRemoteServer?(
+    target: RemoteTargetSpecItem,
+    remotePath: string,
+    forceUpgrade?: boolean,
+  ): Promise<RemoteBootstrapReportItem>;
+  connectRemoteWorkspace?(request: RemoteConnectWorkspaceRequest): Promise<RemoteConnectionStatus>;
+  disconnectRemoteWorkspace?(): Promise<RemoteConnectionStatus>;
+  reconnectRemoteWorkspace?(): Promise<RemoteReconnectResultItem>;
+  browseRemoteHostDirs?(
+    target: RemoteTargetSpecItem,
+    path?: string,
+  ): Promise<readonly RemoteDirItem[]>;
+  listRemoteForwardedPorts?(): Promise<readonly RemoteForwardedPortItem[]>;
+  forwardRemotePort?(
+    remotePort: number,
+    localPort?: number | null,
+    processName?: string | null,
+  ): Promise<RemoteForwardedPortItem>;
+  stopRemoteForwardedPort?(remotePort: number): Promise<boolean>;
 }
 
 export interface RemoteWorkspaceFileDelegate {

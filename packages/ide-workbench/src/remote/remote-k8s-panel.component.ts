@@ -25,6 +25,8 @@ import {
   RemotePanelTab,
   RemoteSshTerminalRequest,
 } from './remote.models';
+import { RemoteConnectionsBarComponent } from './remote-connections-bar.component';
+import { RemoteSessionService } from './remote-session.service';
 import { RemoteWorkspaceService } from './remote-workspace.service';
 
 const REMOTE_TABS: readonly { readonly id: RemotePanelTab; readonly label: string }[] = [
@@ -48,7 +50,7 @@ function formatBytes(sizeBytes: number): string {
 
 @Component({
   selector: 'dc-remote-k8s-panel',
-  imports: [DataGridComponent, DcIconComponent],
+  imports: [DataGridComponent, DcIconComponent, RemoteConnectionsBarComponent],
   host: {
     class: 'dc-remote-k8s-panel-host',
   },
@@ -59,16 +61,12 @@ function formatBytes(sizeBytes: number): string {
           <dc-icon name="cloud" [size]="14" tone="accent" />
           <span class="dc-rk-title">Remote &amp; K8s</span>
           <span class="dc-transport-badge" [attr.data-mode]="remote.transportMode()">
-            {{ remote.activeTransportLabel() }}
+            {{
+              remoteSession.isRemote()
+                ? remoteSession.statusBarLabel()
+                : remote.activeTransportLabel()
+            }}
           </span>
-          @if (!remote.isDesktopRuntime()) {
-            <span
-              class="dc-demo-badge"
-              title="Simulated browser preview (no desktop SSH/kubectl backend)"
-            >
-              Offline Preview
-            </span>
-          }
         </div>
 
         <nav class="dc-tabs" role="tablist" aria-label="Remote and cloud workspaces">
@@ -128,6 +126,15 @@ function formatBytes(sizeBytes: number): string {
           }
         </div>
       </header>
+
+      <dc-remote-connections-bar
+        (openFolderOnHostRequested)="remoteSession.openFolderPicker()"
+        (disconnectRequested)="remoteSession.disconnect()"
+        (openRecentRequested)="remoteSession.openFolderPicker($event.target)"
+        (openWslDistroRequested)="
+          remoteSession.openFolderPicker({ kind: 'wsl', distro: $event.name })
+        "
+      />
 
       @if (remote.securityWarning(); as warn) {
         <div class="dc-alert-banner" data-tone="warning" role="alert">
@@ -641,16 +648,6 @@ function formatBytes(sizeBytes: number): string {
       display: none;
     }
 
-    .dc-demo-badge {
-      padding: 1px 6px;
-      border-radius: 999px;
-      font-size: 10px;
-      font-weight: 600;
-      color: var(--dc-text-muted);
-      background: var(--dc-bg-control);
-      white-space: nowrap;
-    }
-
     .dc-rk-title-group,
     .dc-rk-actions,
     .dc-btn-group,
@@ -1063,6 +1060,7 @@ function formatBytes(sizeBytes: number): string {
 })
 export class RemoteK8sPanelComponent {
   readonly remote = inject(RemoteWorkspaceService);
+  readonly remoteSession = inject(RemoteSessionService);
 
   readonly openSshTerminal = output<RemoteSshTerminalRequest>();
   readonly openPodShell = output<K8sPodShellRequest>();
