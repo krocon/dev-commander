@@ -37,7 +37,7 @@ const MAX_FULL_LINE_LEX_CHARS: usize = 4096;
 const MAX_CURSOR_HISTORY: usize = 64;
 
 /// Caret with optional selection (`anchor != head`) and optional virtual column past line end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Caret {
     pub anchor: EditorPosition,
@@ -151,7 +151,7 @@ impl Default for ScrollOffset {
 }
 
 /// Single visible line inside a `ViewportFrame`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FrameLine {
     pub line_number: usize,
@@ -166,7 +166,7 @@ pub struct FrameLine {
 
 /// Highlight span inside a [`ViewportFrame`], combining baseline syntax highlighting with
 /// optional LSP semantic token overlays (`--syn-sem-*` and `.syn-mod-*`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FrameSpan {
     pub start_col: usize,
@@ -193,7 +193,7 @@ impl FrameSpan {
 /// Bounded viewport snapshot sent across IPC.
 ///
 /// Payload size is strictly proportional to `visible_rows * visible_cols`, independent of file size.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportFrame {
     pub total_lines: usize,
@@ -206,6 +206,8 @@ pub struct ViewportFrame {
     pub line_ending: LineEnding,
     pub encoding: EncodingKind,
     pub dirty: bool,
+    #[serde(default)]
+    pub document_revision: u64,
     #[serde(default)]
     pub read_only: bool,
     pub language: LanguageId,
@@ -1601,6 +1603,7 @@ impl EditorSession {
             line_ending: self.document.line_ending(),
             encoding: self.document.encoding(),
             dirty: self.document.is_dirty(),
+            document_revision: self.document.revision(),
             read_only: self.read_only,
             language: self.language(),
             indent_style: self.indent_style,
@@ -2145,5 +2148,35 @@ mod tests {
         let expanded_frame = session.viewport_frame(1, 10, 0, 80);
         assert!(expanded_frame.folded_line_starts.is_empty());
         assert_eq!(expanded_frame.lines.len(), 6);
+    }
+
+    #[test]
+    fn viewport_frame_reports_authoritative_document_revision_across_edits_and_undo() {
+        let mut session = EditorSession::from_text("const a = 1;\n");
+        let f0 = session.viewport_frame(1, 10, 0, 80);
+        assert_eq!(f0.document_revision, session.document().revision());
+
+        // Empty undo must NOT bump revision (frontend stays synchronized via frame.document_revision).
+        session.undo();
+        let f_empty_undo = session.viewport_frame(1, 10, 0, 80);
+        assert_eq!(f_empty_undo.document_revision, f0.document_revision);
+
+        // Real edit increments revision.
+        session.insert_text("// comment\n");
+        let f1 = session.viewport_frame(1, 10, 0, 80);
+        assert_eq!(f1.document_revision, session.document().revision());
+        assert!(f1.document_revision > f0.document_revision);
+
+        // Undo updates revision to exact authoritative Document::revision().
+        session.undo();
+        let f2 = session.viewport_frame(1, 10, 0, 80);
+        assert_eq!(f2.document_revision, session.document().revision());
+        assert_ne!(f2.document_revision, f1.document_revision);
+
+        // Redo updates revision again.
+        session.redo();
+        let f3 = session.viewport_frame(1, 10, 0, 80);
+        assert_eq!(f3.document_revision, session.document().revision());
+        assert_ne!(f3.document_revision, f2.document_revision);
     }
 }

@@ -149,6 +149,7 @@ export interface ViewportFrame {
   lineEnding: LineEnding;
   encoding: EncodingKind;
   dirty: boolean;
+  documentRevision?: number;
   readOnly?: boolean;
   language: LanguageId;
   indentStyle: IndentStyle;
@@ -472,6 +473,8 @@ interface MemoryBuffer {
   path: string | null;
   text: string;
   savedText: string;
+  revision: number;
+  lastRevisionText: string;
   rawBytes: Uint8Array | null;
   lineEnding: LineEnding;
   encoding: EncodingKind;
@@ -1312,6 +1315,8 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       path: options.path ?? null,
       text: normalized,
       savedText: normalized,
+      revision: 0,
+      lastRevisionText: normalized,
       rawBytes,
       lineEnding,
       encoding: 'utf8',
@@ -3512,6 +3517,11 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       head: { line: 1, column: 1 },
     };
 
+    if (buf.text !== buf.lastRevisionText) {
+      buf.revision += 1;
+      buf.lastRevisionText = buf.text;
+    }
+
     return {
       totalLines,
       totalVisibleLines,
@@ -3521,6 +3531,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       lineEnding: buf.lineEnding,
       encoding: buf.encoding,
       dirty: buf.text !== buf.savedText,
+      documentRevision: buf.revision,
       readOnly: buf.readOnly,
       language: buf.language,
       indentStyle: { ...buf.indentStyle },
@@ -3612,7 +3623,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       startByte,
       endByte,
       text,
-      bufferVersion: buf.undoStack.length,
+      bufferVersion: buf.revision,
     };
   }
 

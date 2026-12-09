@@ -12,7 +12,7 @@ use std::path::Path;
 // ---------------------------------------------------------------------------
 
 /// Standard LSP 3.17 semantic token types mapped to `--syn-sem-*` theme tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SemanticTokenType {
     Namespace,
@@ -137,7 +137,7 @@ impl SemanticTokenType {
 }
 
 /// Standard LSP 3.17 and Rust/TypeScript semantic token modifiers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SemanticTokenModifier {
     Declaration,

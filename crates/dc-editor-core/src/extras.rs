@@ -306,7 +306,7 @@ pub struct ColorSwatch {
 }
 
 /// Viewport-projected CSS color swatch carrying its 1-based `line_number`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FrameColorSwatch {
     pub line_number: usize,

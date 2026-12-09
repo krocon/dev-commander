@@ -104,6 +104,7 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<BufferSummaryDto>();
     c.register::<dc_editor_core::EnclosingBlockRange>();
     c.register::<dc_editor_core::RecentEditEntry>();
+    c.register::<dc_editor_core::ViewportFrame>();
     c.register::<dc_editor_core::SearchMatch>();
     c.register::<dc_editor_core::SsrMatch>();
 

@@ -6,7 +6,7 @@ use crate::document::{Document, EditDelta};
 use serde::{Deserialize, Serialize};
 
 /// Visual category of an editor decoration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DecorationKind {
     Error,
@@ -156,7 +156,7 @@ impl Decoration {
 }
 
 /// Line-clipped decoration projected into a `ViewportFrame`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FrameDecoration {
     /// 1-based line number.

@@ -1390,6 +1390,12 @@ export interface BufferSummaryDto {
 
 export type BuildSystemKind = 'cmake' | 'gradle' | 'maven' | 'make' | 'just';
 
+export interface Caret {
+  anchor: EditorPosition;
+  head: EditorPosition;
+  virtualCol: number | null;
+}
+
 export interface CargoLaunchSpec {
   args?: string[];
   package?: string | null;
@@ -2118,6 +2124,9 @@ export interface DebugVariable {
   memoryReference?: string | null;
 }
 
+export type DecorationKind =
+  'error' | 'warning' | 'info' | 'hint' | 'deprecated' | 'unused' | 'searchHit';
+
 export interface DependencyAuditReport {
   vulnerabilities: DependencyVulnerability[];
   toolsExecuted: string[];
@@ -2489,6 +2498,53 @@ export type FileStatusKind =
 
 export interface FileTypeOverrides {
   overrides: Record<string, string>;
+}
+
+export interface FrameColorSwatch {
+  lineNumber: number;
+  startCol: number;
+  endCol: number;
+  hex: string;
+  raw: string;
+}
+
+export interface FrameDecoration {
+  /**
+   * 1-based line number.
+   */
+  lineNumber: number;
+  /**
+   * 0-based start column relative to the clipped viewport slice.
+   */
+  startCol: number;
+  /**
+   * 0-based exclusive end column relative to the clipped viewport slice.
+   */
+  endCol: number;
+  kind: DecorationKind;
+  owner: string;
+  message: string | null;
+  gutter: string | null;
+  wholeLine: boolean;
+}
+
+export interface FrameLine {
+  lineNumber: number;
+  text: string;
+  displayWidth: number;
+  /**
+   * Full Unicode scalar length of this line (independent of horizontal viewport clipping).
+   */
+  rawLength: number;
+  runnableScript: string | null;
+}
+
+export interface FrameSpan {
+  startCol: number;
+  endCol: number;
+  tokenKind: TokenKind;
+  semanticType?: SemanticTokenType | null;
+  semanticModifiers?: SemanticTokenModifier[];
 }
 
 export type FrameworkKind = 'angular' | 'nestJs' | 'vue' | 'react' | 'tauri' | 'rustCargo';
@@ -4726,6 +4782,46 @@ export interface SemanticIndexStatus {
   reason: string;
 }
 
+export type SemanticTokenModifier =
+  | 'declaration'
+  | 'definition'
+  | 'readonly'
+  | 'static'
+  | 'deprecated'
+  | 'abstract'
+  | 'async'
+  | 'modification'
+  | 'documentation'
+  | 'defaultLibrary'
+  | 'mutable'
+  | 'unsafe';
+
+export type SemanticTokenType =
+  | 'namespace'
+  | 'type'
+  | 'class'
+  | 'enum'
+  | 'interface'
+  | 'struct'
+  | 'typeParameter'
+  | 'parameter'
+  | 'variable'
+  | 'property'
+  | 'enumMember'
+  | 'event'
+  | 'function'
+  | 'method'
+  | 'macro'
+  | 'keyword'
+  | 'modifier'
+  | 'comment'
+  | 'string'
+  | 'number'
+  | 'regexp'
+  | 'operator'
+  | 'decorator'
+  | 'unknown';
+
 export type ServerDiscoverySource =
   'workspaceNodeModules' | 'workspaceVenv' | 'systemPath' | 'rustup' | 'javaEnv';
 
@@ -5137,6 +5233,17 @@ export interface TokenBudgetSummary {
   redactedSecrets: number;
 }
 
+export type TokenKind =
+  | 'keyword'
+  | 'string'
+  | 'number'
+  | 'type'
+  | 'function'
+  | 'property'
+  | 'comment'
+  | 'operator'
+  | 'plain';
+
 export type TrustDecision = 'trusted' | 'restricted';
 
 export type TrustPromptState = 'trusted' | 'restricted' | 'undecided';
@@ -5150,6 +5257,34 @@ export interface UserRuleEntry {
 }
 
 export type ValidationSeverity = 'error' | 'warning';
+
+export interface ViewportFrame {
+  totalLines: number;
+  totalVisibleLines: number;
+  maxLineCols: number;
+  firstLine: number;
+  firstCol: number;
+  lineEnding: LineEnding;
+  encoding: EncodingKind;
+  dirty: boolean;
+  documentRevision: number;
+  readOnly: boolean;
+  language: LanguageId;
+  indentStyle: IndentStyle;
+  /**
+   * Primary caret head position (kept for direct status bar & backwards compatibility).
+   */
+  caret: EditorPosition;
+  carets: Caret[];
+  lines: FrameLine[];
+  /**
+   * Highlight spans aligned 1:1 with `lines` (syntax + merged LSP semantic tokens).
+   */
+  spans: FrameSpan[][];
+  decorations: FrameDecoration[];
+  colors: FrameColorSwatch[];
+  foldedLineStarts: number[];
+}
 
 export type VulnerabilitySeverity = 'low' | 'moderate' | 'high' | 'critical';
 
