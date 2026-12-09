@@ -258,6 +258,7 @@ export interface BuildDeploymentSettings {
 export type CodeCompletionCaseSensitivity = 'firstLetter' | 'all' | 'none';
 export type CodeCompletionTabAcceptMode = 'replace' | 'insert';
 export type CodeCompletionInlineMode = 'off' | 'localFullLine' | 'localMultiLine' | 'cloud';
+export type CodeCompletionNextEditMode = 'off' | 'local' | 'cloud';
 export type PostfixExpandKeyKind = 'tab' | 'enter' | 'space';
 export type PythonServerPreference = 'auto' | 'basedpyright' | 'pyright' | 'pylsp';
 export type PythonTypeCheckingMode = 'off' | 'basic' | 'standard' | 'strict';
@@ -275,6 +276,11 @@ export interface CodeCompletionSettings {
   readonly inlineCompletionDelayMs: number;
   readonly localFimBaseUrl: string;
   readonly localFimModel: string;
+  readonly cloudCompletionConsent: boolean;
+  readonly cloudOnboardingDismissed: boolean;
+  readonly nextEditMode: CodeCompletionNextEditMode;
+  readonly nextEditModel: string;
+  readonly nextEditBaseUrl: string;
   readonly postfixExpandKey: PostfixExpandKeyKind;
   readonly disabledPostfixIds: readonly string[];
 }
@@ -1406,6 +1412,11 @@ export const DEFAULT_CODE_COMPLETION_SETTINGS: CodeCompletionSettings = {
   inlineCompletionDelayMs: 140,
   localFimBaseUrl: 'http://127.0.0.1:11434',
   localFimModel: '',
+  cloudCompletionConsent: false,
+  cloudOnboardingDismissed: false,
+  nextEditMode: 'off',
+  nextEditModel: '',
+  nextEditBaseUrl: 'http://127.0.0.1:11434',
   postfixExpandKey: 'tab',
   disabledPostfixIds: [],
 };

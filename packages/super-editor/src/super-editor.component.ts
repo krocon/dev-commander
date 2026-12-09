@@ -152,6 +152,26 @@ import {
   tabScopeColorToken,
 } from './editor-render.helper';
 import { EditorImageMetrics, EditorImageViewerComponent } from './editor-image-viewer.component';
+import {
+  EditorInlineEditZoneComponent,
+  InlineEditApplyEvent,
+  InlineEditMentionChip,
+  InlineEditMentionOption,
+  InlineEditSubmitEvent,
+} from './editor-inline-edit-zone.component';
+import {
+  InlineEditAnchor,
+  InlineEditHunk,
+  InlineEditScopeMode,
+  computeInlineEditHunks,
+} from './inline-edit.helper';
+import {
+  EditorNextEditProposal,
+  isCaretAtNextEditTarget,
+  isNextEditProposalFresh,
+  isNextEditSuppressed,
+  resolveNextEditTabAction,
+} from './next-edit.helper';
 import { EditorSvgPreviewComponent, SvgPreviewMode } from './editor-svg-preview.component';
 import { computePositionPixelOffset, wrappedOffsetToColumn } from './editor-wrap-layout';
 import {
@@ -203,6 +223,7 @@ const IS_MAC =
     EditorFloatingOverlaysComponent,
     EditorHunkPeekComponent,
     EditorPeekZoneComponent,
+    EditorInlineEditZoneComponent,
     EditorClipboardPopupComponent,
     EditorImageViewerComponent,
     EditorSvgPreviewComponent,
@@ -597,6 +618,23 @@ const IS_MAC =
                             <dc-icon name="debug" [size]="13" tone="accent" />
                           </button>
                         }
+                        @if (
+                          activeNextEditProposal()?.targetBufferId === activeBufferId() &&
+                          activeNextEditProposal()?.startLine === line.lineNumber
+                        ) {
+                          <span
+                            class="se-gutter-next-edit"
+                            data-testid="next-edit-gutter-marker"
+                            [title]="
+                              'Next Edit: ' +
+                              (activeNextEditProposal()?.rationale || 'Predicted edit') +
+                              ' (Tab)'
+                            "
+                            aria-label="Next-Edit prediction marker"
+                          >
+                            <dc-icon name="sparkles" [size]="11" tone="accent" />
+                          </span>
+                        }
                         @if (line.gutterKind === 'error' || line.gutterKind === 'warning') {
                           <span class="se-gutter-badge" aria-hidden="true">
                             <dc-icon
@@ -697,6 +735,30 @@ const IS_MAC =
                             @for (hint of line.inlayHints; track hint.column + hint.label) {
                               <span class="se-inlay-hint" aria-hidden="true">{{ hint.label }}</span>
                             }
+                            @if (activeNextEditProposal(); as neProp) {
+                              @if (
+                                neProp.targetBufferId === activeBufferId() &&
+                                neProp.startLine === line.lineNumber
+                              ) {
+                                <span
+                                  class="se-ne-preview"
+                                  data-testid="next-edit-diff-preview"
+                                  aria-live="polite"
+                                >
+                                  @if (neProp.originalText) {
+                                    <span class="se-ne-del" data-testid="next-edit-del">{{
+                                      neProp.originalText
+                                    }}</span>
+                                  }
+                                  <span class="se-ne-add" data-testid="next-edit-add">{{
+                                    neProp.replacementText
+                                  }}</span>
+                                  <span class="se-ne-chip" data-testid="next-edit-hint">{{
+                                    nextEditHintLabel()
+                                  }}</span>
+                                </span>
+                              }
+                            }
                             @if (line.isActiveLine && activeGhostText()) {
                               @if (activeGhostFirstLine(); as ghostLine) {
                                 <span class="se-ghost-text" aria-hidden="true">{{
@@ -782,6 +844,35 @@ const IS_MAC =
                       (openLocation)="onPeekOpenLocation($event)"
                       (closed)="peekLocations.set([])"
                     />
+                  }
+
+                  @if (inlineEditAnchor(); as ieAnchor) {
+                    @if (
+                      ieAnchor.bufferId === activeBufferId() && ieAnchor.endLine === line.lineNumber
+                    ) {
+                      <dc-editor-inline-edit-zone
+                        #inlineEditZone
+                        [anchor]="ieAnchor"
+                        [originalCode]="inlineEditOriginalCode()"
+                        [proposedCode]="inlineEditProposedCode()"
+                        [hunks]="inlineEditHunks()"
+                        [streaming]="inlineEditStreaming()"
+                        [errorMessage]="inlineEditError()"
+                        [activeRulesCount]="inlineEditActiveRulesCount()"
+                        [modelLabel]="inlineEditModelLabel()"
+                        [enclosingNodeKind]="inlineEditEnclosingBlock()?.nodeKind ?? null"
+                        [hasEnclosingBlockOption]="inlineEditEnclosingBlock() !== null"
+                        [mentionOptions]="inlineEditMentionOptions()"
+                        (submitted)="onInlineEditSubmitted($event)"
+                        (scopeModeChanged)="onInlineEditScopeModeChanged($event)"
+                        (hunkDecision)="onInlineEditHunkDecision($event)"
+                        (mentionQueryChanged)="inlineEditMentionQueryChanged.emit($event)"
+                        (mentionRequested)="inlineEditMentionRequested.emit($event)"
+                        (applied)="onInlineEditApplied($event)"
+                        (stopRequested)="inlineEditStopRequested.emit()"
+                        (closed)="closeInlineEdit()"
+                      />
+                    }
                   }
                 }
 
@@ -2187,6 +2278,54 @@ const IS_MAC =
       font-style: italic;
     }
 
+    .se-gutter-next-edit {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--dc-accent) 18%, transparent);
+    }
+
+    .se-ne-preview {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: 10px;
+      padding: 0 6px;
+      border-radius: 3px;
+      border: 1px solid color-mix(in srgb, var(--dc-accent) 45%, var(--dc-border));
+      background: var(--dc-bg-elevated);
+      font-family: var(--dc-font-mono);
+      font-size: 0.92em;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    .se-ne-del {
+      color: var(--dc-danger);
+      background: color-mix(in srgb, var(--dc-danger) 14%, transparent);
+      text-decoration: line-through;
+      padding: 0 3px;
+      border-radius: 2px;
+    }
+
+    .se-ne-add {
+      color: var(--dc-success);
+      background: color-mix(in srgb, var(--dc-success) 16%, transparent);
+      padding: 0 3px;
+      border-radius: 2px;
+    }
+
+    .se-ne-chip {
+      font-family: var(--dc-font-ui);
+      font-size: 10px;
+      color: var(--dc-accent);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
     .se-ghost-hint-chip {
       margin-left: 10px;
       padding: 1px 6px;
@@ -2824,6 +2963,23 @@ export class SuperEditorComponent {
   readonly dragAndDropCode = input<boolean>(true);
   readonly inlineCompletionEnabled = input<boolean>(true);
   readonly inlineCompletionDelayMs = input<number>(250);
+  readonly nextEditEnabled = input<boolean>(false);
+  readonly inlineEditMentionOptions = input<readonly InlineEditMentionOption[]>([]);
+  readonly nextEditCrossFileJumpRequested = output<EditorNextEditProposal>();
+  readonly inlineEditStreamRequested = output<{
+    readonly anchor: InlineEditAnchor;
+    readonly filePath: string;
+    readonly language: LanguageId;
+    readonly originalCode: string;
+    readonly surroundingPrefix: string;
+    readonly surroundingSuffix: string;
+    readonly instruction: string;
+    readonly isFollowUp: boolean;
+    readonly mentions: readonly InlineEditMentionChip[];
+  }>();
+  readonly inlineEditStopRequested = output<void>();
+  readonly inlineEditMentionQueryChanged = output<string>();
+  readonly inlineEditMentionRequested = output<InlineEditMentionOption>();
   readonly screenReaderMode = input<boolean>(false);
   readonly tagTreeHighlighting = input<boolean>(true);
   readonly tagTreeLevels = input<number>(4);
@@ -3373,6 +3529,78 @@ export class SuperEditorComponent {
     }
     return 'Tab · Alt+→ word · Esc';
   });
+
+  // --- Next-Edit Prediction state (Prompt 017 B) ---
+  private readonly bufferVersions = new Map<string, number>();
+  readonly nextEditProposal = signal<EditorNextEditProposal | null>(null);
+  readonly nextEditJumped = signal<boolean>(false);
+  private nextEditDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private nextEditAbortController: AbortController | null = null;
+  private nextEditRequestSeq = 0;
+
+  readonly nextEditSuppressed = computed<boolean>(() =>
+    isNextEditSuppressed({
+      isComposing: this.isComposing(),
+      hasActiveSnippet: this.activeSnippetSession() !== null,
+      completionPopupOpen: this.completionOpen(),
+      readOnly: this.readOnly(),
+      largeFileMode: this.largeFileMode(),
+      inlineEditOpen: this.inlineEditAnchor() !== null,
+    }),
+  );
+
+  readonly activeNextEditProposal = computed<EditorNextEditProposal | null>(() => {
+    if (this.nextEditSuppressed()) {
+      return null;
+    }
+    const prop = this.nextEditProposal();
+    const bufId = this.activeBufferId();
+    if (!prop || !bufId) {
+      return null;
+    }
+    const ver = this.getBufferVersion(bufId);
+    return isNextEditProposalFresh(prop, bufId, ver) ? prop : null;
+  });
+
+  readonly nextEditHintLabel = computed<string>(() => {
+    const prop = this.activeNextEditProposal();
+    const frame = this.primaryFrame();
+    const bufId = this.activeBufferId();
+    if (!prop || !frame || !bufId) {
+      return '';
+    }
+    const action = resolveNextEditTabAction(prop, bufId, frame.caret, this.nextEditJumped());
+    if (action === 'apply') {
+      return 'Tab: Apply · Esc';
+    }
+    if (action === 'jump-cross-file') {
+      return `Tab: Jump to ${prop.targetFilePath} · Esc`;
+    }
+    return `Tab: Jump L${prop.startLine} · Esc`;
+  });
+
+  // --- Streamed Inline-Edit state (Prompt 017 C, Rope-anchored, zero indexOf) ---
+  private readonly inlineEditZoneRef = viewChild<EditorInlineEditZoneComponent>('inlineEditZone');
+  readonly inlineEditAnchor = signal<InlineEditAnchor | null>(null);
+  readonly inlineEditEnclosingBlock = signal<{
+    readonly nodeKind: string;
+    readonly startLine: number;
+    readonly startColumn: number;
+    readonly endLine: number;
+    readonly endColumn: number;
+    readonly startByte: number;
+    readonly endByte: number;
+    readonly text: string;
+    readonly bufferVersion: number;
+  } | null>(null);
+  readonly inlineEditOriginalCode = signal<string>('');
+  readonly inlineEditProposedCode = signal<string>('');
+  readonly inlineEditHunks = signal<readonly InlineEditHunk[]>([]);
+  readonly inlineEditStreaming = signal<boolean>(false);
+  readonly inlineEditError = signal<string | null>(null);
+  readonly inlineEditActiveRulesCount = signal<number>(0);
+  readonly inlineEditModelLabel = signal<string>('');
+  private inlineEditCaretAnchor: InlineEditAnchor | null = null;
 
   readonly primaryTagTreeDepthMap = computed<ReadonlyMap<number, number>>(() => {
     const map = new Map<number, number>();
@@ -4702,45 +4930,435 @@ export class SuperEditorComponent {
   }
 
   /**
-   * Applies an accepted inline AI diff cleanly: replaces active selection if non-empty,
-   * otherwise locates and replaces the matching `originalCode` span in a single undoable edit,
-   * falling back to inserting at the caret.
+   * Returns the monotonic client-tracked revision of `bufferId` (incremented on every mutation).
    */
-  async applyInlineReplacement(originalCode: string, replacement: string): Promise<boolean> {
+  getBufferVersion(bufferId: string): number {
+    return this.bufferVersions.get(bufferId) ?? 0;
+  }
+
+  /**
+   * Sets a Next-Edit proposal directly (used by live prediction & unit tests), validating
+   * suppression guards and version freshness.
+   */
+  setNextEditProposal(proposal: EditorNextEditProposal | null): void {
+    if (!proposal || this.nextEditSuppressed()) {
+      this.clearNextEditProposal();
+      return;
+    }
+    const activeId = this.activeBufferId();
+    if (
+      activeId &&
+      proposal.targetBufferId === activeId &&
+      !isNextEditProposalFresh(proposal, activeId, this.getBufferVersion(activeId))
+    ) {
+      this.clearNextEditProposal();
+      return;
+    }
+    this.nextEditProposal.set(proposal);
+    const frame = this.primaryFrame();
+    this.nextEditJumped.set(
+      Boolean(frame && activeId && isCaretAtNextEditTarget(proposal, activeId, frame.caret)),
+    );
+  }
+
+  clearNextEditProposal(): void {
+    if (this.nextEditDebounceTimer !== null) {
+      clearTimeout(this.nextEditDebounceTimer);
+      this.nextEditDebounceTimer = null;
+    }
+    if (this.nextEditAbortController) {
+      this.nextEditAbortController.abort();
+      this.nextEditAbortController = null;
+    }
+    this.nextEditProposal.set(null);
+    this.nextEditJumped.set(false);
+  }
+
+  private scheduleNextEditPrediction(): void {
+    if (this.nextEditDebounceTimer !== null) {
+      clearTimeout(this.nextEditDebounceTimer);
+      this.nextEditDebounceTimer = null;
+    }
+    if (
+      this.destroyed ||
+      !this.nextEditEnabled() ||
+      !this.intelligence.provideNextEditAsync ||
+      this.nextEditSuppressed()
+    ) {
+      return;
+    }
+    this.nextEditDebounceTimer = setTimeout(() => {
+      this.nextEditDebounceTimer = null;
+      void this.fetchNextEditPrediction();
+    }, 280);
+  }
+
+  private async fetchNextEditPrediction(): Promise<void> {
+    if (
+      this.destroyed ||
+      !this.nextEditEnabled() ||
+      !this.intelligence.provideNextEditAsync ||
+      this.nextEditSuppressed()
+    ) {
+      return;
+    }
+    const buf = this.activeBuffer();
+    const frame = this.primaryFrame();
+    if (!buf || !frame) {
+      return;
+    }
+    const versionAtStart = this.getBufferVersion(buf.id);
+    const fullText = await this.ensureIntelligenceText(true);
+    if (
+      this.destroyed ||
+      this.activeBufferId() !== buf.id ||
+      this.getBufferVersion(buf.id) !== versionAtStart ||
+      this.nextEditSuppressed()
+    ) {
+      return;
+    }
+    const allLines = fullText.split('\n');
+    const winStart = Math.max(1, frame.caret.line - 60);
+    const winEnd = Math.min(allLines.length, frame.caret.line + 60);
+    const documentWindow = allLines.slice(winStart - 1, winEnd).join('\n');
+
+    const openFiles: {
+      readonly bufferId: string;
+      readonly filePath: string;
+      readonly language: string;
+      readonly documentVersion: number;
+      readonly startLine: number;
+      readonly content: string;
+    }[] = [];
+    for (const other of this.buffers()
+      .filter((b) => b.id !== buf.id && !b.truncated)
+      .slice(0, 2)) {
+      try {
+        const text = await this.backend.getBufferText(other.id);
+        openFiles.push({
+          bufferId: other.id,
+          filePath: other.path ?? other.title,
+          language: other.language,
+          documentVersion: this.getBufferVersion(other.id),
+          startLine: 1,
+          content: text.split('\n').slice(0, 60).join('\n'),
+        });
+      } catch {
+        // Ignore unreadable open tab.
+      }
+    }
+
+    if (this.nextEditAbortController) {
+      this.nextEditAbortController.abort();
+    }
+    const controller = new AbortController();
+    this.nextEditAbortController = controller;
+    const reqId = `ne-${++this.nextEditRequestSeq}`;
+
+    try {
+      const proposal = await this.intelligence.provideNextEditAsync(
+        {
+          requestId: reqId,
+          bufferId: buf.id,
+          filePath: buf.path ?? buf.title,
+          language: frame.language,
+          documentVersion: versionAtStart,
+          caretLine: frame.caret.line,
+          caretColumn: frame.caret.column,
+          windowStartLine: winStart,
+          documentWindow,
+          openFiles,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted || this.destroyed || this.nextEditSuppressed() || !proposal) {
+        return;
+      }
+      if (
+        proposal.targetBufferId === buf.id &&
+        this.getBufferVersion(buf.id) !== proposal.expectedVersion
+      ) {
+        return;
+      }
+      this.setNextEditProposal(proposal);
+    } catch {
+      // Never disrupt typing on failed Next-Edit prediction.
+    }
+  }
+
+  /**
+   * Handles `Tab` for an active Next-Edit proposal:
+   * 1st Tab jumps to target line (or cross-file target), 2nd Tab applies atomically via Rope range.
+   */
+  async handleNextEditTab(): Promise<boolean> {
+    const proposal = this.activeNextEditProposal();
+    const id = this.activeBufferId();
+    const frame = this.primaryFrame();
+    if (!proposal || !id || !frame || !this.guardWritable()) {
+      return false;
+    }
+    const action = resolveNextEditTabAction(proposal, id, frame.caret, this.nextEditJumped());
+    if (action === 'jump-cross-file') {
+      this.nextEditCrossFileJumpRequested.emit(proposal);
+      this.nextEditJumped.set(true);
+      return true;
+    }
+    if (action === 'jump-in-file') {
+      const moved = await this.backend.setCaret(
+        id,
+        { line: proposal.startLine, column: proposal.startColumn },
+        'primary',
+      );
+      this.primaryFrame.set(moved);
+      this.ensureCaretVisible(proposal.startLine, proposal.startColumn, 'primary');
+      this.nextEditJumped.set(true);
+      return true;
+    }
+    // Verify freshness right before atomic apply.
+    if (!isNextEditProposalFresh(proposal, id, this.getBufferVersion(id))) {
+      this.clearNextEditProposal();
+      return false;
+    }
+    this.clearNextEditProposal();
+    const appliedFrame = await this.backend.replaceRange(
+      id,
+      { line: proposal.startLine, column: proposal.startColumn },
+      { line: proposal.endLine, column: proposal.endColumn },
+      proposal.replacementText,
+    );
+    this.applyMutatedFrame('primary', id, appliedFrame);
+    await this.syncActiveBufferText();
+    return true;
+  }
+
+  /**
+   * Opens the streamed Inline-Edit zone anchored directly inside `<dc-super-editor>` using
+   * exact Rope positions (selection, Tree-sitter enclosing block, or insert at caret).
+   */
+  async openInlineEdit(): Promise<InlineEditAnchor | null> {
+    const id = this.activeBufferId();
+    const frame = this.primaryFrame();
+    if (!id || !frame || !this.guardWritable()) {
+      return null;
+    }
+    this.clearGhostCompletion(false);
+    this.clearNextEditProposal();
+    const primary = frame.carets[0] ?? { anchor: frame.caret, head: frame.caret };
+    const hasSelection =
+      primary.anchor.line !== primary.head.line || primary.anchor.column !== primary.head.column;
+    const version = this.getBufferVersion(id);
+    const caretAnchor: InlineEditAnchor = {
+      bufferId: id,
+      bufferVersion: version,
+      startLine: frame.caret.line,
+      startColumn: frame.caret.column,
+      endLine: frame.caret.line,
+      endColumn: frame.caret.column,
+      mode: 'insertAtCaret',
+      nodeKind: null,
+    };
+    this.inlineEditCaretAnchor = caretAnchor;
+    this.inlineEditProposedCode.set('');
+    this.inlineEditHunks.set([]);
+    this.inlineEditStreaming.set(false);
+    this.inlineEditError.set(null);
+
+    if (hasSelection) {
+      const [start, end] =
+        compareEditorPos(primary.anchor, primary.head) <= 0
+          ? [primary.anchor, primary.head]
+          : [primary.head, primary.anchor];
+      const selected = await this.backend.getSelectedText(id);
+      const anchor: InlineEditAnchor = {
+        bufferId: id,
+        bufferVersion: version,
+        startLine: start.line,
+        startColumn: start.column,
+        endLine: end.line,
+        endColumn: end.column,
+        mode: 'selection',
+        nodeKind: null,
+      };
+      this.inlineEditEnclosingBlock.set(null);
+      this.inlineEditAnchor.set(anchor);
+      this.inlineEditOriginalCode.set(selected.text);
+      return anchor;
+    }
+
+    // No selection: probe Tree-sitter enclosing block via dc-editor-core, allowing toggle to Insert at Caret.
+    const block = this.backend.getEnclosingBlock
+      ? await this.backend.getEnclosingBlock(id, frame.caret).catch(() => null)
+      : null;
+    this.inlineEditEnclosingBlock.set(block);
+    if (block) {
+      const blockAnchor: InlineEditAnchor = {
+        bufferId: id,
+        bufferVersion: block.bufferVersion,
+        startLine: block.startLine,
+        startColumn: block.startColumn,
+        endLine: block.endLine,
+        endColumn: block.endColumn,
+        startByte: block.startByte,
+        endByte: block.endByte,
+        mode: 'enclosingBlock',
+        nodeKind: block.nodeKind,
+      };
+      this.inlineEditAnchor.set(blockAnchor);
+      this.inlineEditOriginalCode.set(block.text);
+      return blockAnchor;
+    }
+
+    this.inlineEditAnchor.set(caretAnchor);
+    this.inlineEditOriginalCode.set('');
+    return caretAnchor;
+  }
+
+  closeInlineEdit(): void {
+    this.inlineEditStopRequested.emit();
+    this.inlineEditAnchor.set(null);
+    this.inlineEditEnclosingBlock.set(null);
+    this.inlineEditOriginalCode.set('');
+    this.inlineEditProposedCode.set('');
+    this.inlineEditHunks.set([]);
+    this.inlineEditStreaming.set(false);
+    this.inlineEditError.set(null);
+  }
+
+  updateInlineEditStreamState(update: {
+    readonly proposedCode?: string;
+    readonly streaming?: boolean;
+    readonly error?: string | null;
+    readonly activeRulesCount?: number;
+    readonly modelLabel?: string;
+  }): void {
+    if (update.streaming !== undefined) {
+      this.inlineEditStreaming.set(update.streaming);
+    }
+    if (update.error !== undefined) {
+      this.inlineEditError.set(update.error);
+    }
+    if (update.activeRulesCount !== undefined) {
+      this.inlineEditActiveRulesCount.set(update.activeRulesCount);
+    }
+    if (update.modelLabel !== undefined) {
+      this.inlineEditModelLabel.set(update.modelLabel);
+    }
+    if (update.proposedCode !== undefined) {
+      this.inlineEditProposedCode.set(update.proposedCode);
+      this.inlineEditHunks.set(
+        computeInlineEditHunks(this.inlineEditOriginalCode(), update.proposedCode),
+      );
+    }
+  }
+
+  attachInlineEditMentionChip(chip: InlineEditMentionChip): void {
+    this.inlineEditZoneRef()?.addResolvedMention(chip);
+  }
+
+  protected onInlineEditScopeModeChanged(mode: InlineEditScopeMode): void {
+    const block = this.inlineEditEnclosingBlock();
+    if (mode === 'enclosingBlock' && block) {
+      this.inlineEditAnchor.set({
+        bufferId: this.activeBufferId() ?? '',
+        bufferVersion: block.bufferVersion,
+        startLine: block.startLine,
+        startColumn: block.startColumn,
+        endLine: block.endLine,
+        endColumn: block.endColumn,
+        startByte: block.startByte,
+        endByte: block.endByte,
+        mode: 'enclosingBlock',
+        nodeKind: block.nodeKind,
+      });
+      this.inlineEditOriginalCode.set(block.text);
+      this.inlineEditProposedCode.set('');
+      this.inlineEditHunks.set([]);
+    } else if (mode === 'insertAtCaret' && this.inlineEditCaretAnchor) {
+      this.inlineEditAnchor.set(this.inlineEditCaretAnchor);
+      this.inlineEditOriginalCode.set('');
+      this.inlineEditProposedCode.set('');
+      this.inlineEditHunks.set([]);
+    }
+  }
+
+  protected onInlineEditHunkDecision(ev: {
+    readonly hunkId: string;
+    readonly status: 'accepted' | 'rejected';
+  }): void {
+    this.inlineEditHunks.update((list) =>
+      list.map((h) => (h.id === ev.hunkId ? { ...h, status: ev.status } : h)),
+    );
+  }
+
+  protected async onInlineEditSubmitted(ev: InlineEditSubmitEvent): Promise<void> {
+    const anchor = this.inlineEditAnchor();
+    const buf = this.activeBuffer();
+    const frame = this.primaryFrame();
+    if (!anchor || !buf || !frame) {
+      return;
+    }
+    const fullText = await this.ensureIntelligenceText(true);
+    const { prefix, suffix } = extractPrefixAndSuffixAtPosition(fullText, {
+      line: anchor.startLine,
+      column: anchor.startColumn,
+    });
+    this.inlineEditStreaming.set(true);
+    this.inlineEditError.set(null);
+    this.inlineEditStreamRequested.emit({
+      anchor,
+      filePath: buf.path ?? buf.title,
+      language: frame.language,
+      originalCode: this.inlineEditOriginalCode(),
+      surroundingPrefix: prefix.slice(-1_200),
+      surroundingSuffix: suffix.slice(0, 800),
+      instruction: ev.instruction,
+      isFollowUp: ev.isFollowUp,
+      mentions: ev.mentions,
+    });
+  }
+
+  protected async onInlineEditApplied(ev: InlineEditApplyEvent): Promise<void> {
+    await this.applyInlineAnchoredEdit(ev.anchor, ev.finalCode);
+    this.closeInlineEdit();
+  }
+
+  /**
+   * Replaces the exact Rope-anchored span `(startLine, startColumn)..(endLine, endColumn)`
+   * in a single atomic Undo step. Never searches full document text (`indexOf` removed).
+   */
+  async applyInlineAnchoredEdit(anchor: InlineEditAnchor, replacement: string): Promise<boolean> {
+    const id = anchor.bufferId || this.activeBufferId();
+    if (!id || !this.guardWritable()) {
+      return false;
+    }
+    const frame = await this.backend.replaceRange(
+      id,
+      { line: anchor.startLine, column: anchor.startColumn },
+      { line: anchor.endLine, column: anchor.endColumn },
+      replacement,
+    );
+    this.applyMutatedFrame('primary', id, frame);
+    await this.syncActiveBufferText();
+    return true;
+  }
+
+  /**
+   * Applies an inline AI edit using an explicit Rope anchor when available, or active selection,
+   * or inserting at the caret (zero `indexOf` full-text search).
+   */
+  async applyInlineReplacement(
+    _originalCode: string,
+    replacement: string,
+    anchor?: InlineEditAnchor | null,
+  ): Promise<boolean> {
     const id = this.activeBufferId();
     if (!id || !this.guardWritable()) return false;
+    if (anchor) {
+      return this.applyInlineAnchoredEdit(anchor, replacement);
+    }
     const selected = await this.backend.getSelectedText(id);
     if (!selected.wholeLine && selected.text.length > 0) {
       return this.insertTextAtCaret(replacement);
-    }
-    if (originalCode.length > 0) {
-      const fullText = await this.backend.getBufferText(id);
-      const matchIdx = fullText.indexOf(originalCode);
-      if (matchIdx >= 0) {
-        const before = fullText.slice(0, matchIdx);
-        const beforeLines = before.split('\n');
-        const startLine = beforeLines.length;
-        const startColumn = beforeLines[beforeLines.length - 1].length + 1;
-        const origLines = originalCode.split('\n');
-        const endLine = startLine + origLines.length - 1;
-        const endColumn =
-          origLines.length === 1
-            ? startColumn + origLines[0].length
-            : origLines[origLines.length - 1].length + 1;
-        const frame = await this.backend.replaceRange(
-          id,
-          { line: startLine, column: startColumn },
-          { line: endLine, column: endColumn },
-          replacement,
-        );
-        this.primaryFrame.set(frame);
-        this.ensureCaretVisible(frame.caret.line);
-        this.promotePreviewTab(id);
-        this.pauseFollowIfActive();
-        await this.syncActiveBufferText();
-        await this.refreshBufferList();
-        return true;
-      }
     }
     return this.insertTextAtCaret(replacement);
   }
@@ -5231,14 +5849,43 @@ export class SuperEditorComponent {
     this.ghostAbortController = controller;
     this.ghostActiveRequestId = requestId;
 
-    const openTabs = this.buffers()
-      .filter((other) => other.id !== buf.id && !other.truncated)
-      .slice(0, 3)
-      .map((other) => ({
+    const openTabs: {
+      readonly path: string;
+      readonly language: string;
+      readonly header: string;
+    }[] = [];
+    for (const other of this.buffers()
+      .filter((o) => o.id !== buf.id && !o.truncated)
+      .slice(0, 3)) {
+      let header = other.title;
+      try {
+        const otherText = await this.backend.getBufferText(other.id);
+        const snippet = otherText.split('\n').slice(0, 12).join('\n').slice(0, 400).trim();
+        if (snippet.length > 0) {
+          header = snippet;
+        }
+      } catch {
+        // Keep title fallback.
+      }
+      openTabs.push({
         path: other.path ?? other.title,
         language: other.language,
-        header: other.title,
-      }));
+        header,
+      });
+    }
+
+    const imports = fullText
+      .split('\n')
+      .slice(0, 80)
+      .map((l) => l.trim())
+      .filter(
+        (l) =>
+          l.startsWith('import ') ||
+          l.startsWith('use ') ||
+          l.startsWith('pub use ') ||
+          l.startsWith('from '),
+      )
+      .slice(0, 16);
 
     const req: EditorInlineCompletionRequest = {
       requestId,
@@ -5252,6 +5899,7 @@ export class SuperEditorComponent {
       multiline: true,
       maxCandidates: 3,
       openTabs,
+      imports,
     };
 
     try {
@@ -7604,6 +8252,7 @@ export class SuperEditorComponent {
 
   onCompositionStart(): void {
     this.isComposing.set(true);
+    this.clearNextEditProposal();
   }
 
   onCompositionEnd(event: CompositionEvent, pane: EditorViewId = 'primary'): void {
@@ -8171,6 +8820,10 @@ export class SuperEditorComponent {
         this.peekAnchorLine.set(null);
       } else if (this.findOpen()) {
         void this.closeFind();
+      } else if (pane === 'primary' && this.inlineEditAnchor()) {
+        this.closeInlineEdit();
+      } else if (pane === 'primary' && this.activeNextEditProposal()) {
+        this.clearNextEditProposal();
       } else if (pane === 'primary' && this.activeGhostText()) {
         this.dismissInlineCompletion();
       } else {
@@ -8301,6 +8954,10 @@ export class SuperEditorComponent {
       event.preventDefault();
       if (!this.guardWritable()) return;
       this.lastHandledTabAt = performance.now();
+      if (!event.shiftKey && pane === 'primary' && this.activeNextEditProposal()) {
+        void this.handleNextEditTab();
+        return;
+      }
       const ghost = pane === 'primary' ? this.activeGhostText() : null;
       if (!event.shiftKey && ghost) {
         void this.acceptInlineCompletion(pane);
@@ -8700,6 +9357,12 @@ export class SuperEditorComponent {
   }
 
   private applyMutatedFrame(pane: EditorViewId, bufferId: string, frame: ViewportFrame): void {
+    const nextVer = (this.bufferVersions.get(bufferId) ?? 0) + 1;
+    this.bufferVersions.set(bufferId, nextVer);
+    const activeNe = this.nextEditProposal();
+    if (activeNe && activeNe.targetBufferId === bufferId && activeNe.expectedVersion !== nextVer) {
+      this.clearNextEditProposal();
+    }
     this.setFrameForPane(pane, frame);
     this.ensureCaretVisible(frame.caret.line, frame.caret.column, pane);
     this.promotePreviewTab(bufferId);
@@ -8712,6 +9375,9 @@ export class SuperEditorComponent {
     }
     void this.refreshViewportBrackets(pane);
     this.scheduleMetadataRefresh();
+    if (pane === 'primary') {
+      this.scheduleNextEditPrediction();
+    }
   }
 
   private commitTextInput(text: string, pane: EditorViewId = 'primary'): Promise<void> {

@@ -33,6 +33,8 @@ import {
   EditorInlayHint,
   EditorIntelligenceProvider,
   EditorLinkedEditingRanges,
+  EditorNextEditProposal,
+  EditorNextEditRequest,
   EditorPeekLocation,
   EditorPeekMode,
   EditorPosition,
@@ -980,6 +982,8 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         maxCandidates: request.maxCandidates,
         workspaceRoot: this.lsp.workspaceRoot() || null,
         openTabs: request.openTabs,
+        recentEdits: request.recentEdits,
+        imports: request.imports,
       },
       abortSignal,
     );
@@ -993,6 +997,38 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
       model: cand.model,
       fromCache: cand.fromCache,
     }));
+  }
+
+  async provideNextEditAsync(
+    request: EditorNextEditRequest,
+    abortSignal: AbortSignal,
+  ): Promise<EditorNextEditProposal | null> {
+    if (abortSignal.aborted || !this.aiService) {
+      return null;
+    }
+    if (this.aiService.nextEditMode() === 'disabled') {
+      return null;
+    }
+    const resp = await this.aiService.predictNextEdit(
+      {
+        requestId: request.requestId,
+        bufferId: request.bufferId,
+        filePath: request.filePath,
+        language: request.language,
+        documentVersion: request.documentVersion,
+        caretLine: request.caretLine,
+        caretColumn: request.caretColumn,
+        windowStartLine: request.windowStartLine,
+        documentWindow: request.documentWindow,
+        openFiles: request.openFiles,
+        workspaceRoot: this.lsp.workspaceRoot() || null,
+      },
+      abortSignal,
+    );
+    if (abortSignal.aborted || resp.cancelled || resp.stale || resp.excludedByIgnore) {
+      return null;
+    }
+    return resp.proposal ?? null;
   }
 
   async cancelInlineCompletion(requestId: string): Promise<void> {

@@ -48,6 +48,7 @@ import {
   DirDiffEntry,
   DirDiffFilter,
   FileComparePair,
+  MergeChunk,
   FullDiffResult,
   MergeResult,
   SideBySideRow,
@@ -1373,8 +1374,57 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                           <dc-icon name="undo" [size]="11" />
                           <span>Accept Base</span>
                         </button>
+                        <button
+                          type="button"
+                          class="dc-fc-mini-btn ai"
+                          data-testid="merge-ai-suggest-btn"
+                          [disabled]="!aiAvailable() || mergeAiBusyChunkId() === chunk.id"
+                          [title]="
+                            aiAvailable()
+                              ? 'Suggest merge resolution with AI (reviewable proposal, never auto-applied)'
+                              : aiDisabledHint()
+                          "
+                          (click)="requestMergeAiSuggestion(chunk)"
+                        >
+                          <dc-icon name="sparkles" [size]="11" tone="accent" />
+                          <span>{{
+                            mergeAiBusyChunkId() === chunk.id ? 'Suggesting...' : 'AI Suggest'
+                          }}</span>
+                        </button>
                       </div>
                     </div>
+                    @if (mergeAiSuggestions()[chunk.id]; as aiSug) {
+                      <div class="dc-fc-ai-suggestion" data-testid="merge-ai-suggestion-box">
+                        <div class="dc-fc-ai-suggestion-hdr">
+                          <strong
+                            >AI Suggestion ({{ aiSug.model }}) - Review before applying</strong
+                          >
+                          <div class="dc-fc-conflict-btns">
+                            <button
+                              type="button"
+                              class="dc-fc-mini-btn"
+                              data-testid="merge-ai-apply-btn"
+                              (click)="applyMergeAiSuggestion(chunk.id)"
+                            >
+                              Apply Suggestion
+                            </button>
+                            <button
+                              type="button"
+                              class="dc-fc-mini-btn"
+                              data-testid="merge-ai-dismiss-btn"
+                              (click)="dismissMergeAiSuggestion(chunk.id)"
+                            >
+                              Dismiss
+                            </button>
+                          </div>
+                        </div>
+                        <p class="dc-fc-ai-suggestion-explain">{{ aiSug.explanation }}</p>
+                        <pre class="dc-fc-ai-suggestion-code">{{ aiSug.resolvedContent }}</pre>
+                      </div>
+                    }
+                    @if (mergeAiError() && mergeAiErrorChunkId() === chunk.id) {
+                      <div class="dc-fc-ai-error" role="alert">{{ mergeAiError() }}</div>
+                    }
                   }
 
                   @if (chunk.resolvedLines !== null) {
@@ -2433,6 +2483,53 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       overflow: auto;
       flex: 1 1 auto;
     }
+
+    .dc-fc-ai-suggestion {
+      margin: 6px;
+      padding: 8px;
+      border: 1px solid var(--dc-accent);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface-alt);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .dc-fc-ai-suggestion-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--dc-text);
+    }
+
+    .dc-fc-ai-suggestion-explain {
+      margin: 0;
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-fc-ai-suggestion-code {
+      margin: 0;
+      padding: 6px 8px;
+      border: 1px solid var(--dc-border-subtle);
+      border-radius: var(--dc-radius-sm);
+      background: var(--ed-bg);
+      color: var(--ed-text);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      white-space: pre-wrap;
+    }
+
+    .dc-fc-ai-error {
+      margin: 4px 6px;
+      padding: 5px 8px;
+      border: 1px solid var(--dc-danger);
+      border-radius: var(--dc-radius-sm);
+      color: var(--dc-danger);
+      font-size: 11px;
+    }
   `,
 })
 export class FileCompareComponent {
@@ -2452,6 +2549,33 @@ export class FileCompareComponent {
   readonly leftPath = model<string>('');
   readonly rightPath = model<string>('');
   readonly mergeTargetPath = model<string>('');
+  readonly aiAvailable = input<boolean>(false);
+  readonly aiDisabledHint = input<string>('Configure an AI provider in Settings');
+  readonly mergeAiSuggester = input<
+    | ((req: {
+        readonly filePath: string;
+        readonly baseContent: string;
+        readonly leftContent: string;
+        readonly rightContent: string;
+      }) => Promise<{
+        readonly resolvedContent: string;
+        readonly explanation: string;
+        readonly model: string;
+      }>)
+    | null
+  >(null);
+
+  readonly mergeAiBusyChunkId = signal<number | null>(null);
+  readonly mergeAiError = signal<string | null>(null);
+  readonly mergeAiErrorChunkId = signal<number | null>(null);
+  readonly mergeAiSuggestions = signal<
+    Readonly<
+      Record<
+        number,
+        { readonly resolvedContent: string; readonly explanation: string; readonly model: string }
+      >
+    >
+  >({});
 
   readonly leftContent = model<string>(DEFAULT_LEFT_SAMPLE);
   readonly rightContent = model<string>(DEFAULT_RIGHT_SAMPLE);
@@ -3329,6 +3453,58 @@ export class FileCompareComponent {
     );
     this.leftContent.set(updated);
     this.leftDirty.set(true);
+  }
+
+  async requestMergeAiSuggestion(chunk: MergeChunk): Promise<void> {
+    if (!this.aiAvailable()) {
+      this.mergeAiErrorChunkId.set(chunk.id);
+      this.mergeAiError.set(this.aiDisabledHint());
+      return;
+    }
+    const suggester = this.mergeAiSuggester();
+    if (!suggester) {
+      this.mergeAiErrorChunkId.set(chunk.id);
+      this.mergeAiError.set(this.aiDisabledHint());
+      return;
+    }
+    this.mergeAiBusyChunkId.set(chunk.id);
+    this.mergeAiError.set(null);
+    this.mergeAiErrorChunkId.set(null);
+    try {
+      const suggestion = await suggester({
+        filePath: this.mergeTargetPath() || this.leftPath() || 'merge-conflict',
+        baseContent: chunk.baseLines.join('\n'),
+        leftContent: chunk.leftLines.join('\n'),
+        rightContent: chunk.rightLines.join('\n'),
+      });
+      // Strictly store as reviewable proposal — NEVER auto-apply to mergeResult!
+      this.mergeAiSuggestions.update((map) => ({ ...map, [chunk.id]: suggestion }));
+    } catch (err) {
+      this.mergeAiErrorChunkId.set(chunk.id);
+      this.mergeAiError.set(
+        err instanceof Error ? err.message : 'Failed to generate AI merge suggestion.',
+      );
+    } finally {
+      this.mergeAiBusyChunkId.set(null);
+    }
+  }
+
+  async applyMergeAiSuggestion(chunkId: number): Promise<void> {
+    const sug = this.mergeAiSuggestions()[chunkId];
+    if (!sug) {
+      return;
+    }
+    const lines = sug.resolvedContent.length > 0 ? sug.resolvedContent.split('\n') : [];
+    await this.resolveMergeChunk(chunkId, { kind: 'custom', lines });
+    this.dismissMergeAiSuggestion(chunkId);
+  }
+
+  dismissMergeAiSuggestion(chunkId: number): void {
+    this.mergeAiSuggestions.update((map) => {
+      const next = { ...map };
+      delete next[chunkId];
+      return next;
+    });
   }
 
   async resolveMergeChunk(

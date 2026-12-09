@@ -452,10 +452,18 @@ export const BUILTIN_LIVE_TEMPLATES: readonly EditorLiveTemplate[] = [
   },
 ];
 
+import { EditorNextEditProposal } from './next-edit.helper';
+
 export interface EditorInlineCompletionTabContext {
   readonly path: string;
   readonly language: string;
   readonly header: string;
+}
+
+export interface EditorInlineCompletionRecentEdit {
+  readonly filePath: string;
+  readonly line: number;
+  readonly snippet: string;
 }
 
 export interface EditorInlineCompletionRequest {
@@ -470,6 +478,28 @@ export interface EditorInlineCompletionRequest {
   readonly multiline: boolean;
   readonly maxCandidates: number;
   readonly openTabs?: readonly EditorInlineCompletionTabContext[];
+  readonly recentEdits?: readonly EditorInlineCompletionRecentEdit[];
+  readonly imports?: readonly string[];
+}
+
+export interface EditorNextEditRequest {
+  readonly requestId: string;
+  readonly bufferId: string;
+  readonly filePath: string;
+  readonly language: LanguageId;
+  readonly documentVersion: number;
+  readonly caretLine: number;
+  readonly caretColumn: number;
+  readonly windowStartLine: number;
+  readonly documentWindow: string;
+  readonly openFiles?: readonly {
+    readonly bufferId: string;
+    readonly filePath: string;
+    readonly language: string;
+    readonly documentVersion: number;
+    readonly startLine: number;
+    readonly content: string;
+  }[];
 }
 
 export interface EditorInlineCompletion {
@@ -559,6 +589,10 @@ export interface EditorIntelligenceProvider {
     abortSignal: AbortSignal,
   ): Promise<readonly EditorInlineCompletion[]>;
   cancelInlineCompletion?(requestId: string): void | Promise<void>;
+  provideNextEditAsync?(
+    request: EditorNextEditRequest,
+    abortSignal: AbortSignal,
+  ): Promise<EditorNextEditProposal | null>;
   provideRenameEdit?(
     text: string,
     filePath: string,

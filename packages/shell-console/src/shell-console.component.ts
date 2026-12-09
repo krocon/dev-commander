@@ -15,6 +15,7 @@ import {
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
   TerminalAiCommandGenerator,
+  TerminalErrorFixExplainer,
   TerminalExplainErrorEvent,
   TerminalSharedMode,
   redactTerminalSecrets,
@@ -260,17 +261,45 @@ let nextTabSeq = 1;
         <dc-shell-ai-prompt-bar
           [shellId]="focusedPaneState()?.profileId ?? 'zsh'"
           [cwd]="activeCwd()"
+          [aiAvailable]="aiAvailable()"
+          [isDesktop]="isDesktop()"
+          [aiDisabledHint]="aiDisabledHint()"
           [generator]="aiCommandGenerator()"
+          [errorFixExplainer]="errorFixExplainer()"
           (runCommand)="runAiCommand($event)"
           (insertCommand)="insertAiCommand($event)"
           (closed)="aiPromptOpen.set(false)"
         />
       }
 
+      <div class="shell-ai-selection-bar">
+        <button
+          type="button"
+          class="shell-ai-fix-chip"
+          data-testid="shell-explain-fix-btn"
+          [disabled]="!aiAvailable()"
+          [title]="
+            aiAvailable()
+              ? 'Explain or fix selected terminal output (or recent error output) with AI'
+              : aiDisabledHint()
+          "
+          (click)="explainOrFixSelection()"
+        >
+          <dc-icon name="sparkles" [size]="12" tone="accent" />
+          <span>Explain / Fix Output</span>
+        </button>
+      </div>
+
       @if (focusedPaneError(); as errInfo) {
         <div class="shell-error-chip-bar" role="status" aria-live="polite">
           <span class="shell-error-code">Exit {{ errInfo.exitCode }}</span>
-          <button type="button" class="shell-ai-fix-chip" (click)="requestExplainError(errInfo)">
+          <button
+            type="button"
+            class="shell-ai-fix-chip"
+            [disabled]="!aiAvailable()"
+            [title]="aiAvailable() ? 'Explain and fix terminal error with AI' : aiDisabledHint()"
+            (click)="explainOrFixSelection(errInfo)"
+          >
             <dc-icon name="sparkles" [size]="12" tone="accent" />
             <span>Explain / Fix Error with AI</span>
           </button>
@@ -820,7 +849,11 @@ export class ShellConsoleComponent implements OnInit {
   readonly defaultProfileId = input<string>('');
   readonly autoStart = input<boolean>(true);
   readonly sharedMode = input<TerminalSharedMode>('none');
+  readonly aiAvailable = input<boolean>(true);
+  readonly isDesktop = input<boolean>(false);
+  readonly aiDisabledHint = input<string>('Configure an AI provider in Settings');
   readonly aiCommandGenerator = input<TerminalAiCommandGenerator | null>(null);
+  readonly errorFixExplainer = input<TerminalErrorFixExplainer | null>(null);
 
   readonly fileLinkClicked = output<ShellFileLinkEvent>();
   readonly urlLinkClicked = output<string>();
@@ -1237,6 +1270,41 @@ export class ShellConsoleComponent implements OnInit {
 
   requestExplainError(event: TerminalExplainErrorEvent): void {
     this.explainErrorRequested.emit(event);
+  }
+
+  explainOrFixSelection(explicitError?: TerminalExplainErrorEvent): void {
+    if (!this.aiAvailable()) {
+      return;
+    }
+    const pane = this.focusedPaneState();
+    const viewport = pane ? this.findViewport(pane.sessionId) : null;
+    const selectedText = viewport?.getSelectionText().trim() ?? '';
+    const recentLines = explicitError?.recentOutput ?? pane?.recentPlainLines.slice(-40) ?? [];
+    const outputToExplain = selectedText || recentLines.join('\n').trim();
+
+    if (this.errorFixExplainer()) {
+      this.aiPromptOpen.set(true);
+      queueMicrotask(() => {
+        void this.aiPromptBar()?.explainSelectedOutput(
+          outputToExplain || 'No terminal output selected.',
+          explicitError?.command ?? pane?.lastCommand ?? null,
+          explicitError?.exitCode ?? pane?.lastExitCode ?? null,
+        );
+      });
+      return;
+    }
+
+    if (explicitError) {
+      this.explainErrorRequested.emit(explicitError);
+    } else if (pane) {
+      this.explainErrorRequested.emit({
+        sessionId: pane.sessionId,
+        cwd: pane.cwd,
+        exitCode: pane.lastExitCode ?? 1,
+        command: pane.lastCommand ?? '',
+        recentOutput: selectedText ? [selectedText] : recentLines,
+      });
+    }
   }
 
   dismissPaneError(): void {

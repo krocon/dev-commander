@@ -246,6 +246,74 @@ export interface GitConflictThreeWayPayload {
   readonly right: string;
 }
 
+export type GitCommitStyle = 'conventional' | 'freeform';
+
+export interface GitCommitMessageResult {
+  readonly message: string;
+  readonly styleDetected: GitCommitStyle;
+  readonly excludedFiles: number;
+  readonly redactedSecrets: number;
+  readonly truncated: boolean;
+  readonly providerLabel: string;
+  readonly model: string;
+}
+
+export interface GitPrDescriptionResult {
+  readonly title: string;
+  readonly description: string;
+  readonly baseBranch: string;
+  readonly headBranch: string;
+  readonly commitCount: number;
+  readonly excludedFiles: number;
+  readonly redactedSecrets: number;
+  readonly truncated: boolean;
+  readonly providerLabel: string;
+  readonly model: string;
+}
+
+export interface GitExplainChangesResult {
+  readonly target: string;
+  readonly summary: string;
+  readonly keyChanges: readonly string[];
+  readonly risks: readonly string[];
+  readonly excludedFiles: number;
+  readonly redactedSecrets: number;
+  readonly truncated: boolean;
+  readonly providerLabel: string;
+  readonly model: string;
+}
+
+export interface GitMergeSuggestionResult {
+  readonly filePath: string;
+  readonly resolvedContent: string;
+  readonly explanation: string;
+  readonly redactedSecrets: number;
+  readonly providerLabel: string;
+  readonly model: string;
+}
+
+export interface GitBranchReviewFinding {
+  readonly id: string;
+  readonly filePath: string;
+  readonly line: number;
+  readonly category: 'bug' | 'security' | 'performance' | 'maintainability' | 'missingTest';
+  readonly severity: 'critical' | 'high' | 'medium' | 'low';
+  readonly title: string;
+  readonly message: string;
+  readonly suggestedFix?: string | null;
+}
+
+export interface GitBranchReviewResult {
+  readonly baseBranch: string;
+  readonly headBranch: string;
+  readonly findings: readonly GitBranchReviewFinding[];
+  readonly excludedFiles: number;
+  readonly redactedSecrets: number;
+  readonly truncated: boolean;
+  readonly providerLabel: string;
+  readonly model: string;
+}
+
 export interface GitFileHistoryOptions {
   readonly branch?: string;
   readonly startLine?: number;
@@ -337,6 +405,42 @@ export interface GitBackendApi {
   gutterDiffHunks(repoPath: string, filePath: string): Promise<readonly GutterDiffHunk[]>;
   listRemotes(repoPath: string): Promise<readonly RemoteInfo[]>;
   suggestCommitMessage(repoPath: string, stagedFiles: readonly WorkingTreeFile[]): Promise<string>;
+  suggestConventionalScopes?(changedPaths: readonly string[]): Promise<readonly string[]>;
+  // Real LLM-backed AI Git Workflows (Prompt 017)
+  generateCommitMessageAi?(
+    repoPath: string,
+    providerId?: string | null,
+    model?: string | null,
+  ): Promise<GitCommitMessageResult>;
+  generatePrDescriptionAi?(
+    repoPath: string,
+    baseBranch: string,
+    headBranch?: string | null,
+    providerId?: string | null,
+    model?: string | null,
+  ): Promise<GitPrDescriptionResult>;
+  explainChangesAi?(
+    repoPath: string,
+    commitOrRange: string,
+    providerId?: string | null,
+    model?: string | null,
+  ): Promise<GitExplainChangesResult>;
+  suggestMergeResolutionAi?(
+    repoPath: string | null,
+    filePath: string,
+    baseContent: string,
+    leftContent: string,
+    rightContent: string,
+    providerId?: string | null,
+    model?: string | null,
+  ): Promise<GitMergeSuggestionResult>;
+  reviewBranchDiffAi?(
+    repoPath: string,
+    baseBranch: string,
+    headBranch?: string | null,
+    providerId?: string | null,
+    model?: string | null,
+  ): Promise<GitBranchReviewResult>;
   // Hunk / Line Staging & Conflict 3-Way
   diffFileUnified?(repoPath: string, filePath: string, cached?: boolean): Promise<string>;
   parseDiffHunks?(unifiedDiff: string): Promise<readonly GitHunkPatchRequest[]>;

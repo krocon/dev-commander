@@ -280,9 +280,12 @@ import {
   ImageInfo,
   InlineCodeProposal,
   InlineCodeRequest,
+  InlineCompletionMode,
   InlineCompletionRequest,
   InlineCompletionResponse,
+  InlineCompletionStatusDto,
   InlineDebugValue,
+  InlineEditStreamEvent,
   InlineUpdatePreview,
   InstalledExtension,
   LaunchConfiguration,
@@ -290,6 +293,10 @@ import {
   LiveTestingPlan,
   LocalFimModelInfo,
   LspBackendApi,
+  NextEditRequest,
+  NextEditResponse,
+  StreamInlineEditRequest,
+  TerminalErrorFixResult,
   JavaEnvironmentInfo,
   LspCallHierarchyResult,
   LspCodeAction,
@@ -1758,6 +1765,9 @@ export class TauriAiBackend implements AiBackendApi {
           baseUrl: request.baseUrl ?? null,
           workspaceRoot: request.workspaceRoot ?? null,
           openTabs: request.openTabs ?? [],
+          recentEdits: request.recentEdits ?? [],
+          imports: request.imports ?? [],
+          indexSignatures: request.indexSignatures ?? [],
         },
       });
     } finally {
@@ -1777,6 +1787,102 @@ export class TauriAiBackend implements AiBackendApi {
     } catch {
       return [];
     }
+  }
+
+  async getInlineCompletionStatus(
+    configuredMode: InlineCompletionMode,
+    cloudOptInAccepted: boolean,
+    localBaseUrl?: string | null,
+    configuredLocalModel?: string | null,
+  ): Promise<InlineCompletionStatusDto> {
+    return invokeCommand<InlineCompletionStatusDto>('ai_inline_completion_status', {
+      configuredMode,
+      cloudOptInAccepted,
+      localBaseUrl: localBaseUrl ?? null,
+      configuredLocalModel: configuredLocalModel ?? null,
+    });
+  }
+
+  async predictNextEdit(request: NextEditRequest): Promise<NextEditResponse> {
+    return invokeCommand<NextEditResponse>('ai_next_edit_predict', {
+      request: {
+        requestId: request.requestId,
+        bufferId: request.bufferId,
+        filePath: request.filePath,
+        language: request.language,
+        documentVersion: request.documentVersion,
+        caretLine: request.caretLine,
+        caretColumn: request.caretColumn,
+        windowStartLine: request.windowStartLine ?? 1,
+        documentWindow: request.documentWindow,
+        recentEdits: request.recentEdits ?? [],
+        openFiles: request.openFiles ?? [],
+        mode: request.mode ?? 'disabled',
+        model: request.model ?? null,
+        providerId: request.providerId ?? null,
+        baseUrl: request.baseUrl ?? null,
+        workspaceRoot: request.workspaceRoot ?? null,
+      },
+    });
+  }
+
+  async streamInlineEdit(
+    request: StreamInlineEditRequest,
+    onEvent: (event: InlineEditStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<InlineCodeProposal> {
+    const streamId =
+      request.streamId ?? `inline-edit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const channel = createIpcChannel<InlineEditStreamEvent>((ev) => {
+      onEvent(ev);
+    });
+    const onAbort = (): void => {
+      void invokeCommand<boolean>('ai_cancel_stream', { streamId }).catch(() => undefined);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      return await invokeCommand<InlineCodeProposal>('ai_stream_inline_edit', {
+        streamId,
+        providerId: request.providerId ?? null,
+        model: request.model ?? null,
+        filePath: request.filePath,
+        language: request.language,
+        originalCode: request.originalCode,
+        prompt: request.prompt,
+        scopeMode: request.scopeMode ?? 'selection',
+        enclosingNodeKind: request.enclosingNodeKind ?? null,
+        surroundingPrefix: request.surroundingPrefix ?? null,
+        surroundingSuffix: request.surroundingSuffix ?? null,
+        conversationHistory: request.conversationHistory ?? [],
+        extraContext: request.extraContext ?? null,
+        workspaceRoot: request.workspaceRoot ?? null,
+        onEvent: channel,
+      });
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  async explainAndFixTerminalOutput(request: {
+    readonly selectedOutput: string;
+    readonly lastCommand?: string | null;
+    readonly exitCode?: number | null;
+    readonly shell: string;
+    readonly os: string;
+    readonly cwd?: string | null;
+    readonly providerId?: string | null;
+    readonly model?: string | null;
+  }): Promise<TerminalErrorFixResult> {
+    return invokeCommand<TerminalErrorFixResult>('ai_terminal_explain_and_fix', {
+      selectedOutput: request.selectedOutput,
+      lastCommand: request.lastCommand ?? null,
+      exitCode: request.exitCode ?? null,
+      shell: request.shell,
+      os: request.os,
+      cwd: request.cwd ?? null,
+      providerId: request.providerId ?? null,
+      model: request.model ?? null,
+    });
   }
 
   async loadMcpServers(): Promise<readonly McpServerConfig[]> {

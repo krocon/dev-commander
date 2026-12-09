@@ -264,6 +264,27 @@ export interface SelectionCopyPayload {
   readonly segments: readonly string[];
 }
 
+export interface EnclosingBlockRange {
+  readonly nodeKind: string;
+  readonly startLine: number;
+  readonly startColumn: number;
+  readonly endLine: number;
+  readonly endColumn: number;
+  readonly startByte: number;
+  readonly endByte: number;
+  readonly text: string;
+  readonly bufferVersion: number;
+}
+
+export interface RecentEditEntry {
+  readonly version: number;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly oldText: string;
+  readonly newText: string;
+  readonly timestampMs: number;
+}
+
 export interface EditorBackendApi {
   listBuffers(): Promise<BufferSummary[]>;
   createBuffer(options: CreateBufferOptions): Promise<BufferSummary>;
@@ -417,6 +438,11 @@ export interface EditorBackendApi {
     items: readonly DecorationItem[],
   ): Promise<ViewportFrame>;
   completeWords(bufferId: string, prefix: string, limit?: number): Promise<string[]>;
+  getEnclosingBlock?(
+    bufferId: string,
+    position: EditorPosition,
+  ): Promise<EnclosingBlockRange | null>;
+  getRecentEdits?(bufferId: string, limit?: number): Promise<readonly RecentEditEntry[]>;
 }
 
 interface BufferSnapshot {
@@ -3506,6 +3532,105 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       colors,
       foldedLineStarts: Array.from(buf.collapsedFolds).sort((a, b) => a - b),
     };
+  }
+
+  async getEnclosingBlock(
+    bufferId: string,
+    position: EditorPosition,
+  ): Promise<EnclosingBlockRange | null> {
+    const buf = this.buffers.get(bufferId);
+    if (!buf || !buf.text) {
+      return null;
+    }
+    const lines = buf.text.split('\n');
+    const targetIdx = Math.max(0, Math.min(lines.length - 1, position.line - 1));
+    let startIdx = targetIdx;
+    let foundOpen = false;
+    let braceBalance = 0;
+    for (let i = targetIdx; i >= 0; i -= 1) {
+      const line = lines[i] ?? '';
+      for (let c = line.length - 1; c >= 0; c -= 1) {
+        const ch = line[c];
+        if (ch === '}') braceBalance += 1;
+        else if (ch === '{') {
+          if (braceBalance === 0) {
+            startIdx = i;
+            foundOpen = true;
+            break;
+          }
+          braceBalance -= 1;
+        }
+      }
+      if (foundOpen) break;
+    }
+    if (!foundOpen) {
+      return null;
+    }
+    let depth = 0;
+    let endIdx = startIdx;
+    let closed = false;
+    for (let i = startIdx; i < lines.length; i += 1) {
+      const line = lines[i] ?? '';
+      for (const ch of line) {
+        if (ch === '{') depth += 1;
+        else if (ch === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            endIdx = i;
+            closed = true;
+            break;
+          }
+        }
+      }
+      if (closed) break;
+    }
+    if (!closed) {
+      return null;
+    }
+    const startLine = startIdx + 1;
+    const endLine = endIdx + 1;
+    const endColumn = (lines[endIdx]?.length ?? 0) + 1;
+    const text = lines.slice(startIdx, endIdx + 1).join('\n');
+    const encoder = new TextEncoder();
+    const before = lines.slice(0, startIdx).join('\n') + (startIdx > 0 ? '\n' : '');
+    const startByte = encoder.encode(before).length;
+    const endByte = startByte + encoder.encode(text).length;
+    const header = (lines[startIdx] ?? '').trim();
+    const nodeKind = header.includes('function')
+      ? 'function_declaration'
+      : header.includes('class')
+        ? 'class_declaration'
+        : header.startsWith('if')
+          ? 'if_statement'
+          : 'block';
+    return {
+      nodeKind,
+      startLine,
+      startColumn: 1,
+      endLine,
+      endColumn,
+      startByte,
+      endByte,
+      text,
+      bufferVersion: buf.undoStack.length,
+    };
+  }
+
+  async getRecentEdits(bufferId: string, limit = 8): Promise<readonly RecentEditEntry[]> {
+    const buf = this.buffers.get(bufferId);
+    if (!buf) {
+      return [];
+    }
+    const maxItems = Math.max(1, Math.min(16, limit));
+    const history = buf.undoStack.slice(-maxItems);
+    return history.map((snap, idx) => ({
+      version: idx + 1,
+      startLine: snap.carets[0]?.head.line ?? 1,
+      endLine: snap.carets[0]?.head.line ?? 1,
+      oldText: snap.text.slice(0, 200),
+      newText: buf.text.slice(0, 200),
+      timestampMs: Date.now(),
+    }));
   }
 }
 

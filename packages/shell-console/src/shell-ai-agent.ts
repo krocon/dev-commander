@@ -23,6 +23,25 @@ export type TerminalAiCommandGenerator = (
   cwd: string,
 ) => Promise<TerminalAiSuggestion> | TerminalAiSuggestion;
 
+export interface TerminalErrorFixSuggestion {
+  readonly explanation: string;
+  readonly rootCause: string;
+  readonly suggestedCommand?: string | null;
+  readonly risk: TerminalCommandRisk;
+  readonly requiresConfirmation: boolean;
+  readonly shell: string;
+  readonly providerLabel?: string;
+  readonly model?: string;
+}
+
+export type TerminalErrorFixExplainer = (req: {
+  readonly selectedOutput: string;
+  readonly lastCommand?: string | null;
+  readonly exitCode?: number | null;
+  readonly shell: string;
+  readonly cwd: string;
+}) => Promise<TerminalErrorFixSuggestion>;
+
 const DESTRUCTIVE_PATTERNS: readonly RegExp[] = [
   /\brm\s+-[^\s]*r/i,
   /\brm\s+-[^\s]*f/i,

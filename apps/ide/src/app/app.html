@@ -138,11 +138,15 @@
               [tagTreeOpacity]="wb.settingsStore.committed().editorAppearance.tagTreeOpacity"
               [inlineCompletionEnabled]="
                 wb.settingsStore.committed().codeCompletion.inlineCompletionMode !== 'off' &&
-                wb.settingsStore.committed().languagesAndTools.aiInlineCompletionEnabled
+                wb.settingsStore.committed().languagesAndTools.aiInlineCompletionEnabled &&
+                (wb.settingsStore.committed().codeCompletion.inlineCompletionMode !== 'cloud' ||
+                  wb.settingsStore.committed().codeCompletion.cloudCompletionConsent)
               "
               [inlineCompletionDelayMs]="
                 wb.settingsStore.committed().codeCompletion.inlineCompletionDelayMs
               "
+              [nextEditEnabled]="wb.nextEditActive()"
+              [inlineEditMentionOptions]="wb.inlineEditMentionOptions()"
               [autoPopupEnabled]="wb.settingsStore.committed().codeCompletion.autoPopupEnabled"
               [autoPopupDelayMs]="wb.settingsStore.committed().codeCompletion.autoPopupDelayMs"
               [completionCaseSensitivity]="
@@ -192,6 +196,11 @@
               (workspaceEditRequested)="wb.onEditorWorkspaceEdit($event)"
               (documentLinkActivated)="wb.onEditorDocumentLinkActivated($event)"
               (aiCodeActionRequested)="wb.onEditorAiCodeAction($event)"
+              (nextEditCrossFileJumpRequested)="wb.onNextEditCrossFileJump($event)"
+              (inlineEditStreamRequested)="wb.onInlineEditStreamRequested($event)"
+              (inlineEditStopRequested)="wb.onInlineEditStopRequested()"
+              (inlineEditMentionQueryChanged)="wb.onInlineEditMentionQueryChanged($event)"
+              (inlineEditMentionRequested)="wb.onInlineEditMentionRequested($event)"
             />
           </section>
         </main>

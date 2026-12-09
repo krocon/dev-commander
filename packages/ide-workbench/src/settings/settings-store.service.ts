@@ -343,6 +343,16 @@ function mergeWithDefaults(partial: Partial<IdeSettingsDocument> | null): IdeSet
     ),
     localFimBaseUrl: rawCc?.localFimBaseUrl?.trim() || base.codeCompletion.localFimBaseUrl,
     localFimModel: rawCc?.localFimModel?.trim() ?? base.codeCompletion.localFimModel,
+    cloudCompletionConsent: rawCc?.cloudCompletionConsent === true,
+    cloudOnboardingDismissed: rawCc?.cloudOnboardingDismissed === true,
+    nextEditMode:
+      rawCc?.nextEditMode === 'off' ||
+      rawCc?.nextEditMode === 'local' ||
+      rawCc?.nextEditMode === 'cloud'
+        ? rawCc.nextEditMode
+        : base.codeCompletion.nextEditMode,
+    nextEditModel: rawCc?.nextEditModel?.trim() ?? base.codeCompletion.nextEditModel,
+    nextEditBaseUrl: rawCc?.nextEditBaseUrl?.trim() || base.codeCompletion.nextEditBaseUrl,
     postfixExpandKey:
       rawCc?.postfixExpandKey === 'tab' ||
       rawCc?.postfixExpandKey === 'enter' ||

@@ -13,6 +13,7 @@ import type { CompareViewMode, FileCompareSaveEvent } from '@dev-commander/file-
 import type { FileComparePair } from '@dev-commander/file-compare/backend';
 import {
   GIT_BACKEND_API,
+  GitBranchReviewFinding,
   GitConflictThreeWayPayload,
   GitStatusSummary,
   WorkingTreeFile,
@@ -61,7 +62,10 @@ import {
   HttpCompareResponsesEvent,
   HttpMethod,
   InlineAiAcceptEvent,
+  InlineCompletionStatusKind,
+  InlineEditTurn,
   K8sPodShellRequest,
+  MentionKind,
   K8sYamlDiffRequest,
   LaunchConfiguration,
   ListeningPortItem,
@@ -125,6 +129,7 @@ import {
 } from '@dev-commander/ide-workbench/tokens';
 import type {
   TerminalAiCommandGenerator,
+  TerminalErrorFixExplainer,
   TerminalExplainErrorEvent,
   TerminalSharedMode,
 } from '@dev-commander/shell-console/ai-agent';
@@ -140,8 +145,12 @@ import {
   EditorImageMetrics,
   EditorInlineDebugValue,
   EditorInlineDiagnostic,
+  EditorNextEditProposal,
   EditorTabActionEvent,
   EditorWorkspaceEditPayload,
+  InlineEditAnchor,
+  InlineEditMentionChip,
+  InlineEditMentionOption,
   LanguageId,
   StructureSymbol,
   SymbolKind,
@@ -1181,6 +1190,74 @@ export class IdeWorkbenchController {
   readonly unsavedCancelBtn = signal<ElementRef<HTMLButtonElement> | null>(null);
   readonly lspStatusPopoverOpen = signal(false);
   readonly mcpStatusPopoverOpen = signal(false);
+  readonly inlineCompletionPopoverOpen = signal(false);
+  readonly inlineEditMentionOptions = signal<readonly InlineEditMentionOption[]>([]);
+  private inlineEditAbortController: AbortController | null = null;
+  private inlineEditHistory: InlineEditTurn[] = [];
+  readonly nextEditActive = computed<boolean>(
+    () => this.settingsStore.committed().codeCompletion.nextEditMode !== 'off',
+  );
+  readonly inlineCompletionStatusBarState = computed<InlineCompletionStatusKind>(() => {
+    const cc = this.settingsStore.committed().codeCompletion;
+    const lt = this.settingsStore.committed().languagesAndTools;
+    if (cc.inlineCompletionMode === 'off' || !lt.aiInlineCompletionEnabled) {
+      return 'off';
+    }
+    const backendStatus = this.aiAssistantService.inlineCompletionStatus();
+    if (backendStatus) {
+      return backendStatus.state;
+    }
+    if (cc.inlineCompletionMode === 'cloud') {
+      return cc.cloudCompletionConsent && this.aiAssistantService.hasConfiguredProvider()
+        ? 'cloud'
+        : 'noModel';
+    }
+    return 'noModel';
+  });
+  readonly inlineCompletionStatusBarLabel = computed<string>(() => {
+    switch (this.inlineCompletionStatusBarState()) {
+      case 'local':
+        return 'AI: Local';
+      case 'cloud':
+        return 'AI: Cloud';
+      case 'off':
+        return 'AI: Off';
+      case 'noModel':
+      default:
+        return 'AI: No Model';
+    }
+  });
+  readonly inlineCompletionStatusBarTooltip = computed<string>(() => {
+    const st = this.aiAssistantService.inlineCompletionStatus();
+    if (st) {
+      const targetMs =
+        st.state === 'cloud' ? st.telemetry.targetCloudMs : st.telemetry.targetLocalMs;
+      const lat =
+        st.telemetry.sampleCount > 0 && st.telemetry.p50LatencyMs != null
+          ? ` | p50 ${st.telemetry.p50LatencyMs}ms (target < ${targetMs}ms)`
+          : ` | target < ${targetMs}ms`;
+      const desc =
+        st.state === 'local'
+          ? `Local FIM (${st.activeModel ?? 'Ollama'})`
+          : st.state === 'cloud'
+            ? `Cloud FIM (${st.activeProviderLabel ?? st.cloudProviderLabel ?? 'Cloud'})`
+            : st.state === 'off'
+              ? 'Inline completion is turned off'
+              : st.cloudOptInRecommended
+                ? 'No local Ollama model running; Cloud opt-in available'
+                : 'No inline completion model available';
+      return `${desc}${lat}`;
+    }
+    return 'Inline completion status. Click to switch Local / Cloud / Off or configure a model.';
+  });
+  readonly showCloudCompletionOnboarding = computed<boolean>(() => {
+    const cc = this.settingsStore.committed().codeCompletion;
+    if (cc.cloudOnboardingDismissed || cc.cloudCompletionConsent) {
+      return false;
+    }
+    const st = this.aiAssistantService.inlineCompletionStatus();
+    return Boolean(st?.cloudOptInRecommended);
+  });
   readonly mcpStatusBarLabel = computed<string>(() => {
     const st = this.aiAssistantService.ideMcpStatus();
     if (!st.running) {
@@ -1264,14 +1341,21 @@ export class IdeWorkbenchController {
       }
     });
 
-    // Live-sync Code Completion inline FIM settings into AiAssistantService (zero dead options).
+    // Live-sync Code Completion inline FIM & Next-Edit settings into AiAssistantService (zero dead options).
     effect(() => {
+      const _root = this.activeProjectRoot();
+      void _root;
       const cc = this.settingsStore.committed().codeCompletion;
+      const lt = this.settingsStore.committed().languagesAndTools;
+      const _providers = this.aiAssistantService.providers();
+      void _providers;
       const mappedMode =
-        cc.inlineCompletionMode === 'off'
+        cc.inlineCompletionMode === 'off' || !lt.aiInlineCompletionEnabled
           ? 'disabled'
           : cc.inlineCompletionMode === 'cloud'
-            ? 'cloudFim'
+            ? cc.cloudCompletionConsent
+              ? 'cloudFim'
+              : 'disabled'
             : 'localFim';
       this.aiAssistantService.setInlineCompletionMode(mappedMode);
       if (cc.localFimBaseUrl) {
@@ -1280,6 +1364,31 @@ export class IdeWorkbenchController {
       if (cc.localFimModel) {
         this.aiAssistantService.setLocalFimModel(cc.localFimModel);
       }
+      const mappedNextEditMode =
+        cc.nextEditMode === 'local'
+          ? 'localEditModel'
+          : cc.nextEditMode === 'cloud'
+            ? 'cloudFastModel'
+            : 'disabled';
+      this.aiAssistantService.setNextEditConfig(
+        mappedNextEditMode,
+        cc.nextEditModel,
+        cc.nextEditBaseUrl || cc.localFimBaseUrl,
+      );
+      const statusQueryMode =
+        cc.inlineCompletionMode === 'off' || !lt.aiInlineCompletionEnabled
+          ? 'disabled'
+          : cc.inlineCompletionMode === 'cloud'
+            ? 'cloudFim'
+            : 'localFim';
+      untracked(() => {
+        void this.aiAssistantService.refreshInlineCompletionStatus(
+          statusQueryMode,
+          cc.cloudCompletionConsent,
+          cc.localFimBaseUrl,
+          cc.localFimModel || null,
+        );
+      });
     });
 
     // Record open editor tabs and the expanded project tree for the next start.
@@ -1388,6 +1497,7 @@ export class IdeWorkbenchController {
         this.paletteWorkspaceFiles.set([]);
         void this.lspService.initialize();
         void this.debugService.initialize(root);
+        void this.aiAssistantService.initialize(root);
         void this.backend.watchWorkspaceFiles(root);
         void this.refreshProjectContext(root);
         if (this.backend.isDesktop && this.syncedTrustWorkspace !== root) {
@@ -4877,11 +4987,92 @@ export class IdeWorkbenchController {
     }
   }
 
+  onInlineCompletionPillClick(): void {
+    const next = !this.inlineCompletionPopoverOpen();
+    this.inlineCompletionPopoverOpen.set(next);
+    if (next) {
+      this.lspStatusPopoverOpen.set(false);
+      this.mcpStatusPopoverOpen.set(false);
+      const cc = this.settingsStore.committed().codeCompletion;
+      const lt = this.settingsStore.committed().languagesAndTools;
+      const mode =
+        cc.inlineCompletionMode === 'off' || !lt.aiInlineCompletionEnabled
+          ? 'disabled'
+          : cc.inlineCompletionMode === 'cloud'
+            ? 'cloudFim'
+            : 'localFim';
+      void this.aiAssistantService.refreshInlineCompletionStatus(
+        mode,
+        cc.cloudCompletionConsent,
+        cc.localFimBaseUrl,
+        cc.localFimModel || null,
+      );
+    }
+  }
+
+  setInlineCompletionModeFromStatusBar(mode: 'local' | 'cloud' | 'off'): void {
+    const cc = this.settingsStore.committed().codeCompletion;
+    if (mode === 'cloud' && !cc.cloudCompletionConsent) {
+      // Never silently enable Cloud Completion without explicit opt-in consent.
+      this.toastService.show('Explicit opt-in required for Cloud Completion', {
+        detail: 'Confirm the privacy notice in the Inline Completion popover to enable Cloud FIM.',
+        severity: 'warning',
+      });
+      return;
+    }
+    this.settingsStore.patchCodeCompletion({
+      inlineCompletionMode: mode === 'local' ? 'localMultiLine' : mode,
+    });
+    if (
+      mode !== 'off' &&
+      !this.settingsStore.committed().languagesAndTools.aiInlineCompletionEnabled
+    ) {
+      this.settingsStore.patchLanguagesAndTools({ aiInlineCompletionEnabled: true });
+    }
+    if (!this.settingsStore.editing()) {
+      this.settingsStore.apply();
+    }
+    this.lastRunMessage.set(`Inline completion mode: ${mode}`);
+  }
+
+  acceptCloudCompletionOptIn(): void {
+    this.settingsStore.patchCodeCompletion({
+      cloudCompletionConsent: true,
+      cloudOnboardingDismissed: true,
+      inlineCompletionMode: 'cloud',
+    });
+    if (!this.settingsStore.committed().languagesAndTools.aiInlineCompletionEnabled) {
+      this.settingsStore.patchLanguagesAndTools({ aiInlineCompletionEnabled: true });
+    }
+    if (!this.settingsStore.editing()) {
+      this.settingsStore.apply();
+    }
+    this.toastService.show('Cloud Inline Completion enabled', {
+      detail:
+        'Code context around the caret will be sent to your configured cloud provider (.dcaiignore respected).',
+      severity: 'info',
+    });
+  }
+
+  dismissCloudCompletionOnboarding(): void {
+    this.settingsStore.patchCodeCompletion({ cloudOnboardingDismissed: true });
+    if (!this.settingsStore.editing()) {
+      this.settingsStore.apply();
+    }
+  }
+
   async openInlineAiPrompt(explicitOriginalCode?: string): Promise<void> {
+    const editor = this.editorRef();
+    if (editor && !this.showWelcomeScreen() && this.activeEditorWorkspacePanel() === null) {
+      this.inlineEditHistory = [];
+      const anchor = await editor.openInlineEdit();
+      if (anchor) {
+        return;
+      }
+    }
     if (explicitOriginalCode !== undefined && explicitOriginalCode.trim().length > 0) {
       this.inlineAiOriginalCode.set(explicitOriginalCode);
     } else {
-      const editor = this.editorRef();
       const selected = editor ? await editor.getSelectedTextOrCurrentLine() : '';
       if (selected.trim().length > 0) {
         this.inlineAiOriginalCode.set(selected);
@@ -4892,6 +5083,185 @@ export class IdeWorkbenchController {
       }
     }
     this.inlineAiOpen.set(true);
+  }
+
+  onInlineEditStopRequested(): void {
+    if (this.inlineEditAbortController) {
+      this.inlineEditAbortController.abort();
+      this.inlineEditAbortController = null;
+    }
+    this.editorRef()?.updateInlineEditStreamState({ streaming: false });
+  }
+
+  async onInlineEditStreamRequested(ev: {
+    readonly anchor: InlineEditAnchor;
+    readonly filePath: string;
+    readonly language: LanguageId;
+    readonly originalCode: string;
+    readonly surroundingPrefix: string;
+    readonly surroundingSuffix: string;
+    readonly instruction: string;
+    readonly isFollowUp: boolean;
+    readonly mentions: readonly InlineEditMentionChip[];
+  }): Promise<void> {
+    const editor = this.editorRef();
+    if (!editor) {
+      return;
+    }
+    if (this.inlineEditAbortController) {
+      this.inlineEditAbortController.abort();
+    }
+    const controller = new AbortController();
+    this.inlineEditAbortController = controller;
+
+    if (!ev.isFollowUp) {
+      this.inlineEditHistory = [];
+    }
+    const extraContext =
+      ev.mentions.length > 0
+        ? {
+            items: ev.mentions.map((m) => ({
+              id: m.id,
+              kind: 'openFile' as const,
+              label: m.label,
+              path: null,
+              content: m.content,
+              byteLen: m.content.length,
+              included: true,
+              pinned: true,
+              tokenEstimate: m.tokenEstimate,
+            })),
+            totalTokens: ev.mentions.reduce((sum, m) => sum + m.tokenEstimate, 0),
+            totalBytes: ev.mentions.reduce((sum, m) => sum + m.content.length, 0),
+          }
+        : null;
+    let latestProposed = '';
+
+    try {
+      const proposal = await this.aiAssistantService.streamInlineEdit(
+        {
+          filePath: ev.filePath,
+          language: ev.language,
+          originalCode: ev.originalCode,
+          prompt: ev.instruction,
+          scopeMode: ev.anchor.mode,
+          surroundingPrefix: ev.surroundingPrefix,
+          surroundingSuffix: ev.surroundingSuffix,
+          extraContext,
+          conversationHistory: this.inlineEditHistory,
+          workspaceRoot: this.activeProjectRoot() || null,
+        },
+        (streamEv) => {
+          if (controller.signal.aborted) {
+            return;
+          }
+          latestProposed = streamEv.fullText;
+          editor.updateInlineEditStreamState({
+            proposedCode: streamEv.fullText,
+            streaming: !streamEv.done,
+            activeRulesCount: streamEv.activeRulesCount,
+            modelLabel: `${streamEv.providerLabel} / ${streamEv.model}`,
+          });
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) {
+        return;
+      }
+      const finalCode = proposal.proposedCode || latestProposed;
+      this.inlineEditHistory = [
+        ...this.inlineEditHistory,
+        { instruction: ev.instruction, proposedCode: finalCode },
+      ];
+      editor.updateInlineEditStreamState({
+        proposedCode: finalCode,
+        streaming: false,
+        error: null,
+        modelLabel: `${proposal.providerLabel} / ${proposal.model}`,
+      });
+    } catch (err) {
+      if (controller.signal.aborted) {
+        editor.updateInlineEditStreamState({ streaming: false });
+        return;
+      }
+      editor.updateInlineEditStreamState({
+        streaming: false,
+        error: err instanceof Error ? err.message : 'Inline edit failed.',
+      });
+    } finally {
+      if (this.inlineEditAbortController === controller) {
+        this.inlineEditAbortController = null;
+      }
+    }
+  }
+
+  async onInlineEditMentionQueryChanged(rawQuery: string): Promise<void> {
+    const trimmed = rawQuery.trim();
+    let kind: MentionKind = 'file';
+    let query = trimmed;
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx > 0) {
+      const prefix = trimmed.slice(0, colonIdx).toLowerCase();
+      if (
+        prefix === 'file' ||
+        prefix === 'symbol' ||
+        prefix === 'folder' ||
+        prefix === 'problems' ||
+        prefix === 'commit' ||
+        prefix === 'terminal'
+      ) {
+        kind = prefix;
+        query = trimmed.slice(colonIdx + 1);
+      } else if (prefix === 'git') {
+        kind = 'gitDiff';
+        query = trimmed.slice(colonIdx + 1);
+      }
+    }
+    const candidates = await this.aiAssistantService.listMentionCandidates(kind, query, 8);
+    this.inlineEditMentionOptions.set(
+      candidates.map((c) => ({
+        kind: c.kind,
+        label: c.label,
+        target: c.target,
+        detail: c.detail ?? null,
+      })),
+    );
+  }
+
+  async onInlineEditMentionRequested(option: InlineEditMentionOption): Promise<void> {
+    const editor = this.editorRef();
+    if (!editor) {
+      return;
+    }
+    const kind = option.kind as MentionKind;
+    const resolved = await this.aiAssistantService.resolveMentionOnly({
+      kind,
+      target: option.target,
+    });
+    if (resolved) {
+      editor.attachInlineEditMentionChip({
+        id: resolved.id,
+        kind: option.kind,
+        label: resolved.label,
+        content: resolved.content,
+        tokenEstimate: resolved.tokenEstimate ?? Math.ceil(resolved.content.length / 4),
+      });
+    }
+  }
+
+  async onNextEditCrossFileJump(proposal: EditorNextEditProposal): Promise<void> {
+    if (!proposal.targetFilePath) {
+      return;
+    }
+    await this.openFileInEditor(proposal.targetFilePath, proposal.startLine, proposal.startColumn);
+    const editor = this.editorRef();
+    const activeBufId = editor?.activeBufferId();
+    if (editor && activeBufId) {
+      editor.setNextEditProposal({
+        ...proposal,
+        targetBufferId: activeBufId,
+      });
+    }
   }
 
   onEditorAiCodeAction(req: {
@@ -4965,6 +5335,56 @@ export class IdeWorkbenchController {
 
   readonly terminalAiGenerator: TerminalAiCommandGenerator = (goal, shellId, cwd) =>
     this.backend.suggestTerminalCommand(goal, shellId, cwd);
+
+  readonly terminalErrorFixExplainer: TerminalErrorFixExplainer = async (req) => {
+    const res = await this.aiAssistantService.explainAndFixTerminalOutput({
+      selectedOutput: req.selectedOutput,
+      lastCommand: req.lastCommand ?? null,
+      exitCode: req.exitCode ?? null,
+      shell: req.shell,
+      os: this.isMacPlatform() ? 'macOS' : 'Linux',
+      cwd: req.cwd || this.activeProjectRoot() || null,
+    });
+    return {
+      explanation: res.explanation,
+      rootCause: res.rootCause,
+      suggestedCommand: res.suggestedCommand ?? null,
+      risk: res.risk,
+      requiresConfirmation: res.requiresConfirmation,
+      shell: res.shell || req.shell,
+      providerLabel: res.providerLabel,
+      model: res.model,
+    };
+  };
+
+  readonly mergeAiSuggester = async (req: {
+    readonly filePath: string;
+    readonly baseContent: string;
+    readonly leftContent: string;
+    readonly rightContent: string;
+  }): Promise<{
+    readonly resolvedContent: string;
+    readonly explanation: string;
+    readonly providerLabel: string;
+    readonly model: string;
+  }> => {
+    if (!this.gitBackend.suggestMergeResolutionAi) {
+      throw new Error('AI merge conflict resolution backend is unavailable.');
+    }
+    const res = await this.gitBackend.suggestMergeResolutionAi(
+      this.activeProjectRoot() || null,
+      req.filePath,
+      req.baseContent,
+      req.leftContent,
+      req.rightContent,
+    );
+    return {
+      resolvedContent: res.resolvedContent,
+      explanation: res.explanation,
+      providerLabel: res.providerLabel,
+      model: res.model,
+    };
+  };
 
   onTerminalFileLink(link: ShellFileLinkEvent): void {
     const resolved = resolvePath(link.cwd || this.activeProjectRoot(), link.target);
@@ -6750,6 +7170,16 @@ export class IdeWorkbenchController {
       title: `Fix failing test: ${node.label}`,
       prompt: `Fix failing test \`${node.fullName}\`${fileInfo}.${failureDetail}`,
       entrySource: 'testExplorer',
+    });
+  }
+
+  onFixReviewFindingWithAgent(finding: GitBranchReviewFinding): void {
+    this.openAgentSessionsCenter();
+    const fixNote = finding.suggestedFix ? `\n\nSuggested fix:\n${finding.suggestedFix}` : '';
+    this.agentSessionsService.openNewTaskComposer({
+      title: `Fix ${finding.severity} ${finding.category}: ${finding.title}`,
+      prompt: `Fix code review finding in \`${finding.filePath}:${finding.line}\` (${finding.severity} / ${finding.category}):\n\n${finding.title}\n${finding.message}${fixNote}`,
+      entrySource: 'prComment',
     });
   }
 

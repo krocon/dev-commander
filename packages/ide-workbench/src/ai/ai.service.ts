@@ -33,6 +33,8 @@ import {
   InlineCompletionMode,
   InlineCompletionRequest,
   InlineCompletionResponse,
+  InlineCompletionStatusDto,
+  InlineEditStreamEvent,
   LocalFimModelInfo,
   McpAuthKind,
   McpClientEvent,
@@ -53,6 +55,9 @@ import {
   MentionCandidate,
   MentionKind,
   ModelCatalogEntry,
+  NextEditMode,
+  NextEditRequest,
+  NextEditResponse,
   PersistedChatSession,
   PersistedChatSessionSummary,
   ProjectMcpServerEntry,
@@ -61,6 +66,8 @@ import {
   ResolveMentionRequest,
   ResolvedRulesReport,
   SaveProjectMemoryRequest,
+  StreamInlineEditRequest,
+  TerminalErrorFixResult,
   ThinkingConfig,
   ThinkingEffort,
   UserRuleEntry,
@@ -648,6 +655,105 @@ export class BrowserAiBackendFake implements AiBackendApi {
     return [];
   }
 
+  async getInlineCompletionStatus(
+    configuredMode: InlineCompletionMode,
+    cloudOptInAccepted: boolean,
+  ): Promise<InlineCompletionStatusDto> {
+    const state =
+      configuredMode === 'disabled' ? 'off' : configuredMode === 'cloudFim' ? 'cloud' : 'noModel';
+    return {
+      state,
+      configuredMode,
+      activeModel: configuredMode === 'cloudFim' ? 'claude-sonnet-5-5' : null,
+      activeProviderLabel: configuredMode === 'cloudFim' ? 'Anthropic Claude' : null,
+      localModelsCount: 0,
+      cloudProviderAvailable: true,
+      cloudProviderLabel: 'Anthropic Claude',
+      cloudOptInRecommended: configuredMode === 'localFim' && !cloudOptInAccepted,
+      telemetry: {
+        sampleCount: 0,
+        cacheHits: 0,
+        lastLatencyMs: null,
+        p50LatencyMs: null,
+        p95LatencyMs: null,
+        targetLocalMs: 300,
+        targetCloudMs: 600,
+      },
+    };
+  }
+
+  async predictNextEdit(request: NextEditRequest): Promise<NextEditResponse> {
+    return {
+      requestId: request.requestId,
+      proposal: null,
+      cancelled: false,
+      stale: false,
+      excludedByIgnore: false,
+      redactedSecrets: 0,
+      latencyMs: 1,
+    };
+  }
+
+  async streamInlineEdit(
+    request: StreamInlineEditRequest,
+    onEvent: (event: InlineEditStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<InlineCodeProposal> {
+    const streamId = request.streamId ?? `browser-ie-${Date.now()}`;
+    const proposed = await this.generateInlineCode({
+      providerId: request.providerId ?? 'anthropic-claude',
+      model: request.model ?? 'claude-sonnet-5-5',
+      filePath: request.filePath,
+      language: request.language,
+      originalCode: request.originalCode,
+      prompt: request.prompt,
+    });
+    const lines = proposed.proposedCode.split('\n');
+    let built = '';
+    for (let i = 0; i < lines.length; i += 1) {
+      if (signal?.aborted) break;
+      const chunk = (i > 0 ? '\n' : '') + (lines[i] ?? '');
+      built += chunk;
+      onEvent({
+        streamId,
+        deltaText: chunk,
+        fullText: built,
+        done: false,
+        providerLabel: proposed.providerLabel,
+        model: proposed.model,
+        activeRulesCount: 0,
+      });
+    }
+    onEvent({
+      streamId,
+      deltaText: '',
+      fullText: proposed.proposedCode,
+      done: true,
+      providerLabel: proposed.providerLabel,
+      model: proposed.model,
+      activeRulesCount: 0,
+    });
+    return proposed;
+  }
+
+  async explainAndFixTerminalOutput(request: {
+    readonly selectedOutput: string;
+    readonly shell: string;
+  }): Promise<TerminalErrorFixResult> {
+    return {
+      explanation: `Analyzed terminal output in ${request.shell}: ${request.selectedOutput.slice(0, 120)}`,
+      rootCause:
+        'Browser preview analysis (configure an AI provider on desktop for live LLM fixes).',
+      suggestedCommand: null,
+      risk: 'readOnly',
+      requiresConfirmation: true,
+      shell: request.shell,
+      redactedSecrets: 0,
+      providerLabel: 'Browser Preview',
+      model: 'browser-preview',
+    };
+  }
+
   async loadMcpServers(): Promise<readonly McpServerConfig[]> {
     return [...this.mcpServers];
   }
@@ -1141,6 +1247,10 @@ export class AiAssistantService {
   private readonly localFimModelSignal = signal<string>('qwen2.5-coder:1.5b');
   private readonly localFimBaseUrlSignal = signal<string>('http://127.0.0.1:11434');
   private readonly localFimModelsSignal = signal<readonly LocalFimModelInfo[]>([]);
+  private readonly inlineCompletionStatusSignal = signal<InlineCompletionStatusDto | null>(null);
+  private readonly nextEditModeSignal = signal<NextEditMode>('disabled');
+  private readonly nextEditModelSignal = signal<string>('');
+  private readonly nextEditBaseUrlSignal = signal<string>('http://127.0.0.1:11434');
 
   readonly providers = this.providersSignal.asReadonly();
   readonly activeProviderId = this.activeProviderIdSignal.asReadonly();
@@ -1192,6 +1302,48 @@ export class AiAssistantService {
   readonly localFimModel = this.localFimModelSignal.asReadonly();
   readonly localFimBaseUrl = this.localFimBaseUrlSignal.asReadonly();
   readonly localFimModels = this.localFimModelsSignal.asReadonly();
+  readonly inlineCompletionStatus = this.inlineCompletionStatusSignal.asReadonly();
+  readonly nextEditMode = this.nextEditModeSignal.asReadonly();
+  readonly nextEditModel = this.nextEditModelSignal.asReadonly();
+  readonly nextEditBaseUrl = this.nextEditBaseUrlSignal.asReadonly();
+
+  /**
+   * Honest signal reporting whether at least one real AI provider is configured and usable.
+   * Disables AI Git & Terminal actions when no cloud key, Claude CLI login, or reachable/custom
+   * local model is configured instead of generating fake templates.
+   */
+  readonly hasConfiguredProvider = computed<boolean>(() => {
+    const providers = this.providersSignal();
+    const discovered = this.discoveredModelsByProviderSignal();
+    const status = this.inlineCompletionStatusSignal();
+    const localCount = Math.max(this.localFimModelsSignal().length, status?.localModelsCount ?? 0);
+
+    for (const p of providers) {
+      if (!p.enabled) continue;
+      if (p.kind === 'claudeCodeCli') {
+        if (this.claudeCodeLoggedIn()) {
+          return true;
+        }
+        continue;
+      }
+      if (p.kind === 'localOpenAi') {
+        const normalizedUrl = p.baseUrl.trim().replace(/\/+$/, '');
+        const isDefaultOllama =
+          normalizedUrl === 'http://127.0.0.1:11434' ||
+          normalizedUrl === 'http://localhost:11434' ||
+          normalizedUrl === 'http://127.0.0.1:11434/v1' ||
+          normalizedUrl === 'http://localhost:11434/v1';
+        if (localCount > 0 || !isDefaultOllama || discovered[p.id]?.fromDiscovery === true) {
+          return true;
+        }
+        continue;
+      }
+      if (p.hasCredentials === true && p.ready !== false) {
+        return true;
+      }
+    }
+    return false;
+  });
 
   readonly claudeCodeProvider = computed<ApiProviderConfig | null>(
     () => this.providersSignal().find((p) => p.kind === 'claudeCodeCli') ?? null,
@@ -2493,6 +2645,135 @@ export class AiAssistantService {
     if (trimmed) {
       this.localFimBaseUrlSignal.set(trimmed);
     }
+  }
+
+  setNextEditConfig(mode: NextEditMode, model: string, baseUrl: string): void {
+    this.nextEditModeSignal.set(mode);
+    this.nextEditModelSignal.set(model.trim());
+    if (baseUrl.trim()) {
+      this.nextEditBaseUrlSignal.set(baseUrl.trim());
+    }
+  }
+
+  async refreshInlineCompletionStatus(
+    configuredMode: InlineCompletionMode,
+    cloudOptInAccepted: boolean,
+    localBaseUrl?: string | null,
+    configuredLocalModel?: string | null,
+  ): Promise<InlineCompletionStatusDto | null> {
+    if (!this.backend.getInlineCompletionStatus) {
+      return null;
+    }
+    try {
+      const status = await this.backend.getInlineCompletionStatus(
+        configuredMode,
+        cloudOptInAccepted,
+        localBaseUrl ?? this.localFimBaseUrlSignal(),
+        configuredLocalModel ?? (this.localFimModelSignal() || null),
+      );
+      this.inlineCompletionStatusSignal.set(status);
+      return status;
+    } catch {
+      return null;
+    }
+  }
+
+  async predictNextEdit(request: NextEditRequest, signal?: AbortSignal): Promise<NextEditResponse> {
+    const effectiveMode = request.mode ?? this.nextEditModeSignal();
+    if (effectiveMode === 'disabled' || signal?.aborted || !this.backend.predictNextEdit) {
+      return {
+        requestId: request.requestId,
+        proposal: null,
+        cancelled: Boolean(signal?.aborted),
+        stale: false,
+        excludedByIgnore: false,
+        redactedSecrets: 0,
+        latencyMs: 0,
+      };
+    }
+    const enriched: NextEditRequest = {
+      ...request,
+      mode: effectiveMode,
+      model:
+        request.model ??
+        (this.nextEditModelSignal() ||
+          (effectiveMode === 'localEditModel'
+            ? this.localFimModelSignal()
+            : this.activeModelSignal())),
+      providerId:
+        request.providerId ??
+        (effectiveMode === 'cloudFastModel' ? this.activeProviderIdSignal() : null),
+      baseUrl:
+        request.baseUrl ??
+        (effectiveMode === 'localEditModel' ? this.nextEditBaseUrlSignal() : null),
+      workspaceRoot: request.workspaceRoot ?? (this.workspaceRootSignal() || null),
+    };
+    try {
+      return await this.backend.predictNextEdit(enriched, signal);
+    } catch {
+      return {
+        requestId: request.requestId,
+        proposal: null,
+        cancelled: Boolean(signal?.aborted),
+        stale: false,
+        excludedByIgnore: false,
+        redactedSecrets: 0,
+        latencyMs: 0,
+      };
+    }
+  }
+
+  async streamInlineEdit(
+    request: StreamInlineEditRequest,
+    onEvent: (event: InlineEditStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<InlineCodeProposal> {
+    this.errorMessageSignal.set(null);
+    const enriched: StreamInlineEditRequest = {
+      ...request,
+      providerId: request.providerId ?? this.activeProviderIdSignal(),
+      model: request.model ?? this.activeModelSignal(),
+      workspaceRoot: request.workspaceRoot ?? (this.workspaceRootSignal() || null),
+    };
+    if (this.backend.streamInlineEdit) {
+      return this.backend.streamInlineEdit(enriched, onEvent, signal);
+    }
+    const fallback = await this.backend.generateInlineCode({
+      providerId: enriched.providerId ?? this.activeProviderIdSignal(),
+      model: enriched.model ?? this.activeModelSignal(),
+      filePath: enriched.filePath,
+      language: enriched.language,
+      originalCode: enriched.originalCode,
+      prompt: enriched.prompt,
+    });
+    onEvent({
+      streamId: enriched.streamId ?? 'fallback',
+      deltaText: fallback.proposedCode,
+      fullText: fallback.proposedCode,
+      done: true,
+      providerLabel: fallback.providerLabel,
+      model: fallback.model,
+      activeRulesCount: 0,
+    });
+    return fallback;
+  }
+
+  async explainAndFixTerminalOutput(request: {
+    readonly selectedOutput: string;
+    readonly lastCommand?: string | null;
+    readonly exitCode?: number | null;
+    readonly shell: string;
+    readonly os: string;
+    readonly cwd?: string | null;
+  }): Promise<TerminalErrorFixResult> {
+    if (!this.backend.explainAndFixTerminalOutput) {
+      throw new Error('Terminal AI explain/fix backend is not available.');
+    }
+    return this.backend.explainAndFixTerminalOutput({
+      ...request,
+      providerId: this.activeProviderIdSignal(),
+      model: this.activeModelSignal(),
+    });
   }
 
   async detectLocalFimModels(baseUrl?: string | null): Promise<readonly LocalFimModelInfo[]> {

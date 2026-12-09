@@ -49,9 +49,13 @@ import {
   CommitGraphRow,
   FileStatusKind,
   GIT_BACKEND_API,
+  GitBranchReviewFinding,
+  GitBranchReviewResult,
   GitConflictThreeWayPayload,
+  GitExplainChangesResult,
   GitFileDiffPair,
   GitHunkPatchRequest,
+  GitPrDescriptionResult,
   GitStatusSummary,
   RemoteInfo,
   ResetMode,
@@ -619,6 +623,32 @@ function statusBadgeLetter(status: FileStatusKind): string {
           </button>
           <button
             type="button"
+            class="dc-gb-btn"
+            data-testid="git-ai-pr-btn"
+            [disabled]="!aiAvailable() || !isGitRepo() || aiBusy()"
+            [title]="
+              aiAvailable()
+                ? 'Generate PR title and description from current branch diff'
+                : aiDisabledHint()
+            "
+            (click)="generateAiPrDescription()"
+          >
+            <dc-icon name="sparkles" [size]="13" [tone]="aiAvailable() ? 'accent' : 'muted'" />
+            <span>AI PR</span>
+          </button>
+          <button
+            type="button"
+            class="dc-gb-btn"
+            data-testid="git-ai-review-btn"
+            [disabled]="!aiAvailable() || !isGitRepo() || aiBusy()"
+            [title]="aiAvailable() ? 'Run AI Code Review on current branch diff' : aiDisabledHint()"
+            (click)="runAiBranchReview()"
+          >
+            <dc-icon name="sparkles" [size]="13" [tone]="aiAvailable() ? 'accent' : 'muted'" />
+            <span>AI Review</span>
+          </button>
+          <button
+            type="button"
             class="dc-gb-btn primary"
             (click)="openVcsPopup()"
             title="Open VCS Operations Popup (Ctrl+V)"
@@ -628,6 +658,174 @@ function statusBadgeLetter(status: FileStatusKind): string {
           </button>
         </div>
       </header>
+
+      @if (aiPanelMode(); as panelMode) {
+        <section
+          class="dc-gb-ai-panel"
+          data-testid="git-ai-panel"
+          aria-label="AI Git workflow output"
+        >
+          <div class="dc-gb-ai-panel-head">
+            <span class="dc-gb-ai-panel-title">
+              <dc-icon name="sparkles" [size]="13" tone="accent" />
+              @if (panelMode === 'pr') {
+                <span>AI Pull Request Description</span>
+              } @else if (panelMode === 'explain') {
+                <span>AI Explain Changes</span>
+              } @else {
+                <span>AI Branch Code Review</span>
+              }
+            </span>
+            <div class="dc-gb-ai-panel-controls">
+              @if (panelMode === 'pr' || panelMode === 'review') {
+                <label class="dc-gb-ai-inline-field">
+                  <span>Base:</span>
+                  <input
+                    type="text"
+                    class="dc-gb-input compact"
+                    [value]="aiBaseBranch()"
+                    (input)="onAiBaseBranchInput($event)"
+                    aria-label="Base branch for AI diff"
+                  />
+                </label>
+                <button
+                  type="button"
+                  class="dc-gb-btn compact"
+                  [disabled]="!aiAvailable() || aiBusy()"
+                  (click)="panelMode === 'pr' ? generateAiPrDescription() : runAiBranchReview()"
+                >
+                  <span>{{ aiBusy() ? 'Running...' : 'Re-run' }}</span>
+                </button>
+              } @else if (panelMode === 'explain') {
+                <label class="dc-gb-ai-inline-field">
+                  <span>Target:</span>
+                  <input
+                    type="text"
+                    class="dc-gb-input compact"
+                    [value]="aiExplainTarget()"
+                    (input)="onAiExplainTargetInput($event)"
+                    placeholder="HEAD or base..head"
+                    aria-label="Commit or range to explain"
+                  />
+                </label>
+                <button
+                  type="button"
+                  class="dc-gb-btn compact"
+                  [disabled]="!aiAvailable() || aiBusy() || !aiExplainTarget().trim()"
+                  (click)="explainChangesWithAi(aiExplainTarget())"
+                >
+                  <span>{{ aiBusy() ? 'Explaining...' : 'Explain' }}</span>
+                </button>
+              }
+              <button
+                type="button"
+                class="dc-gb-icon-btn"
+                aria-label="Close AI Git panel"
+                (click)="closeAiPanel()"
+              >
+                <dc-icon name="close" [size]="13" />
+              </button>
+            </div>
+          </div>
+
+          @if (aiBusy()) {
+            <div class="dc-gb-ai-panel-body">
+              <span class="dc-gb-ai-meta">Querying configured AI provider...</span>
+            </div>
+          } @else if (panelMode === 'pr' && aiPrResult(); as pr) {
+            <div class="dc-gb-ai-panel-body">
+              <div class="dc-gb-ai-meta">
+                <span
+                  >{{ pr.baseBranch }} -> {{ pr.headBranch }} ({{ pr.commitCount }} commits)</span
+                >
+                <span>{{ pr.providerLabel }} / {{ pr.model }}</span>
+                @if (pr.excludedFiles > 0 || pr.redactedSecrets > 0) {
+                  <span
+                    >Filtered: {{ pr.excludedFiles }} files, {{ pr.redactedSecrets }} secrets</span
+                  >
+                }
+              </div>
+              <div class="dc-gb-ai-pr-title">{{ pr.title }}</div>
+              <pre class="dc-gb-ai-pre">{{ pr.description }}</pre>
+              <div class="dc-gb-ai-panel-actions">
+                <button type="button" class="dc-gb-btn compact" (click)="copyAiPrText()">
+                  <dc-icon name="copy" [size]="12" />
+                  <span>Copy Title & Description</span>
+                </button>
+              </div>
+            </div>
+          } @else if (panelMode === 'explain' && aiExplainResult(); as exp) {
+            <div class="dc-gb-ai-panel-body">
+              <div class="dc-gb-ai-meta">
+                <span>Target: {{ exp.target }}</span>
+                <span>{{ exp.providerLabel }} / {{ exp.model }}</span>
+              </div>
+              <p class="dc-gb-ai-summary">{{ exp.summary }}</p>
+              @if (exp.keyChanges.length > 0) {
+                <div class="dc-gb-ai-list-label">Key Changes</div>
+                <ul class="dc-gb-ai-list">
+                  @for (item of exp.keyChanges; track item) {
+                    <li>{{ item }}</li>
+                  }
+                </ul>
+              }
+              @if (exp.risks.length > 0) {
+                <div class="dc-gb-ai-list-label">Risks / Review Notes</div>
+                <ul class="dc-gb-ai-list">
+                  @for (risk of exp.risks; track risk) {
+                    <li>{{ risk }}</li>
+                  }
+                </ul>
+              }
+            </div>
+          } @else if (panelMode === 'review' && aiReviewResult(); as rev) {
+            <div class="dc-gb-ai-panel-body">
+              <div class="dc-gb-ai-meta">
+                <span>{{ rev.baseBranch }} -> {{ rev.headBranch }}</span>
+                <span>{{ rev.findings.length }} findings</span>
+                <span>{{ rev.providerLabel }} / {{ rev.model }}</span>
+              </div>
+              @if (rev.findings.length === 0) {
+                <p class="dc-gb-ai-summary">No issues reported for this branch diff.</p>
+              } @else {
+                <div class="dc-gb-ai-findings">
+                  @for (finding of rev.findings; track finding.id) {
+                    <article class="dc-gb-ai-finding" data-testid="git-ai-review-finding">
+                      <div class="dc-gb-ai-finding-head">
+                        <span class="dc-gb-ai-sev" [attr.data-sev]="finding.severity">
+                          {{ finding.severity }}
+                        </span>
+                        <span class="dc-gb-ai-cat">{{ finding.category }}</span>
+                        <button
+                          type="button"
+                          class="dc-gb-link-btn"
+                          (click)="openFileRequested.emit(finding.filePath)"
+                        >
+                          {{ finding.filePath }}:{{ finding.line }}
+                        </button>
+                        <button
+                          type="button"
+                          class="dc-gb-btn compact primary"
+                          data-testid="git-ai-fix-with-agent-btn"
+                          (click)="fixReviewFindingWithAgent(finding)"
+                        >
+                          <dc-icon name="sparkles" [size]="12" />
+                          <span>Fix with Agent</span>
+                        </button>
+                      </div>
+                      <div class="dc-gb-ai-finding-title">{{ finding.title }}</div>
+                      <p class="dc-gb-ai-finding-msg">{{ finding.message }}</p>
+                      @if (finding.suggestedFix) {
+                        <pre class="dc-gb-ai-pre compact">{{ finding.suggestedFix }}</pre>
+                      }
+                    </article>
+                  }
+                </div>
+              }
+            </div>
+          }
+        </section>
+      }
 
       @if (feedbackMessage()) {
         <div class="dc-gb-banner" [class.error]="feedbackError()" role="status" aria-live="polite">
@@ -1058,6 +1256,23 @@ function statusBadgeLetter(status: FileStatusKind): string {
                       <dc-icon name="tag" [size]="12" />
                       <span>Tag</span>
                     </button>
+                    <button
+                      type="button"
+                      class="dc-gb-btn compact"
+                      data-testid="git-ai-explain-btn"
+                      [disabled]="!aiAvailable() || aiBusy()"
+                      [title]="
+                        aiAvailable() ? 'Explain changes in this commit using AI' : aiDisabledHint()
+                      "
+                      (click)="explainChangesWithAi(detail.commit.hash)"
+                    >
+                      <dc-icon
+                        name="sparkles"
+                        [size]="12"
+                        [tone]="aiAvailable() ? 'accent' : 'muted'"
+                      />
+                      <span>Explain Changes</span>
+                    </button>
                   </div>
                   <div class="dc-gb-meta-row">
                     <span class="dc-gb-meta-key">Author</span>
@@ -1268,11 +1483,31 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     {{ tpl.label }}
                   </button>
                 }
-                <button type="button" class="dc-gb-chip-btn ai" (click)="generateAiCommitMessage()">
-                  <dc-icon name="sparkles" [size]="12" tone="accent" />
-                  <span>AI Commit Message</span>
+                <button
+                  type="button"
+                  class="dc-gb-chip-btn ai"
+                  data-testid="git-ai-commit-btn"
+                  [disabled]="!aiAvailable() || aiBusy()"
+                  [title]="
+                    aiAvailable()
+                      ? 'Generate commit message from staged diff using configured AI provider'
+                      : aiDisabledHint()
+                  "
+                  (click)="generateAiCommitMessage()"
+                >
+                  <dc-icon
+                    name="sparkles"
+                    [size]="12"
+                    [tone]="aiAvailable() ? 'accent' : 'muted'"
+                  />
+                  <span>{{ aiBusy() ? 'Generating...' : 'AI Commit Message' }}</span>
                 </button>
               </div>
+              @if (!aiAvailable()) {
+                <div class="dc-gb-ai-disabled-hint" data-testid="git-ai-disabled-hint" role="note">
+                  {{ aiDisabledHint() }}
+                </div>
+              }
 
               <textarea
                 class="dc-gb-textarea"
@@ -3333,6 +3568,183 @@ function statusBadgeLetter(status: FileStatusKind): string {
       outline: none;
       box-shadow: var(--dc-focus-ring);
     }
+
+    .dc-gb-ai-disabled-hint {
+      font-size: 11px;
+      color: var(--dc-text-muted);
+      padding: 2px 2px 4px;
+    }
+
+    .dc-gb-ai-panel {
+      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-elevated, var(--dc-bg-surface));
+      padding: 8px 12px;
+      max-height: 260px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .dc-gb-ai-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .dc-gb-ai-panel-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      font-size: 12px;
+      color: var(--dc-text);
+    }
+
+    .dc-gb-ai-panel-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .dc-gb-ai-inline-field {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-gb-ai-panel-body {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+    }
+
+    .dc-gb-ai-meta {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-gb-ai-pr-title {
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--dc-text);
+    }
+
+    .dc-gb-ai-summary {
+      margin: 0;
+      color: var(--dc-text);
+      line-height: 1.45;
+    }
+
+    .dc-gb-ai-list-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--dc-text-muted);
+      text-transform: uppercase;
+    }
+
+    .dc-gb-ai-list {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--dc-text);
+    }
+
+    .dc-gb-ai-pre {
+      margin: 0;
+      padding: 8px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .dc-gb-ai-pre.compact {
+      padding: 4px 6px;
+    }
+
+    .dc-gb-ai-panel-actions {
+      display: flex;
+      gap: 6px;
+    }
+
+    .dc-gb-ai-findings {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .dc-gb-ai-finding {
+      border: 1px solid var(--dc-border-subtle);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface);
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .dc-gb-ai-finding-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .dc-gb-ai-sev {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 1px 6px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-hover);
+      color: var(--dc-text);
+    }
+
+    .dc-gb-ai-sev[data-sev='critical'],
+    .dc-gb-ai-sev[data-sev='high'] {
+      background: var(--dc-danger-bg, var(--dc-bg-hover));
+      color: var(--dc-danger, var(--dc-text));
+    }
+
+    .dc-gb-ai-cat {
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-gb-ai-finding-title {
+      font-weight: 600;
+      color: var(--dc-text);
+    }
+
+    .dc-gb-ai-finding-msg {
+      margin: 0;
+      color: var(--dc-text-muted);
+      line-height: 1.4;
+    }
+
+    .dc-gb-link-btn {
+      border: 0;
+      background: transparent;
+      color: var(--dc-accent);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      cursor: pointer;
+      padding: 0;
+      text-decoration: underline;
+    }
   `,
 })
 export class GitBrowserComponent {
@@ -3342,6 +3754,10 @@ export class GitBrowserComponent {
 
   readonly repoPath = input<string>('/workspace/dev-commander');
   readonly signCommits = input<boolean>(false);
+  readonly aiAvailable = input<boolean>(true);
+  readonly aiDisabledHint = input<string>(
+    'Configure an AI provider in Settings to enable AI Git workflows.',
+  );
 
   readonly commitSelected = output<CommitDetail>();
   readonly branchChanged = output<string>();
@@ -3349,6 +3765,7 @@ export class GitBrowserComponent {
   readonly openFileRequested = output<string>();
   readonly resolveConflictRequested = output<GitConflictThreeWayPayload>();
   readonly saveFileRequested = output<FileCompareSaveEvent>();
+  readonly fixReviewFindingWithAgentRequested = output<GitBranchReviewFinding>();
   readonly fixPrCommentWithAgentRequested = output<{
     readonly prNumber: number;
     readonly prTitle: string;
@@ -4821,11 +5238,165 @@ export class GitBrowserComponent {
     this.commitMessage.set(`${prefix}${stripped}`);
   }
 
+  readonly aiBusy = signal<boolean>(false);
+  readonly aiPanelMode = signal<'pr' | 'explain' | 'review' | null>(null);
+  readonly aiBaseBranch = signal<string>('main');
+  readonly aiExplainTarget = signal<string>('HEAD');
+  readonly aiPrResult = signal<GitPrDescriptionResult | null>(null);
+  readonly aiExplainResult = signal<GitExplainChangesResult | null>(null);
+  readonly aiReviewResult = signal<GitBranchReviewResult | null>(null);
+
   async generateAiCommitMessage(): Promise<void> {
-    const staged = this.status().files.filter((f) => f.staged);
-    const suggestion = await this.backend.suggestCommitMessage(this.repoPath(), staged);
-    this.commitMessage.set(suggestion);
-    this.notify('Generated commit message suggestion from staged changes.', false);
+    if (!this.aiAvailable()) {
+      this.notify(this.aiDisabledHint(), true);
+      return;
+    }
+    this.aiBusy.set(true);
+    try {
+      if (this.backend.generateCommitMessageAi) {
+        const result = await this.backend.generateCommitMessageAi(this.repoPath());
+        this.commitMessage.set(result.message);
+        const notes: string[] = [
+          `style=${result.styleDetected}`,
+          `${result.providerLabel}/${result.model}`,
+        ];
+        if (result.excludedFiles > 0) {
+          notes.push(`${result.excludedFiles} ignored`);
+        }
+        if (result.redactedSecrets > 0) {
+          notes.push(`${result.redactedSecrets} redacted`);
+        }
+        this.notify(`Generated AI commit message (${notes.join(', ')}).`, false);
+      } else {
+        const staged = this.status().files.filter((f) => f.staged);
+        const suggestion = await this.backend.suggestCommitMessage(this.repoPath(), staged);
+        this.commitMessage.set(suggestion);
+        this.notify('Generated commit message from staged diff.', false);
+      }
+    } catch (err) {
+      this.notify(this.formatAiError(err, 'AI commit message failed.'), true);
+    } finally {
+      this.aiBusy.set(false);
+    }
+  }
+
+  async generateAiPrDescription(): Promise<void> {
+    if (!this.aiAvailable()) {
+      this.notify(this.aiDisabledHint(), true);
+      return;
+    }
+    if (!this.backend.generatePrDescriptionAi) {
+      this.notify('AI PR description backend is unavailable.', true);
+      return;
+    }
+    this.aiPanelMode.set('pr');
+    this.aiBusy.set(true);
+    try {
+      const base = this.aiBaseBranch().trim() || 'main';
+      const result = await this.backend.generatePrDescriptionAi(
+        this.repoPath(),
+        base,
+        this.status().branch ?? 'HEAD',
+      );
+      this.aiPrResult.set(result);
+    } catch (err) {
+      this.notify(this.formatAiError(err, 'AI PR description failed.'), true);
+    } finally {
+      this.aiBusy.set(false);
+    }
+  }
+
+  async explainChangesWithAi(commitOrRange: string): Promise<void> {
+    if (!this.aiAvailable()) {
+      this.notify(this.aiDisabledHint(), true);
+      return;
+    }
+    if (!this.backend.explainChangesAi) {
+      this.notify('AI Explain Changes backend is unavailable.', true);
+      return;
+    }
+    const target = commitOrRange.trim();
+    if (!target) {
+      return;
+    }
+    this.aiExplainTarget.set(target);
+    this.aiPanelMode.set('explain');
+    this.aiBusy.set(true);
+    try {
+      const result = await this.backend.explainChangesAi(this.repoPath(), target);
+      this.aiExplainResult.set(result);
+    } catch (err) {
+      this.notify(this.formatAiError(err, 'AI explain changes failed.'), true);
+    } finally {
+      this.aiBusy.set(false);
+    }
+  }
+
+  async runAiBranchReview(): Promise<void> {
+    if (!this.aiAvailable()) {
+      this.notify(this.aiDisabledHint(), true);
+      return;
+    }
+    if (!this.backend.reviewBranchDiffAi) {
+      this.notify('AI branch review backend is unavailable.', true);
+      return;
+    }
+    this.aiPanelMode.set('review');
+    this.aiBusy.set(true);
+    try {
+      const base = this.aiBaseBranch().trim() || 'main';
+      const result = await this.backend.reviewBranchDiffAi(
+        this.repoPath(),
+        base,
+        this.status().branch ?? 'HEAD',
+      );
+      this.aiReviewResult.set(result);
+    } catch (err) {
+      this.notify(this.formatAiError(err, 'AI branch review failed.'), true);
+    } finally {
+      this.aiBusy.set(false);
+    }
+  }
+
+  private formatAiError(err: unknown, fallback: string): string {
+    if (err instanceof Error && err.message) {
+      return err.message;
+    }
+    if (typeof err === 'object' && err !== null && 'message' in err) {
+      const msg = (err as { message?: unknown }).message;
+      if (typeof msg === 'string' && msg.trim()) {
+        return msg.trim();
+      }
+    }
+    if (typeof err === 'string' && err.trim()) {
+      return err.trim();
+    }
+    return fallback;
+  }
+
+  fixReviewFindingWithAgent(finding: GitBranchReviewFinding): void {
+    this.fixReviewFindingWithAgentRequested.emit(finding);
+  }
+
+  onAiBaseBranchInput(event: Event): void {
+    this.aiBaseBranch.set((event.target as HTMLInputElement).value);
+  }
+
+  onAiExplainTargetInput(event: Event): void {
+    this.aiExplainTarget.set((event.target as HTMLInputElement).value);
+  }
+
+  closeAiPanel(): void {
+    this.aiPanelMode.set(null);
+  }
+
+  copyAiPrText(): void {
+    const pr = this.aiPrResult();
+    if (!pr || typeof navigator === 'undefined' || !navigator.clipboard) {
+      return;
+    }
+    void navigator.clipboard.writeText(`${pr.title}\n\n${pr.description}`);
+    this.notify('Copied PR title and description to clipboard.', false);
   }
 
   onCommitMessageInput(event: Event): void {

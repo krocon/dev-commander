@@ -58,6 +58,7 @@ import type { GitBrowserHandle } from './workbench.handles';
                   #gitTabHost
                   [repoPath]="wb.activeProjectRoot()"
                   [signCommits]="wb.settingsStore.committed().versionControl.signCommits"
+                  [aiAvailable]="wb.aiAssistantService.hasConfiguredProvider()"
                   (branchChanged)="wb.gitBranchLabel.set($event)"
                   (statusChanged)="wb.onGitBrowserStatusChanged($event)"
                   (openFileRequested)="
@@ -66,6 +67,7 @@ import type { GitBrowserHandle } from './workbench.handles';
                   (resolveConflictRequested)="wb.onGitResolveConflict($event)"
                   (saveFileRequested)="wb.onFileCompareSave($event)"
                   (fixPrCommentWithAgentRequested)="wb.onFixPrCommentWithAgent($event)"
+                  (fixReviewFindingWithAgentRequested)="wb.onFixReviewFindingWithAgent($event)"
                 />
               } @placeholder {
                 <p class="panel-hint">Loading Git Browser...</p>
@@ -89,6 +91,8 @@ import type { GitBrowserHandle } from './workbench.handles';
                     [mergeRightContent]="wb.compareMergeRightContent()"
                     [leftDir]="wb.activeProjectRoot()"
                     [rightDir]="wb.activeProjectRoot()"
+                    [aiAvailable]="wb.aiAssistantService.hasConfiguredProvider()"
+                    [mergeAiSuggester]="wb.mergeAiSuggester"
                     (leftContentChange)="wb.compareLeftContent.set($event)"
                     (rightContentChange)="wb.compareRightContent.set($event)"
                     (mergedOutput)="wb.onFileCompareMergedOutput($event)"

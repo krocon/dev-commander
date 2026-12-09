@@ -606,6 +606,59 @@ const TEMPLATE_SCOPE_LANGUAGES: readonly { readonly id: LanguageId; readonly lab
           <div class="dc-help" role="status" aria-live="polite">{{ mf }}</div>
         }
       </section>
+
+      <section class="dc-section" aria-labelledby="dc-cc-next-edit-title">
+        <h3 id="dc-cc-next-edit-title" class="dc-section-title">
+          Next-Edit Prediction (Multi-Location &amp; Cross-File)
+        </h3>
+        <div class="dc-row-inline">
+          <label class="dc-label" for="dc-cc-next-edit-mode">Next-Edit model backend:</label>
+          <select
+            id="dc-cc-next-edit-mode"
+            class="dc-select"
+            [value]="cc().nextEditMode"
+            (change)="onNextEditModeChange($event)"
+          >
+            <option value="off" [selected]="cc().nextEditMode === 'off'">Off</option>
+            <option value="local" [selected]="cc().nextEditMode === 'local'">
+              Local Edit Model (Ollama / OpenAI-Compatible Loopback)
+            </option>
+            <option value="cloud" [selected]="cc().nextEditMode === 'cloud'">
+              Fast Cloud Model (Configured AI Provider)
+            </option>
+          </select>
+        </div>
+        <div class="dc-row-inline">
+          <label class="dc-label" for="dc-cc-next-edit-model">Next-Edit Model:</label>
+          <input
+            id="dc-cc-next-edit-model"
+            type="text"
+            class="dc-input dc-input-grow"
+            [value]="cc().nextEditModel"
+            [disabled]="cc().nextEditMode === 'off'"
+            placeholder="Leave empty to use default local/cloud model"
+            (input)="onNextEditTextChange('nextEditModel', $event)"
+          />
+        </div>
+        @if (cc().nextEditMode === 'local') {
+          <div class="dc-row-inline">
+            <label class="dc-label" for="dc-cc-next-edit-url">Local Edit Base URL:</label>
+            <input
+              id="dc-cc-next-edit-url"
+              type="text"
+              class="dc-input dc-input-grow"
+              [value]="cc().nextEditBaseUrl"
+              placeholder="http://127.0.0.1:11434"
+              (input)="onNextEditTextChange('nextEditBaseUrl', $event)"
+            />
+          </div>
+        }
+        <p class="dc-help">
+          Uses recent buffer edits to predict follow-up changes near your caret or in open tabs.
+          Press Tab to jump, Tab again to apply, Esc to dismiss. Automatically suppressed during IME
+          composition, active snippets, and open completion popups.
+        </p>
+      </section>
     </div>
   `,
   styles: [SETTINGS_PAGE_STYLES],
@@ -659,7 +712,20 @@ export class SettingsCodeCompletionPageComponent {
 
   onInlineModeChange(event: Event): void {
     const value = (event.target as HTMLSelectElement).value as CodeCompletionInlineMode;
-    this.store.patchCodeCompletion({ inlineCompletionMode: value });
+    this.store.patchCodeCompletion({
+      inlineCompletionMode: value,
+      ...(value === 'cloud' ? { cloudCompletionConsent: true } : {}),
+    });
+  }
+
+  onNextEditModeChange(event: Event): void {
+    const value = (event.target as HTMLSelectElement).value as 'off' | 'local' | 'cloud';
+    this.store.patchCodeCompletion({ nextEditMode: value });
+  }
+
+  onNextEditTextChange(key: 'nextEditModel' | 'nextEditBaseUrl', event: Event): void {
+    const value = (event.target as HTMLInputElement).value;
+    this.store.patchCodeCompletion({ [key]: value });
   }
 
   async resetLearnedFrecency(): Promise<void> {

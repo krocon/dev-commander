@@ -4,6 +4,8 @@ import {
   TerminalAiCommandGenerator,
   TerminalAiSuggestion,
   TerminalCommandRisk,
+  TerminalErrorFixExplainer,
+  TerminalErrorFixSuggestion,
   classifyTerminalCommandRisk,
   synthesizeTerminalCommand,
 } from './shell-ai-agent';
@@ -30,9 +32,11 @@ import {
           (keydown.escape)="closed.emit()"
         />
         <button
-          type="button"
+          type="submit"
           class="sai-btn sai-btn-primary"
-          [disabled]="!goal().trim() || generating()"
+          data-testid="shell-ai-generate-btn"
+          [disabled]="!aiAvailable() || !goal().trim() || generating()"
+          [title]="aiAvailable() ? 'Generate shell command with AI' : aiDisabledHint()"
           (click)="generateCommand()"
         >
           <dc-icon name="sparkles" [size]="12" />
@@ -48,6 +52,25 @@ import {
           <dc-icon name="close" [size]="12" />
         </button>
       </div>
+
+      @if (!aiAvailable()) {
+        <div class="sai-error" role="status" data-testid="shell-ai-disabled-hint">
+          {{ aiDisabledHint() }}
+        </div>
+      }
+      @if (errorMessage(); as err) {
+        <div class="sai-error" role="alert" data-testid="shell-ai-error">{{ err }}</div>
+      }
+      @if (errorFix(); as fix) {
+        <div class="sai-preview" data-testid="shell-ai-fix-result">
+          <div class="sai-meta-row">
+            <strong>{{ fix.explanation }}</strong>
+            @if (fix.rootCause) {
+              <span>Root cause: {{ fix.rootCause }}</span>
+            }
+          </div>
+        </div>
+      }
 
       @if (suggestion(); as current) {
         <div class="sai-preview">
@@ -272,12 +295,24 @@ import {
       font-weight: 600;
       cursor: pointer;
     }
+
+    .sai-error {
+      padding: 5px 8px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-danger);
+      color: var(--dc-danger);
+      font-size: 11px;
+    }
   `,
 })
 export class ShellAiPromptBarComponent {
   readonly shellId = input<string>('zsh');
   readonly cwd = input<string>('/workspace');
+  readonly aiAvailable = input<boolean>(true);
+  readonly isDesktop = input<boolean>(false);
+  readonly aiDisabledHint = input<string>('Configure an AI provider in Settings');
   readonly generator = input<TerminalAiCommandGenerator | null>(null);
+  readonly errorFixExplainer = input<TerminalErrorFixExplainer | null>(null);
 
   readonly runCommand = output<string>();
   readonly insertCommand = output<string>();
@@ -288,6 +323,8 @@ export class ShellAiPromptBarComponent {
   readonly goal = signal<string>('');
   readonly generating = signal<boolean>(false);
   readonly suggestion = signal<TerminalAiSuggestion | null>(null);
+  readonly errorFix = signal<TerminalErrorFixSuggestion | null>(null);
+  readonly errorMessage = signal<string | null>(null);
   readonly commandDraft = signal<string>('');
   readonly destructiveConfirmed = signal<boolean>(false);
 
@@ -327,15 +364,76 @@ export class ShellAiPromptBarComponent {
     if (!trimmed) {
       return;
     }
+    this.errorMessage.set(null);
+    this.errorFix.set(null);
+    if (!this.aiAvailable()) {
+      this.errorMessage.set(this.aiDisabledHint());
+      return;
+    }
+    const customGen = this.generator();
+    if (this.isDesktop() && !customGen) {
+      this.errorMessage.set(this.aiDisabledHint());
+      return;
+    }
     this.generating.set(true);
     this.destructiveConfirmed.set(false);
     try {
-      const customGen = this.generator();
       const result = customGen
         ? await customGen(trimmed, this.shellId(), this.cwd())
         : synthesizeTerminalCommand(trimmed, this.shellId(), this.cwd());
       this.suggestion.set(result);
       this.commandDraft.set(result.command);
+    } catch (err) {
+      this.errorMessage.set(
+        err instanceof Error ? err.message : 'Failed to generate terminal command via AI.',
+      );
+    } finally {
+      this.generating.set(false);
+    }
+  }
+
+  async explainSelectedOutput(
+    selectedOutput: string,
+    lastCommand?: string | null,
+    exitCode?: number | null,
+  ): Promise<void> {
+    this.errorMessage.set(null);
+    this.errorFix.set(null);
+    this.suggestion.set(null);
+    this.commandDraft.set('');
+    this.destructiveConfirmed.set(false);
+    if (!this.aiAvailable()) {
+      this.errorMessage.set(this.aiDisabledHint());
+      return;
+    }
+    const explainer = this.errorFixExplainer();
+    if (!explainer) {
+      this.errorMessage.set(this.aiDisabledHint());
+      return;
+    }
+    this.generating.set(true);
+    try {
+      const res = await explainer({
+        selectedOutput,
+        lastCommand: lastCommand ?? null,
+        exitCode: exitCode ?? null,
+        shell: this.shellId(),
+        cwd: this.cwd(),
+      });
+      this.errorFix.set(res);
+      if (res.suggestedCommand && res.suggestedCommand.trim().length > 0) {
+        this.suggestion.set({
+          command: res.suggestedCommand,
+          explanation: res.explanation,
+          risk: res.risk,
+          shell: res.shell,
+        });
+        this.commandDraft.set(res.suggestedCommand);
+      }
+    } catch (err) {
+      this.errorMessage.set(
+        err instanceof Error ? err.message : 'Failed to explain terminal output via AI.',
+      );
     } finally {
       this.generating.set(false);
     }
