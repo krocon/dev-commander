@@ -423,7 +423,10 @@ export class WorkbenchToolsService {
   onArchRunAffectedTests(ev: ArchRunAffectedTestsEvent): void {
     this.wb.nav.ensureLeftTool('tests');
     if (ev.testFiles.length > 0) {
-      void this.wb.testRunnerService.runAffectedForFiles(ev.testFiles);
+      void this.wb.testRunnerService.notifyFilesChanged(ev.testFiles);
+      if (!this.wb.testRunnerService.liveTestingEnabled()) {
+        void this.wb.testRunnerService.runAffectedForFiles(ev.testFiles);
+      }
     } else {
       void this.wb.testRunnerService.runAll();
     }

@@ -149,8 +149,21 @@ export class WorkbenchRunDebugService {
   onDebugTestNode(node: TestNode): void {
     this.wb.nav.ensureBottomTool('debug');
     const root = this.wb.computed.activeProjectRoot();
-    const filePath = node.filePath ? resolvePath(root, node.filePath) : '';
-    const testName = node.kind === 'test' || node.kind === 'suite' ? node.fullName : undefined;
+    const filePath = node.filePath ?? '';
+    const useFullName =
+      node.framework === 'pytest' ||
+      node.framework === 'unittest' ||
+      node.framework === 'junitMaven' ||
+      node.framework === 'junitGradle' ||
+      node.framework === 'goTest' ||
+      node.framework === 'dotnet' ||
+      node.framework === 'phpunit';
+    const testName =
+      node.kind === 'test' || (useFullName && node.kind === 'suite')
+        ? useFullName
+          ? node.fullName
+          : node.label
+        : undefined;
     void this.wb.debugService.debugTest(filePath, testName, node.framework, root);
     this.wb.lastRunMessage.set(`Debugging test: ${node.label}`);
   }

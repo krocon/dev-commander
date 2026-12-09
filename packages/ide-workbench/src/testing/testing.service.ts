@@ -1612,6 +1612,12 @@ export class TestRunnerService {
       };
     };
     this.roots.update((prev) => prev.map(update));
+    if (!this.selectedNode()?.failure) {
+      const firstFailed = this.allLeafTests().find((t) => Boolean(t.failure));
+      if (firstFailed) {
+        this.selectedNodeId.set(firstFailed.id);
+      }
+    }
   }
 
   private aggregateStatus(children: readonly TestNode[], fallback: TestStatus): TestStatus {

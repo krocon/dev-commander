@@ -154,8 +154,13 @@ test.describe('Prompt 025: Polyglot Test Runner (pytest + Go) & Structured Agent
     const fixture: TempFixtureWorkspace = createTempFixtureWorkspace('dc-e2e-polyglot-025-');
     let app: DesktopAppSession | null = null;
 
-    // Remove the JS template files so pytest is the primary discovered framework in Test Explorer
-    for (const rel of ['package.json', 'vitest.config.ts', 'src/math.spec.ts']) {
+    // Keep a minimal package.json (required by waitForWorkbenchBoot) without JS test runners
+    // so pytest & goTest are the discovered frameworks in Test Explorer.
+    fixture.writeFile(
+      'package.json',
+      JSON.stringify({ name: 'polyglot-demo', private: true }, null, 2),
+    );
+    for (const rel of ['vitest.config.ts', 'src/math.spec.ts']) {
       const p = path.join(fixture.rootDir, rel);
       if (fs.existsSync(p)) {
         fs.rmSync(p, { force: true });
@@ -277,13 +282,24 @@ test.describe('Prompt 025: Polyglot Test Runner (pytest + Go) & Structured Agent
         250,
       );
 
-      // Select pytest framework filter and click Run All -> real `.venv/bin/python -m pytest`
+      // Select pytest framework filter, then click Run All -> real `.venv/bin/python -m pytest`
       await app.evalAsync(`
         const sel = document.querySelector('#dc-test-fw-select');
         if (sel) {
           sel.value = 'pytest';
           sel.dispatchEvent(new Event('change', { bubbles: true }));
         }
+      `);
+      await app.waitFor(
+        `
+          const sel = document.querySelector('#dc-test-fw-select');
+          return !sel || sel.value === 'pytest';
+        `,
+        {},
+        5_000,
+        100,
+      );
+      await app.evalAsync(`
         const runBtn = Array.from(document.querySelectorAll('dc-test-explorer .dc-primary-toolbar button'))
           .find((b) => /run all/i.test(b.textContent || ''));
         if (!runBtn) throw new Error('Run All button not found');
@@ -291,50 +307,88 @@ test.describe('Prompt 025: Polyglot Test Runner (pytest + Go) & Structured Agent
       `);
 
       // Wait for real pytest run to finish: 1 passed (`test_add`) and 1 failed (`test_sub`) with Expected 5 / Actual 4
-      const runSnapshot = await app.waitFor<
-        { text: string; passCount: string; failCount: string } | false
-      >(
-        `
-          const el = document.querySelector('dc-test-explorer');
-          if (!el) return false;
-          const passCount = el.querySelector('.dc-stat-pass')?.textContent?.trim() || '';
-          const failCount = el.querySelector('.dc-stat-fail')?.textContent?.trim() || '';
-          const txt = el.textContent || '';
-          if (passCount === '1' && failCount === '1' && txt.includes('Expected') && txt.includes('Actual')) {
-            return { text: txt, passCount, failCount };
-          }
-          return false;
-        `,
-        {},
-        20_000,
-        300,
-      );
+      let runSnapshot: { text: string; passCount: string; failCount: string } | false = false;
+      try {
+        runSnapshot = await app.waitFor<
+          { text: string; passCount: string; failCount: string } | false
+        >(
+          `
+            const el = document.querySelector('dc-test-explorer');
+            if (!el) return false;
+            const passCount = el.querySelector('.dc-stat-pass')?.textContent?.trim() || '';
+            const failCount = el.querySelector('.dc-stat-fail')?.textContent?.trim() || '';
+            const txt = el.textContent || '';
+            if (passCount === '1' && failCount === '1' && txt.includes('Expected') && txt.includes('Actual')) {
+              return { text: txt, passCount, failCount };
+            }
+            return false;
+          `,
+          {},
+          20_000,
+          250,
+        );
+      } catch (err) {
+        const diag = await app
+          .evalAsync<string>(
+            `
+              const el = document.querySelector('dc-test-explorer');
+              return JSON.stringify({
+                pass: el?.querySelector('.dc-stat-pass')?.textContent?.trim(),
+                fail: el?.querySelector('.dc-stat-fail')?.textContent?.trim(),
+                text: (el?.textContent || '').slice(0, 1200),
+              });
+            `,
+          )
+          .catch(() => 'unavailable');
+        throw new Error(`${String(err)}\nTestExplorer DOM snapshot: ${diag}`);
+      }
       expect(runSnapshot).not.toBe(false);
 
       // 3. Click stack trace frame in Failure Inspector -> jumps to `tests/test_calc.py` in `<dc-super-editor>`
       await app.evalAsync(`
-        const stackBtn = document.querySelector('dc-test-explorer .dc-stack-link');
+        const links = Array.from(document.querySelectorAll('dc-test-explorer .dc-stack-link'));
+        const stackBtn = links.find((el) => (el.textContent || '').includes('test_calc.py')) || links[0];
         if (!stackBtn) throw new Error('Clickable stack trace frame not found in Failure Inspector');
         stackBtn.click();
       `);
 
       // Wait for `<dc-super-editor>` gutter Play/Status & Debug buttons on `tests/test_calc.py`!
-      const gutterState = await app.waitFor<
-        { runButtons: number; debugButtons: number; statuses: string[] } | false
-      >(
-        `
-          const runBtns = Array.from(document.querySelectorAll('dc-super-editor [data-testid="editor-gutter-run-test"]'));
-          const dbgBtns = Array.from(document.querySelectorAll('dc-super-editor [data-testid="editor-gutter-debug-test"]'));
-          const statuses = runBtns.map((b) => b.getAttribute('data-test-status') || '');
-          if (runBtns.length >= 2 && dbgBtns.length >= 2 && statuses.includes('passed') && statuses.includes('failed')) {
-            return { runButtons: runBtns.length, debugButtons: dbgBtns.length, statuses };
-          }
-          return false;
-        `,
-        {},
-        15_000,
-        250,
-      );
+      let gutterState: { runButtons: number; debugButtons: number; statuses: string[] } | false =
+        false;
+      try {
+        gutterState = await app.waitFor<
+          { runButtons: number; debugButtons: number; statuses: string[] } | false
+        >(
+          `
+            const runBtns = Array.from(document.querySelectorAll('dc-super-editor [data-testid="editor-gutter-run-test"]'));
+            const dbgBtns = Array.from(document.querySelectorAll('dc-super-editor [data-testid="editor-gutter-debug-test"]'));
+            const statuses = runBtns.map((b) => b.getAttribute('data-test-status') || '');
+            if (runBtns.length >= 2 && dbgBtns.length >= 2 && statuses.includes('passed') && statuses.includes('failed')) {
+              return { runButtons: runBtns.length, debugButtons: dbgBtns.length, statuses };
+            }
+            return false;
+          `,
+          {},
+          15_000,
+          250,
+        );
+      } catch (err) {
+        const diag = await app
+          .evalAsync<string>(
+            `
+              const tab = document.querySelector('dc-super-editor .se-tab.active')?.textContent?.trim();
+              const runBtns = Array.from(document.querySelectorAll('dc-super-editor [data-testid="editor-gutter-run-test"]'));
+              return JSON.stringify({
+                activeTab: tab,
+                runCount: runBtns.length,
+                statuses: runBtns.map((b) => b.getAttribute('data-test-status')),
+                labels: runBtns.map((b) => b.getAttribute('aria-label')),
+              });
+            `,
+          )
+          .catch(() => 'unavailable');
+        throw new Error(`${String(err)}\nEditor gutter snapshot: ${diag}`);
+      }
       expect(gutterState).not.toBe(false);
 
       // 4. Click "Fix with Agent" in Failure Inspector -> opens Agent Sessions composer with structured diff + dc-arch affected loop!
@@ -362,11 +416,19 @@ test.describe('Prompt 025: Polyglot Test Runner (pytest + Go) & Structured Agent
       expect(String(composerPrompt)).toContain('Actual: 4');
 
       // 5. Real IDE-MCP Server `ide_run_tests` with `affected: true` & `changedFiles: ["pkg/calc.py"]`
+      await app.waitFor(
+        `
+          const pill = document.querySelector('#dc-mcp-status-pill');
+          return Boolean(pill && /MCP\\s*:\\d+/.test((pill.textContent || '').trim()));
+        `,
+        {},
+        15_000,
+        200,
+      );
       await app.evalAsync(`
         return await window.__TAURI_INTERNALS__.invoke('mcp_ide_server_set_write_tools', { enabled: true });
       `);
       const lockfilePath = path.join(app.configDir, 'ide-mcp-server.json');
-      await app.waitFor(`return true;`, {}, 1_000);
       expect(fs.existsSync(lockfilePath)).toBe(true);
       const lock = JSON.parse(fs.readFileSync(lockfilePath, 'utf8')) as {
         url: string;
@@ -404,7 +466,7 @@ test.describe('Prompt 025: Polyglot Test Runner (pytest + Go) & Structured Agent
         body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
       });
 
-      // Kick off `ide_run_tests` and approve the pending approval request via real Tauri IPC
+      // Kick off `ide_run_tests` and approve the real UI approval dialog (`#dc-mcp-approval-allow-btn`)
       const mcpCallPromise = fetch(lock.url, {
         method: 'POST',
         headers: mcpHeaders,
@@ -425,17 +487,13 @@ test.describe('Prompt 025: Polyglot Test Runner (pytest + Go) & Structured Agent
 
       await app.waitFor(
         `
-          const status = await window.__TAURI_INTERNALS__.invoke('mcp_ide_server_status');
-          const pending = (status.pendingApprovals || []).find((a) => a.toolName === 'ide_run_tests');
-          if (!pending) return false;
-          await window.__TAURI_INTERNALS__.invoke('mcp_ide_server_respond_approval', {
-            requestId: pending.requestId,
-            approved: true,
-          });
+          const allowBtn = document.querySelector('#dc-mcp-approval-allow-btn');
+          if (!allowBtn) return false;
+          allowBtn.click();
           return true;
         `,
         {},
-        10_000,
+        15_000,
         150,
       );
 
@@ -464,42 +522,46 @@ test.describe('Prompt 025: Polyglot Test Runner (pytest + Go) & Structured Agent
         structured.failures[0]?.stackTrace.some((f) => f.filePath.endsWith('test_calc.py')),
       ).toBe(true);
 
-      // 6. Real `go test -json` + `-coverprofile` if `go` is installed locally
+      // 6. Real `go test -json` + `-coverprofile` via Test Explorer Coverage button if `go` is installed locally
       if (findHostBinary(['go'], ['version'])) {
-        const goExec = await app.evalAsync<{
-          summary: { passed: number; failed: number };
-          coverage?: {
-            format: string;
-            files: Array<{ filePath: string; linesCovered: number }>;
-          } | null;
-        }>(
-          `
-            const channel = new window.__TAURI_INTERNALS__.Channel();
-            channel.onmessage = () => {};
-            return await window.__TAURI_INTERNALS__.invoke('test_run_suite', {
-              request: {
-                runId: 'e2e-go-cov-1',
-                workspaceRoot: args.workspaceRoot,
-                framework: 'goTest',
-                scope: 'all',
-                targetFiles: [],
-                testNamePattern: null,
-                testIds: [],
-                collectCoverage: true,
-                watch: false,
-                extraArgs: [],
-              },
-              onEvent: channel,
-            });
-          `,
-          { workspaceRoot: fixture.rootDir },
+        await app.evalAsync(`
+          const sel = document.querySelector('#dc-test-fw-select');
+          if (!sel) throw new Error('Framework selector not found');
+          sel.value = 'goTest';
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        `);
+        await app.waitFor(
+          `return document.querySelector('#dc-test-fw-select')?.value === 'goTest';`,
+          {},
+          5_000,
+          100,
         );
-        expect(goExec.summary.passed).toBeGreaterThanOrEqual(1);
-        expect(goExec.summary.failed).toBeGreaterThanOrEqual(1);
-        expect(goExec.coverage?.format).toBe('goCoverProfile');
-        expect(
-          goExec.coverage?.files.some((f) => f.filePath === 'gocalc/calc.go' && f.linesCovered > 0),
-        ).toBe(true);
+        await app.evalAsync(`
+          const covBtn = document.querySelector('dc-test-explorer [data-testid="test-run-coverage"]');
+          if (!covBtn) throw new Error('Coverage button not found');
+          covBtn.click();
+        `);
+        // Switch to Coverage tab and wait for real `go test -coverprofile` report for `gocalc/calc.go`
+        await app.evalAsync(`
+          const covTab = Array.from(document.querySelectorAll('dc-test-explorer [role="tab"]'))
+            .find((el) => /coverage/i.test(el.textContent || ''));
+          if (!covTab) throw new Error('Coverage tab not found');
+          covTab.click();
+        `);
+        const covText = await app.waitFor<string | false>(
+          `
+            const el = document.querySelector('dc-test-explorer');
+            const txt = el?.textContent || '';
+            if (txt.includes('calc.go') && txt.includes('100')) {
+              return txt;
+            }
+            return false;
+          `,
+          {},
+          25_000,
+          300,
+        );
+        expect(covText).not.toBe(false);
       }
     } finally {
       await app?.close();

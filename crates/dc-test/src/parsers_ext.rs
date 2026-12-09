@@ -862,6 +862,9 @@ pub fn extract_python_stack_frames(clean: &str) -> Vec<StackFrame> {
             });
         }
     }
+    // Python tracebacks are outermost-first ("most recent call last"); reverse so `frames[0]` is
+    // the innermost failure site, matching JS/Java/Go/C# stack frame order.
+    frames.reverse();
     frames
 }
 

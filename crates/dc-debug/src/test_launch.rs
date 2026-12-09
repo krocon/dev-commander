@@ -211,7 +211,12 @@ fn build_java_test_launch(
         "maven"
     };
 
-    let inferred_class = infer_java_fqcn(file_path);
+    let abs_file = if file_path.is_absolute() {
+        file_path.to_path_buf()
+    } else {
+        workspace_root.join(file_path)
+    };
+    let inferred_class = infer_java_fqcn(&abs_file);
     let (test_class, test_method) = split_java_test_selector(test_name, inferred_class.as_deref());
     let project_name = workspace_root
         .file_name()
