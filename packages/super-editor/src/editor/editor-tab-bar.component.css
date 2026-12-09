@@ -1,0 +1,184 @@
+.se-tabbar {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px 0 0;
+  min-height: 36px;
+  background: var(--dc-bg-tabwell);
+  box-shadow: inset 0 -1px 0 var(--dc-border-subtle);
+}
+
+.se-tabs {
+  display: flex;
+  align-items: flex-end;
+  flex: 1 1 auto;
+  gap: 0;
+  height: 36px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.se-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.se-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--dc-text-muted);
+  flex-shrink: 0;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease,
+    border-color 110ms ease;
+}
+
+.se-tab:hover:not(.active) {
+  height: 35px;
+  margin-bottom: 1px;
+  background: var(--dc-bg-hover);
+  color: var(--dc-text);
+  border-radius: 8px 8px 0 0;
+}
+
+.se-tab.active {
+  background: var(--ed-bg);
+  color: var(--ed-text);
+  font-weight: 600;
+  z-index: 2;
+  border: 1px solid var(--dc-border-subtle);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+}
+
+.se-tab.active:first-child {
+  border-left-color: transparent;
+  border-top-left-radius: 0;
+}
+
+.se-tab.preview .se-tab-title {
+  font-style: italic;
+}
+
+.se-tab[data-git-status] .se-tab-title,
+.se-split-title[data-git-status] {
+  color: var(--se-vcs-c);
+}
+
+.se-tab-path {
+  color: var(--dc-text-muted);
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+.se-tab-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: inherit;
+  padding: 4px 6px 4px 11px;
+  cursor: pointer;
+}
+
+.se-tab-close {
+  margin-right: 4px;
+  opacity: 0;
+  transition:
+    opacity 110ms ease,
+    background-color 110ms ease;
+}
+
+.se-tab.active .se-tab-close,
+.se-tab:hover .se-tab-close,
+.se-tab-close:focus-visible {
+  opacity: 0.75;
+}
+
+.se-tab-close:hover {
+  opacity: 1;
+}
+
+.se-tab-close,
+.se-icon-btn,
+.se-action-btn,
+.se-status-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--dc-text-muted);
+  font-size: 11px;
+  padding: 4px 7px;
+  border-radius: var(--dc-radius-sm);
+  cursor: pointer;
+}
+
+.se-tab-close {
+  padding: 3px;
+  border-radius: 5px;
+}
+
+.se-tabs > .se-icon-btn {
+  height: 28px;
+  align-self: center;
+  margin: 0 4px;
+}
+
+.se-tab-close:hover,
+.se-icon-btn:hover,
+.se-action-btn:hover,
+.se-status-btn:hover {
+  background: var(--dc-bg-hover);
+  color: var(--dc-text);
+}
+
+.se-action-btn.active,
+.se-icon-btn.active,
+.se-status-btn.active {
+  background: var(--dc-bg-selected);
+  color: var(--dc-accent);
+  font-weight: 600;
+}
+
+.se-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--dc-accent);
+  display: inline-block;
+}
+
+.se-tab-actions,
+.se-svg-mode-group,
+.se-md-mode-group,
+.se-split-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.se-tab-actions {
+  align-self: center;
+  padding-bottom: 0;
+}

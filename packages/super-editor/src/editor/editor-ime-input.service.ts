@@ -1,0 +1,738 @@
+import { Injectable, input } from '@angular/core';
+import { detectPathCompletionContext } from '../path-completion.helper';
+import { EditorPosition, EditorViewId, ViewportFrame, VimHostAction } from '../editor-backend.api';
+import {
+  buildScreenReaderTextareaState,
+  extractTextareaInputDelta,
+  textareaSelectionToEditorRange,
+} from '../editor-a11y.helper';
+import { computeJsDocEnterAction, isJsDocLanguage } from '../jsdoc.helper';
+import { sliceInlineCandidatesOnTypedText } from '../inline-completion.helper';
+import { editActiveTabstopMirrored } from '../snippet-session.helper';
+import { SuperEditorHost } from './editor-host.token';
+
+@Injectable()
+export class EditorImeInputService {
+  private se!: SuperEditorHost;
+
+  attach(host: SuperEditorHost): void {
+    this.se = host;
+  }
+
+  syncTextareaFromFrame(pane: EditorViewId, frame: ViewportFrame, srOverride?: boolean): void {
+    if (this.se.isComposing()) return;
+    const state = buildScreenReaderTextareaState(
+      frame,
+      srOverride ?? this.se.render.effectiveScreenReaderMode(),
+    );
+    if (pane === 'secondary') {
+      this.se.secondaryTextareaState = state;
+    } else {
+      this.se.primaryTextareaState = state;
+    }
+    const el =
+      pane === 'secondary'
+        ? this.se.secondaryImeInput()?.nativeElement
+        : this.se.imeInput()?.nativeElement;
+    if (!el) return;
+    this.se.isSyncingTextarea = true;
+    try {
+      if (el.value !== state.value) {
+        el.value = state.value;
+      }
+      if (el.selectionStart !== state.selectionStart || el.selectionEnd !== state.selectionEnd) {
+        el.setSelectionRange(state.selectionStart, state.selectionEnd);
+      }
+    } catch {
+      // Detached or non-selectable textarea in jsdom fallback
+    } finally {
+      this.se.isSyncingTextarea = false;
+    }
+  }
+
+  onImeSelectionChange(pane: EditorViewId = 'primary'): void {
+    if (this.se.isSyncingTextarea || this.se.isComposing()) return;
+    const el =
+      pane === 'secondary'
+        ? this.se.secondaryImeInput()?.nativeElement
+        : this.se.imeInput()?.nativeElement;
+    if (!el) return;
+    if (typeof document !== 'undefined' && document.activeElement !== el) {
+      return;
+    }
+    const state =
+      pane === 'secondary' ? this.se.secondaryTextareaState : this.se.primaryTextareaState;
+    if (el.selectionStart === state.selectionStart && el.selectionEnd === state.selectionEnd) {
+      return;
+    }
+    const id = this.se.pointerSvc.bufferIdForPane(pane);
+    if (!id) return;
+    const mapped = textareaSelectionToEditorRange(state, el.selectionStart, el.selectionEnd);
+    if (!mapped) return;
+    const viewId = this.se.pointerSvc.viewIdForPane(pane);
+    void this.se.viewportSyncSvc.enqueueEdit(async () => {
+      const f =
+        mapped.anchor.line === mapped.head.line && mapped.anchor.column === mapped.head.column
+          ? await this.se.backend.setCaret(id, mapped.head, viewId)
+          : await this.se.backend.setSelection(id, mapped.anchor, mapped.head, viewId);
+      this.se.pointerSvc.setFrameForPane(pane, f);
+    });
+  }
+
+  async handleEnterKey(pane: EditorViewId): Promise<void> {
+    const id = this.se.pointerSvc.bufferIdForPane(pane);
+    const frame = this.se.pointerSvc.frameForPane(pane);
+    if (!id || !frame || !this.se.menusTabsSvc.guardWritable()) return;
+    const viewId = this.se.pointerSvc.viewIdForPane(pane);
+    const singleCollapsed =
+      frame.carets.length === 1 &&
+      frame.carets[0] !== undefined &&
+      frame.carets[0].anchor.line === frame.carets[0].head.line &&
+      frame.carets[0].anchor.column === frame.carets[0].head.column;
+
+    const curLineText = frame.lines.find((l) => l.lineNumber === frame.caret.line)?.text ?? '';
+    const mightBeJsDoc = curLineText.includes('/**') || curLineText.trimStart().startsWith('*');
+    if (
+      singleCollapsed &&
+      mightBeJsDoc &&
+      !this.se.render.fullTextSyncDisabledByProfile() &&
+      !this.se.largeFileMode() &&
+      isJsDocLanguage(frame.language)
+    ) {
+      const fullText = await this.se.backend.getBufferText(id);
+      const jsDocEdit = computeJsDocEnterAction(
+        fullText,
+        frame.caret.line,
+        frame.caret.column,
+        frame.language,
+      );
+      if (jsDocEdit) {
+        await this.se.backend.replaceRange(
+          id,
+          jsDocEdit.start,
+          jsDocEdit.end,
+          jsDocEdit.text,
+          viewId,
+        );
+        const positioned = await this.se.backend.setCaret(id, jsDocEdit.nextCaret, viewId);
+        this.se.viewportSyncSvc.applyMutatedFrame(pane, id, positioned);
+        return;
+      }
+    }
+
+    const f = await this.se.backend.insertNewline(id, viewId);
+    this.se.viewportSyncSvc.applyMutatedFrame(pane, id, f);
+    if (pane === 'primary') {
+      this.se.aiInlineSvc.clearGhostCompletion(false);
+      this.se.aiInlineSvc.scheduleInlineCompletion();
+    }
+  }
+
+  onCompositionStart(): void {
+    this.se.isComposing.set(true);
+    this.se.aiInlineSvc.clearNextEditProposal();
+  }
+
+  onCompositionEnd(event: CompositionEvent, pane: EditorViewId = 'primary'): void {
+    this.se.isComposing.set(false);
+    this.se.lastCompositionEndAt = event.timeStamp;
+    this.se.lastCompositionEndPerfMs = performance.now();
+    const el =
+      pane === 'secondary'
+        ? this.se.secondaryImeInput()?.nativeElement
+        : this.se.imeInput()?.nativeElement;
+    const prevState =
+      pane === 'secondary' ? this.se.secondaryTextareaState : this.se.primaryTextareaState;
+    const text =
+      event.data ||
+      (el ? extractTextareaInputDelta(prevState, el.value, 'insertCompositionText').text : '');
+    this.se.lastCommittedCompositionText = text;
+    const curFrame = this.se.pointerSvc.frameForPane(pane);
+    if (curFrame) {
+      this.syncTextareaFromFrame(pane, curFrame);
+    } else if (el) {
+      el.value = '';
+    }
+    if (text) void this.commitTextInput(text, pane);
+  }
+
+  onImeInput(event: Event, pane: EditorViewId = 'primary'): void {
+    const inputEv = event as InputEvent;
+    if (this.se.isSyncingTextarea || this.se.isComposing() || inputEv.isComposing) return;
+    const el = event.target as HTMLTextAreaElement;
+    const prevState =
+      pane === 'secondary' ? this.se.secondaryTextareaState : this.se.primaryTextareaState;
+    const delta = extractTextareaInputDelta(prevState, el.value, inputEv.inputType, inputEv.data);
+    // Restore synchronized mirrored textarea state immediately until backend frame returns.
+    const curFrame = this.se.pointerSvc.frameForPane(pane);
+    if (curFrame) {
+      this.syncTextareaFromFrame(pane, curFrame);
+    } else {
+      el.value = '';
+    }
+    if (inputEv.inputType === 'insertFromPaste') return;
+    if (
+      this.se.vimEnabled() &&
+      this.se.lastVimHandledKeyAt !== null &&
+      performance.now() - this.se.lastVimHandledKeyAt < 80
+    ) {
+      return;
+    }
+    // WKWebView / Safari fires a duplicate `input` event right after `compositionend` with identical data.
+    if (
+      this.se.lastCompositionEndPerfMs !== null &&
+      performance.now() - this.se.lastCompositionEndPerfMs < 60 &&
+      delta.text &&
+      delta.text === this.se.lastCommittedCompositionText
+    ) {
+      this.se.lastCommittedCompositionText = '';
+      return;
+    }
+    if (
+      delta.text === '\t' &&
+      this.se.lastHandledTabAt !== null &&
+      performance.now() - this.se.lastHandledTabAt < 80
+    ) {
+      return;
+    }
+    if (delta.kind === 'lineBreak') {
+      if (
+        this.se.lastHandledEnterAt !== null &&
+        performance.now() - this.se.lastHandledEnterAt < 80
+      ) {
+        return;
+      }
+      void this.se.viewportSyncSvc.enqueueEdit(async () => {
+        await this.handleEnterKey(pane);
+      });
+      return;
+    }
+    if (delta.kind === 'deleteBackward') {
+      void this.se.viewportSyncSvc.enqueueEdit(async () => {
+        const id = this.se.pointerSvc.bufferIdForPane(pane);
+        if (!id || !this.se.menusTabsSvc.guardWritable()) return;
+        const f = await this.se.backend.deleteBackward(id, this.se.pointerSvc.viewIdForPane(pane));
+        this.se.viewportSyncSvc.applyMutatedFrame(pane, id, f);
+      });
+      return;
+    }
+    if (delta.kind === 'deleteForward') {
+      void this.se.viewportSyncSvc.enqueueEdit(async () => {
+        const id = this.se.pointerSvc.bufferIdForPane(pane);
+        if (!id || !this.se.menusTabsSvc.guardWritable()) return;
+        const f = await this.se.backend.deleteForward(id, this.se.pointerSvc.viewIdForPane(pane));
+        this.se.viewportSyncSvc.applyMutatedFrame(pane, id, f);
+      });
+      return;
+    }
+    if (delta.kind === 'insert' && delta.text) {
+      void this.commitTextInput(delta.text, pane);
+    }
+  }
+
+  onImePaste(event: ClipboardEvent, pane: EditorViewId = 'primary'): void {
+    event.preventDefault();
+    const clipText = event.clipboardData?.getData('text/plain') ?? '';
+    if (clipText) {
+      void this.se.viewportSyncSvc.enqueueEdit(async () => {
+        const id = this.se.pointerSvc.bufferIdForPane(pane);
+        if (!id || !this.se.menusTabsSvc.guardWritable()) return;
+        const frame = await this.se.backend.pasteText(
+          id,
+          clipText,
+          false,
+          this.se.pointerSvc.viewIdForPane(pane),
+        );
+        this.se.viewportSyncSvc.applyMutatedFrame(pane, id, frame);
+      });
+    } else {
+      void this.se.pointerSvc.pasteFromClipboard(pane);
+    }
+  }
+
+  onImeCopy(event: ClipboardEvent, pane: EditorViewId = 'primary'): void {
+    event.preventDefault();
+    void this.se.pointerSvc.copySelection(pane);
+  }
+
+  onImeCut(event: ClipboardEvent, pane: EditorViewId = 'primary'): void {
+    event.preventDefault();
+    void this.se.pointerSvc.cutSelection(pane);
+  }
+
+  increaseFontSize(step = 1): number {
+    const next = Math.max(9, Math.min(28, this.se.fontSize() + Math.abs(step)));
+    this.se.fontSize.set(next);
+    return next;
+  }
+
+  decreaseFontSize(step = 1): number {
+    const next = Math.max(9, Math.min(28, this.se.fontSize() - Math.abs(step)));
+    this.se.fontSize.set(next);
+    return next;
+  }
+
+  resetFontSize(): number {
+    this.se.fontSize.set(13);
+    return 13;
+  }
+
+  isVimPassthroughEvent(event: KeyboardEvent): boolean {
+    if (event.metaKey || event.altKey) {
+      return true;
+    }
+    if (event.ctrlKey) {
+      if (!this.se.vimUseCtrlKeys()) {
+        return true;
+      }
+      const lowerKey = event.key.toLowerCase();
+      const chord = event.shiftKey ? `ctrl+shift+${lowerKey}` : `ctrl+${lowerKey}`;
+      const passthrough = this.se.vimPassthroughKeys();
+      if (passthrough.some((p) => p.trim().toLowerCase().replace(/\s+/g, '') === chord)) {
+        return true;
+      }
+      // Never intercept Ctrl+Shift+* IDE chords (e.g. Ctrl+Shift+F/R/V/C/W/M).
+      if (event.shiftKey) {
+        return true;
+      }
+      // Allow Ctrl+Space (completion) and standard non-Vim Ctrl chords to pass through.
+      if (event.key === ' ') {
+        return true;
+      }
+      const vimCtrlKeys = new Set(['r', 'v', 'd', 'u', 'f', 'b', 'a', 'x', '[', 'c', 'h', 'w']);
+      if (!vimCtrlKeys.has(lowerKey)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async handleVimHostAction(bufferId: string, action: VimHostAction): Promise<void> {
+    switch (action.kind) {
+      case 'save':
+        await this.se.buffersSvc.saveBufferById(bufferId);
+        this.se.searchA11ySvc.announcePolite('File saved');
+        break;
+      case 'close':
+        this.se.vimCloseRequested.emit('close');
+        await this.se.buffersSvc.closeTab(bufferId);
+        break;
+      case 'saveAndClose':
+        await this.se.buffersSvc.saveBufferById(bufferId);
+        this.se.vimCloseRequested.emit('saveAndClose');
+        await this.se.buffersSvc.closeTab(bufferId);
+        break;
+      case 'forceClose':
+        this.se.vimCloseRequested.emit('forceClose');
+        await this.se.buffersSvc.closeTab(bufferId, { force: true });
+        break;
+      case 'setLineNumbers':
+        this.se.showLineNumbers.set(action.enabled);
+        if (action.enabled) {
+          this.se.lineNumberMode.set(action.relative ? 'relative' : 'absolute');
+        }
+        break;
+      case 'setWordWrap':
+        this.se.wordWrap.set(action.enabled);
+        break;
+      case 'setTabSize':
+        await this.se.buffersSvc.setActiveTabSize(action.tabSize);
+        break;
+    }
+  }
+
+  computeOptimisticCaretPosition(
+    frame: ViewportFrame,
+    key: string,
+  ): { readonly pos: EditorPosition; readonly virtualCol?: number | null } | null {
+    const caret = frame.carets[0];
+    if (
+      !caret ||
+      caret.anchor.line !== caret.head.line ||
+      caret.anchor.column !== caret.head.column
+    ) {
+      return null;
+    }
+    const curLineIdx = frame.lines.findIndex((l) => l.lineNumber === caret.head.line);
+    if (curLineIdx < 0) return null;
+    const curLine = frame.lines[curLineIdx];
+    if (!curLine) return null;
+    // Defer to Rust on non-ASCII/surrogate/combining lines to avoid UTF-16 vs. scalar mismatch.
+    const isPlainAscii = (s: string): boolean => /^[\x20-\x7E\t]*$/.test(s);
+    if (!isPlainAscii(curLine.text)) return null;
+    const rawLen = curLine.rawLength ?? curLine.text.length;
+    const visStartCol = frame.firstCol + 1;
+    const visEndCol = frame.firstCol + curLine.text.length + 1;
+
+    if (key === 'ArrowLeft') {
+      if (caret.head.column > 1 && caret.head.column - 1 >= visStartCol) {
+        return { pos: { line: caret.head.line, column: caret.head.column - 1 }, virtualCol: null };
+      }
+      return null;
+    }
+    if (key === 'ArrowRight') {
+      if (caret.head.column <= rawLen && caret.head.column + 1 <= visEndCol) {
+        return { pos: { line: caret.head.line, column: caret.head.column + 1 }, virtualCol: null };
+      }
+      return null;
+    }
+    if (key === 'ArrowUp') {
+      const prevLine = frame.lines[curLineIdx - 1];
+      if (
+        !prevLine ||
+        prevLine.lineNumber !== caret.head.line - 1 ||
+        !isPlainAscii(prevLine.text)
+      ) {
+        return null;
+      }
+      const prevLen = prevLine.rawLength ?? prevLine.text.length;
+      const desiredCol = caret.virtualCol ?? caret.head.column;
+      const targetCol = Math.min(desiredCol, prevLen + 1);
+      if (targetCol < visStartCol || targetCol > frame.firstCol + prevLine.text.length + 1) {
+        return null;
+      }
+      return { pos: { line: prevLine.lineNumber, column: targetCol }, virtualCol: desiredCol };
+    }
+    if (key === 'ArrowDown') {
+      const nextLine = frame.lines[curLineIdx + 1];
+      if (
+        !nextLine ||
+        nextLine.lineNumber !== caret.head.line + 1 ||
+        !isPlainAscii(nextLine.text)
+      ) {
+        return null;
+      }
+      const nextLen = nextLine.rawLength ?? nextLine.text.length;
+      const desiredCol = caret.virtualCol ?? caret.head.column;
+      const targetCol = Math.min(desiredCol, nextLen + 1);
+      if (targetCol < visStartCol || targetCol > frame.firstCol + nextLine.text.length + 1) {
+        return null;
+      }
+      return { pos: { line: nextLine.lineNumber, column: targetCol }, virtualCol: desiredCol };
+    }
+    if (key === 'Home') {
+      if (frame.firstCol !== 0) return null;
+      const leadingWs = /^[\t ]*/.exec(curLine.text)?.[0].length ?? 0;
+      const indentCol = leadingWs + 1;
+      return {
+        pos: {
+          line: caret.head.line,
+          column: caret.head.column === indentCol ? 1 : indentCol,
+        },
+        virtualCol: null,
+      };
+    }
+    if (key === 'End') {
+      if (rawLen <= frame.firstCol + curLine.text.length) {
+        return { pos: { line: caret.head.line, column: rawLen + 1 }, virtualCol: null };
+      }
+      return null;
+    }
+    return null;
+  }
+
+  canCoalesceChar(text: string, pane: EditorViewId): boolean {
+    if (text.length !== 1) return false;
+    if (pane === 'primary') {
+      if (
+        this.se.completionOpen() ||
+        this.se.activeSnippetSession() !== null ||
+        this.se.linkedEditingRanges().length > 0
+      ) {
+        return false;
+      }
+    }
+    // Keep auto-close partners, quotes, completion triggers, and control chars uncoalesced.
+    return !/[()[\]{}"'`.:</@,\n\r\t]/.test(text);
+  }
+
+  drainCoalescedToEditChain(): void {
+    const batch = this.se.pendingCoalescedInput;
+    if (!batch) return;
+    this.se.pendingCoalescedInput = null;
+    this.se.pendingCoalescedScheduled = false;
+    this.se.isDrainingCoalesced = true;
+    try {
+      void this.se.viewportSyncSvc.enqueueEdit(async () => {
+        try {
+          await this.executeTextInsert(batch.text, batch.pane, batch.bufferId);
+        } finally {
+          for (const resolve of batch.resolvers) {
+            resolve();
+          }
+        }
+      });
+    } finally {
+      this.se.isDrainingCoalesced = false;
+    }
+  }
+
+  flushCoalescedInputNow(): Promise<void> {
+    if (this.se.pendingCoalescedInput !== null) {
+      this.drainCoalescedToEditChain();
+    }
+    return this.se.editChain;
+  }
+
+  commitTextInput(text: string, pane: EditorViewId = 'primary'): Promise<void> {
+    const id = this.se.pointerSvc.bufferIdForPane(pane);
+    if (!id || !this.se.menusTabsSvc.guardWritable()) {
+      return Promise.resolve();
+    }
+    if (this.canCoalesceChar(text, pane)) {
+      return new Promise<void>((resolve) => {
+        if (
+          this.se.pendingCoalescedInput &&
+          this.se.pendingCoalescedInput.pane === pane &&
+          this.se.pendingCoalescedInput.bufferId === id
+        ) {
+          this.se.pendingCoalescedInput.text += text;
+          this.se.pendingCoalescedInput.resolvers.push(resolve);
+          return;
+        }
+        if (this.se.pendingCoalescedInput) {
+          this.drainCoalescedToEditChain();
+        }
+        this.se.pendingCoalescedInput = {
+          pane,
+          bufferId: id,
+          text,
+          resolvers: [resolve],
+        };
+        if (!this.se.pendingCoalescedScheduled) {
+          this.se.pendingCoalescedScheduled = true;
+          const scheduleFlush = (): void => {
+            if (this.se.destroyed) {
+              const dropped = this.se.pendingCoalescedInput;
+              this.se.pendingCoalescedInput = null;
+              this.se.pendingCoalescedScheduled = false;
+              dropped?.resolvers.forEach((r) => r());
+              return;
+            }
+            if (this.se.pendingCoalescedInput !== null) {
+              this.drainCoalescedToEditChain();
+            } else {
+              this.se.pendingCoalescedScheduled = false;
+            }
+          };
+          if (this.se.editInFlightCount > 0) {
+            void this.se.editChain.finally(() => queueMicrotask(scheduleFlush));
+          } else {
+            queueMicrotask(scheduleFlush);
+          }
+        }
+      });
+    }
+    return this.se.viewportSyncSvc.enqueueEdit(async () => {
+      await this.executeTextInsert(text, pane, id);
+    });
+  }
+
+  async executeTextInsert(
+    text: string,
+    pane: EditorViewId,
+    expectedBufferId?: string,
+  ): Promise<void> {
+    const id = expectedBufferId ?? this.se.pointerSvc.bufferIdForPane(pane);
+    if (
+      !id ||
+      this.se.pointerSvc.bufferIdForPane(pane) !== id ||
+      !this.se.menusTabsSvc.guardWritable()
+    )
+      return;
+    const viewId = this.se.pointerSvc.viewIdForPane(pane);
+    if (pane === 'primary') {
+      this.se.aiInlineSvc.resetHippieSession();
+    }
+
+    // Optional commitCharacters auto-accept (WebStorm setting, off by default)
+    if (
+      pane === 'primary' &&
+      text.length === 1 &&
+      this.se.completionOpen() &&
+      this.se.insertSelectedOnCommitChars()
+    ) {
+      const active = this.se.completionItems()[this.se.completionIndex()];
+      if (active?.commitCharacters?.includes(text)) {
+        await this.se.completionSvc.acceptCompletion(active, 'insert');
+        const afterCommit = await this.se.backend.insertWithAutoClose(id, text, viewId);
+        this.se.viewportSyncSvc.applyMutatedFrame(pane, id, afterCommit);
+        return;
+      }
+    }
+
+    // Mirrored snippet tabstop editing (keeps subsequent tabstops shifted & mirrors `$1` live)
+    if (pane === 'primary' && this.se.activeSnippetSession()) {
+      const curSession = this.se.activeSnippetSession()!;
+      const curFrame = this.se.primaryFrame();
+      const primaryCaret = curFrame?.carets[0];
+      if (curFrame && primaryCaret) {
+        const fullText = await this.ensureIntelligenceText(true);
+        const mirrored = editActiveTabstopMirrored(
+          curSession,
+          fullText,
+          primaryCaret.anchor,
+          primaryCaret.head,
+          'insert',
+          text,
+        );
+        if (mirrored) {
+          const edited = this.se.backend.applyBatchEdits
+            ? await this.se.backend.applyBatchEdits(id, mirrored.edits, mirrored.primaryIndex)
+            : await this.se.backend.replaceRange(
+                id,
+                mirrored.edits[0]!.start,
+                mirrored.edits[0]!.end,
+                mirrored.edits[0]!.newText,
+              );
+          const positioned = await this.se.backend.setCaret(id, mirrored.nextCaret, viewId);
+          this.se.activeSnippetSession.set(mirrored.nextSession);
+          this.se.viewportSyncSvc.applyMutatedFrame(pane, id, positioned ?? edited);
+          await this.se.buffersSvc.syncActiveBufferText();
+          return;
+        }
+        this.se.completionSvc.dismissSnippetSession();
+      }
+    }
+
+    if (pane === 'primary' && !this.se.activeSnippetSession()) {
+      const linkedApplied = await this.se.intellisenseSvc.tryApplyLinkedEdit(
+        id,
+        'insert',
+        text,
+        viewId,
+      );
+      if (linkedApplied) {
+        return;
+      }
+    }
+
+    // Check for 0 ms client-side ghost continuation slicing before inserting text.
+    const prevGhostCandidates =
+      pane === 'primary' && this.se.render.activeGhostText() ? this.se.ghostCandidates() : [];
+    const continuationCandidates =
+      prevGhostCandidates.length > 0
+        ? sliceInlineCandidatesOnTypedText(prevGhostCandidates, text)
+        : [];
+
+    const frame =
+      text.length === 1
+        ? await this.se.backend.insertWithAutoClose(id, text, viewId)
+        : await this.se.backend.insertText(id, text, viewId);
+    this.se.viewportSyncSvc.applyMutatedFrame(pane, id, frame);
+
+    if (pane === 'primary') {
+      if (continuationCandidates.length > 0 && !this.se.completionOpen()) {
+        this.se.aiInlineSvc.cancelPendingInlineCompletion();
+        this.se.ghostCandidates.set(continuationCandidates);
+        this.se.ghostCandidateIndex.set(0);
+        this.se.ghostAnchorBufferId.set(id);
+        this.se.ghostAnchorPosition.set({ line: frame.caret.line, column: frame.caret.column });
+        this.se.ghostDismissed.set(false);
+      } else {
+        this.se.aiInlineSvc.clearGhostCompletion(false);
+      }
+
+      const lastChar = text.slice(-1);
+      const isTriggerChar =
+        text === '.' ||
+        text === ':' ||
+        text === '<' ||
+        text === '/' ||
+        (text === '@' && isJsDocLanguage(frame.language));
+      const isIdentifierChar = lastChar.length === 1 && /^[\p{L}\p{N}_$]$/u.test(lastChar);
+
+      if (isTriggerChar) {
+        this.se.aiInlineSvc.cancelAutoPopupTimer();
+        if (text === '/') {
+          const full = await this.ensureIntelligenceText(true);
+          if (detectPathCompletionContext(full, frame.language, frame.caret)) {
+            void this.se.completionSvc.triggerCompletions({
+              triggerKind: 2,
+              triggerCharacter: '/',
+            });
+          } else if (this.se.completionOpen()) {
+            this.se.aiInlineSvc.closeCompletionPopup();
+          }
+        } else {
+          void this.se.completionSvc.triggerCompletions({ triggerKind: 2, triggerCharacter: text });
+        }
+      } else if (isIdentifierChar) {
+        if (this.se.completionOpen()) {
+          this.se.completionSvc.refreshOpenCompletionAfterEdit(frame, false);
+        } else if (
+          this.se.autoPopupEnabled() &&
+          !this.se.render.lspDisabledByProfile() &&
+          !this.se.render.fullTextSyncDisabledByProfile() &&
+          !this.se.completionSvc.isInsideCommentOrString(frame, frame.caret)
+        ) {
+          this.se.aiInlineSvc.cancelAutoPopupTimer();
+          const delay = Math.max(0, Math.min(500, this.se.autoPopupDelayMs()));
+          this.se.autoPopupTimer = setTimeout(() => {
+            this.se.autoPopupTimer = null;
+            if (!this.se.destroyed && !this.se.completionOpen()) {
+              void this.se.completionSvc.triggerCompletions({ triggerKind: 1 });
+            }
+          }, delay);
+        }
+      } else if (text === '(' || text === ',') {
+        if (this.se.completionOpen()) {
+          this.se.aiInlineSvc.closeCompletionPopup();
+        }
+        if (this.se.showParameterInfoPopup() && !this.se.render.fullTextSyncDisabledByProfile()) {
+          const full = await this.ensureIntelligenceText();
+          const filePath =
+            this.se.render.activeBuffer()?.path ??
+            this.se.render.activeBuffer()?.title ??
+            undefined;
+          const sig = await this.se.intelligence.provideSignatureHelp(
+            full,
+            frame.language,
+            frame.caret,
+            filePath,
+          );
+          this.se.signatureHelp.set(sig);
+        }
+      } else {
+        this.se.aiInlineSvc.cancelAutoPopupTimer();
+        if (this.se.completionOpen()) {
+          this.se.aiInlineSvc.closeCompletionPopup();
+        }
+      }
+
+      if (
+        continuationCandidates.length === 0 &&
+        !this.se.completionOpen() &&
+        !this.se.activeSnippetSession()
+      ) {
+        this.se.aiInlineSvc.scheduleInlineCompletion();
+      }
+    }
+  }
+
+  async ensureIntelligenceText(forceFresh = false): Promise<string> {
+    const id = this.se.activeBufferId();
+    if (!id || this.se.render.fullTextSyncDisabledByProfile()) return '';
+    if (!forceFresh) {
+      const cached = this.se.activeBufferFullText();
+      if (cached) return cached;
+    }
+    const text = await this.se.backend.getBufferText(id);
+    if (!this.se.destroyed && this.se.activeBufferId() === id) {
+      this.se.activeBufferFullText.set(text);
+    }
+    return text;
+  }
+
+  scheduleMetadataRefresh(): void {
+    if (this.se.metadataRefreshTimer !== null) {
+      clearTimeout(this.se.metadataRefreshTimer);
+    }
+    this.se.metadataRefreshTimer = setTimeout(() => {
+      this.se.metadataRefreshTimer = null;
+      if (!this.se.destroyed) {
+        void this.se.viewportSyncSvc.refreshDeferredMetadata();
+      }
+    }, 180);
+  }
+}

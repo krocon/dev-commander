@@ -1,0 +1,228 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  color: var(--ed-text);
+  background: var(--ed-bg);
+  font-family: var(--dc-font-ui);
+}
+
+:host([hidden]) {
+  display: none;
+}
+
+:host(.se-ligatures) .se-viewport {
+  font-variant-ligatures: contextual common-ligatures;
+}
+
+:host(.se-word-wrap) .se-code-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+:host(.se-dim-inactive) .se-pane-primary,
+.se-pane-dimmed {
+  opacity: 0.72;
+  transition: opacity 150ms ease;
+}
+
+.se-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  border: none;
+  border-radius: inherit;
+  overflow: hidden;
+  background: var(--ed-bg);
+}
+
+.se-md-preview-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dc-scrollbar-thumb) transparent;
+  padding: 20px 28px 36px;
+  background: var(--ed-bg);
+  color: var(--ed-text);
+  font: 14px/1.65 var(--dc-font-ui);
+}
+
+.se-workspace {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.se-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--ed-bg);
+}
+
+:host(.se-unfocused) .se-sel-rect {
+  background: var(--ed-selection-inactive);
+}
+
+:host([data-caret-blink='false']) .se-caret {
+  animation: none;
+}
+
+:host([data-caret-full-height='true']) .se-caret {
+  top: 0;
+  bottom: 0;
+}
+
+:host([data-show-line-numbers='false']) .se-linenum,
+:host([data-show-color-previews='false']) .se-color-swatch {
+  display: none;
+}
+
+:host(.se-unfocused) .se-caret {
+  animation: none;
+  opacity: 0.35;
+}
+
+.se-doc-hl-text,
+.se-doc-hl-read,
+.se-doc-hl-write,
+.se-linked-edit {
+  border-radius: 2px;
+}
+
+.se-doc-hl-text {
+  background: color-mix(in srgb, var(--dc-accent) 16%, transparent);
+}
+
+.se-doc-hl-read {
+  background: color-mix(in srgb, var(--dc-accent) 22%, transparent);
+}
+
+.se-doc-hl-write {
+  background: color-mix(in srgb, var(--dc-warning) 24%, transparent);
+}
+
+.se-doc-link {
+  text-decoration: underline var(--dc-accent);
+  cursor: pointer;
+}
+
+:host([data-screen-reader='true']) * {
+  animation: none !important;
+  transition: none !important;
+}
+
+.se-vim-cmdline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 12px;
+  border-top: 1px solid var(--dc-border-subtle);
+  background: var(--dc-bg-surface-alt);
+  color: var(--dc-text);
+  font: 12px var(--dc-font-mono);
+}
+
+.se-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.se-dirty-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--dc-font-size-ui);
+  color: var(--dc-text);
+}
+
+.se-dirty-modal-desc,
+.se-dirty-modal-hint {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.se-dirty-modal-hint,
+.se-dirty-modal-list {
+  font-size: 11px;
+  color: var(--dc-text-muted);
+}
+
+.se-dirty-modal-list {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 140px;
+  overflow-y: auto;
+  font-family: var(--dc-font-mono);
+}
+
+.se-dirty-modal-footer,
+.se-dirty-modal-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.se-dirty-modal-footer {
+  justify-content: space-between;
+  width: 100%;
+}
+
+.se-shell .se-tabs {
+  scrollbar-width: none;
+}
+
+.se-shell .se-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.se-tab[data-git-status] .se-tab-title,
+.se-split-title[data-git-status] {
+  color: var(--se-vcs-c);
+}
+
+[data-git-status='modified'] {
+  --se-vcs-c: var(--dc-vcs-modified);
+}
+
+[data-git-status='added'] {
+  --se-vcs-c: var(--dc-vcs-added);
+}
+
+[data-git-status='untracked'] {
+  --se-vcs-c: var(--dc-vcs-untracked);
+}
+
+[data-git-status='conflict'] {
+  --se-vcs-c: var(--dc-vcs-conflict);
+}
+
+[data-git-status='deleted'] {
+  --se-vcs-c: var(--dc-vcs-deleted);
+}
+
+[data-git-status='ignored'] {
+  --se-vcs-c: var(--dc-vcs-ignored);
+}
+
+[data-git-status='renamed'] {
+  --se-vcs-c: var(--dc-vcs-renamed);
+}

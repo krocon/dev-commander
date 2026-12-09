@@ -1,0 +1,380 @@
+import { ContextMenuItem } from '@dev-commander/ui-kit';
+import { BufferSummary, EditorViewId } from '../editor-backend.api';
+import { buildEditorContextMenu, buildTabContextMenu } from '../editor-context-menus.helper';
+import { buildJsDocInsertionAtLine, isJsDocLanguage } from '../jsdoc.helper';
+import { EditorTabActionKind } from '../editor-intelligence.models';
+import { tabScopeColorToken } from '../editor-render.helper';
+import { Injectable } from '@angular/core';
+import { SuperEditorHost } from './editor-host.token';
+
+@Injectable()
+export class EditorMenusTabsService {
+  private se!: SuperEditorHost;
+
+  attach(host: SuperEditorHost): void {
+    this.se = host;
+  }
+
+  tabAccent(path: string | null): string | null {
+    return tabScopeColorToken(path);
+  }
+
+  onTabDragStart(event: DragEvent, bufferId: string): void {
+    this.se.draggedTabId = bufferId;
+    const tab = this.se.buffers().find((b) => b.id === bufferId);
+    event.dataTransfer?.setData('text/plain', tab?.path ?? bufferId);
+    if (tab?.path) {
+      event.dataTransfer?.setData(
+        'application/x-dc-context',
+        JSON.stringify({
+          kind: 'file',
+          path: tab.path,
+          label: `@file:${tab.title}`,
+        }),
+      );
+    }
+  }
+
+  onTabDragOver(event: DragEvent): void {
+    if (this.se.draggedTabId) event.preventDefault();
+  }
+
+  onTabDrop(event: DragEvent, targetId: string): void {
+    event.preventDefault();
+    const sourceId = this.se.draggedTabId;
+    this.se.draggedTabId = null;
+    if (!sourceId || sourceId === targetId) return;
+    this.se.buffers.update((prev) => {
+      const from = prev.findIndex((b) => b.id === sourceId);
+      const to = prev.findIndex((b) => b.id === targetId);
+      if (from < 0 || to < 0) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(from, 1);
+      if (moved) copy.splice(to, 0, moved);
+      return copy;
+    });
+  }
+
+  onTabContextMenu(event: MouseEvent, tab: BufferSummary): void {
+    event.preventDefault();
+    const items = this.buildTabContextMenuItems(tab);
+    this.se.contextMenu.openAt(event.clientX, event.clientY, items, `Tab ${tab.title}`);
+  }
+
+  buildTabContextMenuItems(tab: BufferSummary): ContextMenuItem[] {
+    return buildTabContextMenu(tab, {
+      orderedBuffers: this.se.render.orderedBuffers(),
+      hasClosedTabs: this.se.closedTabStack.length > 0,
+      isReadOnly: this.se.readOnly(),
+      showInlineBlame: this.se.showInlineBlame(),
+      isTabPinned: (id) => this.se.buffersSvc.isTabPinned(id),
+      hasFileTypeOverride: (id) => this.se.buffersSvc.hasFileTypeOverride(id),
+      isTabIgnoredInFile: (t, file) => this.isTabIgnoredInFile(t, file),
+      closeTab: (id) => void this.se.buffersSvc.closeTab(id),
+      closeOtherTabs: (id) => void this.closeOtherTabs(id),
+      closeAllTabs: () => void this.closeAllTabs(),
+      closeTabsToLeft: (id) => void this.closeTabsToLeft(id),
+      closeTabsToRight: (id) => void this.closeTabsToRight(id),
+      closeSavedTabs: () => void this.closeSavedTabs(),
+      closeUnmodifiedTabs: (t) => void this.closeUnmodifiedTabs(t),
+      closeIgnoredTabs: (t) => void this.closeIgnoredTabs(t),
+      reopenClosedTab: () => void this.se.buffersSvc.reopenClosedTab(),
+      openSplitForTab: (id, dir) => void this.openSplitForTab(id, dir),
+      splitAndMove: (t, dir) => void this.se.buffersSvc.splitAndMove(t, dir),
+      pinTab: (id) => this.se.buffersSvc.pinTab(id),
+      toggleReadOnly: () => this.se.buffersSvc.toggleReadOnly(),
+      openFileTypePicker: (id) => this.se.buffersSvc.openFileTypePicker(id),
+      revertFileTypeOverride: (id) => void this.se.buffersSvc.revertFileTypeOverride(id),
+      toggleInlineBlame: () => this.se.showInlineBlame.set(!this.se.showInlineBlame()),
+      toggleIgnoreFileForTab: (t, file) => this.toggleIgnoreFileForTab(t, file),
+      emitTabAction: (action, t, payload) => this.emitTabAction(action, t, payload),
+    });
+  }
+
+  async openSplitForTab(tabId: string, direction: 'horizontal' | 'vertical'): Promise<void> {
+    this.se.splitDirection.set(direction);
+    this.se.splitEnabled.set(true);
+    this.se.secondaryBufferId.set(tabId);
+    await this.se.viewportSyncSvc.refreshSecondaryFrame();
+  }
+
+  async closeOtherTabs(keepId: string): Promise<void> {
+    const targets = this.se.render
+      .orderedBuffers()
+      .filter((b) => b.id !== keepId && !this.se.buffersSvc.isTabPinned(b.id));
+    await this.se.buffersSvc.closeTargetBuffers(targets);
+  }
+
+  async closeAllTabs(): Promise<void> {
+    const targets = this.se.render
+      .orderedBuffers()
+      .filter((b) => !this.se.buffersSvc.isTabPinned(b.id));
+    await this.se.buffersSvc.closeTargetBuffers(targets);
+  }
+
+  async closeTabsToLeft(tabId: string): Promise<void> {
+    const ordered = this.se.render.orderedBuffers();
+    const idx = ordered.findIndex((b) => b.id === tabId);
+    if (idx <= 0) return;
+    const targets = ordered.slice(0, idx).filter((b) => !this.se.buffersSvc.isTabPinned(b.id));
+    await this.se.buffersSvc.closeTargetBuffers(targets);
+  }
+
+  async closeTabsToRight(tabId: string): Promise<void> {
+    const ordered = this.se.render.orderedBuffers();
+    const idx = ordered.findIndex((b) => b.id === tabId);
+    if (idx < 0 || idx >= ordered.length - 1) return;
+    const targets = ordered.slice(idx + 1).filter((b) => !this.se.buffersSvc.isTabPinned(b.id));
+    await this.se.buffersSvc.closeTargetBuffers(targets);
+  }
+
+  async closeSavedTabs(): Promise<void> {
+    const targets = this.se.render
+      .orderedBuffers()
+      .filter((b) => !b.dirty && !this.se.buffersSvc.isTabPinned(b.id));
+    await this.se.buffersSvc.closeTargetBuffers(targets, { force: true });
+  }
+
+  async closeUnmodifiedTabs(originTab: BufferSummary): Promise<void> {
+    const unmodifiedSet = this.se.unmodifiedPaths()
+      ? new Set(this.se.unmodifiedPaths()?.map((p) => p.replace(/\\/g, '/')) ?? [])
+      : null;
+    const targets = this.se.render.orderedBuffers().filter((b) => {
+      if (b.dirty || this.se.buffersSvc.isTabPinned(b.id)) return false;
+      if (unmodifiedSet) {
+        const norm = (b.path ?? b.title).replace(/\\/g, '/');
+        return unmodifiedSet.has(norm);
+      }
+      return true;
+    });
+    await this.se.buffersSvc.closeTargetBuffers(targets, { force: true });
+    this.emitTabAction('closeUnmodifiedTabs', originTab);
+  }
+
+  async closeIgnoredTabs(originTab: BufferSummary): Promise<void> {
+    const ignoredSet = new Set(this.se.ignoredPaths().map((p) => p.replace(/\\/g, '/')));
+    const targets = this.se.render.orderedBuffers().filter((b) => {
+      if (this.se.buffersSvc.isTabPinned(b.id)) return false;
+      const norm = (b.path ?? b.title).replace(/\\/g, '/');
+      if (ignoredSet.has(norm)) return true;
+      const tracked = this.se.ignoredInFiles()[norm] ?? [];
+      if (tracked.length > 0) return true;
+      return (
+        norm.includes('node_modules/') ||
+        norm.includes('/dist/') ||
+        norm.includes('/target/') ||
+        norm.endsWith('.log')
+      );
+    });
+    await this.se.buffersSvc.closeTargetBuffers(targets);
+    this.emitTabAction('closeIgnoredTabs', originTab);
+  }
+
+  isTabIgnoredInFile(tab: BufferSummary, ignoreFile: string): boolean {
+    const key = (tab.path ?? tab.title).replace(/\\/g, '/');
+    return (this.se.ignoredInFiles()[key] ?? []).includes(ignoreFile);
+  }
+
+  toggleIgnoreFileForTab(tab: BufferSummary, ignoreFile: string): void {
+    const key = (tab.path ?? tab.title).replace(/\\/g, '/');
+    const wasIgnored = (this.se.ignoredInFiles()[key] ?? []).includes(ignoreFile);
+    this.se.ignoredInFiles.update((prev) => {
+      const current = prev[key] ?? [];
+      const nextList = wasIgnored
+        ? current.filter((item) => item !== ignoreFile)
+        : [...current, ignoreFile];
+      return { ...prev, [key]: nextList };
+    });
+    this.emitTabAction(wasIgnored ? 'removeFromIgnoreFile' : 'addToIgnoreFile', tab, ignoreFile);
+  }
+
+  emitTabAction(
+    action: EditorTabActionKind,
+    tab: BufferSummary,
+    payload?: string,
+    selectionRange?: { readonly startLine: number; readonly endLine: number } | null,
+  ): void {
+    const caret = this.se.primaryFrame()?.caret;
+    this.se.tabActionRequested.emit({
+      action,
+      bufferId: tab.id,
+      title: tab.title,
+      path: tab.path,
+      line: caret?.line,
+      column: caret?.column,
+      selectionStartLine: selectionRange?.startLine,
+      selectionEndLine: selectionRange?.endLine,
+      payload,
+    });
+  }
+
+  getActiveSelectionLineRange(): { readonly startLine: number; readonly endLine: number } | null {
+    const frame = this.se.primaryFrame();
+    if (!frame) {
+      return null;
+    }
+    const nonEmpty = frame.carets.find(
+      (c) => c.anchor.line !== c.head.line || c.anchor.column !== c.head.column,
+    );
+    if (!nonEmpty) {
+      return null;
+    }
+    const startIsAnchor =
+      nonEmpty.anchor.line < nonEmpty.head.line ||
+      (nonEmpty.anchor.line === nonEmpty.head.line &&
+        nonEmpty.anchor.column <= nonEmpty.head.column);
+    const start = startIsAnchor ? nonEmpty.anchor : nonEmpty.head;
+    const end = startIsAnchor ? nonEmpty.head : nonEmpty.anchor;
+    const endLine = end.line > start.line && end.column === 1 ? end.line - 1 : end.line;
+    return {
+      startLine: Math.max(1, start.line),
+      endLine: Math.max(Math.max(1, start.line), endLine),
+    };
+  }
+
+  async syncFromBackendState(): Promise<void> {
+    await this.se.intellisenseSvc.refreshBufferList();
+    await this.se.buffersSvc.refreshPrimaryFrame();
+    await this.se.buffersSvc.syncActiveBufferText();
+  }
+
+  showEditorHint(message: string): void {
+    this.se.readOnlyHint.set(message);
+    if (this.se.readOnlyHintTimer !== null) {
+      clearTimeout(this.se.readOnlyHintTimer);
+    }
+    this.se.readOnlyHintTimer = setTimeout(() => {
+      this.se.readOnlyHintTimer = null;
+      this.se.readOnlyHint.set(null);
+    }, 3000);
+  }
+
+  guardWritable(): boolean {
+    if (!this.se.readOnly()) {
+      return true;
+    }
+    this.showEditorHint('Buffer is read-only. Click the lock icon to enable editing.');
+    return false;
+  }
+
+  pauseFollowIfActive(): void {
+    if (this.se.followingUser() !== null && !this.se.followPaused()) {
+      this.se.followPaused.set(true);
+    }
+  }
+
+  async createJsDocAtCaret(pane: EditorViewId = 'primary'): Promise<boolean> {
+    const id = this.se.pointerSvc.bufferIdForPane(pane);
+    const frame = this.se.pointerSvc.frameForPane(pane);
+    if (!id || !frame || !this.guardWritable()) {
+      return false;
+    }
+    const text = await this.se.backend.getBufferText(id);
+    const insertion = buildJsDocInsertionAtLine(text, frame.language, frame.caret.line);
+    if (!insertion) {
+      return false;
+    }
+    const viewId = this.se.pointerSvc.viewIdForPane(pane);
+    await this.se.viewportSyncSvc.enqueueEdit(async () => {
+      await this.se.backend.replaceRange(
+        id,
+        insertion.start,
+        insertion.end,
+        insertion.text,
+        viewId,
+      );
+      const positioned = await this.se.backend.setCaret(id, insertion.nextCaret, viewId);
+      this.se.viewportSyncSvc.applyMutatedFrame(pane, id, positioned);
+      await this.se.buffersSvc.syncActiveBufferText();
+    });
+    this.se.pointerSvc.focusImeInput(pane);
+    return true;
+  }
+
+  onEditorContextMenu(event: MouseEvent): void {
+    event.preventDefault();
+    const frame = this.se.primaryFrame();
+    const activeTab = this.se.render.activeBuffer();
+    const selectionRange = this.getActiveSelectionLineRange();
+    const items = buildEditorContextMenu({
+      openPeekDefinition: () => void this.se.intellisenseSvc.openPeekDefinition(),
+      openInlineRename: () => this.se.intellisenseSvc.openInlineRename(),
+      toggleCodeActions: () => void this.se.intellisenseSvc.toggleCodeActions(),
+      createJsDocComment:
+        frame && isJsDocLanguage(frame.language)
+          ? () => void this.createJsDocAtCaret('primary')
+          : undefined,
+      cutSelection: () => void this.se.pointerSvc.cutSelection(),
+      copySelection: () => void this.se.pointerSvc.copySelection(),
+      pasteFromClipboard: () => void this.se.pointerSvc.pasteFromClipboard(),
+      openClipboardHistory: () => this.se.clipboardHistoryOpen.set(true),
+      hasSelection: selectionRange !== null,
+      showInlineBlame: this.se.showInlineBlame(),
+      onLocalHistoryShow: activeTab
+        ? () => this.emitTabAction('localHistoryShow', activeTab)
+        : undefined,
+      onLocalHistoryShowSelection:
+        activeTab && selectionRange
+          ? () =>
+              this.emitTabAction('localHistoryShowSelection', activeTab, undefined, selectionRange)
+          : undefined,
+      onLocalHistoryShowProject: activeTab
+        ? () => this.emitTabAction('localHistoryShowProject', activeTab)
+        : undefined,
+      onLocalHistoryRecentChanges: activeTab
+        ? () => this.emitTabAction('localHistoryRecentChanges', activeTab)
+        : undefined,
+      onLocalHistoryPutLabel: activeTab
+        ? () => this.emitTabAction('localHistoryPutLabel', activeTab)
+        : undefined,
+      onGitShowHistory: activeTab
+        ? () => this.emitTabAction('gitShowHistory', activeTab)
+        : undefined,
+      onGitShowHistorySelection:
+        activeTab && selectionRange
+          ? () =>
+              this.emitTabAction('gitShowHistorySelection', activeTab, undefined, selectionRange)
+          : undefined,
+      onGitCompareWithHead: activeTab
+        ? () => this.emitTabAction('gitCompareWithHead', activeTab)
+        : undefined,
+      onGitCommitFile: activeTab ? () => this.emitTabAction('gitCommitFile', activeTab) : undefined,
+      onGitAddToGitignore:
+        activeTab && activeTab.title.toLowerCase() !== '.gitignore'
+          ? () => this.emitTabAction('addToIgnoreFile', activeTab, '.gitignore')
+          : undefined,
+      onGitAnnotateBlame: activeTab
+        ? () => {
+            this.se.showInlineBlame.set(!this.se.showInlineBlame());
+            this.emitTabAction('gitAnnotateBlame', activeTab);
+          }
+        : undefined,
+      compareWithClipboard: () => {
+        void Promise.all([
+          this.se.clipboard.readText(),
+          this.se.buffersSvc.getActiveBufferText(),
+        ]).then(([{ text }, left]) => {
+          this.se.compareWithClipboardRequested.emit({
+            title: this.se.render.activeBuffer()?.title ?? 'Active File',
+            left,
+            right: text,
+          });
+        });
+      },
+      onNewAgentTaskFromSelection: activeTab
+        ? () => {
+            void this.se.searchA11ySvc.getSelectedTextOrCurrentLine().then((sel: string) => {
+              this.se.newAgentTaskFromSelectionRequested.emit({
+                filePath: activeTab.path ?? activeTab.title,
+                line: frame?.caret.line ?? 1,
+                selection: sel,
+              });
+            });
+          }
+        : undefined,
+      foldAll: () => this.se.searchA11ySvc.foldAll(),
+      unfoldAll: () => this.se.searchA11ySvc.unfoldAll(),
+    });
+    this.se.contextMenu.openAt(event.clientX, event.clientY, items, 'Editor Actions');
+  }
+}

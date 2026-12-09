@@ -1,0 +1,340 @@
+<div class="se-shell">
+  <dc-editor-tab-bar />
+
+  <!-- Guardrail, Read-Only & Collaboration Banners (Prompts 035 & 044) -->
+  <dc-editor-banners
+    [largeFileMode]="isImageActiveBuffer() ? false : largeFileMode()"
+    [largeFileTier]="isImageActiveBuffer() ? null : largeFileProfile().tier"
+    [largeFileMessage]="isImageActiveBuffer() ? null : (largeFileProfile().bannerMessage ?? null)"
+    [lineCount]="primaryFrame()?.totalLines ?? 0"
+    [readOnlyHint]="isImageActiveBuffer() ? null : readOnlyHint()"
+    [followingUser]="followingUser()"
+    [followPaused]="followPaused()"
+    (reenableFeatures)="reenableLargeFileFeatures()"
+    (unlockRequested)="toggleReadOnly()"
+    (resumeFollow)="onResumeFollow()"
+  />
+
+  <!-- Inline Find & Replace Bar -->
+  @if (findOpen() && !isImageActiveBuffer()) {
+    <dc-editor-find-bar
+      [query]="searchQuery()"
+      [replaceText]="replaceText()"
+      [replaceOpen]="replaceOpen()"
+      [options]="searchOptions()"
+      [matchSummary]="matchSummary()"
+      (queryChange)="onSearchQueryValue($event)"
+      (replaceTextChange)="replaceText.set($event)"
+      (replaceToggled)="replaceOpen.set(!replaceOpen())"
+      (optionToggled)="toggleSearchOption($event)"
+      (navigateMatch)="navigateMatch($event)"
+      (replaceCurrent)="replaceCurrentMatch()"
+      (replaceAll)="replaceAllMatches()"
+      (closed)="closeFind()"
+    />
+  }
+
+  <!-- Sticky Scroll Scope Header Bar (Prompt 022) -->
+  @if (!isImageActiveBuffer() && stickyScrollEnabled() && activeStickyLines().length > 0) {
+    <dc-editor-sticky-bar [lines]="activeStickyLines()" (lineSelected)="goToPosition($event, 1)" />
+  }
+
+  <!-- Main Editor Area (Single, Split, or SVG Split-Preview) -->
+  <div class="se-workspace">
+    @if (isImageActiveBuffer() && !splitEnabled()) {
+      <div class="se-pane se-pane-primary">
+        <dc-editor-image-viewer
+          [filePath]="activeBuffer()?.path ?? null"
+          [fileName]="activeBuffer()?.title ?? 'image'"
+          [assetLoader]="imageAssetLoader"
+          [previewLoader]="previewImageLoader"
+          (metricsChange)="onActiveImageMetricsChange($event)"
+        />
+      </div>
+    } @else if (isSvgActiveBuffer() && svgViewMode() === 'preview') {
+      <div class="se-pane se-pane-primary">
+        <dc-editor-svg-preview
+          [source]="activeBufferFullText()"
+          [fileName]="activeBuffer()?.title ?? 'graphic.svg'"
+          [embedded]="true"
+          (sourceChange)="replaceActiveBufferContent($event)"
+        />
+      </div>
+    } @else if (isSvgActiveBuffer() && svgViewMode() === 'split') {
+      <dc-split-pane
+        direction="horizontal"
+        [ratio]="splitRatio()"
+        (ratioChange)="splitRatio.set($event)"
+      >
+        <div dcSplitFirst class="se-pane se-pane-primary">
+          <dc-editor-primary-pane />
+        </div>
+        <div dcSplitSecond class="se-pane se-pane-secondary">
+          <dc-editor-svg-preview
+            [source]="activeBufferFullText()"
+            [fileName]="activeBuffer()?.title ?? 'graphic.svg'"
+            [embedded]="true"
+            (sourceChange)="replaceActiveBufferContent($event)"
+          />
+        </div>
+      </dc-split-pane>
+    } @else if (isMarkdownActiveBuffer() && markdownViewMode() === 'preview') {
+      <div class="se-pane se-pane-primary">
+        <article
+          class="se-md-preview-pane"
+          aria-label="Markdown live preview"
+          [dcSafeHtml]="markdownPreviewHtml()"
+          [dcSafeHtmlBasePath]="activeBuffer()?.path ?? null"
+          [dcSafeHtmlImageLoader]="previewImageLoader"
+        ></article>
+      </div>
+    } @else if (isMarkdownActiveBuffer() && markdownViewMode() === 'split') {
+      <dc-split-pane
+        direction="horizontal"
+        [ratio]="splitRatio()"
+        (ratioChange)="splitRatio.set($event)"
+      >
+        <div dcSplitFirst class="se-pane se-pane-primary">
+          <dc-editor-primary-pane />
+        </div>
+        <div dcSplitSecond class="se-pane se-pane-secondary">
+          <article
+            class="se-md-preview-pane"
+            aria-label="Markdown live preview"
+            [dcSafeHtml]="markdownPreviewHtml()"
+            [dcSafeHtmlBasePath]="activeBuffer()?.path ?? null"
+            [dcSafeHtmlImageLoader]="previewImageLoader"
+          ></article>
+        </div>
+      </dc-split-pane>
+    } @else if (splitEnabled()) {
+      <dc-split-pane
+        [direction]="splitDirection()"
+        [ratio]="splitRatio()"
+        (ratioChange)="splitRatio.set($event)"
+      >
+        <div dcSplitFirst class="se-pane se-pane-primary">
+          @if (isImageActiveBuffer()) {
+            <dc-editor-image-viewer
+              [filePath]="activeBuffer()?.path ?? null"
+              [fileName]="activeBuffer()?.title ?? 'image'"
+              [assetLoader]="imageAssetLoader"
+              [previewLoader]="previewImageLoader"
+              (metricsChange)="onActiveImageMetricsChange($event)"
+            />
+          } @else {
+            <dc-editor-primary-pane />
+          }
+        </div>
+
+        <div
+          dcSplitSecond
+          class="se-pane se-pane-secondary"
+          [class.se-pane-dimmed]="dimInactivePane() && activePane() === 'primary'"
+        >
+          <dc-editor-secondary-pane />
+        </div>
+      </dc-split-pane>
+    } @else {
+      <div class="se-pane se-pane-primary">
+        <dc-editor-primary-pane />
+      </div>
+    }
+
+    <!-- Floating Editor Overlays (Caret/Mouse Anchored with Viewport Edge-Flipping) -->
+    @if (completionOpen() && completionItems().length > 0) {
+      <dc-editor-completion-popup
+        [items]="completionItems()"
+        [activeIndex]="completionIndex()"
+        [showDocs]="completionDocsVisible()"
+        [smartMode]="completionSmartMode()"
+        [expectedTypeLabel]="completionExpectedTypeLabel()"
+        [smartFallbackMessage]="completionSmartFallbackMessage()"
+        [anchorLeft]="imeLeftPx()"
+        [anchorTop]="imeTopPx()"
+        [lineHeightPx]="lineHeightPx()"
+        [containerWidth]="viewportWidthPx()"
+        [containerHeight]="viewportHeightPx()"
+        (activeIndexChange)="onCompletionIndexChange($event)"
+        (accepted)="acceptCompletion($event, 'insert')"
+        (toggleDocs)="toggleCompletionDocs()"
+      />
+    }
+
+    @if (activeSnippetChoices().length > 0 && !completionOpen()) {
+      <dc-editor-snippet-choices-popup
+        [open]="true"
+        [choices]="activeSnippetChoices()"
+        [selectedIndex]="snippetChoiceIndex()"
+        [anchorLeft]="imeLeftPx()"
+        [anchorTop]="imeTopPx()"
+        [lineHeightPx]="lineHeightPx()"
+        [containerWidth]="viewportWidthPx()"
+        [containerHeight]="viewportHeightPx()"
+        (choiceSelected)="acceptSnippetChoice($event)"
+      />
+    }
+
+    <dc-editor-floating-overlays
+      [signatureHelp]="signatureHelp()"
+      [hoverCard]="hoverCard()"
+      [codeActionsOpen]="codeActionsOpen()"
+      [codeActions]="activeCodeActions()"
+      [inlineRenameOpen]="inlineRenameOpen()"
+      [inlineRenameDraft]="inlineRenameDraft()"
+      [anchorLeft]="imeLeftPx()"
+      [anchorTop]="imeTopPx()"
+      [hoverAnchorLeft]="hoverAnchorLeftPx()"
+      [hoverAnchorTop]="hoverAnchorTopPx()"
+      [lineHeightPx]="lineHeightPx()"
+      [containerWidth]="viewportWidthPx()"
+      [containerHeight]="viewportHeightPx()"
+      (signatureClosed)="signatureHelp.set(null)"
+      (hoverClosed)="hoverCard.set(null)"
+      (peekRequested)="openPeekDefinition()"
+      (renameRequested)="openInlineRename()"
+      (codeActionSelected)="applyCodeAction($event)"
+      (codeActionsClosed)="closeCodeActions()"
+      (renameDraftChange)="inlineRenameDraft.set($event)"
+      (renameCommitted)="commitInlineRename()"
+      (renameCanceled)="cancelInlineRename()"
+    />
+
+    @if (activeColorPicker(); as colorReq) {
+      <dc-editor-color-picker
+        [request]="colorReq"
+        [anchorLeft]="imeLeftPx()"
+        [anchorTop]="imeTopPx()"
+        [lineHeightPx]="lineHeightPx()"
+        [containerWidth]="viewportWidthPx()"
+        [containerHeight]="viewportHeightPx()"
+        (applied)="applyColorPicker($event)"
+        (closed)="closeColorPicker()"
+      />
+    }
+
+    @if (clipboardHistoryOpen()) {
+      <dc-editor-clipboard-popup
+        [entries]="clipboard.history()"
+        [anchorLeft]="imeLeftPx()"
+        [anchorTop]="imeTopPx()"
+        [lineHeightPx]="lineHeightPx()"
+        [containerWidth]="viewportWidthPx()"
+        [containerHeight]="viewportHeightPx()"
+        (selected)="pasteFromHistory($event)"
+        (closed)="closeClipboardHistory()"
+      />
+    }
+
+    @if (fileTypePickerBuffer(); as targetBuf) {
+      <dc-editor-file-type-picker
+        [targetTitle]="targetBuf.title"
+        [currentLanguage]="targetBuf.language"
+        [hasOverride]="hasFileTypeOverride(targetBuf.id)"
+        (languageSelected)="applyFileTypeOverride(targetBuf.id, $event)"
+        (reverted)="revertFileTypeOverride(targetBuf.id)"
+        (closed)="closeFileTypePicker()"
+      />
+    }
+
+    @if (encodingPickerOpen()) {
+      <dc-editor-encoding-picker
+        [currentEncoding]="primaryFrame()?.encoding ?? 'utf8'"
+        (encodingSelected)="applyEncodingChange($event)"
+        (closed)="closeEncodingPicker()"
+      />
+    }
+  </div>
+
+  <!-- Always-mounted ARIA live regions for structured screen reader announcements -->
+  <div id="se-live-polite" class="se-sr-only" role="status" aria-live="polite" aria-atomic="true">
+    {{ livePoliteMessage() }}
+  </div>
+  <div
+    id="se-live-assertive"
+    class="se-sr-only"
+    role="alert"
+    aria-live="assertive"
+    aria-atomic="true"
+  >
+    {{ liveAssertiveMessage() }}
+  </div>
+
+  <!-- Vim Ex / Search Command-Line Bar (visible when Vim commandLine mode or status msg active) -->
+  @if (vimEnabled() && (vimStatus().mode === 'commandLine' || vimStatus().statusMessage)) {
+    <div class="se-vim-cmdline" data-testid="vim-command-line" role="status" aria-live="polite">
+      @if (vimStatus().mode === 'commandLine') {
+        <span class="se-vim-cmd-prefix">{{ vimStatus().commandPrefix }}</span>
+        <span class="se-vim-cmd-text">{{ vimStatus().commandLine }}</span>
+      } @else if (vimStatus().statusMessage; as msg) {
+        <span class="se-vim-cmd-msg">{{ msg }}</span>
+      }
+    </div>
+  }
+
+  <dc-editor-accessibility-help-dialog
+    [open]="accessibilityHelpOpen()"
+    [screenReaderOptimized]="effectiveScreenReaderMode()"
+    [tabFocusMode]="tabFocusMode()"
+    [tabSize]="activeTabSize()"
+    [vimEnabled]="vimEnabled()"
+    [vimModeLabel]="vimModeBadgeLabel()"
+    (closed)="closeAccessibilityHelp()"
+    (toggleScreenReaderMode)="screenReaderModeToggleRequested.emit()"
+    (toggleTabFocusMode)="toggleTabFocusMode()"
+  />
+
+  <!-- Clickable Status Strip (hidden when host IDE provides a unified status bar) -->
+  @if (showStatusBar()) {
+    <dc-editor-status-strip />
+  }
+
+  <dc-modal-dialog
+    [open]="pendingDirtyCloseIds().length > 0"
+    title="Unsaved Changes"
+    width="440px"
+    [lightDismiss]="false"
+    (closed)="cancelPendingDirtyClose()"
+  >
+    <div class="se-dirty-modal-body">
+      @if (pendingDirtyCloseBuffers().length === 1) {
+        <p class="se-dirty-modal-desc">
+          Save changes to <strong>{{ pendingDirtyCloseBuffers()[0].title }}</strong> before closing?
+        </p>
+      } @else {
+        <p class="se-dirty-modal-desc">
+          You have {{ pendingDirtyCloseBuffers().length }} unsaved tabs. Save changes before
+          closing?
+        </p>
+        <ul class="se-dirty-modal-list">
+          @for (buf of pendingDirtyCloseBuffers(); track buf.id) {
+            <li>{{ buf.path || buf.title }}</li>
+          }
+        </ul>
+      }
+      <p class="se-dirty-modal-hint">Your changes will be lost if you close without saving.</p>
+    </div>
+    <div dcModalFooter class="se-dirty-modal-footer">
+      <button type="button" class="se-dirty-btn danger" (click)="discardPendingDirtyClose()">
+        Discard
+      </button>
+      <div class="se-dirty-modal-footer-right">
+        <button
+          type="button"
+          class="se-dirty-btn"
+          data-autofocus="true"
+          (click)="cancelPendingDirtyClose()"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="se-dirty-btn primary"
+          (click)="saveAndClosePendingDirtyClose()"
+        >
+          Save &amp; Close
+        </button>
+      </div>
+    </div>
+  </dc-modal-dialog>
+</div>

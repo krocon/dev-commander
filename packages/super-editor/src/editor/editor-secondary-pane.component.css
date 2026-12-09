@@ -1,0 +1,11 @@
+.se-split-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 12px;
+  font-size: 11px;
+  color: var(--dc-text-muted);
+  background: var(--dc-bg-tabwell);
+  border-bottom: 1px solid var(--dc-border-subtle);
+}

@@ -363,7 +363,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     });
   }
 
-  async insertText(
+  insertText(
     bufferId: string,
     text: string,
     viewId: EditorViewId = 'primary',
@@ -392,35 +392,35 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     return this.insertText(bufferId, `\n${indent}`, viewId);
   }
 
-  async deleteBackward(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
+  deleteBackward(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
     return deleteBackwardInMemory(this, bufferId, viewId);
   }
-  async deleteForward(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
+  deleteForward(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
     return deleteForwardInMemory(this, bufferId, viewId);
   }
 
-  async setCaret(
+  setCaret(
     bufferId: string,
     position: EditorPosition,
     viewId: EditorViewId = 'primary',
   ): Promise<ViewportFrame> {
     return setCaretInMemory(this, bufferId, position, viewId);
   }
-  async addCaret(
+  addCaret(
     bufferId: string,
     position: EditorPosition,
     viewId: EditorViewId = 'primary',
   ): Promise<ViewportFrame> {
     return addCaretInMemory(this, bufferId, position, viewId);
   }
-  async toggleCaret(
+  toggleCaret(
     bufferId: string,
     position: EditorPosition,
     viewId: EditorViewId = 'primary',
   ): Promise<ViewportFrame> {
     return toggleCaretInMemory(this, bufferId, position, viewId);
   }
-  async setSelection(
+  setSelection(
     bufferId: string,
     anchor: EditorPosition,
     head: EditorPosition,
@@ -428,7 +428,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   ): Promise<ViewportFrame> {
     return setSelectionInMemory(this, bufferId, anchor, head, viewId);
   }
-  async setBlockSelection(
+  setBlockSelection(
     bufferId: string,
     anchor: EditorPosition,
     head: EditorPosition,
@@ -436,16 +436,13 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   ): Promise<ViewportFrame> {
     return setBlockSelectionInMemory(this, bufferId, anchor, head, viewId);
   }
-  async clearSecondaryCarets(
-    bufferId: string,
-    viewId: EditorViewId = 'primary',
-  ): Promise<ViewportFrame> {
+  clearSecondaryCarets(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
     return clearSecondaryCaretsInMemory(this, bufferId, viewId);
   }
-  async undoCursor(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
+  undoCursor(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
     return undoCursorInMemory(this, bufferId, viewId);
   }
-  async moveCarets(
+  moveCarets(
     bufferId: string,
     direction: MoveDirection,
     granularity: MoveGranularity,
@@ -454,26 +451,26 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   ): Promise<ViewportFrame> {
     return moveCaretsInMemory(this, bufferId, direction, granularity, extend, viewId);
   }
-  async insertWithAutoClose(
+  insertWithAutoClose(
     bufferId: string,
     ch: string,
     viewId: EditorViewId = 'primary',
   ): Promise<ViewportFrame> {
     return insertWithAutoCloseInMemory(this, bufferId, ch, viewId);
   }
-  async getSelectedText(
+  getSelectedText(
     bufferId: string,
     viewId: EditorViewId = 'primary',
   ): Promise<SelectionCopyPayload> {
     return getSelectedTextInMemory(this, bufferId, viewId);
   }
-  async cutSelection(
+  cutSelection(
     bufferId: string,
     viewId: EditorViewId = 'primary',
   ): Promise<SelectionCopyPayload & { readonly frame: ViewportFrame }> {
     return cutSelectionInMemory(this, bufferId, viewId);
   }
-  async pasteText(
+  pasteText(
     bufferId: string,
     text: string,
     wholeLine = false,
@@ -481,7 +478,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   ): Promise<ViewportFrame> {
     return pasteTextInMemory(this, bufferId, text, wholeLine, viewId);
   }
-  async moveSelectedText(
+  moveSelectedText(
     bufferId: string,
     targetPos: EditorPosition,
     copyOnly = false,
@@ -489,7 +486,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   ): Promise<ViewportFrame> {
     return moveSelectedTextInMemory(this, bufferId, targetPos, copyOnly, viewId);
   }
-  async replaceRange(
+  replaceRange(
     bufferId: string,
     start: EditorPosition,
     end: EditorPosition,
@@ -498,7 +495,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   ): Promise<ViewportFrame> {
     return replaceRangeInMemory(this, bufferId, start, end, text, viewId);
   }
-  async applyBatchEdits(
+  applyBatchEdits(
     bufferId: string,
     edits: readonly BatchTextEdit[],
     primaryIndex?: number,
@@ -569,10 +566,10 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     return runOperationSyncInMemory(this, buf, operation);
   }
 
-  async search(bufferId: string, query: string, options: SearchOptions): Promise<SearchMatch[]> {
+  search(bufferId: string, query: string, options: SearchOptions): Promise<SearchMatch[]> {
     return searchInMemory(this, bufferId, query, options);
   }
-  async replaceAll(
+  replaceAll(
     bufferId: string,
     query: string,
     replacement: string,
@@ -605,6 +602,9 @@ export class InMemoryEditorBackend implements EditorBackendApi {
 
   async setVimEnabled(bufferId: string, enabled: boolean): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
+    if (buf.vimEnabled === enabled) {
+      return this.frameFromLastViewport(buf);
+    }
     buf.vimEnabled = enabled;
     buf.vimMode = 'normal';
     buf.vimPendingKeys = '';
@@ -614,7 +614,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     return this.frameFromLastViewport(buf);
   }
 
-  async handleVimKey(
+  handleVimKey(
     bufferId: string,
     input: VimKeyInput,
     viewId: EditorViewId = 'primary',
@@ -715,7 +715,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     return result;
   }
 
-  async getBracketColors(
+  getBracketColors(
     bufferId: string,
     firstLine: number,
     visibleRows: number,
@@ -756,7 +756,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     return this.frameFromLastViewport(buf);
   }
 
-  async completeWords(bufferId: string, prefix: string, limit = 12): Promise<string[]> {
+  completeWords(bufferId: string, prefix: string, limit = 12): Promise<string[]> {
     return completeWordsInMemory(this, bufferId, prefix, limit);
   }
 

@@ -1,0 +1,39 @@
+.se-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 12px 3px;
+  min-height: var(--dc-statusbar-h);
+  font-size: 11px;
+  color: var(--dc-text-muted);
+  background: var(--ed-bg);
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.se-status::-webkit-scrollbar {
+  display: none;
+}
+
+.se-status-left,
+.se-status-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.se-status-accent {
+  color: var(--dc-accent);
+  font-weight: 600;
+}
+
+.se-status-btn {
+  padding: 2px 6px;
+}
+
+.se-status-btn.active {
+  font-weight: 600;
+}
