@@ -243,7 +243,17 @@ pub fn resolve_confined_relative_path(root: &Path, candidate: &Path) -> DcResult
 
 /// Atomically writes `bytes` to `path` by writing to a sibling temp file, preserving Unix
 /// permissions and symlinks, syncing file + parent directory, and renaming.
+/// Atomically writes `bytes` to `path` via a same-directory temp file, fsync, and rename.
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> DcResult<()> {
+    atomic_write_with(path, |writer| writer.write_all(bytes))
+}
+
+/// Atomically writes streamed output from `write_fn` into `path` via a same-directory temp file,
+/// buffered 128 KiB writer, fsync, and rename without materializing large files in memory.
+pub fn atomic_write_with<F>(path: &Path, write_fn: F) -> DcResult<()>
+where
+    F: FnOnce(&mut std::io::BufWriter<File>) -> std::io::Result<()>,
+{
     if path.as_os_str().is_empty() {
         return Err(DcError::new(
             DcErrorCode::InvalidPath,
@@ -283,14 +293,20 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> DcResult<()> {
     let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
 
     let write_res = (|| -> DcResult<()> {
-        let mut file = File::create(&tmp_path).map_err(|err| DcError::from_io(err, &tmp_path))?;
+        let file = File::create(&tmp_path).map_err(|err| DcError::from_io(err, &tmp_path))?;
         #[cfg(unix)]
         if let Some(perms) = existing_perms {
             file.set_permissions(perms)
                 .map_err(|err| DcError::from_io(err, &tmp_path))?;
         }
-        file.write_all(bytes)
+        let mut writer = std::io::BufWriter::with_capacity(128 * 1024, file);
+        write_fn(&mut writer).map_err(|err| DcError::from_io(err, &tmp_path))?;
+        writer
+            .flush()
             .map_err(|err| DcError::from_io(err, &tmp_path))?;
+        let file = writer
+            .into_inner()
+            .map_err(|err| DcError::from_io(err.into_error(), &tmp_path))?;
         file.sync_all()
             .map_err(|err| DcError::from_io(err, &tmp_path))?;
         Ok(())

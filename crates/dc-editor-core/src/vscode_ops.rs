@@ -1255,8 +1255,7 @@ fn compute_moved_position(
     let line_count = doc.line_count();
     let line = pos.line.clamp(1, line_count);
     let line_idx = line - 1;
-    let line_text = doc.line_text(line_idx);
-    let line_len = line_text.chars().count();
+    let line_len = doc.line_len_chars(line_idx);
     let col = pos.column.clamp(1, line_len + 1);
 
     // Document boundaries override direction/granularity cleanly.
@@ -1274,11 +1273,12 @@ fn compute_moved_position(
         return EditorPosition::new(line_count, last_len + 1);
     }
 
-    // Smart Home / Line Start
+    // Smart Home / Line Start (bounded prefix scan — O(log N) on 50 MB single lines)
     if dir == MoveDirection::LineStart
         || (granularity == MoveGranularity::Line && dir == MoveDirection::Left)
     {
-        let first_non_ws = line_text
+        let prefix = doc.line_prefix_chars(line_idx, 256);
+        let first_non_ws = prefix
             .chars()
             .take_while(|c| *c == ' ' || *c == '\t')
             .count()
@@ -1298,27 +1298,46 @@ fn compute_moved_position(
         return EditorPosition::new(line, line_len + 1);
     }
 
+    // Vertical moves never need the current line's string at all.
     match dir {
         MoveDirection::Up => {
-            if line > 1 {
+            return if line > 1 {
                 let prev_len = doc.line_len_chars(line_idx - 1);
                 EditorPosition::new(line - 1, col.min(prev_len + 1))
             } else {
                 EditorPosition::new(1, col)
-            }
+            };
         }
         MoveDirection::Down => {
-            if line < line_count {
+            return if line < line_count {
                 let next_len = doc.line_len_chars(line_idx + 1);
                 EditorPosition::new(line + 1, col.min(next_len + 1))
             } else {
                 EditorPosition::new(line, col)
-            }
+            };
         }
+        _ => {}
+    }
+
+    // Local bounded window around `col` so ultra-long single lines (50 MB) stay O(log N).
+    const WINDOW_RADIUS: usize = 512;
+    let col0 = col.saturating_sub(1);
+    let win_start = col0.saturating_sub(WINDOW_RADIUS);
+    let win_end = col0.saturating_add(WINDOW_RADIUS).min(line_len);
+    let line_slice = doc.rope().line(line_idx);
+    let win_text = if win_start < win_end {
+        line_slice.slice(win_start..win_end).to_string()
+    } else {
+        String::new()
+    };
+    let rel_col = col0.saturating_sub(win_start) + 1;
+
+    match dir {
         MoveDirection::Left => match granularity {
             MoveGranularity::Char => {
                 if col > 1 {
-                    EditorPosition::new(line, prev_grapheme_col(&line_text, col))
+                    let prev_rel = prev_grapheme_col(&win_text, rel_col);
+                    EditorPosition::new(line, win_start + prev_rel)
                 } else if line > 1 {
                     let prev_len = doc.line_len_chars(line_idx - 1);
                     EditorPosition::new(line - 1, prev_len + 1)
@@ -1335,9 +1354,9 @@ fn compute_moved_position(
                         EditorPosition::new(1, 1)
                     }
                 } else {
-                    let chars: Vec<char> = line_text.chars().collect();
-                    let next_idx = prev_word_boundary(&chars, col - 1);
-                    EditorPosition::new(line, next_idx + 1)
+                    let chars: Vec<char> = win_text.chars().collect();
+                    let next_idx = prev_word_boundary(&chars, rel_col.saturating_sub(1));
+                    EditorPosition::new(line, win_start + next_idx + 1)
                 }
             }
             MoveGranularity::Subword => {
@@ -1349,9 +1368,9 @@ fn compute_moved_position(
                         EditorPosition::new(1, 1)
                     }
                 } else {
-                    let chars: Vec<char> = line_text.chars().collect();
-                    let next_idx = prev_subword_boundary(&chars, col - 1);
-                    EditorPosition::new(line, next_idx + 1)
+                    let chars: Vec<char> = win_text.chars().collect();
+                    let next_idx = prev_subword_boundary(&chars, rel_col.saturating_sub(1));
+                    EditorPosition::new(line, win_start + next_idx + 1)
                 }
             }
             MoveGranularity::Line | MoveGranularity::Document => EditorPosition::new(line, 1),
@@ -1359,7 +1378,8 @@ fn compute_moved_position(
         MoveDirection::Right => match granularity {
             MoveGranularity::Char => {
                 if col <= line_len {
-                    EditorPosition::new(line, next_grapheme_col(&line_text, col))
+                    let next_rel = next_grapheme_col(&win_text, rel_col);
+                    EditorPosition::new(line, (win_start + next_rel).min(line_len + 1))
                 } else if line < line_count {
                     EditorPosition::new(line + 1, 1)
                 } else {
@@ -1374,9 +1394,9 @@ fn compute_moved_position(
                         EditorPosition::new(line, line_len + 1)
                     }
                 } else {
-                    let chars: Vec<char> = line_text.chars().collect();
-                    let next_idx = next_word_boundary(&chars, col - 1);
-                    EditorPosition::new(line, next_idx + 1)
+                    let chars: Vec<char> = win_text.chars().collect();
+                    let next_idx = next_word_boundary(&chars, rel_col.saturating_sub(1));
+                    EditorPosition::new(line, (win_start + next_idx + 1).min(line_len + 1))
                 }
             }
             MoveGranularity::Subword => {
@@ -1387,16 +1407,18 @@ fn compute_moved_position(
                         EditorPosition::new(line, line_len + 1)
                     }
                 } else {
-                    let chars: Vec<char> = line_text.chars().collect();
-                    let next_idx = next_subword_boundary(&chars, col - 1);
-                    EditorPosition::new(line, next_idx + 1)
+                    let chars: Vec<char> = win_text.chars().collect();
+                    let next_idx = next_subword_boundary(&chars, rel_col.saturating_sub(1));
+                    EditorPosition::new(line, (win_start + next_idx + 1).min(line_len + 1))
                 }
             }
             MoveGranularity::Line | MoveGranularity::Document => {
                 EditorPosition::new(line, line_len + 1)
             }
         },
-        MoveDirection::LineStart
+        MoveDirection::Up
+        | MoveDirection::Down
+        | MoveDirection::LineStart
         | MoveDirection::LineEnd
         | MoveDirection::DocStart
         | MoveDirection::DocEnd => pos,

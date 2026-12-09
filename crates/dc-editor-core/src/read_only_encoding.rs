@@ -13,6 +13,30 @@ pub const DEFAULT_LARGE_FILE_MAX_BYTES: usize = 20 * 1024 * 1024;
 /// Default large-file line threshold (500,000 lines).
 pub const DEFAULT_LARGE_FILE_MAX_LINES: usize = 500_000;
 
+/// Byte threshold for Elevated tier (async Tree-sitter, no full-text IPC, folds/brackets stay active).
+pub const ELEVATED_FILE_MAX_BYTES: usize = 1024 * 1024;
+
+/// Line threshold for Elevated tier (above 50k lines, folds/brackets switch to viewport windows).
+pub const ELEVATED_FILE_MAX_LINES: usize = 50_000;
+
+/// Byte threshold for Extreme tier (100 MiB).
+pub const EXTREME_FILE_MAX_BYTES: usize = 100 * 1024 * 1024;
+
+/// Line threshold for Extreme tier (2,000,000 lines).
+pub const EXTREME_FILE_MAX_LINES: usize = 2_000_000;
+
+/// Single-line length threshold above which word wrap is automatically disabled.
+pub const LONG_LINE_WRAP_THRESHOLD: usize = 20_000;
+
+/// Single-line length threshold above which full-line features (brackets/folding/minimap) are disabled.
+pub const LONG_LINE_FEATURE_THRESHOLD: usize = 100_000;
+
+/// Maximum byte size for synchronous Tree-sitter incremental reparsing inside edit calls.
+pub const SYNC_TREESITTER_MAX_BYTES: usize = 256 * 1024;
+
+/// Maximum byte size for asynchronous cancellable background Tree-sitter parsing.
+pub const ASYNC_TREESITTER_MAX_BYTES: usize = 4 * 1024 * 1024;
+
 /// Reason a buffer is locked into read-only mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -376,6 +400,133 @@ pub fn evaluate_large_file_guardrails(
         disable_word_wrap: active,
         disable_semantic_tokens: active,
         disable_live_linting: active,
+        banner_message,
+    }
+}
+
+/// Graded performance tier for large or ultra-long-line files (Prompt 021).
+///
+/// Replaces the flat 10,000-line frontend cutoff with a single Rust-owned source of truth
+/// that degrades expensive capabilities incrementally while keeping editing and viewport
+/// features responsive up to 100+ MB and 50+ MB single lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LargeFileTier {
+    #[default]
+    Standard,
+    Elevated,
+    Large,
+    Extreme,
+}
+
+/// Single-source-of-truth per-feature degradation profile embedded in `ViewportFrame` and `BufferSummaryDto`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LargeFileProfile {
+    pub tier: LargeFileTier,
+    pub active: bool,
+    pub byte_len: usize,
+    pub line_count: usize,
+    pub max_line_chars: usize,
+    pub async_treesitter: bool,
+    pub disable_treesitter: bool,
+    pub disable_full_text_sync: bool,
+    pub disable_lsp_sync: bool,
+    pub disable_semantic_tokens: bool,
+    pub disable_folding: bool,
+    pub disable_brackets: bool,
+    pub disable_minimap: bool,
+    pub disable_word_wrap: bool,
+    pub disable_live_linting: bool,
+    pub viewport_folds_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub banner_message: Option<String>,
+}
+
+impl Default for LargeFileProfile {
+    fn default() -> Self {
+        evaluate_large_file_profile(0, 1, 0)
+    }
+}
+
+/// Evaluates the graded `LargeFileProfile` from buffer byte size, line count, and sampled max line length.
+#[must_use]
+pub fn evaluate_large_file_profile(
+    byte_len: usize,
+    line_count: usize,
+    max_line_chars: usize,
+) -> LargeFileProfile {
+    let ultra_long_line = max_line_chars > LONG_LINE_FEATURE_THRESHOLD;
+    let long_line = max_line_chars > LONG_LINE_WRAP_THRESHOLD;
+
+    let tier = if byte_len >= EXTREME_FILE_MAX_BYTES || line_count >= EXTREME_FILE_MAX_LINES {
+        LargeFileTier::Extreme
+    } else if byte_len >= DEFAULT_LARGE_FILE_MAX_BYTES
+        || line_count >= DEFAULT_LARGE_FILE_MAX_LINES
+        || ultra_long_line
+    {
+        LargeFileTier::Large
+    } else if byte_len >= ELEVATED_FILE_MAX_BYTES
+        || line_count >= ELEVATED_FILE_MAX_LINES
+        || long_line
+    {
+        LargeFileTier::Elevated
+    } else {
+        LargeFileTier::Standard
+    };
+
+    let active = tier != LargeFileTier::Standard;
+    let disable_treesitter = matches!(tier, LargeFileTier::Large | LargeFileTier::Extreme)
+        || byte_len > ASYNC_TREESITTER_MAX_BYTES
+        || ultra_long_line;
+    let async_treesitter = !disable_treesitter && byte_len > SYNC_TREESITTER_MAX_BYTES;
+    let disable_full_text_sync = active;
+    let disable_lsp_sync = matches!(tier, LargeFileTier::Large | LargeFileTier::Extreme);
+    let disable_semantic_tokens = matches!(tier, LargeFileTier::Large | LargeFileTier::Extreme);
+    let disable_folding = tier == LargeFileTier::Extreme || ultra_long_line;
+    let disable_brackets = tier == LargeFileTier::Extreme || ultra_long_line;
+    let disable_minimap = tier == LargeFileTier::Extreme || ultra_long_line;
+    let disable_word_wrap =
+        matches!(tier, LargeFileTier::Large | LargeFileTier::Extreme) || long_line;
+    let disable_live_linting = matches!(tier, LargeFileTier::Large | LargeFileTier::Extreme);
+    let viewport_folds_only =
+        matches!(tier, LargeFileTier::Elevated | LargeFileTier::Large) && !disable_folding;
+
+    let size_mb = (byte_len as f64) / (1024.0 * 1024.0);
+    let banner_message = match tier {
+        LargeFileTier::Standard => None,
+        LargeFileTier::Elevated => Some(format!(
+            "Elevated performance mode ({size_mb:.1} MB, {line_count} lines): folding, brackets, and sampled minimap stay active; Tree-sitter runs asynchronously."
+        )),
+        LargeFileTier::Large if ultra_long_line => Some(format!(
+            "Long-line virtualization active ({size_mb:.1} MB, max line {max_line_chars} chars): horizontal viewport slicing enabled; word wrap, LSP sync, and minimap paused."
+        )),
+        LargeFileTier::Large => Some(format!(
+            "Large file mode active ({size_mb:.1} MB, {line_count} lines): viewport highlighting, folding, and brackets active; LSP sync, word wrap, and Tree-sitter paused."
+        )),
+        LargeFileTier::Extreme => Some(format!(
+            "Extreme file mode active ({size_mb:.1} MB, {line_count} lines): O(viewport) streaming lexer active; folding, brackets, minimap, word wrap, and LSP sync paused."
+        )),
+    };
+
+    LargeFileProfile {
+        tier,
+        active,
+        byte_len,
+        line_count,
+        max_line_chars,
+        async_treesitter,
+        disable_treesitter,
+        disable_full_text_sync,
+        disable_lsp_sync,
+        disable_semantic_tokens,
+        disable_folding,
+        disable_brackets,
+        disable_minimap,
+        disable_word_wrap,
+        disable_live_linting,
+        viewport_folds_only,
         banner_message,
     }
 }

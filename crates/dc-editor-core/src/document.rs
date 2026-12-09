@@ -3,13 +3,13 @@
 //! Derived from `krocon/editlicious` (MIT) (`ed-core/src/document/`).
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes};
+use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes, atomic_write_with};
 use encoding_rs::{EUC_KR, Encoding, GB18030, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
 use ropey::{Rope, RopeBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -133,6 +133,60 @@ pub fn detect_line_ending(text: &str) -> LineEnding {
 }
 
 /// Detects BOM or character encoding from raw file bytes and decodes into a Rust `String`.
+/// Atomically streams a `ropey::Rope` snapshot to `target` without materializing a full-file
+/// `String` for UTF-8 / UTF-8-BOM files (safe for 100+ MB files outside any session lock).
+pub fn save_rope_atomic(
+    rope: &Rope,
+    target: &Path,
+    encoding: EncodingKind,
+    line_ending: LineEnding,
+) -> DcResult<()> {
+    match encoding {
+        EncodingKind::Utf8 | EncodingKind::Utf8Bom => atomic_write_with(target, |writer| {
+            if encoding == EncodingKind::Utf8Bom {
+                writer.write_all(&[0xEF, 0xBB, 0xBF])?;
+            }
+            match line_ending {
+                LineEnding::Lf => {
+                    for chunk in rope.chunks() {
+                        writer.write_all(chunk.as_bytes())?;
+                    }
+                }
+                LineEnding::Crlf => {
+                    let mut buf = Vec::with_capacity(8192);
+                    for chunk in rope.chunks() {
+                        buf.clear();
+                        for &b in chunk.as_bytes() {
+                            if b == b'\n' {
+                                buf.extend_from_slice(b"\r\n");
+                            } else {
+                                buf.push(b);
+                            }
+                        }
+                        writer.write_all(&buf)?;
+                    }
+                }
+                LineEnding::Cr => {
+                    let mut buf = Vec::with_capacity(8192);
+                    for chunk in rope.chunks() {
+                        buf.clear();
+                        for &b in chunk.as_bytes() {
+                            buf.push(if b == b'\n' { b'\r' } else { b });
+                        }
+                        writer.write_all(&buf)?;
+                    }
+                }
+            }
+            Ok(())
+        }),
+        _ => {
+            let full_text = rope.to_string();
+            let bytes = encode_text(&full_text, encoding, line_ending);
+            atomic_write_bytes(target, &bytes)
+        }
+    }
+}
+
 pub fn decode_bytes(raw: &[u8]) -> (String, EncodingKind) {
     let (encoding, bom_len) = detect_encoding_from_sample(raw, true);
     let body = &raw[bom_len.min(raw.len())..];
@@ -781,7 +835,8 @@ impl Document {
         })
     }
 
-    /// Saves the document atomically using `dc_core::atomic_write_bytes`.
+    /// Saves the document atomically using chunked Rope streaming (zero full-file String allocation
+    /// for UTF-8/UTF-8-BOM files).
     pub fn atomic_save(&mut self, target: Option<&Path>) -> DcResult<()> {
         let save_path = match target {
             Some(path) => path.to_path_buf(),
@@ -793,14 +848,25 @@ impl Document {
             })?,
         };
 
-        let full_text = self.text();
-        let bytes = encode_text(&full_text, self.encoding, self.line_ending);
-        atomic_write_bytes(&save_path, &bytes)?;
+        save_rope_atomic(&self.rope, &save_path, self.encoding, self.line_ending)?;
 
         self.path = Some(save_path);
         self.saved_state_id = self.state_id;
         self.undo.break_group();
         Ok(())
+    }
+
+    /// Marks the document saved at `saved_path` only if its revision still matches
+    /// `expected_revision` (used after an unlocked snapshot save so concurrent edits remain dirty).
+    pub fn mark_saved_at_revision(&mut self, saved_path: PathBuf, expected_revision: u64) -> bool {
+        self.path = Some(saved_path);
+        if self.revision == expected_revision {
+            self.saved_state_id = self.state_id;
+            self.undo.break_group();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn rope(&self) -> &Rope {
@@ -873,6 +939,43 @@ impl Document {
 
     pub fn text(&self) -> String {
         self.rope.to_string()
+    }
+
+    /// Returns up to `max_chars` prefix characters of 0-based `line_idx` without allocating the
+    /// entire line (O(log N + max_chars), safe for 50+ MB single lines).
+    pub fn line_prefix_chars(&self, line_idx: usize, max_chars: usize) -> String {
+        if line_idx >= self.rope.len_lines() || max_chars == 0 {
+            return String::new();
+        }
+        let slice = self.rope.line(line_idx);
+        let take = slice.len_chars().min(max_chars);
+        let mut owned = slice.slice(..take).to_string();
+        while owned.ends_with('\n') || owned.ends_with('\r') {
+            owned.pop();
+        }
+        owned
+    }
+
+    /// Samples up to 256 lines (head, middle, tail) in O(log N) to estimate maximum line length
+    /// without scanning an entire multi-million-line file.
+    #[must_use]
+    pub fn sampled_max_line_chars(&self) -> usize {
+        let total = self.line_count();
+        let mut max_len = 0_usize;
+        let head = total.min(128);
+        for i in 0..head {
+            max_len = max_len.max(self.line_len_chars(i));
+        }
+        if total > 128 {
+            let mid = total / 2;
+            for i in mid.saturating_sub(32)..total.min(mid.saturating_add(32)) {
+                max_len = max_len.max(self.line_len_chars(i));
+            }
+            for i in total.saturating_sub(64)..total {
+                max_len = max_len.max(self.line_len_chars(i));
+            }
+        }
+        max_len
     }
 
     /// Returns the 0-based line content without trailing `\n` or `\r`.

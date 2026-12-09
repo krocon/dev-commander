@@ -40,7 +40,7 @@ pub use ast::{
 };
 pub use brackets::{
     BracketColorSpan, MatchingBracketPair, compute_bracket_color_spans, compute_linked_tag_edit,
-    find_matching_bracket,
+    compute_viewport_brackets_and_match, find_matching_bracket,
 };
 pub use deco::{
     Bias, Decoration, DecorationKind, DecorationOnEdit, DecorationStore, EditMap, FrameDecoration,
@@ -48,7 +48,7 @@ pub use deco::{
 pub use document::{
     CoalesceKind, Document, DocumentChangeRecord, DocumentMutationEvent, EditChange, EditDelta,
     EditTransaction, EditorPosition, EncodingKind, LineEnding, RecentEditEntry, UndoStack,
-    decode_bytes, detect_line_ending, encode_text,
+    decode_bytes, detect_line_ending, encode_text, save_rope_atomic,
 };
 pub use expected_type::{
     ExpectedTypeCategory, ExpectedTypeContextKind, ExpectedTypeHint, analyze_expected_type,
@@ -60,7 +60,9 @@ pub use extras::{
     detect_runnable_script, expand_snippet, extract_css_colors, toggle_block_comment,
     toggle_line_comment,
 };
-pub use folding::{FoldKind, FoldRange, FoldingState, compute_fold_ranges};
+pub use folding::{
+    FoldKind, FoldRange, FoldingState, compute_fold_ranges, compute_fold_ranges_windowed,
+};
 pub use gutter::{
     GutterIconKind, GutterMarker, LineNumberMode, OverviewStripeKind, ScrollbarStripe,
     compute_gutter_display_number, compute_overview_stripes, extract_gutter_markers,
@@ -96,13 +98,18 @@ pub use postfix::{
     expand_postfix_with_ast,
 };
 pub use read_only_encoding::{
-    DEFAULT_LARGE_FILE_MAX_BYTES, DEFAULT_LARGE_FILE_MAX_LINES, EncodingConversionResult,
-    EncodingLossIssue, ExtendedEncoding, LargeFileGuardrailConfig, LargeFileGuardrailStatus,
-    ReadOnlyReason, decode_with_encoding, detect_read_only_reason, encode_with_loss_check,
-    evaluate_large_file_guardrails, is_library_readonly_path,
+    ASYNC_TREESITTER_MAX_BYTES, DEFAULT_LARGE_FILE_MAX_BYTES, DEFAULT_LARGE_FILE_MAX_LINES,
+    ELEVATED_FILE_MAX_BYTES, ELEVATED_FILE_MAX_LINES, EXTREME_FILE_MAX_BYTES,
+    EXTREME_FILE_MAX_LINES, EncodingConversionResult, EncodingLossIssue, ExtendedEncoding,
+    LONG_LINE_FEATURE_THRESHOLD, LONG_LINE_WRAP_THRESHOLD, LargeFileGuardrailConfig,
+    LargeFileGuardrailStatus, LargeFileProfile, LargeFileTier, ReadOnlyReason,
+    SYNC_TREESITTER_MAX_BYTES, decode_with_encoding, detect_read_only_reason,
+    encode_with_loss_check, evaluate_large_file_guardrails, evaluate_large_file_profile,
+    is_library_readonly_path,
 };
 pub use search::{
     SearchMatch, SearchOptions, replace_all, replace_match, search_document, search_in_selection,
+    search_rope,
 };
 pub use semantic::{
     CompletionCandidate, CompletionCaseSensitivity, CompletionFrecencyScorer, FrecencyEntry,
@@ -112,8 +119,9 @@ pub use semantic::{
     convert_syntax, decode_semantic_tokens_data, merge_semantic_over_syntax, plan_move_symbol,
 };
 pub use session::{
-    BatchTextEdit, Caret, EditorSession, FrameLine, FrameSpan, IndentStyle, ScrollOffset,
-    ViewportFrame, grapheme_display_width, next_grapheme_col, prev_grapheme_col,
+    BatchTextEdit, Caret, EditorDerivedEvent, EditorSession, EditorSessionHandle,
+    EditorSessionStore, FrameLine, FrameSpan, IndentStyle, ScrollOffset, ViewportFrame,
+    grapheme_display_width, minimap_slice_from_rope, next_grapheme_col, prev_grapheme_col,
     slice_visible_columns,
 };
 pub use snippets::{
@@ -124,8 +132,9 @@ pub use ssr::{SsrMatch, structural_replace, structural_search};
 pub use statement_complete::{StatementCompletionEdit, complete_current_statement};
 pub use sticky::{StickyLine, compute_sticky_lines};
 pub use treesitter::{
-    EnclosingBlockRange, IncrementalTsState, MAX_TREESITTER_BYTES, parse_with_tree_sitter,
-    ts_compute_bracket_color_spans, ts_enclosing_block, ts_highlight_line, ts_language_for,
+    BackgroundParseJob, EnclosingBlockRange, IncrementalTsState, MAX_TREESITTER_BYTES,
+    parse_rope_snapshot_cancellable, parse_with_tree_sitter, ts_compute_bracket_color_spans,
+    ts_enclosing_block, ts_highlight_line, ts_language_for,
 };
 pub use vscode_ops::{
     CaseTransformKind, MoveDirection, MoveGranularity, add_cursor_above, add_cursor_below,

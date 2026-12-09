@@ -12,9 +12,11 @@ use crate::language_pack::{
     CompiledLanguagePack, extract_ast_nodes_with_pack_query, get_or_load_wasm_pack,
     pack_id_for_language_id, parse_rope_with_wasm_pack, parse_str_with_wasm_pack, with_wasm_parser,
 };
+use crate::read_only_encoding::{ASYNC_TREESITTER_MAX_BYTES, SYNC_TREESITTER_MAX_BYTES};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tree_sitter::{InputEdit, Language, Node, Parser, Point, Tree};
+use std::sync::atomic::{AtomicU64, Ordering};
+use tree_sitter::{InputEdit, Language, Node, ParseOptions, Parser, Point, Tree};
 
 /// Semantic Tree-sitter enclosing block anchored by exact Rope positions and byte offsets.
 /// Used by Inline-Edit without selection to edit the enclosing function, class, or block node.
@@ -32,9 +34,9 @@ pub struct EnclosingBlockRange {
     pub buffer_version: u64,
 }
 
-/// Guardrail above which eager Tree-sitter full parsing is deferred so huge multi-MB files
-/// stay within the `< 5 ms` viewport frame budget.
-pub const MAX_TREESITTER_BYTES: usize = 2 * 1024 * 1024;
+/// Guardrail above which Tree-sitter parsing is skipped in favor of O(viewport) lexing
+/// so huge multi-MB files stay within the `< 5 ms` viewport frame budget.
+pub const MAX_TREESITTER_BYTES: usize = ASYNC_TREESITTER_MAX_BYTES;
 
 /// Returns the compiled-in native Tree-sitter [`Language`] grammar for `lang`, if available.
 ///
@@ -133,13 +135,39 @@ pub fn incremental_reparse_text(
 }
 
 /// Incremental Tree-sitter session cache attached to an [`crate::EditorSession`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct IncrementalTsState {
     language: LanguageId,
     pack_id: Option<String>,
     compiled_pack: Option<Arc<CompiledLanguagePack>>,
     tree: Option<Arc<Tree>>,
     dirty: bool,
+    parse_generation: Arc<AtomicU64>,
+}
+
+impl Default for IncrementalTsState {
+    fn default() -> Self {
+        Self {
+            language: LanguageId::PlainText,
+            pack_id: None,
+            compiled_pack: None,
+            tree: None,
+            dirty: false,
+            parse_generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+}
+
+/// Snapshot needed to run a cancellable background Tree-sitter parse outside any session lock.
+#[derive(Debug, Clone)]
+pub struct BackgroundParseJob {
+    pub rope: ropey::Rope,
+    pub language: LanguageId,
+    pub pack_id: Option<String>,
+    pub old_tree: Option<Arc<Tree>>,
+    pub generation_counter: Arc<AtomicU64>,
+    pub expected_generation: u64,
+    pub document_revision: u64,
 }
 
 impl IncrementalTsState {
@@ -152,6 +180,7 @@ impl IncrementalTsState {
             compiled_pack: None,
             tree: None,
             dirty: true,
+            parse_generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -165,7 +194,24 @@ impl IncrementalTsState {
             compiled_pack: None,
             tree: None,
             dirty: true,
+            parse_generation: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    pub fn bump_generation(&self) -> u64 {
+        self.parse_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1)
+    }
+
+    #[must_use]
+    pub fn current_generation(&self) -> u64 {
+        self.parse_generation.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn generation_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.parse_generation)
     }
 
     pub fn set_language(&mut self, language: LanguageId) {
@@ -176,6 +222,7 @@ impl IncrementalTsState {
             self.compiled_pack = None;
             self.tree = None;
             self.dirty = true;
+            let _ = self.bump_generation();
         }
     }
 
@@ -187,6 +234,7 @@ impl IncrementalTsState {
             self.compiled_pack = None;
             self.tree = None;
             self.dirty = true;
+            let _ = self.bump_generation();
         }
     }
 
@@ -194,11 +242,17 @@ impl IncrementalTsState {
         self.compiled_pack = None;
         self.tree = None;
         self.dirty = true;
+        let _ = self.bump_generation();
     }
 
     #[must_use]
     pub fn tree(&self) -> Option<&Tree> {
         self.tree.as_deref()
+    }
+
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
     }
 
     #[must_use]
@@ -209,6 +263,49 @@ impl IncrementalTsState {
     #[must_use]
     pub fn compiled_pack(&self) -> Option<&CompiledLanguagePack> {
         self.compiled_pack.as_deref()
+    }
+
+    /// Returns `true` when `doc` should be parsed asynchronously in a background task rather than
+    /// blocking the interactive open/edit IPC call.
+    #[must_use]
+    pub fn should_parse_async(&self, doc: &Document) -> bool {
+        let bytes = doc.len_bytes();
+        bytes > SYNC_TREESITTER_MAX_BYTES
+            && bytes <= MAX_TREESITTER_BYTES
+            && (ts_language_for(self.language).is_some() || self.pack_id.is_some())
+    }
+
+    /// Captures a lock-free background parse job when `self.dirty` is set for an async-tier buffer.
+    #[must_use]
+    pub fn prepare_background_parse(&self, doc: &Document) -> Option<BackgroundParseJob> {
+        if !self.dirty || !self.should_parse_async(doc) {
+            return None;
+        }
+        Some(BackgroundParseJob {
+            rope: doc.rope().clone(),
+            language: self.language,
+            pack_id: self.pack_id.clone(),
+            old_tree: self.tree.clone(),
+            generation_counter: Arc::clone(&self.parse_generation),
+            expected_generation: self.current_generation(),
+            document_revision: doc.revision(),
+        })
+    }
+
+    /// Installs a background-parsed tree ONLY if no newer edit has bumped `parse_generation`.
+    pub fn install_background_tree(
+        &mut self,
+        expected_generation: u64,
+        compiled_pack: Option<Arc<CompiledLanguagePack>>,
+        tree: Arc<Tree>,
+    ) -> bool {
+        if self.current_generation() != expected_generation {
+            return false;
+        }
+        self.compiled_pack = compiled_pack;
+        self.tree = Some(tree);
+        self.dirty = false;
+        true
     }
 
     /// Snapshot `(start_byte, old_end_byte, start_point, old_end_point)` BEFORE applying edits
@@ -234,15 +331,21 @@ impl IncrementalTsState {
         Some((start_byte, old_end_byte, start_point, old_end_point))
     }
 
-    /// Commits a Rope edit via `Tree::edit` and immediately reparses incrementally.
+    /// Commits a Rope edit via `Tree::edit`.
+    ///
+    /// Small buffers (`<= SYNC_TREESITTER_MAX_BYTES`) reparse immediately (< 0.5 ms);
+    /// medium/large buffers (`256 KiB .. 4 MiB`) bump `parse_generation` (cancelling any in-flight
+    /// background parse) and defer the reparse to an async background task so typing stays `< 16 ms`.
     pub fn commit_rope_edit(
         &mut self,
         new_doc: &Document,
         pre: Option<(usize, usize, Point, Point)>,
         new_end_char: usize,
     ) {
+        let _ = self.bump_generation();
         if new_doc.len_bytes() > MAX_TREESITTER_BYTES {
             self.tree = None;
+            self.compiled_pack = None;
             self.dirty = false;
             return;
         }
@@ -265,11 +368,29 @@ impl IncrementalTsState {
             self.tree = Some(Arc::new(cloned));
         }
         self.dirty = true;
-        let _ = self.ensure_parsed(new_doc);
+        if new_doc.len_bytes() <= SYNC_TREESITTER_MAX_BYTES {
+            let _ = self.ensure_parsed(new_doc);
+        }
     }
 
     /// Ensures the cached Tree-sitter [`Tree`] is up to date with `doc`, streaming directly
     /// from `ropey::Rope` slices without allocating a full-document copy.
+    ///
+    /// For files above `SYNC_TREESITTER_MAX_BYTES`, use `ensure_parsed_if_sync` on the interactive
+    /// path and run [`parse_rope_snapshot_cancellable`] in the background.
+    pub fn ensure_parsed_if_sync(&mut self, doc: &Document) -> Option<&Tree> {
+        if doc.len_bytes() > SYNC_TREESITTER_MAX_BYTES {
+            if doc.len_bytes() > MAX_TREESITTER_BYTES {
+                self.tree = None;
+                self.compiled_pack = None;
+                self.dirty = false;
+            }
+            return self.tree.as_deref();
+        }
+        self.ensure_parsed(doc)
+    }
+
+    /// Synchronously ensures the cached Tree-sitter [`Tree`] is parsed (up to `MAX_TREESITTER_BYTES`).
     pub fn ensure_parsed(&mut self, doc: &Document) -> Option<&Tree> {
         if doc.len_bytes() > MAX_TREESITTER_BYTES {
             self.tree = None;
@@ -313,6 +434,58 @@ impl IncrementalTsState {
         self.dirty = false;
         self.tree.as_deref()
     }
+}
+
+/// Runs a cancellable Tree-sitter parse on an O(1)-cloned `Rope` snapshot outside any session lock.
+///
+/// Checks `job.generation_counter` via Tree-sitter's native `ParseOptions::progress_callback` so a
+/// newer keystroke aborts an in-flight parse immediately and returns `None`.
+pub fn parse_rope_snapshot_cancellable(
+    job: &BackgroundParseJob,
+) -> Option<(Option<Arc<CompiledLanguagePack>>, Arc<Tree>)> {
+    if job.rope.len_bytes() > MAX_TREESITTER_BYTES {
+        return None;
+    }
+    if job.generation_counter.load(Ordering::Acquire) != job.expected_generation {
+        return None;
+    }
+
+    let rope = &job.rope;
+    let old = job.old_tree.as_deref();
+
+    if let Some(pack_id) = job.pack_id.as_deref()
+        && let Ok(Some((pack, parsed))) = parse_rope_with_wasm_pack(pack_id, rope, old)
+    {
+        if job.generation_counter.load(Ordering::Acquire) != job.expected_generation {
+            return None;
+        }
+        return Some((Some(pack), Arc::new(parsed)));
+    }
+
+    let language = ts_language_for(job.language)?;
+    let mut parser = Parser::new();
+    parser.set_language(&language).ok()?;
+    let gen_ref = &job.generation_counter;
+    let expected = job.expected_generation;
+    let mut progress =
+        |_state: &tree_sitter::ParseState| gen_ref.load(Ordering::Acquire) != expected;
+    let options = ParseOptions::new().progress_callback(&mut progress);
+    let parsed = parser.parse_with_options(
+        &mut |byte_offset, _pos| {
+            if byte_offset >= rope.len_bytes() {
+                return &[][..];
+            }
+            let (chunk, chunk_byte_idx, _, _) = rope.chunk_at_byte(byte_offset);
+            let rel = byte_offset.saturating_sub(chunk_byte_idx);
+            &chunk.as_bytes()[rel..]
+        },
+        old,
+        Some(options),
+    )?;
+    if gen_ref.load(Ordering::Acquire) != expected {
+        return None;
+    }
+    Some((None, Arc::new(parsed)))
 }
 
 fn rope_char_to_point(rope: &ropey::Rope, char_idx: usize) -> Point {

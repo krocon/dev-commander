@@ -3,7 +3,10 @@
 //!
 //! Derived from `krocon/editlicious` (MIT) (`ed-core/src/editor/layout.rs`, `model.rs`, `mod.rs`).
 
-use crate::brackets::{BracketColorSpan, compute_bracket_color_spans};
+use crate::brackets::{
+    BracketColorSpan, MatchingBracketPair, compute_bracket_color_spans,
+    compute_viewport_brackets_and_match,
+};
 use crate::deco::{Bias, DecorationStore, EditMap, FrameDecoration};
 use crate::document::{
     CoalesceKind, Document, DocumentMutationEvent, EditDelta, EditorPosition, EncodingKind,
@@ -16,25 +19,29 @@ use crate::extras::{
 use crate::folding::{FoldRange, compute_fold_ranges};
 use crate::highlight::{HighlightSpan, Highlighter, LanguageId, TokenKind};
 use crate::language_pack::{
-    LanguageEditorConfig, detect_language_pack_id_for_path, editor_config_for_pack,
-    extract_folds_with_pack_query, highlight_line_with_pack_query, language_id_for_pack_id,
-    pack_id_for_language_id,
+    CompiledLanguagePack, LanguageEditorConfig, detect_language_pack_id_for_path,
+    editor_config_for_pack, extract_folds_with_pack_query, highlight_line_with_pack_query,
+    language_id_for_pack_id, pack_id_for_language_id,
 };
 use crate::postfix::expand_postfix;
-use crate::read_only_encoding::{ReadOnlyReason, detect_read_only_reason};
+use crate::read_only_encoding::{
+    LargeFileProfile, ReadOnlyReason, SYNC_TREESITTER_MAX_BYTES, detect_read_only_reason,
+    evaluate_large_file_profile,
+};
 use crate::semantic::{
     SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType, merge_semantic_over_syntax,
 };
 use crate::treesitter::{
-    EnclosingBlockRange, IncrementalTsState, ts_compute_bracket_color_spans, ts_enclosing_block,
-    ts_highlight_line,
+    BackgroundParseJob, EnclosingBlockRange, IncrementalTsState, ts_compute_bracket_color_spans,
+    ts_enclosing_block, ts_highlight_line,
 };
 use crate::vscode_ops::CaseTransformKind;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, RwLock};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -47,7 +54,8 @@ const MAX_CURSOR_HISTORY: usize = 64;
 pub struct Caret {
     pub anchor: EditorPosition,
     pub head: EditorPosition,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub virtual_col: Option<usize>,
 }
 
@@ -178,7 +186,8 @@ pub struct FrameLine {
     /// Full Unicode scalar length of this line (independent of horizontal viewport clipping).
     #[serde(default)]
     pub raw_length: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub runnable_script: Option<String>,
 }
 
@@ -216,6 +225,8 @@ impl FrameSpan {
 pub struct ViewportFrame {
     pub total_lines: usize,
     #[serde(default)]
+    pub total_bytes: usize,
+    #[serde(default)]
     pub total_visible_lines: usize,
     #[serde(default)]
     pub max_line_cols: usize,
@@ -243,6 +254,81 @@ pub struct ViewportFrame {
     pub colors: Vec<FrameColorSwatch>,
     #[serde(default)]
     pub folded_line_starts: Vec<usize>,
+    /// Matching bracket pair at/adjacent to the primary caret (0 follow-up IPCs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub matching_bracket: Option<MatchingBracketPair>,
+    /// Colorized bracket spans strictly for the visible viewport lines (0 follow-up IPCs).
+    #[serde(default)]
+    pub viewport_brackets: Vec<BracketColorSpan>,
+    /// Rust-authoritative graded large-file degradation profile.
+    #[serde(default)]
+    pub large_file_profile: LargeFileProfile,
+}
+
+/// Incremental derived viewport data pushed asynchronously from Rust over `tauri::ipc::Channel`
+/// (eliminates post-keystroke polling for folds, minimap, and async Tree-sitter highlights).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum EditorDerivedEvent {
+    FoldsUpdated {
+        buffer_id: String,
+        document_revision: u64,
+        folds: Vec<FoldRange>,
+    },
+    MinimapUpdated {
+        buffer_id: String,
+        document_revision: u64,
+        lines: Vec<String>,
+    },
+    HighlightsRefreshed {
+        buffer_id: String,
+        document_revision: u64,
+        first_line: usize,
+        spans: Vec<Vec<FrameSpan>>,
+    },
+    DiagnosticsUpdated {
+        buffer_id: String,
+        document_revision: u64,
+        count: usize,
+    },
+}
+
+/// Samples up to `max_samples` evenly spaced line prefixes across any `Rope` snapshot in
+/// `O(max_samples)` without holding a session lock.
+pub fn minimap_slice_from_rope(rope: &ropey::Rope, max_samples: usize) -> Vec<String> {
+    let total = rope.len_lines().max(1);
+    let cap = max_samples.clamp(1, 1024);
+    let read_prefix = |idx: usize| -> String {
+        if idx >= rope.len_lines() {
+            return String::new();
+        }
+        let line = rope.line(idx);
+        let mut len = line.len_chars();
+        while len > 0 {
+            let ch = line.char(len - 1);
+            if ch == '\n' || ch == '\r' {
+                len -= 1;
+            } else {
+                break;
+            }
+        }
+        let take = len.min(120);
+        line.slice(0..take).to_string()
+    };
+    if total <= cap {
+        return (0..total).map(read_prefix).collect();
+    }
+    let mut out = Vec::with_capacity(cap);
+    for i in 0..cap {
+        let idx = ((i * (total - 1)) / (cap - 1)).min(total - 1);
+        out.push(read_prefix(idx));
+    }
+    out
 }
 
 /// Computes terminal/monospace display column width of `text` using Unicode grapheme clusters.
@@ -298,6 +384,126 @@ pub fn slice_visible_columns(line: &str, first_col: usize, visible_cols: usize) 
     (sliced, width)
 }
 
+/// Thread-safe handle to a single [`EditorSession`] with its own independent mutex.
+pub type EditorSessionHandle = Arc<Mutex<EditorSession>>;
+
+/// Concurrent per-session editor buffer registry (Prompt 021).
+///
+/// Replaces the global `Mutex<HashMap<String, EditorSession>>` with an `RwLock` over per-buffer
+/// `Arc<Mutex<EditorSession>>` handles. Lookups clone the handle and drop the map `RwLock`
+/// immediately so operations on Buffer A can never block edits on Buffer B.
+#[derive(Debug, Default)]
+pub struct EditorSessionStore {
+    sessions: RwLock<HashMap<String, EditorSessionHandle>>,
+}
+
+impl EditorSessionStore {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the independent per-session handle for `id`, releasing the map read lock immediately.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<EditorSessionHandle> {
+        self.sessions
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(id).cloned())
+    }
+
+    /// Inserts a new session under `id` and returns its per-session handle.
+    pub fn insert(&self, id: String, session: EditorSession) -> DcResult<EditorSessionHandle> {
+        let handle = Arc::new(Mutex::new(session));
+        let mut guard = self.sessions.write().map_err(|_| {
+            DcError::new(
+                DcErrorCode::Internal,
+                "editor session registry lock poisoned",
+            )
+        })?;
+        guard.insert(id, Arc::clone(&handle));
+        Ok(handle)
+    }
+
+    /// Removes and returns the session handle for `id`, if present.
+    pub fn remove(&self, id: &str) -> DcResult<Option<EditorSessionHandle>> {
+        let mut guard = self.sessions.write().map_err(|_| {
+            DcError::new(
+                DcErrorCode::Internal,
+                "editor session registry lock poisoned",
+            )
+        })?;
+        Ok(guard.remove(id))
+    }
+
+    /// Snapshots all `(id, handle)` pairs and drops the map read lock before returning so callers
+    /// never hold the registry lock while locking individual sessions.
+    #[must_use]
+    pub fn snapshot_handles(&self) -> Vec<(String, EditorSessionHandle)> {
+        self.sessions
+            .read()
+            .map(|guard| {
+                guard
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Returns the number of currently open sessions.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.sessions.read().map(|g| g.len()).unwrap_or(0)
+    }
+
+    /// Returns `true` if no sessions are open.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Returns `true` if any open session has unsaved modifications.
+    #[must_use]
+    pub fn has_any_dirty(&self) -> bool {
+        for (_, handle) in self.snapshot_handles() {
+            if let Ok(session) = handle.lock()
+                && session.is_dirty()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Executes `f` while holding ONLY the mutex of session `id` (never the map lock).
+    pub fn with_session<F, R>(&self, id: &str, f: F) -> DcResult<R>
+    where
+        F: FnOnce(&mut EditorSession) -> DcResult<R>,
+    {
+        let handle = self
+            .get(id)
+            .ok_or_else(|| DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {id}")))?;
+        let mut session = handle
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor session lock poisoned"))?;
+        f(&mut session)
+    }
+
+    /// Visits every open session one by one without ever holding the registry lock while a session
+    /// mutex is locked.
+    pub fn for_each_session<F>(&self, mut f: F)
+    where
+        F: FnMut(&str, &mut EditorSession),
+    {
+        for (id, handle) in self.snapshot_handles() {
+            if let Ok(mut session) = handle.lock() {
+                f(&id, &mut session);
+            }
+        }
+    }
+}
+
 /// Interactive editing session owning a `Document`, primary + secondary split carets,
 /// folding state, highlighting, and decorations.
 #[derive(Debug, Clone)]
@@ -328,7 +534,7 @@ impl EditorSession {
     }
 
     pub fn from_document(document: Document) -> Self {
-        let first_line = (document.line_count() > 0).then(|| document.line_text(0));
+        let first_line = (document.line_count() > 0).then(|| document.line_prefix_chars(0, 256));
         let detected_pack =
             detect_language_pack_id_for_path(document.path(), first_line.as_deref());
         let language = match detected_pack.as_deref() {
@@ -344,7 +550,7 @@ impl EditorSession {
         };
         let indent_style = indent_style_for_pack_or_language(detected_pack.as_deref(), language);
         let mut ts_state = IncrementalTsState::new_with_pack(language, detected_pack);
-        let _ = ts_state.ensure_parsed(&document);
+        let _ = ts_state.ensure_parsed_if_sync(&document);
         Self {
             document,
             carets: vec![Caret::at(EditorPosition::new(1, 1))],
@@ -413,10 +619,51 @@ impl EditorSession {
             if detected != LanguageId::PlainText {
                 self.highlighter.set_language(detected);
                 self.ts_state.set_language(detected);
-                let _ = self.ts_state.ensure_parsed(&self.document);
+                let _ = self.ts_state.ensure_parsed_if_sync(&self.document);
             }
         }
         Ok(())
+    }
+
+    /// Evaluates the authoritative graded [`LargeFileProfile`] for this session.
+    #[must_use]
+    pub fn large_file_profile(&self) -> LargeFileProfile {
+        evaluate_large_file_profile(
+            self.document.len_bytes(),
+            self.document.line_count(),
+            self.document.sampled_max_line_chars(),
+        )
+    }
+
+    /// Returns a lock-free background Tree-sitter parse job when the session's AST needs an
+    /// asynchronous refresh (e.g. files between `256 KiB` and `4 MiB`).
+    #[must_use]
+    pub fn prepare_background_parse(&self) -> Option<BackgroundParseJob> {
+        self.ts_state.prepare_background_parse(&self.document)
+    }
+
+    /// Installs a background-parsed Tree-sitter AST if its generation is still current.
+    pub fn install_background_tree(
+        &mut self,
+        expected_generation: u64,
+        compiled_pack: Option<Arc<CompiledLanguagePack>>,
+        tree: Arc<tree_sitter::Tree>,
+    ) -> bool {
+        self.ts_state
+            .install_background_tree(expected_generation, compiled_pack, tree)
+    }
+
+    /// Updates language metadata after an unlocked snapshot save completes.
+    pub fn on_snapshot_saved(&mut self, saved_path: std::path::PathBuf, expected_revision: u64) {
+        let detected = LanguageId::from_path(&saved_path);
+        let _ = self
+            .document
+            .mark_saved_at_revision(saved_path, expected_revision);
+        if detected != LanguageId::PlainText && detected != self.language() {
+            self.highlighter.set_language(detected);
+            self.ts_state.set_language(detected);
+            let _ = self.ts_state.ensure_parsed_if_sync(&self.document);
+        }
     }
 
     /// Re-associates this open session with a renamed path while preserving unsaved edits and undo history.
@@ -651,25 +898,7 @@ impl EditorSession {
 
     /// Samples up to `max_samples` evenly spaced lines across the entire Rope in O(`max_samples`).
     pub fn minimap_slice(&self, max_samples: usize) -> Vec<String> {
-        let total = self.line_count();
-        let cap = max_samples.clamp(1, 1024);
-        if total <= cap {
-            return (0..total)
-                .map(|idx| {
-                    let line = self.document.rope().line(idx);
-                    let len = self.document.line_len_chars(idx).min(120);
-                    line.slice(0..len).to_string()
-                })
-                .collect();
-        }
-        let mut out = Vec::with_capacity(cap);
-        for i in 0..cap {
-            let idx = ((i * (total - 1)) / (cap - 1)).min(total - 1);
-            let line = self.document.rope().line(idx);
-            let len = self.document.line_len_chars(idx).min(120);
-            out.push(line.slice(0..len).to_string());
-        }
-        out
+        minimap_slice_from_rope(self.document.rope(), max_samples)
     }
 
     /// Computes document-consistent 6-level bracket depths for the visible line window.
@@ -678,7 +907,12 @@ impl EditorSession {
         first_line: usize,
         visible_rows: usize,
     ) -> Vec<BracketColorSpan> {
-        if let Some(ts_tree) = self.ts_state.tree() {
+        if self.large_file_profile().disable_brackets {
+            return Vec::new();
+        }
+        if self.document.len_bytes() <= SYNC_TREESITTER_MAX_BYTES
+            && let Some(ts_tree) = self.ts_state.tree()
+        {
             let text = self.document.text();
             let lines: Vec<String> = text
                 .split('\n')
@@ -1000,7 +1234,7 @@ impl EditorSession {
                 size: 4,
             };
         }
-        let _ = self.ts_state.ensure_parsed(&self.document);
+        let _ = self.ts_state.ensure_parsed_if_sync(&self.document);
     }
 
     /// Binds this session to an explicit language pack ID (e.g. a `dc-ext` installed WASM pack)
@@ -1015,7 +1249,7 @@ impl EditorSession {
         self.ts_state.set_language_pack(lang, pack_id);
         self.semantic_tokens.clear();
         self.fold_ranges_rev = None;
-        let _ = self.ts_state.ensure_parsed(&self.document);
+        let _ = self.ts_state.ensure_parsed_if_sync(&self.document);
     }
 
     /// Returns the active language pack's [`LanguageEditorConfig`] (comments, brackets, indent),
@@ -1028,7 +1262,8 @@ impl EditorSession {
     /// Re-detects and reloads the language pack for this buffer's path (called when a language
     /// pack is installed, enabled, disabled, or uninstalled via `dc-ext`).
     pub fn reload_language_pack(&mut self) {
-        let first_line = (self.document.line_count() > 0).then(|| self.document.line_text(0));
+        let first_line =
+            (self.document.line_count() > 0).then(|| self.document.line_prefix_chars(0, 256));
         let detected_pack =
             detect_language_pack_id_for_path(self.document.path(), first_line.as_deref());
         let lang = detected_pack
@@ -1043,7 +1278,7 @@ impl EditorSession {
         self.ts_state.invalidate();
         self.ts_state.set_language_pack(lang, detected_pack);
         self.fold_ranges_rev = None;
-        let _ = self.ts_state.ensure_parsed(&self.document);
+        let _ = self.ts_state.ensure_parsed_if_sync(&self.document);
     }
 
     pub fn indent_style(&self) -> IndentStyle {
@@ -1601,7 +1836,8 @@ impl EditorSession {
                         | LanguageId::TypeScript
                         | LanguageId::JavaScript
                         | LanguageId::Json
-                ) {
+                ) && (full_line.contains('#') || full_line.contains("rgb"))
+                {
                     for swatch in extract_css_colors(&full_line) {
                         if swatch.end_col <= first_col || swatch.start_col >= col_end {
                             continue;
@@ -1704,8 +1940,26 @@ impl EditorSession {
             visible_cols,
         );
 
+        let primary_head = self.primary_caret().head;
+        let large_file_profile = evaluate_large_file_profile(
+            self.document.len_bytes(),
+            total_lines,
+            max_line_cols.max(self.document.sampled_max_line_chars()),
+        );
+        let (viewport_brackets, matching_bracket) = if large_file_profile.disable_brackets {
+            (Vec::new(), None)
+        } else {
+            compute_viewport_brackets_and_match(
+                &self.document,
+                start_line_1,
+                lines.len().max(visible_rows),
+                primary_head,
+            )
+        };
+
         ViewportFrame {
             total_lines,
+            total_bytes: self.document.len_bytes(),
             total_visible_lines,
             max_line_cols,
             first_line: start_line_1,
@@ -1722,13 +1976,16 @@ impl EditorSession {
                 .map(str::to_owned)
                 .or_else(|| pack_id_for_language_id(self.language()).map(str::to_owned)),
             indent_style: self.indent_style,
-            caret: self.primary_caret().head,
+            caret: primary_head,
             carets: self.carets.clone(),
             lines,
             spans,
             decorations,
             colors,
             folded_line_starts: self.collapsed_folds.iter().copied().collect(),
+            matching_bracket,
+            viewport_brackets,
+            large_file_profile,
         }
     }
 }

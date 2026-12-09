@@ -58,10 +58,10 @@ pub use external_terminal::{
 pub use fs::{
     DirEntry, FilePreview, MAX_IMAGE_VIEWER_BYTES, MAX_PREVIEW_IMAGE_BYTES, PreviewImage,
     RASTER_IMAGE_EXTENSIONS, UNSUPPORTED_BINARY_EXTENSIONS, atomic_write_bytes, atomic_write_json,
-    default_config_dir, format_byte_size, is_raster_image_path, is_unsupported_binary_path,
-    read_directory, read_image_file, read_json_optional, read_preview_image, read_text_preview,
-    resolve_confined_path, resolve_confined_relative_path, sniff_is_binary_bytes,
-    sniff_is_binary_file,
+    atomic_write_with, default_config_dir, format_byte_size, is_raster_image_path,
+    is_unsupported_binary_path, read_directory, read_image_file, read_json_optional,
+    read_preview_image, read_text_preview, resolve_confined_path, resolve_confined_relative_path,
+    sniff_is_binary_bytes, sniff_is_binary_file,
 };
 pub use fs_ops::{
     DeleteResult, FileKind, FsChangeEvent, FsChangeKind, IGNORED_WATCH_DIRS, ProjectTreeNode,

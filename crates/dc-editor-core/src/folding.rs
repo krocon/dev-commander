@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 /// Category of a foldable code region.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum FoldKind {
     Block,
@@ -21,7 +21,7 @@ pub enum FoldKind {
 }
 
 /// Foldable 1-based inclusive line range (`end_line > start_line`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FoldRange {
     /// 1-based start line (remains visible when collapsed).
@@ -31,6 +31,56 @@ pub struct FoldRange {
     pub kind: FoldKind,
     pub label: String,
     pub collapsed: bool,
+}
+
+/// Computes foldable regions strictly within a bounded Rope line window around `first_line_1based`
+/// so large files (20k..500k+ lines) keep folding active in O(window) time without full-file copies.
+pub fn compute_fold_ranges_windowed(
+    rope: &ropey::Rope,
+    lang: LanguageId,
+    first_line_1based: usize,
+    visible_rows: usize,
+) -> Vec<FoldRange> {
+    let total_lines = rope.len_lines().max(1);
+    if total_lines < 2 {
+        return Vec::new();
+    }
+    let context = 256_usize;
+    let start_idx = first_line_1based
+        .saturating_sub(1)
+        .saturating_sub(context)
+        .min(total_lines - 1);
+    let end_idx = first_line_1based
+        .saturating_sub(1)
+        .saturating_add(visible_rows.max(60))
+        .saturating_add(context * 2)
+        .min(total_lines);
+    if end_idx <= start_idx + 1 {
+        return Vec::new();
+    }
+
+    // Cap per-line length inside the window so ultra-long lines never explode memory.
+    let mut window_text = String::with_capacity((end_idx - start_idx) * 64);
+    for idx in start_idx..end_idx {
+        let slice = rope.line(idx);
+        let len = slice.len_chars();
+        let take = len.min(2048);
+        for ch in slice.slice(..take).chars() {
+            if ch != '\n' && ch != '\r' {
+                window_text.push(ch);
+            }
+        }
+        if idx + 1 < end_idx {
+            window_text.push('\n');
+        }
+    }
+
+    let mut ranges = compute_fold_ranges(&window_text, lang);
+    for r in &mut ranges {
+        r.start_line = r.start_line.saturating_add(start_idx);
+        r.end_line = r.end_line.saturating_add(start_idx);
+    }
+    ranges
 }
 
 /// Computes all foldable regions for `text` and `lang` combining AST scopes, `#region` pairs,

@@ -5,11 +5,12 @@ use crate::document::{Document, EditorPosition};
 use crate::highlight::LanguageId;
 use serde::{Deserialize, Serialize};
 
-const MAX_FULL_SCAN_LINES: usize = 50_000;
-const LARGE_FILE_CONTEXT_LINES: usize = 2_048;
+const MAX_FULL_SCAN_LINES: usize = 1_500;
+const LARGE_FILE_CONTEXT_LINES: usize = 96;
+const MAX_BRACKET_LINE_CHARS: usize = 4_096;
 
 /// Single bracket occurrence with its 6-level cycling nesting depth (`0..=5`) and match status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BracketColorSpan {
     /// 1-based line number.
@@ -23,7 +24,7 @@ pub struct BracketColorSpan {
 }
 
 /// Matched pair of opening and closing bracket positions (1-based `EditorPosition`s).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchingBracketPair {
     pub open: EditorPosition,
@@ -136,6 +137,70 @@ pub fn find_matching_bracket(doc: &Document, pos: EditorPosition) -> Option<Matc
     None
 }
 
+/// Computes viewport colorized bracket spans and the matching bracket pair at `caret_pos`
+/// in a single bounded O(viewport) pass so `ViewportFrame` needs zero follow-up bracket IPCs.
+pub fn compute_viewport_brackets_and_match(
+    doc: &Document,
+    first_line: usize,
+    visible_rows: usize,
+    caret_pos: EditorPosition,
+) -> (Vec<BracketColorSpan>, Option<MatchingBracketPair>) {
+    if visible_rows == 0 || doc.line_count() == 0 {
+        return (Vec::new(), None);
+    }
+    let total_lines = doc.line_count();
+    let start_line_1 = first_line.clamp(1, total_lines);
+    let end_line_1 = start_line_1.saturating_add(visible_rows);
+
+    let (scan_start_idx, scan_end_idx) = if total_lines <= MAX_FULL_SCAN_LINES {
+        (0, total_lines)
+    } else {
+        // Strictly bound the viewport scan to `[start_line_1 - CONTEXT .. end_line_1 + CONTEXT]`
+        // so scrolling far away from the caret NEVER scans the gap between viewport and caret.
+        let s = start_line_1
+            .saturating_sub(1)
+            .saturating_sub(LARGE_FILE_CONTEXT_LINES);
+        let e = end_line_1
+            .saturating_sub(1)
+            .saturating_add(LARGE_FILE_CONTEXT_LINES)
+            .min(total_lines);
+        (s, e)
+    };
+
+    let scanned = scan_brackets(doc, scan_start_idx, scan_end_idx);
+    let viewport_spans = scanned
+        .spans
+        .into_iter()
+        .filter(|span| span.line_number >= start_line_1 && span.line_number < end_line_1)
+        .collect();
+
+    let caret_in_viewport =
+        caret_pos.line >= start_line_1 && caret_pos.line < end_line_1.max(start_line_1 + 1);
+    let matching = if caret_in_viewport || total_lines <= MAX_FULL_SCAN_LINES {
+        scanned
+            .pairs
+            .iter()
+            .copied()
+            .find(|p| p.open == caret_pos || p.close == caret_pos)
+            .or_else(|| {
+                if caret_pos.column > 1 {
+                    let prev = EditorPosition::new(caret_pos.line, caret_pos.column - 1);
+                    scanned
+                        .pairs
+                        .iter()
+                        .copied()
+                        .find(|p| p.open == prev || p.close == prev)
+                } else {
+                    None
+                }
+            })
+    } else {
+        None
+    };
+
+    (viewport_spans, matching)
+}
+
 fn scan_brackets(doc: &Document, start_idx: usize, end_idx: usize) -> BracketScanResult {
     let lang = doc.path().map(LanguageId::from_path);
     let allow_hash_comment = matches!(
@@ -158,10 +223,25 @@ fn scan_brackets(doc: &Document, start_idx: usize, end_idx: usize) -> BracketSca
     // Tracks brace depths inside `${ ... }` template interpolations so matching `}` resumes TemplateString.
     let mut template_expr_brace_depths: Vec<usize> = Vec::new();
 
+    let mut chars: Vec<char> = Vec::with_capacity(256);
     for line_idx in start_idx..end_idx {
+        if doc.line_len_chars(line_idx) > MAX_BRACKET_LINE_CHARS {
+            continue;
+        }
         let line_number = line_idx + 1;
         let line = doc.line_text(line_idx);
-        let chars: Vec<char> = line.chars().collect();
+        if mode == ScanMode::Normal
+            && !line.bytes().any(|b| {
+                matches!(
+                    b,
+                    b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'"' | b'\'' | b'`' | b'/' | b'<'
+                )
+            })
+        {
+            continue;
+        }
+        chars.clear();
+        chars.extend(line.chars());
         let len = chars.len();
         let mut i = 0;
 

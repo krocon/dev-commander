@@ -51,6 +51,136 @@ fn compile_pattern(query: &str, opts: SearchOptions) -> DcResult<Regex> {
         })
 }
 
+/// Searches a cloned `ropey::Rope` snapshot outside any editor session lock.
+///
+/// Streams chunked line windows so multi-100-MB files never allocate a full contiguous copy,
+/// and supports cooperative cancellation via `cancel`.
+pub fn search_rope(
+    rope: &ropey::Rope,
+    query: &str,
+    opts: SearchOptions,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> DcResult<Vec<SearchMatch>> {
+    if query.is_empty() || rope.len_chars() == 0 {
+        return Ok(Vec::new());
+    }
+    let re = compile_pattern(query, opts)?;
+    let mut matches = Vec::new();
+    let total_lines = rope.len_lines();
+
+    // Fast path for normal documents (< 4 MiB) preserving multiline regex support.
+    if rope.len_bytes() <= 4 * 1024 * 1024 {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Ok(Vec::new());
+        }
+        let text = rope.to_string();
+        for m in re.find_iter(&text) {
+            if m.start() == m.end() {
+                continue;
+            }
+            let start_char = rope.byte_to_char(m.start());
+            let end_char = rope.byte_to_char(m.end());
+            matches.push(SearchMatch {
+                start_char,
+                end_char,
+                start: rope_char_to_pos(rope, start_char),
+                end: rope_char_to_pos(rope, end_char),
+                matched_text: m.as_str().to_owned(),
+            });
+            if matches.len() >= 10_000 {
+                break;
+            }
+        }
+        return Ok(matches);
+    }
+
+    // Streaming line-batch path for large files (> 4 MiB): bounded ~256 KiB buffers, zero full copy.
+    let mut line_idx = 0_usize;
+    let mut batch = String::with_capacity(256 * 1024);
+    while line_idx < total_lines {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            break;
+        }
+        batch.clear();
+        let batch_base_byte = rope.line_to_byte(line_idx);
+        while line_idx < total_lines && batch.len() < 256 * 1024 {
+            let line_slice = rope.line(line_idx);
+            if line_slice.len_bytes() > 2 * 1024 * 1024 {
+                // Ultra-long single line: scan in bounded overlapping chunks.
+                if !batch.is_empty() {
+                    break;
+                }
+                let mut offset = 0_usize;
+                let line_bytes = line_slice.len_bytes();
+                let chunk_bytes = 512 * 1024;
+                while offset < line_bytes {
+                    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                        break;
+                    }
+                    let end = (offset + chunk_bytes).min(line_bytes);
+                    let start_c = line_slice.byte_to_char(offset);
+                    let end_c = line_slice.byte_to_char(end);
+                    let sub = line_slice.slice(start_c..end_c).to_string();
+                    let sub_base_byte = batch_base_byte + line_slice.char_to_byte(start_c);
+                    for m in re.find_iter(&sub) {
+                        if m.start() == m.end() {
+                            continue;
+                        }
+                        let start_char = rope.byte_to_char(sub_base_byte + m.start());
+                        let end_char = rope.byte_to_char(sub_base_byte + m.end());
+                        matches.push(SearchMatch {
+                            start_char,
+                            end_char,
+                            start: rope_char_to_pos(rope, start_char),
+                            end: rope_char_to_pos(rope, end_char),
+                            matched_text: m.as_str().to_owned(),
+                        });
+                        if matches.len() >= 10_000 {
+                            return Ok(matches);
+                        }
+                    }
+                    offset = end;
+                }
+                line_idx += 1;
+                break;
+            }
+            for chunk in line_slice.chunks() {
+                batch.push_str(chunk);
+            }
+            line_idx += 1;
+        }
+
+        if !batch.is_empty() {
+            for m in re.find_iter(&batch) {
+                if m.start() == m.end() {
+                    continue;
+                }
+                let start_char = rope.byte_to_char(batch_base_byte + m.start());
+                let end_char = rope.byte_to_char(batch_base_byte + m.end());
+                matches.push(SearchMatch {
+                    start_char,
+                    end_char,
+                    start: rope_char_to_pos(rope, start_char),
+                    end: rope_char_to_pos(rope, end_char),
+                    matched_text: m.as_str().to_owned(),
+                });
+                if matches.len() >= 10_000 {
+                    return Ok(matches);
+                }
+            }
+        }
+    }
+
+    Ok(matches)
+}
+
+fn rope_char_to_pos(rope: &ropey::Rope, char_idx: usize) -> EditorPosition {
+    let clamped = char_idx.min(rope.len_chars());
+    let line_idx = rope.char_to_line(clamped);
+    let line_start = rope.line_to_char(line_idx);
+    EditorPosition::new(line_idx + 1, clamped.saturating_sub(line_start) + 1)
+}
+
 /// Searches the entire document for `query`.
 pub fn search_document(
     doc: &Document,
