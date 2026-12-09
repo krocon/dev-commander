@@ -5,6 +5,7 @@ import {
   DcToolWindowStripeStyle,
   ThemeService,
 } from '@dev-commander/ui-kit';
+import { ScreenReaderModePreference } from '../settings.models';
 import { SettingsStoreService } from '../settings-store.service';
 import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-styles';
 
@@ -220,6 +221,31 @@ const UI_FONT_OPTIONS: readonly string[] = [
           />
           <span>Adjust colors for red-green vision deficiency</span>
         </label>
+
+        <div
+          class="dc-row-inline"
+          [class.dc-search-hit]="
+            matches('screen reader optimized mode voiceover nvda accessibility')
+          "
+        >
+          <label class="dc-label" for="dc-set-sr-mode">Screen Reader Mode:</label>
+          <select
+            id="dc-set-sr-mode"
+            class="dc-select dc-select-sm"
+            [value]="draft().appearance.screenReaderMode"
+            (change)="onScreenReaderModeChange($event)"
+          >
+            <option value="off" [selected]="draft().appearance.screenReaderMode === 'off'">
+              Off
+            </option>
+            <option value="auto" [selected]="draft().appearance.screenReaderMode === 'auto'">
+              Auto (OS Accessibility)
+            </option>
+            <option value="on" [selected]="draft().appearance.screenReaderMode === 'on'">
+              Always On
+            </option>
+          </select>
+        </div>
       </div>
 
       <div class="dc-section">
@@ -421,6 +447,14 @@ export class SettingsAppearancePageComponent {
 
   onProjectAccentChange(event: Event): void {
     this.store.patchAppearance({ projectAccentColor: (event.target as HTMLInputElement).value });
+  }
+
+  onScreenReaderModeChange(event: Event): void {
+    const mode = (event.target as HTMLSelectElement).value as ScreenReaderModePreference;
+    this.store.patchAppearance({
+      screenReaderMode: mode,
+      supportScreenReaders: mode === 'on',
+    });
   }
 
   onBool(

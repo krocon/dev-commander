@@ -1,4 +1,9 @@
 import { Caret, EditorPosition, LanguageId } from './editor-backend.api';
+import {
+  FontMetricMeasurer,
+  charColToVisualColMeasured,
+  pixelOffsetToColumnMeasured,
+} from './editor-font-metrics';
 
 export interface SelectionRect {
   readonly startCol: number;
@@ -167,46 +172,29 @@ export function pixelOffsetToColumn(
   charWidthPx: number,
   tabSize = 2,
   virtualSpace = false,
+  metrics?: FontMetricMeasurer | null,
 ): number {
-  const safeWidth = Math.max(4, charWidthPx);
-  const clampedX = Math.max(0, offsetX);
-  const targetVisualCol = clampedX / safeWidth;
-
-  let visualCol = 0;
-  let cpIdx = 0;
-  for (const ch of lineText) {
-    const advance = codePointVisualWidth(ch, visualCol, tabSize);
-    if (targetVisualCol < visualCol + advance * 0.5) {
-      return firstCol + cpIdx + 1;
-    }
-    visualCol += advance;
-    cpIdx += 1;
-  }
-
-  if (virtualSpace) {
-    const extraCols = Math.max(0, Math.round(targetVisualCol - visualCol));
-    return firstCol + cpIdx + extraCols + 1;
-  }
-  return firstCol + cpIdx + 1;
+  return pixelOffsetToColumnMeasured(
+    offsetX,
+    lineText,
+    firstCol,
+    charWidthPx,
+    tabSize,
+    virtualSpace,
+    metrics,
+  );
 }
 
 /**
  * Converts a 0-based visible Unicode scalar column inside `lineText` into visual monospace cell offset.
  */
-export function charColToVisualCol(lineText: string, col0: number, tabSize = 2): number {
-  if (col0 <= 0) {
-    return 0;
-  }
-  let visual = 0;
-  let cp = 0;
-  for (const ch of lineText) {
-    if (cp >= col0) {
-      break;
-    }
-    visual += codePointVisualWidth(ch, visual, tabSize);
-    cp += 1;
-  }
-  return visual;
+export function charColToVisualCol(
+  lineText: string,
+  col0: number,
+  tabSize = 2,
+  metrics?: FontMetricMeasurer | null,
+): number {
+  return charColToVisualColMeasured(lineText, col0, tabSize, metrics);
 }
 
 export function compareEditorPos(a: EditorPosition, b: EditorPosition): number {
@@ -238,6 +226,7 @@ export function computeLineSelectionRects(
   firstCol: number,
   carets: readonly Caret[],
   tabSize = 2,
+  metrics?: FontMetricMeasurer | null,
 ): SelectionRect[] {
   const rects: SelectionRect[] = [];
   const visibleLen = codePointLength(lineText);
@@ -260,8 +249,8 @@ export function computeLineSelectionRects(
 
     const clampedStart = Math.max(0, Math.min(startChar0, visibleLen));
     const clampedEnd = Math.max(clampedStart, Math.min(endChar0, visibleLen));
-    const visualStart = charColToVisualCol(lineText, clampedStart, tabSize);
-    const visualEnd = charColToVisualCol(lineText, clampedEnd, tabSize);
+    const visualStart = charColToVisualCol(lineText, clampedStart, tabSize, metrics);
+    const visualEnd = charColToVisualCol(lineText, clampedEnd, tabSize, metrics);
     const widthCols = Math.max(
       extendsToLineEnd ? 1 : 0,
       visualEnd - visualStart + (extendsToLineEnd ? 1 : 0),

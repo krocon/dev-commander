@@ -181,6 +181,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
         <dc-settings-dialog
           [open]="wb.settingsOpen()"
           [initialPage]="wb.settingsInitialPage()"
+          (applied)="wb.onSettingsApplied($event)"
           (closed)="wb.closeSettings()"
         />
       }

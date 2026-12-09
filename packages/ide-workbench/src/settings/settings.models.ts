@@ -22,6 +22,8 @@ export type SettingsPageId =
   | 'languages-java'
   | 'tools';
 
+export type ScreenReaderModePreference = 'auto' | 'on' | 'off';
+
 export interface AppearanceSettings extends AppearancePreferences {
   readonly fullPathInWindowHeader: boolean;
   readonly smoothScrolling: boolean;
@@ -30,6 +32,7 @@ export interface AppearanceSettings extends AppearancePreferences {
   readonly showToolWindowBars: boolean;
   readonly showToolWindowNames: boolean;
   readonly supportScreenReaders: boolean;
+  readonly screenReaderMode: ScreenReaderModePreference;
   readonly displayIconsInMenus: boolean;
   readonly keepPopupsOpenForToggle: boolean;
   readonly dragDropWithAltOnly: boolean;
@@ -64,6 +67,13 @@ export interface EditorGeneralSettings {
   readonly caretMoveByWords: CaretWordMovementMode;
   readonly caretMoveLineBreak: CaretLineBreakMode;
   readonly smoothScrolling: boolean;
+  readonly tabSize: number;
+  readonly insertSpaces: boolean;
+  readonly detectEditorConfig: boolean;
+  readonly spellcheckEnabled: boolean;
+  readonly vimModeEnabled: boolean;
+  readonly vimUseCtrlKeys: boolean;
+  readonly vimPassthroughKeys: readonly string[];
 }
 
 export type LineNumberMode = 'absolute' | 'relative' | 'hybrid';
@@ -1297,6 +1307,7 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   showToolWindowBars: true,
   showToolWindowNames: false,
   supportScreenReaders: false,
+  screenReaderMode: 'off',
   displayIconsInMenus: true,
   keepPopupsOpenForToggle: true,
   dragDropWithAltOnly: false,
@@ -1327,6 +1338,13 @@ export const DEFAULT_EDITOR_GENERAL_SETTINGS: EditorGeneralSettings = {
   caretMoveByWords: 'currentBoundary',
   caretMoveLineBreak: 'nextPreviousLine',
   smoothScrolling: true,
+  tabSize: 2,
+  insertSpaces: true,
+  detectEditorConfig: true,
+  spellcheckEnabled: false,
+  vimModeEnabled: false,
+  vimUseCtrlKeys: true,
+  vimPassthroughKeys: [],
 };
 
 export const DEFAULT_EDITOR_APPEARANCE_SETTINGS: EditorAppearanceSettings = {

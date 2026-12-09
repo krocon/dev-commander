@@ -8,9 +8,12 @@ import {
   HighlightSpan,
   LineEnding,
   MatchingBracketPair,
+  SpellIssue,
+  TextSafetyFinding,
   TokenKind,
   ViewportFrame,
 } from './editor-backend.api';
+import { FontMetricMeasurer } from './editor-font-metrics';
 import {
   BracketColorInfo,
   charColToVisualCol,
@@ -96,6 +99,8 @@ export interface RenderedLine {
   readonly indentLevel: number;
   readonly rawLength: number;
   readonly rawText: string;
+  readonly hasRtl: boolean;
+  readonly safetyFindings: readonly TextSafetyFinding[];
 }
 
 export const TOKEN_CLASS_MAP: Record<TokenKind, string> = {
@@ -305,6 +310,8 @@ export interface BuildRenderedOptions {
   readonly wrapCols: number;
   readonly charWidthPx: number;
   readonly lineHeightPx: number;
+  readonly fontMetrics?: FontMetricMeasurer | null;
+  readonly spellIssues?: readonly SpellIssue[];
 }
 
 const EDITOR_TODO_TAG_COLON_RE = /\b(?:TODO|FIXME|HACK|BUG|NOTE)\b(?:\([^)]*\))?\s*:/i;
@@ -501,7 +508,7 @@ export function buildRenderedLines(
 
   const activeLine = frame.caret.line;
   const activeLineNumbers = new Set(frame.carets.map((c) => c.head.line));
-  const tabSize = Math.max(1, frame.indentStyle.size);
+  const tabSize = Math.max(1, frame.tabSize ?? frame.indentStyle.size);
 
   const todoHighlightedLines = computeTodoCommentLines(frame.lines, frame.spans);
 
@@ -519,6 +526,7 @@ export function buildRenderedLines(
       opts.charWidthPx,
       opts.lineHeightPx,
       tabSize,
+      opts.fontMetrics,
     );
     const coordList = caretCoordsByLine.get(caret.head.line) ?? [];
     coordList.push(coords);
@@ -676,6 +684,40 @@ export function buildRenderedLines(
       tip,
     );
   }
+  const safetyByLine = new Map<number, TextSafetyFinding[]>();
+  for (const finding of frame.textSafetyFindings ?? []) {
+    const list = safetyByLine.get(finding.lineNumber) ?? [];
+    list.push(finding);
+    safetyByLine.set(finding.lineNumber, list);
+    const cls =
+      finding.kind === 'bidiControl'
+        ? 'se-safety-bidi'
+        : finding.kind === 'confusableHomoglyph'
+          ? 'se-safety-confusable'
+          : 'se-safety-invisible';
+    pushRangeOverlay(
+      finding.lineNumber,
+      finding.startCol,
+      finding.lineNumber,
+      finding.endCol,
+      cls,
+      finding.message,
+    );
+  }
+  for (const issue of opts.spellIssues ?? []) {
+    const tip =
+      issue.suggestions.length > 0
+        ? `Spelling: "${issue.word}" (suggestions: ${issue.suggestions.slice(0, 3).join(', ')})`
+        : `Spelling: unknown word "${issue.word}"`;
+    pushRangeOverlay(
+      issue.lineNumber,
+      issue.startCol,
+      issue.lineNumber,
+      issue.endCol,
+      'se-spell-wave',
+      tip,
+    );
+  }
 
   const rendered: RenderedLine[] = [];
 
@@ -718,10 +760,13 @@ export function buildRenderedLines(
         ? (wrapRows[0]?.segments ?? [])
         : wrapRows.flatMap((row) => row.segments);
 
+    const lineSafety = safetyByLine.get(line.lineNumber) ?? [];
     const wholeLineDeco = lineDecos.find((d) => d.wholeLine);
     const gutterDeco =
       lineDecos.find((d) => d.gutter) ??
       lineDecos.find((d) => d.kind === 'error' || d.kind === 'warning');
+    const gutterKind: DecorationKind | null =
+      gutterDeco?.kind ?? (lineSafety.length > 0 ? 'warning' : null);
 
     const foldRange = foldByStart.get(line.lineNumber) ?? null;
     const isFoldedHeader = Boolean(foldRange && effectiveCollapsed.has(foldRange.startLine));
@@ -776,6 +821,12 @@ export function buildRenderedLines(
           severity: decoWithMsg.kind as EditorInlineDiagnostic['severity'],
           message: decoWithMsg.message,
         };
+      } else if (lineSafety.length > 0 && lineSafety[0]) {
+        fallbackDiag = {
+          lineNumber: line.lineNumber,
+          severity: 'warning',
+          message: lineSafety[0].message,
+        };
       }
     }
 
@@ -786,7 +837,7 @@ export function buildRenderedLines(
       isDebugLine: opts.activeDebugLine === line.lineNumber,
       hasWholeLineDeco: Boolean(wholeLineDeco),
       wholeLineDecoClass: wholeLineDeco ? DECO_CLASS_MAP[wholeLineDeco.kind] : '',
-      gutterKind: gutterDeco?.kind ?? null,
+      gutterKind,
       runnableScript: line.runnableScript ?? null,
       runnableTest: detectRunnableTestName(text),
       foldRange,
@@ -817,12 +868,15 @@ export function buildRenderedLines(
         opts.wrapCols,
         opts.lineHeightPx,
         tabSize,
+        opts.fontMetrics,
       ),
       caretCoords: caretCoordsByLine.get(line.lineNumber) ?? [],
       caretCols: caretsByLine.get(line.lineNumber) ?? [],
       indentLevel,
       rawLength: line.rawLength ?? cpLen,
       rawText: text,
+      hasRtl: Boolean(line.hasRtl),
+      safetyFindings: lineSafety,
     });
   }
 

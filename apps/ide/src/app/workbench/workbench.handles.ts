@@ -33,6 +33,12 @@ export interface GitBrowserHandle {
   openManageRemotesDialog(): Promise<void>;
 }
 
+export interface FileCompareHandle {
+  nextDifference(): void;
+  prevDifference(): void;
+  announceCurrentDifference(): void;
+}
+
 export interface LeftToolDescriptor {
   readonly id: string;
   readonly label: string;

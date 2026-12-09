@@ -333,6 +333,7 @@ export class WorkbenchBottomDockComponent {
   readonly activeTool = computed(() => this.wb.layoutService.bottomDock().activeToolId);
   private readonly shellHost = viewChild<ShellConsoleHandle>('shellHost');
   private readonly gitHost = viewChild<GitBrowserHandle>('gitHost');
+  private readonly compareHost = viewChild(FileCompareComponent);
 
   constructor() {
     effect(() => {
@@ -352,6 +353,14 @@ export class WorkbenchBottomDockComponent {
         this.wb.gitBrowserRef.set(git);
       } else if (this.wb.activeEditorWorkspacePanel() !== 'git') {
         this.wb.gitBrowserRef.set(null);
+      }
+    });
+    effect(() => {
+      const compare = this.compareHost();
+      if (compare) {
+        this.wb.fileCompareRef.set(compare);
+      } else if (this.wb.activeEditorWorkspacePanel() !== 'compare') {
+        this.wb.fileCompareRef.set(null);
       }
     });
   }

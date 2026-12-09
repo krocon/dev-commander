@@ -485,7 +485,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                 type="button"
                 class="dc-fc-btn"
                 [disabled]="hunkCount() === 0"
-                title="Previous Difference (Shift+F7)"
+                title="Previous Difference (Shift+F7 / Shift+Alt+F5)"
                 aria-label="Previous Difference"
                 (click)="prevDifference()"
               >
@@ -498,12 +498,32 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                 type="button"
                 class="dc-fc-btn"
                 [disabled]="hunkCount() === 0"
-                title="Next Difference (F7)"
+                title="Next Difference (F7 / Alt+F5)"
                 aria-label="Next Difference"
                 (click)="nextDifference()"
               >
                 <dc-icon name="arrow-down" [size]="13" />
               </button>
+              <button
+                type="button"
+                class="dc-fc-btn"
+                data-testid="fc-read-change-btn"
+                [disabled]="hunkCount() === 0"
+                title="Read Current Change Aloud (Accessible Diff Navigator)"
+                aria-label="Read current diff change"
+                (click)="announceCurrentDifference()"
+              >
+                <span>Read Change</span>
+              </button>
+            </div>
+            <div
+              id="dc-fc-a11y-live"
+              class="dc-fc-sr-only"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              {{ accessibleDiffAnnouncement() }}
             </div>
 
             <button
@@ -1804,6 +1824,18 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       display: inline-flex;
       align-items: center;
       gap: 4px;
+    }
+
+    .dc-fc-sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
     }
 
     .dc-fc-counter {
@@ -3277,7 +3309,7 @@ export class FileCompareComponent {
       }
       return;
     }
-    if (event.key === 'F7') {
+    if (event.key === 'F7' || (event.altKey && event.key === 'F5')) {
       event.preventDefault();
       if (event.shiftKey) {
         this.prevDifference();
@@ -3428,24 +3460,64 @@ export class FileCompareComponent {
     this.showBasePane.update((v) => !v);
   }
 
+  readonly accessibleDiffAnnouncement = signal<string>('');
+
   nextDifference(): void {
     const count = this.hunkCount();
     if (count === 0) {
+      this.accessibleDiffAnnouncement.set('No differences in current comparison.');
       return;
     }
     const next = (this.activeHunkIndex() + 1) % count;
     this.activeHunkIndex.set(next);
     this.scrollToHunk(next);
+    this.announceCurrentDifference();
   }
 
   prevDifference(): void {
     const count = this.hunkCount();
     if (count === 0) {
+      this.accessibleDiffAnnouncement.set('No differences in current comparison.');
       return;
     }
     const prev = (this.activeHunkIndex() - 1 + count) % count;
     this.activeHunkIndex.set(prev);
     this.scrollToHunk(prev);
+    this.announceCurrentDifference();
+  }
+
+  announceCurrentDifference(): void {
+    const result = this.diffResult();
+    const count = this.hunkCount();
+    if (!result || count === 0) {
+      this.accessibleDiffAnnouncement.set('No differences in current comparison.');
+      return;
+    }
+    const idx = Math.max(0, Math.min(this.activeHunkIndex(), count - 1));
+    const hunk = result.hunks[idx];
+    if (!hunk) return;
+    const rows = result.rows.filter(
+      (r) =>
+        (r.leftLine !== null &&
+          r.leftLine >= hunk.leftStart &&
+          r.leftLine < hunk.leftStart + Math.max(1, hunk.leftCount)) ||
+        (r.rightLine !== null &&
+          r.rightLine >= hunk.rightStart &&
+          r.rightLine < hunk.rightStart + Math.max(1, hunk.rightCount)),
+    );
+    const kind = hunk.leftCount === 0 ? 'added' : hunk.rightCount === 0 ? 'removed' : 'modified';
+    const leftText = rows
+      .filter((r) => r.leftText !== null && r.kind !== 'equal')
+      .map((r) => r.leftText ?? '')
+      .slice(0, 3)
+      .join(' / ');
+    const rightText = rows
+      .filter((r) => r.rightText !== null && r.kind !== 'equal')
+      .map((r) => r.rightText ?? '')
+      .slice(0, 3)
+      .join(' / ');
+    const msg = `Change ${idx + 1} of ${count}: ${kind} at left line ${hunk.leftStart}, right line ${hunk.rightStart}. Original: ${leftText || 'empty'}. Modified: ${rightText || 'empty'}.`;
+    this.accessibleDiffAnnouncement.set(msg);
   }
 
   onAlgorithmChange(event: Event): void {

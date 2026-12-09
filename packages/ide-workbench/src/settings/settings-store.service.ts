@@ -118,11 +118,25 @@ function mergeWithDefaults(partial: Partial<IdeSettingsDocument> | null): IdeSet
     resolvedShowToolWindowNames = resolvedStripeStyle === 'iconsAndLabels';
   }
 
+  const rawSrMode = partial.appearance?.screenReaderMode;
+  const resolvedScreenReaderMode =
+    rawSrMode === 'auto' || rawSrMode === 'on' || rawSrMode === 'off'
+      ? rawSrMode
+      : partial.appearance?.supportScreenReaders
+        ? 'on'
+        : base.appearance.screenReaderMode;
+  const resolvedSupportScreenReaders =
+    partial.appearance?.supportScreenReaders !== undefined && rawSrMode === undefined
+      ? Boolean(partial.appearance.supportScreenReaders)
+      : resolvedScreenReaderMode === 'on';
+
   const appearance: AppearanceSettings = {
     ...base.appearance,
     ...(partial.appearance ?? {}),
     toolWindowStripeStyle: resolvedStripeStyle,
     showToolWindowNames: resolvedShowToolWindowNames,
+    screenReaderMode: resolvedScreenReaderMode,
+    supportScreenReaders: resolvedSupportScreenReaders,
     ideThemeId: findThemeById(partial.appearance?.ideThemeId ?? base.appearance.ideThemeId).id,
     editorSchemeId: findThemeById(
       partial.appearance?.editorSchemeId ?? base.appearance.editorSchemeId,
@@ -160,9 +174,31 @@ function mergeWithDefaults(partial: Partial<IdeSettingsDocument> | null): IdeSet
     overrides: normalizedOverrides,
   };
 
+  const rawVimPassthrough = partial.editorGeneral?.vimPassthroughKeys;
+  const vimPassthroughKeys = Array.isArray(rawVimPassthrough)
+    ? rawVimPassthrough
+        .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+        .map((k) => k.trim())
+    : base.editorGeneral.vimPassthroughKeys;
+
   const editorGeneral: EditorGeneralSettings = {
     ...base.editorGeneral,
     ...(partial.editorGeneral ?? {}),
+    tabSize: Math.round(clamp(partial.editorGeneral?.tabSize ?? base.editorGeneral.tabSize, 1, 16)),
+    insertSpaces: Boolean(partial.editorGeneral?.insertSpaces ?? base.editorGeneral.insertSpaces),
+    detectEditorConfig: Boolean(
+      partial.editorGeneral?.detectEditorConfig ?? base.editorGeneral.detectEditorConfig,
+    ),
+    spellcheckEnabled: Boolean(
+      partial.editorGeneral?.spellcheckEnabled ?? base.editorGeneral.spellcheckEnabled,
+    ),
+    vimModeEnabled: Boolean(
+      partial.editorGeneral?.vimModeEnabled ?? base.editorGeneral.vimModeEnabled,
+    ),
+    vimUseCtrlKeys: Boolean(
+      partial.editorGeneral?.vimUseCtrlKeys ?? base.editorGeneral.vimUseCtrlKeys,
+    ),
+    vimPassthroughKeys,
     softWrapAdditionalIndent: Math.round(
       clamp(
         partial.editorGeneral?.softWrapAdditionalIndent ??

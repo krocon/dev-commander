@@ -1455,6 +1455,89 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     shortcuts: { 'webstorm-macos': 'Ctrl+V', 'webstorm-win-linux': 'Alt+`', vscode: '' },
   },
 
+  // --- Accessibility & Modal Editing ---
+  {
+    id: 'editor.toggleScreenReaderMode',
+    title: 'Toggle Screen Reader Optimized Mode',
+    category: 'View',
+    when: 'global',
+    shortcuts: {},
+    separatorBefore: true,
+  },
+  {
+    id: 'editor.toggleTabFocusMode',
+    title: 'Toggle Tab Moves Focus',
+    category: 'Edit',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Ctrl+Shift+M',
+      'webstorm-win-linux': 'Ctrl+Shift+M',
+      vscode: 'Ctrl+Shift+M',
+    },
+  },
+  {
+    id: 'editor.readCurrentLine',
+    title: 'Read Current Line Aloud',
+    category: 'View',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Alt+Shift+L',
+      'webstorm-win-linux': 'Alt+Shift+L',
+      vscode: 'Alt+Shift+L',
+    },
+  },
+  {
+    id: 'editor.readLineDiagnostics',
+    title: 'Read Current Line Diagnostics',
+    category: 'View',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Alt+Shift+D',
+      'webstorm-win-linux': 'Alt+Shift+D',
+      vscode: 'Alt+Shift+D',
+    },
+  },
+  {
+    id: 'diff.accessibleNextChange',
+    title: 'Accessible Diff: Next Change',
+    category: 'Navigate',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Alt+F5',
+      'webstorm-win-linux': 'Alt+F5',
+      vscode: 'Alt+F5',
+    },
+  },
+  {
+    id: 'diff.accessiblePrevChange',
+    title: 'Accessible Diff: Previous Change',
+    category: 'Navigate',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Shift+Alt+F5',
+      'webstorm-win-linux': 'Shift+Alt+F5',
+      vscode: 'Shift+Alt+F5',
+    },
+  },
+  {
+    id: 'editor.toggleVimMode',
+    title: 'Toggle Vim Mode',
+    category: 'Edit',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'help.accessibilityHelp',
+    title: 'Accessibility Help',
+    category: 'Help',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Alt+F1',
+      'webstorm-win-linux': 'Alt+F1',
+      vscode: 'Alt+F1',
+    },
+  },
+
   // --- Window & Help ---
   {
     id: 'window.resetLayout',

@@ -309,6 +309,46 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
             }
             <span class="status-meta">{{ wb.activeFileDisplayLanguage() }}</span>
           } @else {
+            @if (wb.settingsStore.committed().editorGeneral.vimModeEnabled) {
+              <button
+                id="dc-vim-status-pill"
+                type="button"
+                class="status-pill status-pill-active"
+                data-testid="ide-vim-status-pill"
+                [attr.data-vim-mode]="wb.activeVimStatus()?.mode ?? 'normal'"
+                aria-label="Vim mode status"
+                dcTooltip="Vim Mode active (click to open Vim settings)"
+                (click)="wb.openSettings('editor-general')"
+              >
+                <span>{{ wb.statusVimLabel() }}</span>
+              </button>
+            }
+            @if (wb.editorTabFocusMode()) {
+              <button
+                id="dc-tab-focus-pill"
+                type="button"
+                class="status-pill status-pill-active"
+                data-testid="ide-tab-focus-pill"
+                aria-label="Tab Moves Focus active (click or press Ctrl+Shift+M to restore Tab indentation)"
+                dcTooltip="Tab moves keyboard focus instead of indenting (Ctrl+Shift+M)"
+                (click)="wb.toggleTabFocusMode()"
+              >
+                <span>Tab Moves Focus</span>
+              </button>
+            }
+            <button
+              id="dc-sr-mode-pill"
+              type="button"
+              class="status-pill status-priority-med"
+              [class.status-pill-active]="wb.isScreenReaderModeActive()"
+              [attr.aria-pressed]="wb.isScreenReaderModeActive()"
+              data-testid="ide-sr-mode-pill"
+              aria-label="Toggle Screen Reader Mode"
+              dcTooltip="Screen Reader Optimized Mode (Alt+F1 for Accessibility Help)"
+              (click)="wb.toggleScreenReaderMode()"
+            >
+              <span>{{ wb.isScreenReaderModeActive() ? 'SR Mode: On' : 'SR Mode' }}</span>
+            </button>
             <span class="status-meta">{{ wb.statusCaretLabel() }}</span>
             <button
               type="button"

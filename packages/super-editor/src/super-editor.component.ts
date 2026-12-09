@@ -59,10 +59,26 @@ import {
   MoveGranularity,
   SearchMatch,
   SearchOptions,
+  SpellIssue,
   ViewportFrame,
+  VimHostAction,
+  VimKeyInput,
+  VimStatusDto,
   detectLanguageFromPath,
   evaluateLargeFileProfileClient,
 } from './editor-backend.api';
+import {
+  ScreenReaderTextareaState,
+  buildAccessibleDiffAnnouncement,
+  buildCompletionAnnouncement,
+  buildLineContextAnnouncement,
+  buildScreenReaderTextareaState,
+  detectSystemScreenReaderPreference,
+  extractTextareaInputDelta,
+  textareaSelectionToEditorRange,
+} from './editor-a11y.helper';
+import { EditorAccessibilityHelpDialogComponent } from './editor-accessibility-help-dialog.component';
+import { EditorFontMetricsCache, charColToVisualColMeasured } from './editor-font-metrics';
 import { ClipboardHistoryEntry, EditorClipboardService } from './editor-clipboard.service';
 import { analyzeHtmlTagTree } from './structured-modes';
 import {
@@ -241,6 +257,7 @@ const IS_MAC =
     EditorBannersComponent,
     EditorFindBarComponent,
     EditorStickyBarComponent,
+    EditorAccessibilityHelpDialogComponent,
     ModalDialogComponent,
   ],
   host: {
@@ -248,11 +265,13 @@ const IS_MAC =
     '[style.--ed-font-size.px]': 'fontSize()',
     '[style.--ed-caret-blink-ms.ms]': 'caretBlinkMs()',
     '[style.--ed-tag-tree-opacity]': 'tagTreeOpacity()',
+    '[style.--se-tab-size]': 'activeTabSize()',
     '[attr.data-show-line-numbers]': 'showLineNumbers()',
-    '[attr.data-caret-blink]': 'caretBlinkEnabled()',
+    '[attr.data-caret-blink]': 'caretBlinkEnabled() && !effectiveScreenReaderMode()',
     '[attr.data-caret-full-height]': 'fullLineHeightCaret()',
     '[attr.data-show-color-previews]': 'showColorPreviews()',
-    '[attr.data-screen-reader]': 'screenReaderMode()',
+    '[attr.data-screen-reader]': 'effectiveScreenReaderMode()',
+    '[attr.data-vim-mode]': 'vimEnabled() ? vimStatus().mode : null',
     '[attr.data-tag-tree]': 'tagTreeHighlighting()',
     '[class.se-ligatures]': 'fontLigatures()',
     '[class.se-word-wrap]': 'effectiveWordWrap()',
@@ -482,10 +501,7 @@ const IS_MAC =
                   splitEnabled() && activePane() === 'primary' && editorFocused()
                 "
                 [style.--se-line-height-px.px]="lineHeightPx()"
-                role="textbox"
-                aria-multiline="true"
-                [attr.aria-readonly]="readOnly()"
-                aria-label="Code editor"
+                role="presentation"
                 (wheel)="onViewportWheel($event, 'primary')"
                 (mousedown)="onViewportMouseDown($event, 'primary')"
                 (click)="onViewportClick($event, 'primary')"
@@ -499,8 +515,14 @@ const IS_MAC =
                   #imeInput
                   class="se-ime-capture"
                   data-dc-editor-surface="true"
+                  role="textbox"
+                  aria-multiline="true"
+                  aria-roledescription="code editor"
                   aria-label="Code editor input"
                   [attr.aria-readonly]="readOnly()"
+                  [attr.aria-expanded]="completionOpen()"
+                  [attr.aria-controls]="completionOpen() ? 'dc-comp-listbox' : null"
+                  [attr.aria-activedescendant]="activeCompletionOptionId()"
                   [style.top.px]="imeTopPx()"
                   [style.left.px]="imeLeftPx()"
                   autocomplete="off"
@@ -513,6 +535,7 @@ const IS_MAC =
                   (compositionstart)="onCompositionStart()"
                   (compositionend)="onCompositionEnd($event, 'primary')"
                   (input)="onImeInput($event, 'primary')"
+                  (select)="onImeSelectionChange('primary')"
                   (paste)="onImePaste($event, 'primary')"
                   (copy)="onImeCopy($event, 'primary')"
                   (cut)="onImeCut($event, 'primary')"
@@ -687,7 +710,11 @@ const IS_MAC =
                     <div
                       class="se-code-line"
                       [class.se-code-wrapped]="effectiveWordWrap()"
+                      [class.se-line-rtl]="line.hasRtl"
+                      [attr.dir]="line.hasRtl ? 'auto' : null"
+                      [style.tab-size]="activeTabSize()"
                       [attr.data-line]="line.lineNumber"
+                      aria-hidden="true"
                       (pointerdown)="onCodeLinePointerDown($event, line, 'primary')"
                     >
                       @for (rect of line.selectionRects; track $index) {
@@ -779,7 +806,9 @@ const IS_MAC =
                                 </span>
                               }
                             }
-                            @if (line.isActiveLine && activeGhostText()) {
+                            @if (
+                              line.isActiveLine && activeGhostText() && !effectiveScreenReaderMode()
+                            ) {
                               @if (activeGhostFirstLine(); as ghostLine) {
                                 <span class="se-ghost-text" aria-hidden="true">{{
                                   ghostLine
@@ -788,6 +817,18 @@ const IS_MAC =
                               <span class="se-ghost-hint-chip" aria-hidden="true">{{
                                 ghostHintLabel()
                               }}</span>
+                            }
+                            @for (
+                              finding of line.safetyFindings;
+                              track finding.startCol + finding.codePoint
+                            ) {
+                              <span
+                                class="se-safety-badge"
+                                [attr.data-safety-kind]="finding.kind"
+                                [attr.title]="finding.message"
+                              >
+                                [{{ finding.codePoint }} {{ finding.label }}]
+                              </span>
                             }
                             @if (line.inlineDebugValue; as dbgVal) {
                               <span
@@ -1111,10 +1152,7 @@ const IS_MAC =
                         splitEnabled() && activePane() === 'secondary' && secondaryFocused()
                       "
                       [style.--se-line-height-px.px]="lineHeightPx()"
-                      role="textbox"
-                      aria-multiline="true"
-                      [attr.aria-readonly]="readOnly()"
-                      aria-label="Secondary split code editor"
+                      role="presentation"
                       (wheel)="onViewportWheel($event, 'secondary')"
                       (mousedown)="onViewportMouseDown($event, 'secondary')"
                       (click)="onViewportClick($event, 'secondary')"
@@ -1126,6 +1164,9 @@ const IS_MAC =
                         #secondaryImeInput
                         class="se-ime-capture"
                         data-dc-editor-surface="true"
+                        role="textbox"
+                        aria-multiline="true"
+                        aria-roledescription="secondary code editor"
                         aria-label="Secondary split code editor input"
                         [attr.aria-readonly]="readOnly()"
                         [style.top.px]="secondaryImeTopPx()"
@@ -1140,6 +1181,7 @@ const IS_MAC =
                         (compositionstart)="onCompositionStart()"
                         (compositionend)="onCompositionEnd($event, 'secondary')"
                         (input)="onImeInput($event, 'secondary')"
+                        (select)="onImeSelectionChange('secondary')"
                         (paste)="onImePaste($event, 'secondary')"
                         (copy)="onImeCopy($event, 'secondary')"
                         (cut)="onImeCut($event, 'secondary')"
@@ -1363,12 +1405,51 @@ const IS_MAC =
         }
       </div>
 
-      <!-- Clickable Status Strip (hidden when host IDE provides a unified status bar) -->
-      @if (screenReaderMode()) {
-        <div class="se-sr-only" role="status" aria-live="polite">
-          {{ screenReaderStatus() }}
+      <!-- Always-mounted ARIA live regions for structured screen reader announcements -->
+      <div
+        id="se-live-polite"
+        class="se-sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {{ livePoliteMessage() }}
+      </div>
+      <div
+        id="se-live-assertive"
+        class="se-sr-only"
+        role="alert"
+        aria-live="assertive"
+        aria-atomic="true"
+      >
+        {{ liveAssertiveMessage() }}
+      </div>
+
+      <!-- Vim Ex / Search Command-Line Bar (visible when Vim commandLine mode or status msg active) -->
+      @if (vimEnabled() && (vimStatus().mode === 'commandLine' || vimStatus().statusMessage)) {
+        <div class="se-vim-cmdline" data-testid="vim-command-line" role="status" aria-live="polite">
+          @if (vimStatus().mode === 'commandLine') {
+            <span class="se-vim-cmd-prefix">{{ vimStatus().commandPrefix }}</span>
+            <span class="se-vim-cmd-text">{{ vimStatus().commandLine }}</span>
+          } @else if (vimStatus().statusMessage; as msg) {
+            <span class="se-vim-cmd-msg">{{ msg }}</span>
+          }
         </div>
       }
+
+      <dc-editor-accessibility-help-dialog
+        [open]="accessibilityHelpOpen()"
+        [screenReaderOptimized]="effectiveScreenReaderMode()"
+        [tabFocusMode]="tabFocusMode()"
+        [tabSize]="activeTabSize()"
+        [vimEnabled]="vimEnabled()"
+        [vimModeLabel]="vimModeBadgeLabel()"
+        (closed)="closeAccessibilityHelp()"
+        (toggleScreenReaderMode)="screenReaderModeToggleRequested.emit()"
+        (toggleTabFocusMode)="toggleTabFocusMode()"
+      />
+
+      <!-- Clickable Status Strip (hidden when host IDE provides a unified status bar) -->
       @if (showStatusBar()) {
         <footer class="se-status" aria-label="Editor status bar">
           @if (isImageActiveBuffer()) {
@@ -1390,9 +1471,35 @@ const IS_MAC =
             </div>
           } @else {
             <div class="se-status-left">
+              @if (vimEnabled()) {
+                <span
+                  class="se-status-item se-vim-badge"
+                  [attr.data-vim-mode]="vimStatus().mode"
+                  data-testid="se-vim-mode-badge"
+                >
+                  -- {{ vimModeBadgeLabel() }} --
+                  @if (vimStatus().pendingKeys) {
+                    <span class="se-vim-pending">{{ vimStatus().pendingKeys }}</span>
+                  }
+                  @if (vimStatus().recordingRegister; as rec) {
+                    <span class="se-vim-pending">recording &#64;{{ rec }}</span>
+                  }
+                </span>
+              }
               <span class="se-status-item">{{ caretLabel() }}</span>
               @if (selectionLabel(); as selInfo) {
                 <span class="se-status-item se-status-accent">{{ selInfo }}</span>
+              }
+              @if (tabFocusMode()) {
+                <button
+                  type="button"
+                  class="se-status-btn active"
+                  data-testid="se-tab-focus-badge"
+                  aria-label="Tab Moves Focus active (click to restore Tab indent)"
+                  (click)="toggleTabFocusMode()"
+                >
+                  Tab Moves Focus
+                </button>
               }
             </div>
             <div class="se-status-right">
@@ -1649,39 +1756,30 @@ const IS_MAC =
       font-style: italic;
     }
 
-    .se-tab[data-git-status='modified'] .se-tab-title,
-    .se-split-title[data-git-status='modified'] {
-      color: var(--dc-vcs-modified);
+    .se-tab[data-git-status] .se-tab-title,
+    .se-split-title[data-git-status] {
+      color: var(--se-vcs-c);
     }
-
-    .se-tab[data-git-status='added'] .se-tab-title,
-    .se-split-title[data-git-status='added'] {
-      color: var(--dc-vcs-added);
+    [data-git-status='modified'] {
+      --se-vcs-c: var(--dc-vcs-modified);
     }
-
-    .se-tab[data-git-status='untracked'] .se-tab-title,
-    .se-split-title[data-git-status='untracked'] {
-      color: var(--dc-vcs-untracked);
+    [data-git-status='added'] {
+      --se-vcs-c: var(--dc-vcs-added);
     }
-
-    .se-tab[data-git-status='conflict'] .se-tab-title,
-    .se-split-title[data-git-status='conflict'] {
-      color: var(--dc-vcs-conflict);
+    [data-git-status='untracked'] {
+      --se-vcs-c: var(--dc-vcs-untracked);
     }
-
-    .se-tab[data-git-status='deleted'] .se-tab-title,
-    .se-split-title[data-git-status='deleted'] {
-      color: var(--dc-vcs-deleted);
+    [data-git-status='conflict'] {
+      --se-vcs-c: var(--dc-vcs-conflict);
     }
-
-    .se-tab[data-git-status='ignored'] .se-tab-title,
-    .se-split-title[data-git-status='ignored'] {
-      color: var(--dc-vcs-ignored);
+    [data-git-status='deleted'] {
+      --se-vcs-c: var(--dc-vcs-deleted);
     }
-
-    .se-tab[data-git-status='renamed'] .se-tab-title,
-    .se-split-title[data-git-status='renamed'] {
-      color: var(--dc-vcs-renamed);
+    [data-git-status='ignored'] {
+      --se-vcs-c: var(--dc-vcs-ignored);
+    }
+    [data-git-status='renamed'] {
+      --se-vcs-c: var(--dc-vcs-renamed);
     }
 
     .se-tab-path {
@@ -1784,25 +1882,21 @@ const IS_MAC =
       gap: 3px;
       flex-shrink: 0;
     }
-
     .se-md-mode-group {
       padding: 2px;
       border-radius: var(--dc-radius-sm);
       background: var(--dc-bg-control);
       gap: 2px;
     }
-
     .se-md-mode-btn {
       padding: 3px 6px;
       border-radius: 5px;
     }
-
     .se-md-mode-btn.active {
       background: var(--dc-bg-surface);
       color: var(--dc-text);
       box-shadow: var(--dc-shadow-sm);
     }
-
     .se-md-preview-pane {
       flex: 1 1 auto;
       min-width: 0;
@@ -1813,9 +1907,7 @@ const IS_MAC =
       padding: 20px 28px 36px;
       background: var(--ed-bg);
       color: var(--ed-text);
-      font-family: var(--dc-font-ui);
-      font-size: 14px;
-      line-height: 1.65;
+      font: 14px/1.65 var(--dc-font-ui);
     }
 
     @supports not (scrollbar-color: auto) {
@@ -2265,8 +2357,7 @@ const IS_MAC =
       border-radius: 999px;
       background: var(--ed-token-folded-bg, var(--dc-bg-control));
       color: var(--ed-token-folded, var(--dc-text-muted));
-      font-family: var(--dc-font-ui);
-      font-size: 10px;
+      font: 10px var(--dc-font-ui);
       cursor: pointer;
     }
 
@@ -2317,32 +2408,27 @@ const IS_MAC =
       border-radius: 3px;
       border: 1px solid color-mix(in srgb, var(--dc-accent) 45%, var(--dc-border));
       background: var(--dc-bg-elevated);
-      font-family: var(--dc-font-mono);
-      font-size: 0.92em;
+      font: 0.92em var(--dc-font-mono);
       pointer-events: none;
       user-select: none;
     }
-
+    .se-ne-del,
+    .se-ne-add {
+      padding: 0 3px;
+      border-radius: 2px;
+    }
     .se-ne-del {
       color: var(--dc-danger);
       background: color-mix(in srgb, var(--dc-danger) 14%, transparent);
       text-decoration: line-through;
-      padding: 0 3px;
-      border-radius: 2px;
     }
-
     .se-ne-add {
       color: var(--dc-success);
       background: color-mix(in srgb, var(--dc-success) 16%, transparent);
-      padding: 0 3px;
-      border-radius: 2px;
     }
-
     .se-ne-chip {
-      font-family: var(--dc-font-ui);
-      font-size: 10px;
+      font: 600 10px var(--dc-font-ui);
       color: var(--dc-accent);
-      font-weight: 600;
       white-space: nowrap;
     }
 
@@ -2353,10 +2439,7 @@ const IS_MAC =
       border: 1px solid var(--dc-border-subtle);
       background: var(--dc-bg-elevated);
       color: var(--dc-text-muted);
-      font-family: var(--dc-font-ui);
-      font-style: normal;
-      font-size: 10px;
-      line-height: 1.4;
+      font: normal 10px/1.4 var(--dc-font-ui);
       opacity: 0.85;
       white-space: nowrap;
     }
@@ -2399,16 +2482,14 @@ const IS_MAC =
     .se-blame-inline {
       margin-left: 18px;
       color: var(--dc-text-muted);
-      font-family: var(--dc-font-ui);
-      font-size: 11px;
+      font: 11px var(--dc-font-ui);
     }
 
     .se-error-lens {
       margin-left: 14px;
       padding: 0 7px;
       border-radius: 3px;
-      font-family: var(--dc-font-ui);
-      font-size: 11px;
+      font: 11px var(--dc-font-ui);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -2416,7 +2497,6 @@ const IS_MAC =
       color: var(--dc-accent);
       background: color-mix(in srgb, var(--dc-accent) 12%, transparent);
     }
-
     .se-error-lens[data-severity='error'] {
       color: var(--ed-diag-error, var(--dc-danger));
       background: var(
@@ -2424,7 +2504,6 @@ const IS_MAC =
         color-mix(in srgb, var(--ed-diag-error, var(--dc-danger)) 14%, transparent)
       );
     }
-
     .se-error-lens[data-severity='warning'] {
       color: var(--ed-diag-warning, var(--dc-warning));
       background: var(
@@ -2433,21 +2512,20 @@ const IS_MAC =
       );
     }
 
-    .se-remote-sel {
-      position: absolute;
-      inset: 0 auto 0 0;
-      background: color-mix(in srgb, var(--se-remote-color, var(--dc-collab-1)) 24%, transparent);
-      border-radius: 2px;
-    }
-
+    .se-remote-sel,
     .se-remote-caret {
       position: absolute;
       inset: 0 auto 0 0;
+    }
+    .se-remote-sel {
+      background: color-mix(in srgb, var(--se-remote-color, var(--dc-collab-1)) 24%, transparent);
+      border-radius: 2px;
+    }
+    .se-remote-caret {
       width: 2px;
       background: var(--se-remote-color, var(--dc-collab-1));
       z-index: 4;
     }
-
     .se-remote-flag {
       position: absolute;
       left: 0;
@@ -2456,13 +2534,9 @@ const IS_MAC =
       border-radius: 3px 3px 3px 0;
       background: var(--se-remote-color, var(--dc-collab-1));
       color: var(--dc-accent-fg);
-      font-family: var(--dc-font-ui);
-      font-size: 9px;
-      font-weight: 600;
-      line-height: 13px;
+      font: 600 9px/13px var(--dc-font-ui);
       white-space: nowrap;
     }
-
     .se-caret {
       position: absolute;
       width: 2px;
@@ -2470,54 +2544,37 @@ const IS_MAC =
       pointer-events: none;
       animation: se-caret-blink var(--ed-caret-blink-ms, 1050ms) ease-in-out infinite;
     }
-
     :host([data-caret-blink='false']) .se-caret {
       animation: none;
     }
-
     :host([data-caret-full-height='true']) .se-caret {
       top: 0;
       bottom: 0;
     }
-
-    :host([data-show-line-numbers='false']) .se-linenum {
-      display: none;
-    }
-
+    :host([data-show-line-numbers='false']) .se-linenum,
     :host([data-show-color-previews='false']) .se-color-swatch {
       display: none;
     }
-
     :host(.se-unfocused) .se-caret {
       animation: none;
       opacity: 0.35;
     }
-
     .se-caret.block {
       width: 1ch;
       opacity: 0.45;
     }
-
     @keyframes se-caret-blink {
       0%,
-      48% {
+      48%,
+      100% {
         opacity: 1;
       }
       55%,
       95% {
         opacity: 0.15;
       }
-      100% {
-        opacity: 1;
-      }
     }
-
-    .se-bracket-d0,
-    .se-bracket-d1,
-    .se-bracket-d2,
-    .se-bracket-d3,
-    .se-bracket-d4,
-    .se-bracket-d5 {
+    [class*='se-bracket-d'] {
       font-weight: 600;
     }
     .se-bracket-d0 {
@@ -2668,36 +2725,35 @@ const IS_MAC =
       color: var(--syn-sem-deprecated, var(--syn-comment));
       opacity: 0.78;
     }
-    .syn-mod-readonly {
+    .syn-mod-readonly,
+    .syn-mod-declaration {
       font-weight: 500;
     }
     .syn-mod-static,
     .syn-mod-abstract {
       font-style: italic;
     }
-    .syn-mod-declaration {
-      font-weight: 500;
+    .se-doc-hl-text,
+    .se-doc-hl-read,
+    .se-doc-hl-write,
+    .se-linked-edit {
+      border-radius: 2px;
     }
     .se-doc-hl-text {
       background: color-mix(in srgb, var(--dc-accent) 16%, transparent);
-      border-radius: 2px;
     }
     .se-doc-hl-read {
       background: color-mix(in srgb, var(--dc-accent) 22%, transparent);
-      border-radius: 2px;
     }
     .se-doc-hl-write {
       background: color-mix(in srgb, var(--dc-warning) 24%, transparent);
-      border-radius: 2px;
     }
     .se-linked-edit {
       background: color-mix(in srgb, var(--dc-accent) 14%, transparent);
       outline: 1px solid color-mix(in srgb, var(--dc-accent) 55%, transparent);
-      border-radius: 2px;
     }
     .se-doc-link {
-      text-decoration: underline;
-      text-decoration-color: var(--dc-accent);
+      text-decoration: underline var(--dc-accent);
       cursor: pointer;
     }
 
@@ -2741,65 +2797,91 @@ const IS_MAC =
       border-radius: 2px;
     }
 
-    .se-row[data-tag-depth='1'] .se-code-line {
+    .se-row[data-tag-depth] .se-code-line {
       box-shadow: inset 3px 0 0
         color-mix(
           in srgb,
-          var(--ed-bracket-1) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
+          var(--se-tag-c) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
           transparent
         );
     }
-    .se-row[data-tag-depth='2'] .se-code-line {
-      box-shadow: inset 3px 0 0
-        color-mix(
-          in srgb,
-          var(--ed-bracket-2) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
-          transparent
-        );
+    .se-row[data-tag-depth='1'] {
+      --se-tag-c: var(--ed-bracket-1);
     }
-    .se-row[data-tag-depth='3'] .se-code-line {
-      box-shadow: inset 3px 0 0
-        color-mix(
-          in srgb,
-          var(--ed-bracket-3) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
-          transparent
-        );
+    .se-row[data-tag-depth='2'] {
+      --se-tag-c: var(--ed-bracket-2);
     }
-    .se-row[data-tag-depth='4'] .se-code-line {
-      box-shadow: inset 3px 0 0
-        color-mix(
-          in srgb,
-          var(--ed-bracket-4) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
-          transparent
-        );
+    .se-row[data-tag-depth='3'] {
+      --se-tag-c: var(--ed-bracket-3);
     }
-    .se-row[data-tag-depth='5'] .se-code-line {
-      box-shadow: inset 3px 0 0
-        color-mix(
-          in srgb,
-          var(--ed-bracket-5) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
-          transparent
-        );
+    .se-row[data-tag-depth='4'] {
+      --se-tag-c: var(--ed-bracket-4);
     }
-    .se-row[data-tag-depth='6'] .se-code-line {
-      box-shadow: inset 3px 0 0
-        color-mix(
-          in srgb,
-          var(--ed-bracket-6) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
-          transparent
-        );
+    .se-row[data-tag-depth='5'] {
+      --se-tag-c: var(--ed-bracket-5);
+    }
+    .se-row[data-tag-depth='6'] {
+      --se-tag-c: var(--ed-bracket-6);
     }
 
+    :host([data-screen-reader='true']) * {
+      animation: none !important;
+      transition: none !important;
+    }
+    .se-line-rtl {
+      unicode-bidi: plaintext;
+    }
+    .se-safety-bidi,
+    .se-safety-invisible,
+    .se-safety-confusable {
+      border-radius: 2px;
+      background: color-mix(in srgb, var(--dc-danger) 24%, transparent);
+      outline: 1px solid var(--dc-danger);
+    }
+    .se-safety-badge {
+      display: inline-flex;
+      align-items: center;
+      margin-left: 6px;
+      padding: 0 4px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--se-sb-c, var(--dc-danger));
+      background: color-mix(in srgb, var(--se-sb-c, var(--dc-danger)) 16%, var(--ed-bg));
+      color: var(--se-sb-c, var(--dc-danger));
+      font: 700 10px var(--dc-font-mono);
+    }
+    .se-safety-badge[data-safety-kind='invisibleChar'],
+    .se-safety-badge[data-safety-kind='confusableHomoglyph'] {
+      --se-sb-c: var(--dc-warning);
+    }
+    .se-spell-wave {
+      text-decoration: underline dotted var(--dc-info, var(--dc-accent));
+    }
+    .se-vim-cmdline {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 12px;
+      border-top: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      color: var(--dc-text);
+      font: 12px var(--dc-font-mono);
+    }
+    .se-vim-cmd-prefix,
+    .se-vim-badge {
+      color: var(--dc-accent);
+      font-weight: 700;
+    }
+    .se-vim-pending {
+      margin-left: 6px;
+      color: var(--dc-warning);
+    }
     .se-sr-only {
       position: absolute;
       width: 1px;
       height: 1px;
-      padding: 0;
-      margin: -1px;
       overflow: hidden;
-      clip: rect(0, 0, 0, 0);
+      clip-path: inset(50%);
       white-space: nowrap;
-      border: 0;
     }
 
     .se-status {
@@ -2867,42 +2949,33 @@ const IS_MAC =
       font-size: var(--dc-font-size-ui);
       color: var(--dc-text);
     }
-
     .se-dirty-modal-desc,
     .se-dirty-modal-hint {
       margin: 0;
       line-height: 1.45;
     }
-
-    .se-dirty-modal-hint {
+    .se-dirty-modal-hint,
+    .se-dirty-modal-list {
       font-size: 11px;
       color: var(--dc-text-muted);
     }
-
     .se-dirty-modal-list {
       margin: 0;
       padding-left: 18px;
       max-height: 140px;
       overflow-y: auto;
       font-family: var(--dc-font-mono);
-      font-size: 11px;
-      color: var(--dc-text-muted);
     }
-
-    .se-dirty-modal-footer {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      width: 100%;
-      gap: 8px;
-    }
-
+    .se-dirty-modal-footer,
     .se-dirty-modal-footer-right {
       display: flex;
       align-items: center;
       gap: 8px;
     }
-
+    .se-dirty-modal-footer {
+      justify-content: space-between;
+      width: 100%;
+    }
     .se-dirty-btn {
       height: 28px;
       padding: 0 12px;
@@ -2910,18 +2983,15 @@ const IS_MAC =
       border: 1px solid var(--dc-border);
       background: var(--dc-bg-header);
       color: var(--dc-text);
-      font-family: var(--dc-font-ui);
-      font-size: 12px;
+      font: 12px var(--dc-font-ui);
       cursor: pointer;
     }
-
     .se-dirty-btn.primary {
       background: var(--dc-accent);
       border-color: var(--dc-accent);
       color: var(--dc-accent-fg);
       font-weight: 600;
     }
-
     .se-dirty-btn.danger {
       border-color: var(--dc-danger);
       color: var(--dc-danger);
@@ -3005,6 +3075,17 @@ export class SuperEditorComponent {
   readonly inlineEditMentionQueryChanged = output<string>();
   readonly inlineEditMentionRequested = output<InlineEditMentionOption>();
   readonly screenReaderMode = input<boolean>(false);
+  readonly screenReaderPreference = input<'auto' | 'on' | 'off'>('off');
+  readonly tabFocusMode = model<boolean>(false);
+  readonly defaultTabSize = input<number>(2);
+  readonly insertSpaces = input<boolean>(true);
+  readonly spellcheckEnabled = input<boolean>(false);
+  readonly vimEnabled = input<boolean>(false);
+  readonly vimUseCtrlKeys = input<boolean>(true);
+  readonly vimPassthroughKeys = input<readonly string[]>([]);
+  readonly vimStatusChange = output<VimStatusDto>();
+  readonly vimCloseRequested = output<'close' | 'saveAndClose' | 'forceClose'>();
+  readonly screenReaderModeToggleRequested = output<void>();
   readonly tagTreeHighlighting = input<boolean>(true);
   readonly tagTreeLevels = input<number>(4);
   readonly tagTreeOpacity = input<number>(0.25);
@@ -3162,7 +3243,81 @@ export class SuperEditorComponent {
   );
   readonly wordWrapDisabledByProfile = computed(() => this.largeFileProfile().disableWordWrap);
   readonly lspDisabledByProfile = computed(() => this.largeFileProfile().disableLspSync);
-  readonly effectiveWordWrap = computed(() => this.wordWrap() && !this.wordWrapDisabledByProfile());
+  readonly systemScreenReaderDetected = signal<boolean>(detectSystemScreenReaderPreference());
+  readonly effectiveScreenReaderMode = computed(
+    () =>
+      this.screenReaderMode() ||
+      this.screenReaderPreference() === 'on' ||
+      (this.screenReaderPreference() === 'auto' && this.systemScreenReaderDetected()),
+  );
+  readonly effectiveWordWrap = computed(
+    () =>
+      (this.wordWrap() || this.effectiveScreenReaderMode()) && !this.wordWrapDisabledByProfile(),
+  );
+  readonly activeTabSize = computed(() =>
+    Math.max(
+      1,
+      Math.min(
+        16,
+        this.primaryFrame()?.tabSize ??
+          this.primaryFrame()?.indentStyle.size ??
+          this.defaultTabSize(),
+      ),
+    ),
+  );
+  readonly accessibilityHelpOpen = signal<boolean>(false);
+  readonly livePoliteMessage = signal<string>('');
+  readonly liveAssertiveMessage = signal<string>('');
+  readonly activeSpellIssues = signal<readonly SpellIssue[]>([]);
+  readonly vimStatus = signal<VimStatusDto>({
+    enabled: false,
+    mode: 'normal',
+    pendingKeys: '',
+    commandPrefix: '',
+    commandLine: '',
+    recordingRegister: null,
+    activeRegister: null,
+    searchPattern: null,
+    statusMessage: null,
+  });
+  readonly vimModeBadgeLabel = computed(() => {
+    switch (this.vimStatus().mode) {
+      case 'insert':
+        return 'INSERT';
+      case 'visual':
+        return 'VISUAL';
+      case 'visualLine':
+        return 'V-LINE';
+      case 'visualBlock':
+        return 'V-BLOCK';
+      case 'commandLine':
+        return 'COMMAND';
+      case 'replace':
+        return 'REPLACE';
+      default:
+        return 'NORMAL';
+    }
+  });
+  readonly activeCompletionOptionId = computed<string | null>(() =>
+    this.completionOpen() && this.completionItems().length > 0
+      ? `dc-comp-opt-${this.completionIndex()}`
+      : null,
+  );
+  readonly fontMetrics = new EditorFontMetricsCache();
+  private primaryTextareaState: ScreenReaderTextareaState = buildScreenReaderTextareaState(
+    null,
+    false,
+  );
+  private secondaryTextareaState: ScreenReaderTextareaState = buildScreenReaderTextareaState(
+    null,
+    false,
+  );
+  private isSyncingTextarea = false;
+  private lastVimHandledKeyAt: number | null = null;
+  private livePoliteTimer: ReturnType<typeof setTimeout> | null = null;
+  private spellcheckTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastAnnouncedContextKey = '';
+  private activeDiffHunkIndex = -1;
   readonly readOnlyHint = signal<string | null>(null);
   readonly pendingDirtyCloseIds = signal<readonly string[]>([]);
   readonly pendingDirtyCloseBuffers = computed<readonly BufferSummary[]>(() => {
@@ -3335,7 +3490,10 @@ export class SuperEditorComponent {
 
   readonly minimapVisible = computed(
     () =>
-      this.minimapEnabled() && !this.minimapDisabledByProfile() && this.viewportWidthPx() >= 380,
+      this.minimapEnabled() &&
+      !this.effectiveScreenReaderMode() &&
+      !this.minimapDisabledByProfile() &&
+      this.viewportWidthPx() >= 380,
   );
 
   readonly isPeekAnchorVisible = computed(() => {
@@ -3751,7 +3909,7 @@ export class SuperEditorComponent {
   });
 
   readonly screenReaderStatus = computed<string>(() => {
-    if (!this.screenReaderMode()) {
+    if (!this.effectiveScreenReaderMode()) {
       return '';
     }
     const buf = this.activeBuffer();
@@ -3768,8 +3926,9 @@ export class SuperEditorComponent {
     return this.primaryTagTreeDepthMap().get(lineNumber) ?? null;
   }
 
-  readonly primaryLines = computed(() =>
-    buildRenderedLines(this.primaryFrame(), {
+  readonly primaryLines = computed(() => {
+    this.fontMetrics.configure(this.measuredMonoFont(), this.fontSize(), this.charWidthPx());
+    return buildRenderedLines(this.primaryFrame(), {
       lineNumberMode: this.lineNumberMode(),
       bracketColorization: this.bracketColorization() && !this.bracketsDisabledByProfile(),
       bracketSpans: this.primaryBracketSpans(),
@@ -3797,11 +3956,14 @@ export class SuperEditorComponent {
       wrapCols: this.primaryVisibleCols(),
       charWidthPx: this.charWidthPx(),
       lineHeightPx: this.lineHeightPx(),
-    }),
-  );
+      fontMetrics: this.fontMetrics,
+      spellIssues: this.spellcheckEnabled() ? this.activeSpellIssues() : [],
+    });
+  });
 
-  readonly secondaryLines = computed(() =>
-    buildRenderedLines(this.secondaryFrame(), {
+  readonly secondaryLines = computed(() => {
+    this.fontMetrics.configure(this.measuredMonoFont(), this.fontSize(), this.charWidthPx());
+    return buildRenderedLines(this.secondaryFrame(), {
       lineNumberMode: this.lineNumberMode(),
       bracketColorization: this.bracketColorization() && !this.bracketsDisabledByProfile(),
       bracketSpans: this.secondaryBracketSpans(),
@@ -3826,8 +3988,9 @@ export class SuperEditorComponent {
       wrapCols: this.secondaryVisibleCols(),
       charWidthPx: this.charWidthPx(),
       lineHeightPx: this.lineHeightPx(),
-    }),
-  );
+      fontMetrics: this.fontMetrics,
+    });
+  });
 
   readonly minimapSampleLines = computed(() => {
     const sliced = this.minimapLinesState();
@@ -3975,6 +4138,18 @@ export class SuperEditorComponent {
   readonly caretLabel = computed(() => {
     const frame = this.primaryFrame();
     if (!frame) return 'Ln 1, Col 1';
+    const lineObj = frame.lines.find((l) => l.lineNumber === frame.caret.line);
+    const tabSize = this.activeTabSize();
+    if (lineObj && lineObj.text.includes('\t')) {
+      const col0 = Math.max(0, frame.caret.column - 1 - frame.firstCol);
+      const visCol =
+        Math.round(charColToVisualColMeasured(lineObj.text, col0, tabSize, this.fontMetrics)) +
+        frame.firstCol +
+        1;
+      if (visCol !== frame.caret.column) {
+        return `Ln ${frame.caret.line}, Col ${visCol}`;
+      }
+    }
     return `Ln ${frame.caret.line}, Col ${frame.caret.column}`;
   });
 
@@ -3999,7 +4174,13 @@ export class SuperEditorComponent {
   );
   readonly indentLabel = computed(() => {
     const indent = this.primaryFrame()?.indentStyle ?? { useTabs: false, size: 2 };
-    return indent.useTabs ? `Tabs: ${indent.size}` : `Spaces: ${indent.size}`;
+    const tabSize = this.activeTabSize();
+    if (indent.useTabs) {
+      return `Tab Size: ${tabSize}`;
+    }
+    return tabSize !== indent.size
+      ? `Spaces: ${indent.size} (Tab ${tabSize})`
+      : `Spaces: ${tabSize}`;
   });
 
   readonly matchSummary = computed(() => {
@@ -4037,6 +4218,13 @@ export class SuperEditorComponent {
       if (frame && bufId && frame.documentRevision !== undefined) {
         this.syncBufferRevisionFromFrame(bufId, frame);
       }
+      if (frame) {
+        this.syncTextareaFromFrame('primary', frame);
+        if (frame.vimState) {
+          this.vimStatus.set(frame.vimState);
+          this.vimStatusChange.emit(frame.vimState);
+        }
+      }
       this.activeFrameChange.emit(frame);
     });
     effect(() => {
@@ -4045,6 +4233,167 @@ export class SuperEditorComponent {
       if (secFrame && secId && secFrame.documentRevision !== undefined) {
         this.syncBufferRevisionFromFrame(secId, secFrame);
       }
+      if (secFrame) {
+        this.syncTextareaFromFrame('secondary', secFrame);
+      }
+    });
+    effect(() => {
+      // Re-sync hidden textarea window size when screen-reader mode toggles (±3 vs ±25 lines).
+      const sr = this.effectiveScreenReaderMode();
+      const frame = untracked(() => this.primaryFrame());
+      if (frame) {
+        this.syncTextareaFromFrame('primary', frame, sr);
+      }
+    });
+    let lastDefaultTabConfig: string | null = null;
+    effect(() => {
+      // Sync global defaultTabSize / insertSpaces changes from Settings onto the active buffer.
+      const tabSize = this.defaultTabSize();
+      const spaces = this.insertSpaces();
+      const key = `${tabSize}:${spaces}`;
+      if (lastDefaultTabConfig === null) {
+        lastDefaultTabConfig = key;
+        return;
+      }
+      if (key === lastDefaultTabConfig) {
+        return;
+      }
+      lastDefaultTabConfig = key;
+      untracked(() => {
+        void this.setActiveTabSize(tabSize, !spaces);
+      });
+    });
+    effect(() => {
+      // Sync Vim enabled flag onto active backend buffer.
+      const enabled = this.vimEnabled();
+      const id = this.activeBufferId();
+      if (!id || !this.backend.setVimEnabled) {
+        const next: VimStatusDto = {
+          ...untracked(() => this.vimStatus()),
+          enabled,
+          mode: 'normal',
+          pendingKeys: '',
+          commandPrefix: '',
+          commandLine: '',
+        };
+        this.vimStatus.set(next);
+        this.vimStatusChange.emit(next);
+        return;
+      }
+      void this.enqueueEdit(async () => {
+        const f = await this.backend.setVimEnabled!(id, enabled);
+        if (this.activeBufferId() !== id) {
+          return;
+        }
+        this.setFrameForPane('primary', f);
+        const status = f.vimState ?? {
+          enabled,
+          mode: 'normal',
+          pendingKeys: '',
+          commandPrefix: '',
+          commandLine: '',
+        };
+        this.vimStatus.set(status);
+        this.vimStatusChange.emit(status);
+      }).catch(() => undefined);
+    });
+    effect(() => {
+      // Structured, debounced aria-live announcements on caret line context changes.
+      const frame = this.primaryFrame();
+      if (!frame) return;
+      const lineNum = frame.caret.line;
+      const lineObj = frame.lines.find((l) => l.lineNumber === lineNum);
+      const diag = this.inlineDiagnostics().find((d) => d.lineNumber === lineNum) ?? null;
+      const safety = (frame.textSafetyFindings ?? []).filter((f) => f.lineNumber === lineNum);
+      const fold = this.foldRanges().find((f) => f.startLine === lineNum) ?? null;
+      const foldState = fold
+        ? this.collapsedFoldStarts().has(lineNum)
+          ? ('collapsed' as const)
+          : ('expanded' as const)
+        : null;
+      const bp = this.breakpoints().find((b) => b.lineNumber === lineNum) ?? null;
+      const hunk =
+        this.gitHunks().find((h) => lineNum >= h.startLine && lineNum <= h.endLine) ?? null;
+      const hasInline = Boolean(this.activeGhostText());
+      const hasNextEdit = Boolean(this.activeNextEditProposal());
+
+      const contextKey = [
+        lineNum,
+        diag ? `${diag.severity}:${diag.message}` : '',
+        safety.map((s) => s.codePoint).join(','),
+        foldState ?? '',
+        bp ? `${bp.lineNumber}:${bp.condition ?? ''}:${bp.logMessage ?? ''}` : '',
+        hunk ? `${hunk.kind}:${hunk.startLine}-${hunk.endLine}` : '',
+        hasInline ? 'ghost' : '',
+        hasNextEdit ? 'nextEdit' : '',
+      ].join('|');
+
+      if (contextKey === this.lastAnnouncedContextKey) {
+        return;
+      }
+      this.lastAnnouncedContextKey = contextKey;
+
+      const msg = buildLineContextAnnouncement({
+        lineNumber: lineNum,
+        column: frame.caret.column,
+        lineText: lineObj?.text ?? '',
+        includeLineText: false,
+        diagnostic: diag,
+        safetyFindings: safety,
+        foldState,
+        foldedLineCount: fold ? Math.max(0, fold.endLine - fold.startLine) : 0,
+        breakpoint: bp,
+        gitHunk: hunk,
+        hasInlineSuggestion: hasInline,
+        hasNextEdit,
+      });
+      if (msg) {
+        this.announcePolite(msg, 120);
+      }
+    });
+    effect(() => {
+      // Announce active completion entry when completion popup is open.
+      if (!this.completionOpen()) return;
+      const items = this.completionItems();
+      const idx = this.completionIndex();
+      const msg = buildCompletionAnnouncement(items, idx);
+      if (msg) {
+        this.announcePolite(msg, 40);
+      }
+    });
+    effect((onCleanup) => {
+      // Optional debounced spellchecking (0 IPCs when disabled!).
+      const enabled = this.spellcheckEnabled();
+      const id = this.activeBufferId();
+      const frame = this.primaryFrame();
+      if (!enabled || !id || !frame || !this.backend.checkSpelling || this.lspDisabledByProfile()) {
+        this.activeSpellIssues.set([]);
+        return;
+      }
+      const firstLine = frame.firstLine;
+      const lastLine =
+        frame.lines.length > 0
+          ? (frame.lines[frame.lines.length - 1]?.lineNumber ?? firstLine)
+          : firstLine;
+      const rev = frame.documentRevision ?? 0;
+      void rev;
+      if (this.spellcheckTimer) clearTimeout(this.spellcheckTimer);
+      this.spellcheckTimer = setTimeout(() => {
+        void this.backend
+          .checkSpelling?.(id, firstLine, lastLine)
+          .then((issues) => {
+            if (this.activeBufferId() === id && this.spellcheckEnabled()) {
+              this.activeSpellIssues.set(issues);
+            }
+          })
+          .catch(() => undefined);
+      }, 320);
+      onCleanup(() => {
+        if (this.spellcheckTimer) {
+          clearTimeout(this.spellcheckTimer);
+          this.spellcheckTimer = null;
+        }
+      });
     });
     effect(() => {
       if (!this.isImageActiveBuffer()) {
@@ -4976,12 +5325,257 @@ export class SuperEditorComponent {
     const id = this.activeBufferId();
     const cur = this.primaryFrame()?.indentStyle ?? { useTabs: false, size: 2 };
     if (!id) return;
+    const nextSize = cur.size === 2 ? 4 : cur.size === 4 ? 8 : 2;
     const next = cur.useTabs
-      ? { useTabs: false, size: cur.size === 2 ? 4 : 2 }
+      ? { useTabs: false, size: nextSize }
       : { useTabs: true, size: cur.size };
-    const frame = await this.backend.setIndentStyle(id, next);
-    this.primaryFrame.set(frame);
+    const frame = await this.backend.setIndentStyle(id, next, next.size);
+    this.setFrameForPane('primary', frame);
     await this.refreshBufferList();
+  }
+
+  async setActiveTabSize(tabSize: number, useTabs?: boolean): Promise<void> {
+    const id = this.activeBufferId();
+    const cur = this.primaryFrame()?.indentStyle ?? {
+      useTabs: !this.insertSpaces(),
+      size: this.defaultTabSize(),
+    };
+    if (!id) return;
+    const clamped = Math.max(1, Math.min(16, Math.round(tabSize)));
+    const nextStyle = {
+      useTabs: useTabs ?? cur.useTabs,
+      size: clamped,
+    };
+    await this.enqueueEdit(async () => {
+      const currentFrame = this.primaryFrame();
+      if (
+        this.activeBufferId() === id &&
+        currentFrame?.tabSize === clamped &&
+        currentFrame.indentStyle.useTabs === nextStyle.useTabs
+      ) {
+        return;
+      }
+      const frame = await this.backend.setIndentStyle(id, nextStyle, clamped);
+      if (this.activeBufferId() === id) {
+        this.setFrameForPane('primary', frame);
+      }
+    });
+    await this.refreshBufferList();
+  }
+
+  announcePolite(message: string, debounceMs = 0): void {
+    if (!message) return;
+    if (this.livePoliteTimer) {
+      clearTimeout(this.livePoliteTimer);
+      this.livePoliteTimer = null;
+    }
+    const commit = (): void => {
+      // Clear briefly if identical so screen readers re-announce repeated commands.
+      if (this.livePoliteMessage() === message) {
+        this.livePoliteMessage.set('');
+        queueMicrotask(() => this.livePoliteMessage.set(message));
+      } else {
+        this.livePoliteMessage.set(message);
+      }
+    };
+    if (debounceMs > 0) {
+      this.livePoliteTimer = setTimeout(commit, debounceMs);
+    } else {
+      commit();
+    }
+  }
+
+  announceAssertive(message: string): void {
+    if (!message) return;
+    if (this.liveAssertiveMessage() === message) {
+      this.liveAssertiveMessage.set('');
+      queueMicrotask(() => this.liveAssertiveMessage.set(message));
+    } else {
+      this.liveAssertiveMessage.set(message);
+    }
+  }
+
+  toggleTabFocusMode(): boolean {
+    const next = !this.tabFocusMode();
+    this.tabFocusMode.set(next);
+    this.announcePolite(
+      next
+        ? 'Tab moves focus enabled. Press Tab to move keyboard focus out of the editor.'
+        : 'Tab moves focus disabled. Press Tab to indent code.',
+    );
+    return next;
+  }
+
+  readCurrentLineAloud(): string {
+    const frame = this.primaryFrame();
+    if (!frame) {
+      const emptyMsg = 'Editor is empty.';
+      this.announceAssertive(emptyMsg);
+      return emptyMsg;
+    }
+    const lineNum = frame.caret.line;
+    const lineObj = frame.lines.find((l) => l.lineNumber === lineNum);
+    const diag = this.inlineDiagnostics().find((d) => d.lineNumber === lineNum) ?? null;
+    const safety = (frame.textSafetyFindings ?? []).filter((f) => f.lineNumber === lineNum);
+    const fold = this.foldRanges().find((f) => f.startLine === lineNum) ?? null;
+    const foldState = fold
+      ? this.collapsedFoldStarts().has(lineNum)
+        ? ('collapsed' as const)
+        : ('expanded' as const)
+      : null;
+    const bp = this.breakpoints().find((b) => b.lineNumber === lineNum) ?? null;
+    const hunk =
+      this.gitHunks().find((h) => lineNum >= h.startLine && lineNum <= h.endLine) ?? null;
+    const msg = buildLineContextAnnouncement({
+      lineNumber: lineNum,
+      column: frame.caret.column,
+      lineText: lineObj?.text ?? '',
+      includeLineText: true,
+      diagnostic: diag,
+      safetyFindings: safety,
+      foldState,
+      foldedLineCount: fold ? Math.max(0, fold.endLine - fold.startLine) : 0,
+      breakpoint: bp,
+      gitHunk: hunk,
+      hasInlineSuggestion: Boolean(this.activeGhostText()),
+      hasNextEdit: Boolean(this.activeNextEditProposal()),
+    });
+    this.announceAssertive(msg);
+    this.announcePolite(msg);
+    return msg;
+  }
+
+  readCurrentLineDiagnosticsAloud(): string {
+    const frame = this.primaryFrame();
+    if (!frame) {
+      const msg = 'No active file.';
+      this.announceAssertive(msg);
+      return msg;
+    }
+    const lineNum = frame.caret.line;
+    const diags = this.inlineDiagnostics().filter((d) => d.lineNumber === lineNum);
+    const safety = (frame.textSafetyFindings ?? []).filter((f) => f.lineNumber === lineNum);
+    const spell = this.spellcheckEnabled()
+      ? this.activeSpellIssues().filter((s) => s.lineNumber === lineNum)
+      : [];
+    const parts: string[] = [];
+    for (const d of diags) {
+      parts.push(`${d.severity} on line ${lineNum}: ${d.message}`);
+    }
+    for (const s of safety) {
+      parts.push(`Safety warning on line ${lineNum}: ${s.message}`);
+    }
+    for (const sp of spell) {
+      const sug = sp.suggestions.length > 0 ? ` (suggestions: ${sp.suggestions.join(', ')})` : '';
+      parts.push(`Spelling on line ${lineNum}: ${sp.word}${sug}`);
+    }
+    const msg = parts.length > 0 ? parts.join('. ') : `No diagnostics on line ${lineNum}.`;
+    this.announceAssertive(msg);
+    this.announcePolite(msg);
+    return msg;
+  }
+
+  openAccessibilityHelp(): void {
+    this.accessibilityHelpOpen.set(true);
+  }
+
+  closeAccessibilityHelp(): void {
+    this.accessibilityHelpOpen.set(false);
+    queueMicrotask(() => this.focusImeInput());
+  }
+
+  async navigateAccessibleDiff(direction: 1 | -1): Promise<string> {
+    const hunks = this.gitHunks();
+    if (hunks.length === 0) {
+      const msg = 'No diff changes in this file.';
+      this.announcePolite(msg);
+      return msg;
+    }
+    const nextIdx =
+      this.activeDiffHunkIndex < 0
+        ? direction > 0
+          ? 0
+          : hunks.length - 1
+        : (this.activeDiffHunkIndex + direction + hunks.length) % hunks.length;
+    this.activeDiffHunkIndex = nextIdx;
+    const hunk = hunks[nextIdx];
+    if (!hunk) return '';
+    await this.goToPosition(hunk.startLine, 1);
+    this.activeHunkPeek.set(hunk);
+    const frame = this.primaryFrame();
+    const currentLines = (frame?.lines ?? [])
+      .filter((l) => l.lineNumber >= hunk.startLine && l.lineNumber <= hunk.endLine)
+      .map((l) => l.text);
+    const msg = buildAccessibleDiffAnnouncement(hunk, nextIdx, hunks.length, currentLines);
+    this.announcePolite(msg);
+    return msg;
+  }
+
+  getSynchronizedTextareaState(pane: EditorViewId = 'primary'): ScreenReaderTextareaState {
+    return pane === 'secondary' ? this.secondaryTextareaState : this.primaryTextareaState;
+  }
+
+  private syncTextareaFromFrame(
+    pane: EditorViewId,
+    frame: ViewportFrame,
+    srOverride?: boolean,
+  ): void {
+    if (this.isComposing()) return;
+    const state = buildScreenReaderTextareaState(
+      frame,
+      srOverride ?? this.effectiveScreenReaderMode(),
+    );
+    if (pane === 'secondary') {
+      this.secondaryTextareaState = state;
+    } else {
+      this.primaryTextareaState = state;
+    }
+    const el =
+      pane === 'secondary'
+        ? this.secondaryImeInput()?.nativeElement
+        : this.imeInput()?.nativeElement;
+    if (!el) return;
+    this.isSyncingTextarea = true;
+    try {
+      if (el.value !== state.value) {
+        el.value = state.value;
+      }
+      if (el.selectionStart !== state.selectionStart || el.selectionEnd !== state.selectionEnd) {
+        el.setSelectionRange(state.selectionStart, state.selectionEnd);
+      }
+    } catch {
+      // Detached or non-selectable textarea in jsdom fallback
+    } finally {
+      this.isSyncingTextarea = false;
+    }
+  }
+
+  onImeSelectionChange(pane: EditorViewId = 'primary'): void {
+    if (this.isSyncingTextarea || this.isComposing()) return;
+    const el =
+      pane === 'secondary'
+        ? this.secondaryImeInput()?.nativeElement
+        : this.imeInput()?.nativeElement;
+    if (!el) return;
+    if (typeof document !== 'undefined' && document.activeElement !== el) {
+      return;
+    }
+    const state = pane === 'secondary' ? this.secondaryTextareaState : this.primaryTextareaState;
+    if (el.selectionStart === state.selectionStart && el.selectionEnd === state.selectionEnd) {
+      return;
+    }
+    const id = this.bufferIdForPane(pane);
+    if (!id) return;
+    const mapped = textareaSelectionToEditorRange(state, el.selectionStart, el.selectionEnd);
+    if (!mapped) return;
+    const viewId = this.viewIdForPane(pane);
+    void this.enqueueEdit(async () => {
+      const f =
+        mapped.anchor.line === mapped.head.line && mapped.anchor.column === mapped.head.column
+          ? await this.backend.setCaret(id, mapped.head, viewId)
+          : await this.backend.setSelection(id, mapped.anchor, mapped.head, viewId);
+      this.setFrameForPane(pane, f);
+    });
   }
 
   cycleLineNumberMode(): void {
@@ -4994,9 +5588,17 @@ export class SuperEditorComponent {
   toggleFold(event: Event, startLine: number): void {
     event.stopPropagation();
     const next = new Set(this.collapsedFoldStarts());
-    if (next.has(startLine)) next.delete(startLine);
-    else next.add(startLine);
+    const willCollapse = !next.has(startLine);
+    if (willCollapse) next.add(startLine);
+    else next.delete(startLine);
     this.applyCollapsedFolds(next, startLine);
+    const range = this.foldRanges().find((f) => f.startLine === startLine);
+    const hiddenCount = range ? Math.max(0, range.endLine - range.startLine) : 0;
+    this.announcePolite(
+      willCollapse
+        ? `Fold collapsed on line ${startLine}${hiddenCount > 0 ? `, ${hiddenCount} lines hidden` : ''}`
+        : `Fold expanded on line ${startLine}`,
+    );
   }
 
   foldAll(): void {
@@ -7029,8 +7631,42 @@ export class SuperEditorComponent {
       frame.caret,
       filePath,
     );
-    this.activeCodeActions.set(actions);
-    this.codeActionsOpen.set(actions.length > 0);
+    const spellActions: EditorCodeActionItem[] = [];
+    if (this.spellcheckEnabled()) {
+      const issue = this.activeSpellIssues().find(
+        (s) =>
+          s.lineNumber === frame.caret.line &&
+          frame.caret.column >= s.startCol &&
+          frame.caret.column <= s.endCol,
+      );
+      if (issue) {
+        for (const sug of issue.suggestions.slice(0, 4)) {
+          spellActions.push({
+            id: `spell.replace:${issue.word}:${sug}`,
+            title: `Spelling: Replace "${issue.word}" with "${sug}"`,
+            category: 'quickfix',
+            replacement: {
+              start: { line: issue.lineNumber, column: issue.startCol },
+              end: { line: issue.lineNumber, column: issue.endCol },
+              text: sug,
+            },
+          });
+        }
+        spellActions.push({
+          id: `spell.add-word:${issue.word}`,
+          title: `Spelling: Add "${issue.word}" to dictionary`,
+          category: 'quickfix',
+        });
+        spellActions.push({
+          id: `spell.ignore-word:${issue.word}`,
+          title: `Spelling: Ignore "${issue.word}" in this buffer`,
+          category: 'quickfix',
+        });
+      }
+    }
+    const merged = [...spellActions, ...actions];
+    this.activeCodeActions.set(merged);
+    this.codeActionsOpen.set(merged.length > 0);
   }
 
   async applyCodeAction(action: EditorCodeActionItem): Promise<void> {
@@ -7067,6 +7703,30 @@ export class SuperEditorComponent {
       if (action.id === 'source.create-jsdoc') {
         this.focusImeInput();
       }
+      return;
+    }
+
+    if (action.id.startsWith('spell.add-word:')) {
+      const word = action.id.slice('spell.add-word:'.length);
+      if (this.backend.addSpellWord) {
+        await this.backend.addSpellWord(word);
+      }
+      this.activeSpellIssues.update((list) =>
+        list.filter((i) => i.word.toLowerCase() !== word.toLowerCase()),
+      );
+      this.announcePolite(`Added ${word} to dictionary`);
+      return;
+    }
+
+    if (action.id.startsWith('spell.ignore-word:')) {
+      const word = action.id.slice('spell.ignore-word:'.length);
+      if (this.backend.ignoreSpellWord) {
+        await this.backend.ignoreSpellWord(id, word);
+      }
+      this.activeSpellIssues.update((list) =>
+        list.filter((i) => i.word.toLowerCase() !== word.toLowerCase()),
+      );
+      this.announcePolite(`Ignored ${word} in current buffer`);
       return;
     }
 
@@ -7430,7 +8090,11 @@ export class SuperEditorComponent {
         this.primaryBracketSpans.set(frame.viewportBrackets);
       }
       this.primaryMatchingBracket.set(frame.matchingBracket ?? null);
+      if (frame.vimState) {
+        this.vimStatus.set(frame.vimState);
+      }
     }
+    this.syncTextareaFromFrame(pane, frame);
   }
 
   async copySelection(pane: EditorViewId = this.activePane()): Promise<void> {
@@ -7593,7 +8257,13 @@ export class SuperEditorComponent {
     const target = event.target as HTMLElement;
     if (target.closest('button')) return;
     if (pane === 'primary' && (event.altKey || event.metaKey)) {
+      const hadBp = this.breakpoints().some((b) => b.lineNumber === line.lineNumber);
       this.breakpointToggled.emit(line.lineNumber);
+      this.announcePolite(
+        hadBp
+          ? `Breakpoint removed on line ${line.lineNumber}`
+          : `Breakpoint set on line ${line.lineNumber}`,
+      );
       return;
     }
     this.focusImeInput(pane);
@@ -8498,43 +9168,61 @@ export class SuperEditorComponent {
       pane === 'secondary'
         ? this.secondaryImeInput()?.nativeElement
         : this.imeInput()?.nativeElement;
-    const text = event.data || el?.value || '';
+    const prevState =
+      pane === 'secondary' ? this.secondaryTextareaState : this.primaryTextareaState;
+    const text =
+      event.data ||
+      (el ? extractTextareaInputDelta(prevState, el.value, 'insertCompositionText').text : '');
     this.lastCommittedCompositionText = text;
-    if (el) el.value = '';
+    const curFrame = this.frameForPane(pane);
+    if (curFrame) {
+      this.syncTextareaFromFrame(pane, curFrame);
+    } else if (el) {
+      el.value = '';
+    }
     if (text) void this.commitTextInput(text, pane);
   }
 
   onImeInput(event: Event, pane: EditorViewId = 'primary'): void {
     const inputEv = event as InputEvent;
-    if (this.isComposing() || inputEv.isComposing) return;
+    if (this.isSyncingTextarea || this.isComposing() || inputEv.isComposing) return;
     const el = event.target as HTMLTextAreaElement;
-    const value = el.value;
-    el.value = '';
+    const prevState =
+      pane === 'secondary' ? this.secondaryTextareaState : this.primaryTextareaState;
+    const delta = extractTextareaInputDelta(prevState, el.value, inputEv.inputType, inputEv.data);
+    // Restore synchronized mirrored textarea state immediately until backend frame returns.
+    const curFrame = this.frameForPane(pane);
+    if (curFrame) {
+      this.syncTextareaFromFrame(pane, curFrame);
+    } else {
+      el.value = '';
+    }
     if (inputEv.inputType === 'insertFromPaste') return;
+    if (
+      this.vimEnabled() &&
+      this.lastVimHandledKeyAt !== null &&
+      performance.now() - this.lastVimHandledKeyAt < 80
+    ) {
+      return;
+    }
     // WKWebView / Safari fires a duplicate `input` event right after `compositionend` with identical data.
     if (
       this.lastCompositionEndPerfMs !== null &&
       performance.now() - this.lastCompositionEndPerfMs < 60 &&
-      value &&
-      value === this.lastCommittedCompositionText
+      delta.text &&
+      delta.text === this.lastCommittedCompositionText
     ) {
       this.lastCommittedCompositionText = '';
       return;
     }
     if (
-      value === '\t' &&
+      delta.text === '\t' &&
       this.lastHandledTabAt !== null &&
       performance.now() - this.lastHandledTabAt < 80
     ) {
       return;
     }
-    const isLineBreakInput =
-      inputEv.inputType === 'insertLineBreak' ||
-      inputEv.inputType === 'insertParagraph' ||
-      value === '\n' ||
-      value === '\r' ||
-      value === '\r\n';
-    if (isLineBreakInput) {
+    if (delta.kind === 'lineBreak') {
       if (this.lastHandledEnterAt !== null && performance.now() - this.lastHandledEnterAt < 80) {
         return;
       }
@@ -8543,7 +9231,27 @@ export class SuperEditorComponent {
       });
       return;
     }
-    if (value) void this.commitTextInput(value, pane);
+    if (delta.kind === 'deleteBackward') {
+      void this.enqueueEdit(async () => {
+        const id = this.bufferIdForPane(pane);
+        if (!id || !this.guardWritable()) return;
+        const f = await this.backend.deleteBackward(id, this.viewIdForPane(pane));
+        this.applyMutatedFrame(pane, id, f);
+      });
+      return;
+    }
+    if (delta.kind === 'deleteForward') {
+      void this.enqueueEdit(async () => {
+        const id = this.bufferIdForPane(pane);
+        if (!id || !this.guardWritable()) return;
+        const f = await this.backend.deleteForward(id, this.viewIdForPane(pane));
+        this.applyMutatedFrame(pane, id, f);
+      });
+      return;
+    }
+    if (delta.kind === 'insert' && delta.text) {
+      void this.commitTextInput(delta.text, pane);
+    }
   }
 
   onImePaste(event: ClipboardEvent, pane: EditorViewId = 'primary'): void {
@@ -8774,6 +9482,85 @@ export class SuperEditorComponent {
         this.dismissSnippetSession();
         return;
       }
+    }
+
+    // Accessibility shortcuts inside editor (Ctrl+Shift+M Tab Focus, Alt+F1 Help, Alt+F5 Diff Nav, Read Line/Diag)
+    if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && lower === 'm') {
+      event.preventDefault();
+      this.toggleTabFocusMode();
+      return;
+    }
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && key === 'F1') {
+      event.preventDefault();
+      this.openAccessibilityHelp();
+      return;
+    }
+    if (event.altKey && !event.ctrlKey && !event.metaKey && key === 'F5') {
+      event.preventDefault();
+      void this.navigateAccessibleDiff(event.shiftKey ? -1 : 1);
+      return;
+    }
+    if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && lower === 'l') {
+      event.preventDefault();
+      this.readCurrentLineAloud();
+      return;
+    }
+    if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && lower === 'd') {
+      event.preventDefault();
+      this.readCurrentLineDiagnosticsAloud();
+      return;
+    }
+
+    // Vim Modal Layer (runs after Completion & Snippet popups, before standard editor bindings)
+    if (
+      this.vimEnabled() &&
+      this.backend.handleVimKey &&
+      !this.isVimPassthroughEvent(event) &&
+      key !== 'Shift' &&
+      key !== 'Control' &&
+      key !== 'Alt' &&
+      key !== 'Meta'
+    ) {
+      if (key === 'Tab' && this.tabFocusMode()) {
+        // Never trap Tab when Tab Moves Focus mode is enabled!
+        return;
+      }
+      event.preventDefault();
+      this.lastVimHandledKeyAt = performance.now();
+      const vimInput: VimKeyInput = {
+        key,
+        ctrl: event.ctrlKey,
+        alt: event.altKey,
+        shift: event.shiftKey,
+        meta: event.metaKey,
+      };
+      let pendingHostAction: VimHostAction | null = null;
+      void this.enqueueEdit(async () => {
+        let res = await this.backend.handleVimKey!(id, vimInput, viewId);
+        if (!res.status.enabled && this.vimEnabled() && this.backend.setVimEnabled) {
+          await this.backend.setVimEnabled(id, true);
+          res = await this.backend.handleVimKey!(id, vimInput, viewId);
+        }
+        const prevMode = this.vimStatus().mode;
+        this.vimStatus.set(res.status);
+        this.vimStatusChange.emit(res.status);
+        if (res.status.mode !== prevMode) {
+          this.announcePolite(`Vim mode: ${this.vimModeBadgeLabel()}`);
+        }
+        this.applyMutatedFrame(pane, id, res.frame);
+        this.ensureCaretVisible(res.frame.caret.line, res.frame.caret.column, pane);
+        if (res.clipboardWrite) {
+          await this.clipboard.copyText(res.clipboardWrite, res.clipboardWrite.endsWith('\n'));
+        }
+        if (res.hostAction) {
+          pendingHostAction = res.hostAction;
+        }
+      }).then(() => {
+        if (pendingHostAction) {
+          void this.handleVimHostAction(id, pendingHostAction);
+        }
+      });
+      return;
     }
 
     // IntelliSense, Smart Completion, Complete Statement, Hippie Expand, Quick Fix, Peek, Rename
@@ -9201,6 +9988,10 @@ export class SuperEditorComponent {
       return;
     }
     if (key === 'Tab') {
+      // Escape Tab trap when Tab Moves Focus mode is enabled (unless accepting completion/snippet above).
+      if (this.tabFocusMode()) {
+        return;
+      }
       event.preventDefault();
       if (!this.guardWritable()) return;
       this.lastHandledTabAt = performance.now();
@@ -9441,9 +10232,67 @@ export class SuperEditorComponent {
       wrapCols,
       this.charWidthPx(),
       this.lineHeightPx(),
-      frame?.indentStyle.size ?? 2,
+      frame?.tabSize ?? frame?.indentStyle.size ?? this.defaultTabSize(),
+      false,
+      this.fontMetrics,
     );
     return { line: line.lineNumber, column: col };
+  }
+
+  private isVimPassthroughEvent(event: KeyboardEvent): boolean {
+    if (event.metaKey || event.altKey) {
+      return true;
+    }
+    if (event.ctrlKey) {
+      if (!this.vimUseCtrlKeys()) {
+        return true;
+      }
+      const chord = `ctrl+${event.key.toLowerCase()}`;
+      const passthrough = this.vimPassthroughKeys();
+      if (passthrough.some((p) => p.trim().toLowerCase() === chord)) {
+        return true;
+      }
+      // Allow Ctrl+Space (completion) and standard non-Vim Ctrl chords to pass through.
+      if (event.key === ' ') {
+        return true;
+      }
+      const vimCtrlKeys = new Set(['r', 'v', 'd', 'u', 'f', 'b', 'a', 'x', '[', 'c', 'h', 'w']);
+      if (!vimCtrlKeys.has(event.key.toLowerCase())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async handleVimHostAction(bufferId: string, action: VimHostAction): Promise<void> {
+    switch (action.kind) {
+      case 'save':
+        await this.saveBufferById(bufferId);
+        this.announcePolite('File saved');
+        break;
+      case 'close':
+        this.vimCloseRequested.emit('close');
+        await this.closeTab(bufferId);
+        break;
+      case 'saveAndClose':
+        await this.saveBufferById(bufferId);
+        this.vimCloseRequested.emit('saveAndClose');
+        await this.closeTab(bufferId);
+        break;
+      case 'forceClose':
+        this.vimCloseRequested.emit('forceClose');
+        await this.closeTab(bufferId, { force: true });
+        break;
+      case 'setLineNumbers':
+        this.lineNumberMode.set(action.relative ? 'relative' : 'absolute');
+        break;
+      case 'setWordWrap':
+        this.wordWrap.set(action.enabled);
+        break;
+      case 'setTabSize':
+        await this.setActiveTabSize(action.tabSize);
+        break;
+    }
   }
 
   private hitTestViewport(
@@ -9496,7 +10345,9 @@ export class SuperEditorComponent {
       wrapCols,
       this.charWidthPx(),
       this.lineHeightPx(),
-      frame.indentStyle.size,
+      frame.tabSize ?? frame.indentStyle.size,
+      false,
+      this.fontMetrics,
     );
     return { line: bestLine.lineNumber, column: col };
   }

@@ -46,6 +46,7 @@ import { renderMarkdownGfm } from './structured-modes';
           <div class="ov-comp-smart-fallback">{{ fallbackMsg }}</div>
         }
         <div
+          id="dc-comp-listbox"
           class="ov-comp-list"
           role="listbox"
           aria-label="Code completion suggestions"
@@ -455,9 +456,14 @@ export class EditorCompletionPopupComponent {
   selector: 'dc-editor-peek-zone',
   imports: [DcIconComponent],
   template: `
-    <section class="ov-peek" role="region" aria-label="Inline Peek View">
+    <section
+      class="ov-peek"
+      role="dialog"
+      aria-labelledby="dc-peek-title"
+      (keydown)="onPeekKeydown($event)"
+    >
       <header class="ov-peek-header">
-        <span class="ov-peek-title">
+        <span id="dc-peek-title" class="ov-peek-title">
           <dc-icon name="eye" [size]="13" tone="accent" />
           <span>{{ title() }} ({{ locations().length }})</span>
         </span>
@@ -482,7 +488,12 @@ export class EditorCompletionPopupComponent {
             }
           }
         </div>
-        <div class="ov-peek-refs" role="listbox" aria-label="Peek references">
+        <div
+          class="ov-peek-refs"
+          role="listbox"
+          aria-label="Peek references"
+          [attr.aria-activedescendant]="activeRefId()"
+        >
           @for (
             loc of locations();
             track loc.filePath + ':' + loc.line + ':' + loc.column;
@@ -492,6 +503,7 @@ export class EditorCompletionPopupComponent {
               type="button"
               role="option"
               class="ov-peek-ref"
+              [id]="'dc-peek-ref-' + idx"
               [class.active]="idx === selectedIdx()"
               [attr.aria-selected]="idx === selectedIdx()"
               (click)="selectedIdx.set(idx)"
@@ -624,12 +636,39 @@ export class EditorPeekZoneComponent {
   readonly selectedLocation = computed(
     () => this.locations()[this.selectedIdx()] ?? this.locations()[0] ?? null,
   );
+  readonly activeRefId = computed(() =>
+    this.locations().length > 0 ? `dc-peek-ref-${this.selectedIdx()}` : null,
+  );
 
   constructor() {
     effect(() => {
       void this.locations();
       this.selectedIdx.set(0);
     });
+  }
+
+  onPeekKeydown(event: KeyboardEvent): void {
+    const locs = this.locations();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.closed.emit();
+      return;
+    }
+    if (locs.length === 0) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.selectedIdx.update((i) => (i + 1) % locs.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.selectedIdx.update((i) => (i - 1 + locs.length) % locs.length);
+    } else if (event.key === 'Enter') {
+      const target = this.selectedLocation();
+      if (target) {
+        event.preventDefault();
+        this.openLocation.emit(target);
+      }
+    }
   }
 }
 
@@ -984,8 +1023,10 @@ export class EditorHunkPeekComponent {
   template: `
     @if (signatureHelp(); as sig) {
       <div
+        id="dc-sig-help-tooltip"
         class="se-sig-popup"
-        role="status"
+        role="tooltip"
+        aria-live="polite"
         aria-label="Parameter hints"
         [style.left.px]="signaturePos().leftPx"
         [style.top.px]="signaturePos().topPx"
@@ -1004,8 +1045,9 @@ export class EditorHunkPeekComponent {
 
     @if (hoverCard(); as hover) {
       <div
+        id="dc-hover-tooltip"
         class="se-hover-card"
-        role="dialog"
+        role="tooltip"
         aria-label="Symbol documentation"
         [style.left.px]="hoverPos().leftPx"
         [style.top.px]="hoverPos().topPx"

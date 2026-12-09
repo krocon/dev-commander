@@ -61,6 +61,7 @@ import {
   HttpClientService,
   HttpCompareResponsesEvent,
   HttpMethod,
+  IdeSettingsDocument,
   InlineAiAcceptEvent,
   InlineCompletionStatusKind,
   InlineEditTurn,
@@ -155,6 +156,7 @@ import {
   StructureSymbol,
   SymbolKind,
   ViewportFrame,
+  VimStatusDto,
   binaryFileCategoryLabel,
   detectLanguageFromPath,
   extractBinaryErrorMessage,
@@ -192,6 +194,7 @@ import { listenDesktopEvent, listenDragDropEvent } from '../core/backend/ipc';
 import {
   BottomToolDescriptor,
   EditorWorkspacePanelKind,
+  FileCompareHandle,
   GitBrowserHandle,
   GitBrowserTabKind,
   LeftToolDescriptor,
@@ -614,6 +617,9 @@ export class IdeWorkbenchController {
   private readonly pendingShellAction = signal<((shell: ShellConsoleHandle) => void) | null>(null);
   readonly gitBrowserRef = signal<GitBrowserHandle | null>(null);
   private readonly pendingGitBrowserAction = signal<((git: GitBrowserHandle) => void) | null>(null);
+  readonly fileCompareRef = signal<FileCompareHandle | null>(null);
+  readonly editorTabFocusMode = signal<boolean>(false);
+  readonly activeVimStatus = signal<VimStatusDto | null>(null);
 
   readonly appInfo = signal<AppInfo | null>(null);
   readonly shellProfiles = signal<ShellProfile[]>([]);
@@ -807,8 +813,58 @@ export class IdeWorkbenchController {
   });
 
   readonly statusCaretLabel = computed(() => {
-    const caret = this.activeEditorFrame()?.caret;
-    return caret ? `Ln ${caret.line}, Col ${caret.column}` : 'Ln 1, Col 1';
+    const frame = this.activeEditorFrame();
+    const caret = frame?.caret;
+    if (!caret) {
+      return 'Ln 1, Col 1';
+    }
+    const lineText = frame?.lines.find((l) => l.lineNumber === caret.line)?.text ?? '';
+    if (lineText.includes('\t')) {
+      const tabSize = Math.max(1, frame?.tabSize ?? frame?.indentStyle.size ?? 2);
+      let visual = 0;
+      let idx = 0;
+      for (const ch of lineText) {
+        if (idx >= caret.column - 1) {
+          break;
+        }
+        visual = ch === '\t' ? visual + (tabSize - (visual % tabSize)) : visual + 1;
+        idx += 1;
+      }
+      return `Ln ${caret.line}, Col ${visual + 1}`;
+    }
+    return `Ln ${caret.line}, Col ${caret.column}`;
+  });
+
+  readonly isScreenReaderModeActive = computed(() => {
+    const app = this.settingsStore.committed().appearance;
+    return app.screenReaderMode === 'on' || app.supportScreenReaders;
+  });
+
+  readonly statusVimLabel = computed(() => {
+    const st = this.activeVimStatus();
+    const mode = st?.mode ?? 'normal';
+    const modeLabel =
+      mode === 'insert'
+        ? 'INSERT'
+        : mode === 'visual'
+          ? 'VISUAL'
+          : mode === 'visualLine'
+            ? 'V-LINE'
+            : mode === 'visualBlock'
+              ? 'V-BLOCK'
+              : mode === 'replace'
+                ? 'REPLACE'
+                : mode === 'commandLine'
+                  ? 'COMMAND'
+                  : 'NORMAL';
+    const parts = [`VIM ${modeLabel}`];
+    if (st?.pendingKeys) {
+      parts.push(st.pendingKeys);
+    }
+    if (st?.recordingRegister) {
+      parts.push(`@${st.recordingRegister}`);
+    }
+    return parts.join(' ');
   });
 
   readonly statusLineEndingLabel = computed(() => {
@@ -835,8 +891,10 @@ export class IdeWorkbenchController {
   });
 
   readonly statusIndentLabel = computed(() => {
-    const indent = this.activeEditorFrame()?.indentStyle ?? { useTabs: false, size: 2 };
-    return indent.useTabs ? `Tabs: ${indent.size}` : `${indent.size} spaces`;
+    const frame = this.activeEditorFrame();
+    const indent = frame?.indentStyle ?? { useTabs: false, size: 2 };
+    const tabSize = frame?.tabSize ?? indent.size;
+    return indent.useTabs ? `Tabs: ${tabSize}` : `${tabSize} spaces`;
   });
 
   readonly breadcrumbSegments = computed<readonly BreadcrumbSegment[]>(() => {
@@ -1826,6 +1884,22 @@ export class IdeWorkbenchController {
         lastSyncedAiProvider = lt.aiDefaultProvider;
         this.aiAssistantService.applyDefaultProviderSetting(lt.aiDefaultProvider);
       }
+    });
+
+    effect(() => {
+      const eg = this.settingsStore.committed().editorGeneral;
+      const key = `${eg.tabSize}:${eg.insertSpaces}`;
+      if (this.lastSyncedTabConfig === null) {
+        this.lastSyncedTabConfig = key;
+        return;
+      }
+      if (key === this.lastSyncedTabConfig) {
+        return;
+      }
+      this.lastSyncedTabConfig = key;
+      untracked(() => {
+        void this.editorRef()?.setActiveTabSize(eg.tabSize, !eg.insertSpaces);
+      });
     });
 
     // Multi-root LSP workspace folder synchronization.
@@ -2990,6 +3064,32 @@ export class IdeWorkbenchController {
     this.actionCatalog.registerHandler('git.clone', () => this.openWelcomeClone());
     this.actionCatalog.registerHandler('git.vcsOperationsPopup', () => {
       this.openVcsOperationsPopup();
+    });
+
+    // --- Accessibility & Modal Editing ---
+    this.actionCatalog.registerHandler('editor.toggleScreenReaderMode', () => {
+      this.toggleScreenReaderMode();
+    });
+    this.actionCatalog.registerHandler('editor.toggleTabFocusMode', () => {
+      this.toggleTabFocusMode();
+    });
+    this.actionCatalog.registerHandler('editor.readCurrentLine', () => {
+      this.editorRef()?.readCurrentLineAloud();
+    });
+    this.actionCatalog.registerHandler('editor.readLineDiagnostics', () => {
+      this.editorRef()?.readCurrentLineDiagnosticsAloud();
+    });
+    this.actionCatalog.registerHandler('diff.accessibleNextChange', () => {
+      this.navigateAccessibleDiff(1);
+    });
+    this.actionCatalog.registerHandler('diff.accessiblePrevChange', () => {
+      this.navigateAccessibleDiff(-1);
+    });
+    this.actionCatalog.registerHandler('editor.toggleVimMode', () => {
+      this.toggleVimMode();
+    });
+    this.actionCatalog.registerHandler('help.accessibilityHelp', () => {
+      this.editorRef()?.openAccessibilityHelp();
     });
 
     // --- Window & Help ---
@@ -5723,6 +5823,80 @@ export class IdeWorkbenchController {
     void this.editorRef()?.toggleIndentStyle();
   }
 
+  toggleScreenReaderMode(): void {
+    const next = !this.isScreenReaderModeActive();
+    this.settingsStore.patchAppearance({
+      screenReaderMode: next ? 'on' : 'off',
+      supportScreenReaders: next,
+    });
+    if (!this.settingsStore.editing()) {
+      this.settingsStore.apply();
+    }
+    this.toastService.show(
+      next ? 'Screen Reader Optimized Mode enabled' : 'Screen Reader Optimized Mode disabled',
+      { severity: 'info' },
+    );
+  }
+
+  toggleTabFocusMode(): void {
+    const editor = this.editorRef();
+    const next = editor ? editor.toggleTabFocusMode() : !this.editorTabFocusMode();
+    this.editorTabFocusMode.set(next);
+    this.toastService.show(
+      next
+        ? 'Tab Moves Focus enabled (Tab moves focus instead of indenting)'
+        : 'Tab Moves Focus disabled (Tab indents in editor)',
+      { severity: 'info' },
+    );
+  }
+
+  toggleVimMode(): void {
+    const next = !this.settingsStore.committed().editorGeneral.vimModeEnabled;
+    this.settingsStore.patchEditorGeneral({ vimModeEnabled: next });
+    if (!this.settingsStore.editing()) {
+      this.settingsStore.apply();
+    }
+    this.toastService.show(next ? 'Vim Mode enabled' : 'Vim Mode disabled', {
+      severity: 'info',
+    });
+  }
+
+  onVimStatusChange(status: VimStatusDto): void {
+    this.activeVimStatus.set(status);
+  }
+
+  onVimCloseRequested(action: 'close' | 'saveAndClose' | 'forceClose'): void {
+    const editor = this.editorRef();
+    const activeId = editor?.activeBufferId();
+    if (!editor || !activeId) {
+      return;
+    }
+    if (action === 'saveAndClose') {
+      void editor.saveActiveBuffer().then(() => editor.closeTab(activeId));
+    } else if (action === 'forceClose') {
+      void editor.closeTab(activeId, { force: true });
+    } else {
+      void editor.closeTab(activeId);
+    }
+  }
+
+  navigateAccessibleDiff(direction: 1 | -1): void {
+    const compare = this.fileCompareRef();
+    const compareVisible =
+      this.activeEditorWorkspacePanel() === 'compare' ||
+      (this.layoutService.bottomDock().open &&
+        this.layoutService.bottomDock().activeToolId === 'compare');
+    if (compare && compareVisible) {
+      if (direction > 0) {
+        compare.nextDifference();
+      } else {
+        compare.prevDifference();
+      }
+      return;
+    }
+    void this.editorRef()?.navigateAccessibleDiff(direction);
+  }
+
   openEditorFileTypePicker(): void {
     this.editorRef()?.openActiveFileTypePicker();
   }
@@ -7970,9 +8144,20 @@ export class IdeWorkbenchController {
     (focusable ?? target).focus();
   }
 
+  private lastSyncedTabConfig: string | null = null;
+
   openSettings(page: SettingsPageId = 'appearance'): void {
     this.settingsInitialPage.set(page);
     this.settingsOpen.set(true);
+  }
+
+  onSettingsApplied(doc: IdeSettingsDocument): void {
+    const eg = doc.editorGeneral;
+    const key = `${eg.tabSize}:${eg.insertSpaces}`;
+    if (this.lastSyncedTabConfig !== key) {
+      this.lastSyncedTabConfig = key;
+      void this.editorRef()?.setActiveTabSize(eg.tabSize, !eg.insertSpaces);
+    }
   }
 
   closeSettings(): void {

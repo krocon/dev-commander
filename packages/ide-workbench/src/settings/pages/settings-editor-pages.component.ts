@@ -1,5 +1,9 @@
 import { Component, inject, input } from '@angular/core';
-import { LineNumberMode, WhitespaceVisibility } from '../settings.models';
+import {
+  LineNumberMode,
+  ScreenReaderModePreference,
+  WhitespaceVisibility,
+} from '../settings.models';
 import { SettingsStoreService } from '../settings-store.service';
 import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-styles';
 
@@ -56,6 +60,130 @@ const TAG_TREE_PREVIEW_LEVELS: readonly number[] = [1, 2, 3, 4, 5, 6];
           <span>Enable smooth scrolling</span>
         </label>
       </div>
+
+      <div class="dc-section">
+        <h2 class="dc-section-title">Indentation &amp; Tab Width</h2>
+        <div
+          class="dc-row-inline"
+          [class.dc-search-hit]="matches('tab width size spaces editorconfig indent')"
+        >
+          <label class="dc-label" for="dc-editor-tab-size">Tab width (columns):</label>
+          <input
+            id="dc-editor-tab-size"
+            type="number"
+            class="dc-input dc-input-num"
+            min="1"
+            max="16"
+            [value]="draft().editorGeneral.tabSize"
+            (input)="onTabSizeInput($event)"
+          />
+          <label class="dc-checkbox-label">
+            <input
+              type="checkbox"
+              [checked]="draft().editorGeneral.insertSpaces"
+              (change)="onBool('insertSpaces', $event)"
+            />
+            <span>Insert spaces instead of tabs</span>
+          </label>
+        </div>
+
+        <label
+          class="dc-checkbox-label"
+          [class.dc-search-hit]="matches('editorconfig tab_width indent_size')"
+        >
+          <input
+            type="checkbox"
+            [checked]="draft().editorGeneral.detectEditorConfig"
+            (change)="onBool('detectEditorConfig', $event)"
+          />
+          <span>Respect .editorconfig tab_width and indent_size</span>
+        </label>
+      </div>
+
+      <div class="dc-section">
+        <h2 class="dc-section-title">Accessibility &amp; Spellcheck</h2>
+        <div
+          class="dc-row-inline"
+          [class.dc-search-hit]="matches('screen reader accessibility a11y voiceover nvda')"
+        >
+          <label class="dc-label" for="dc-editor-sr-mode">Screen Reader Mode:</label>
+          <select
+            id="dc-editor-sr-mode"
+            class="dc-select dc-select-sm"
+            [value]="draft().appearance.screenReaderMode"
+            (change)="onScreenReaderModeChange($event)"
+          >
+            <option value="off" [selected]="draft().appearance.screenReaderMode === 'off'">
+              Off
+            </option>
+            <option value="auto" [selected]="draft().appearance.screenReaderMode === 'auto'">
+              Auto (OS Accessibility)
+            </option>
+            <option value="on" [selected]="draft().appearance.screenReaderMode === 'on'">
+              Always On
+            </option>
+          </select>
+        </div>
+
+        <label
+          class="dc-checkbox-label"
+          [class.dc-search-hit]="
+            matches('spellcheck spelling comments strings markdown dictionary')
+          "
+        >
+          <input
+            type="checkbox"
+            [checked]="draft().editorGeneral.spellcheckEnabled"
+            (change)="onBool('spellcheckEnabled', $event)"
+          />
+          <span>Enable spellcheck in comments, strings, and Markdown</span>
+        </label>
+      </div>
+
+      <div class="dc-section">
+        <h2 class="dc-section-title">Vim Modal Editing</h2>
+        <label
+          class="dc-checkbox-label"
+          [class.dc-search-hit]="matches('vim modal editing normal insert visual ex')"
+        >
+          <input
+            id="dc-editor-vim-enabled"
+            type="checkbox"
+            [checked]="draft().editorGeneral.vimModeEnabled"
+            (change)="onBool('vimModeEnabled', $event)"
+          />
+          <span>Enable Vim Mode (Normal / Insert / Visual / Ex commands)</span>
+        </label>
+
+        <label
+          class="dc-checkbox-label"
+          [class.dc-search-hit]="matches('vim ctrl shortcuts conflicts visual block')"
+        >
+          <input
+            type="checkbox"
+            [disabled]="!draft().editorGeneral.vimModeEnabled"
+            [checked]="draft().editorGeneral.vimUseCtrlKeys"
+            (change)="onBool('vimUseCtrlKeys', $event)"
+          />
+          <span>Let Vim handle Ctrl shortcuts (Ctrl+R, Ctrl+V, Ctrl+D, Ctrl+U)</span>
+        </label>
+
+        <div
+          class="dc-row-inline"
+          [class.dc-search-hit]="matches('vim passthrough shortcuts conflicts keymap')"
+        >
+          <label class="dc-label" for="dc-vim-passthrough">IDE shortcut passthrough:</label>
+          <input
+            id="dc-vim-passthrough"
+            type="text"
+            class="dc-input"
+            placeholder="e.g. Ctrl+F, Ctrl+P, Ctrl+C"
+            [disabled]="!draft().editorGeneral.vimModeEnabled"
+            [value]="draft().editorGeneral.vimPassthroughKeys.join(', ')"
+            (change)="onVimPassthroughChange($event)"
+          />
+        </div>
+      </div>
     </div>
   `,
   styles: [SETTINGS_PAGE_STYLES],
@@ -69,8 +197,43 @@ export class SettingsEditorGeneralPageComponent {
     return matchesSettingsSearch(this.searchQuery(), keywords);
   }
 
-  onBool(key: 'mouseWheelZoom' | 'dragAndDropCode' | 'softWrapsEnabled', event: Event): void {
+  onBool(
+    key:
+      | 'mouseWheelZoom'
+      | 'dragAndDropCode'
+      | 'softWrapsEnabled'
+      | 'insertSpaces'
+      | 'detectEditorConfig'
+      | 'spellcheckEnabled'
+      | 'vimModeEnabled'
+      | 'vimUseCtrlKeys',
+    event: Event,
+  ): void {
     this.store.patchEditorGeneral({ [key]: (event.target as HTMLInputElement).checked });
+  }
+
+  onTabSizeInput(event: Event): void {
+    const raw = Number((event.target as HTMLInputElement).value);
+    if (Number.isFinite(raw)) {
+      this.store.patchEditorGeneral({ tabSize: Math.max(1, Math.min(16, Math.round(raw))) });
+    }
+  }
+
+  onScreenReaderModeChange(event: Event): void {
+    const mode = (event.target as HTMLSelectElement).value as ScreenReaderModePreference;
+    this.store.patchAppearance({
+      screenReaderMode: mode,
+      supportScreenReaders: mode === 'on',
+    });
+  }
+
+  onVimPassthroughChange(event: Event): void {
+    const raw = (event.target as HTMLInputElement).value;
+    const keys = raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    this.store.patchEditorGeneral({ vimPassthroughKeys: keys });
   }
 
   onSmoothScrollToggle(event: Event): void {

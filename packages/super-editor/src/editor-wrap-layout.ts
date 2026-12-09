@@ -1,4 +1,5 @@
 import { Caret, EditorPosition } from './editor-backend.api';
+import { FontMetricMeasurer } from './editor-font-metrics';
 import {
   charColToVisualCol,
   codePointLength,
@@ -117,6 +118,7 @@ export function logicalColToWrappedCaret(
   charWidthPx: number,
   lineHeightPx: number,
   tabSize = 2,
+  metrics?: FontMetricMeasurer | null,
 ): WrappedCaretCoords {
   const segments = computeWrapSegments(lineText, wrapEnabled, wrapCols, tabSize);
   const relCp = Math.max(0, col1 - 1 - firstCol);
@@ -128,7 +130,7 @@ export function logicalColToWrappedCaret(
     if (relCp < seg.endCp || (isLast && relCp >= seg.startCp)) {
       const localCp = Math.max(0, Math.min(relCp - seg.startCp, seg.endCp - seg.startCp));
       const visualCol =
-        charColToVisualCol(seg.text, localCp, tabSize) + Math.max(0, relCp - seg.endCp);
+        charColToVisualCol(seg.text, localCp, tabSize, metrics) + Math.max(0, relCp - seg.endCp);
       return {
         rowIndex: seg.rowIndex,
         visualCol,
@@ -164,6 +166,7 @@ export function wrappedOffsetToColumn(
   lineHeightPx: number,
   tabSize = 2,
   virtualSpace = false,
+  metrics?: FontMetricMeasurer | null,
 ): number {
   const segments = computeWrapSegments(lineText, wrapEnabled, wrapCols, tabSize);
   const safeLineHeight = Math.max(12, lineHeightPx);
@@ -181,6 +184,7 @@ export function wrappedOffsetToColumn(
     charWidthPx,
     tabSize,
     allowVirtual,
+    metrics,
   );
 }
 
@@ -196,6 +200,7 @@ export function computeWrappedLineSelectionRects(
   wrapCols: number,
   lineHeightPx: number,
   tabSize = 2,
+  metrics?: FontMetricMeasurer | null,
 ): WrappedSelectionRect[] {
   const rects: WrappedSelectionRect[] = [];
   const visibleLen = codePointLength(lineText);
@@ -233,8 +238,8 @@ export function computeWrappedLineSelectionRects(
 
       const localStart = Math.max(0, segStart - seg.startCp);
       const localEnd = Math.max(localStart, segEnd - seg.startCp);
-      const visualStart = charColToVisualCol(seg.text, localStart, tabSize);
-      const visualEnd = charColToVisualCol(seg.text, localEnd, tabSize);
+      const visualStart = charColToVisualCol(seg.text, localStart, tabSize, metrics);
+      const visualEnd = charColToVisualCol(seg.text, localEnd, tabSize, metrics);
       const widthVisualCols = Math.max(
         rowExtends ? 1 : 0,
         visualEnd - visualStart + (rowExtends ? 1 : 0),

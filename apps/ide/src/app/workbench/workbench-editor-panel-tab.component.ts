@@ -8,7 +8,7 @@ import { RemoteK8sPanelComponent } from '@dev-commander/ide-workbench/remote';
 import { WebStudioPanelComponent } from '@dev-commander/ide-workbench/web-studio';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import { IdeWorkbenchController } from './ide-workbench.controller';
-import type { GitBrowserHandle } from './workbench.handles';
+import type { FileCompareHandle, GitBrowserHandle } from './workbench.handles';
 
 @Component({
   selector: 'dc-workbench-editor-panel-tab',
@@ -199,10 +199,12 @@ export class WorkbenchEditorPanelTabComponent {
   readonly wb = inject(IdeWorkbenchController);
   readonly expandedPanel = computed(() => this.wb.activeEditorWorkspacePanel());
   private readonly gitTabHost = viewChild<GitBrowserHandle>('gitTabHost');
+  private readonly compareTabHost = viewChild(FileCompareComponent);
 
   constructor() {
     const destroyRef = inject(DestroyRef);
     let ownsGitRef: GitBrowserHandle | undefined;
+    let ownsCompareRef: FileCompareHandle | undefined;
     effect(() => {
       const git = this.gitTabHost();
       if (git) {
@@ -213,9 +215,22 @@ export class WorkbenchEditorPanelTabComponent {
         ownsGitRef = undefined;
       }
     });
+    effect(() => {
+      const compare = this.compareTabHost();
+      if (compare) {
+        ownsCompareRef = compare;
+        this.wb.fileCompareRef.set(compare);
+      } else if (ownsCompareRef && this.wb.fileCompareRef() === ownsCompareRef) {
+        this.wb.fileCompareRef.set(null);
+        ownsCompareRef = undefined;
+      }
+    });
     destroyRef.onDestroy(() => {
       if (ownsGitRef && this.wb.gitBrowserRef() === ownsGitRef) {
         this.wb.gitBrowserRef.set(null);
+      }
+      if (ownsCompareRef && this.wb.fileCompareRef() === ownsCompareRef) {
+        this.wb.fileCompareRef.set(null);
       }
     });
   }

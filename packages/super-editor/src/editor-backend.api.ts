@@ -279,11 +279,74 @@ export interface FrameColorSwatch {
   raw: string;
 }
 
+export type TextSafetyIssueKind = 'bidiControl' | 'invisibleChar' | 'confusableHomoglyph';
+
+export interface TextSafetyFinding {
+  readonly lineNumber: number;
+  readonly startCol: number;
+  readonly endCol: number;
+  readonly codePoint: string;
+  readonly label: string;
+  readonly kind: TextSafetyIssueKind;
+  readonly message: string;
+}
+
+export interface SpellIssue {
+  readonly lineNumber: number;
+  readonly startCol: number;
+  readonly endCol: number;
+  readonly word: string;
+  readonly suggestions: readonly string[];
+}
+
+export type VimMode =
+  'normal' | 'insert' | 'visual' | 'visualLine' | 'visualBlock' | 'commandLine' | 'replace';
+
+export interface VimKeyInput {
+  readonly key: string;
+  readonly ctrl?: boolean;
+  readonly alt?: boolean;
+  readonly shift?: boolean;
+  readonly meta?: boolean;
+  readonly clipboardText?: string | null;
+}
+
+export type VimHostAction =
+  | { readonly kind: 'save' }
+  | { readonly kind: 'close' }
+  | { readonly kind: 'saveAndClose' }
+  | { readonly kind: 'forceClose' }
+  | { readonly kind: 'setLineNumbers'; readonly enabled: boolean; readonly relative: boolean }
+  | { readonly kind: 'setWordWrap'; readonly enabled: boolean }
+  | { readonly kind: 'setTabSize'; readonly tabSize: number };
+
+export interface VimStatusDto {
+  readonly enabled: boolean;
+  readonly mode: VimMode;
+  readonly pendingKeys: string;
+  readonly commandPrefix: string;
+  readonly commandLine: string;
+  readonly recordingRegister?: string | null;
+  readonly activeRegister?: string | null;
+  readonly searchPattern?: string | null;
+  readonly statusMessage?: string | null;
+}
+
+export interface VimKeyResponse {
+  readonly frame: ViewportFrame;
+  readonly handled: boolean;
+  readonly status: VimStatusDto;
+  readonly hostAction?: VimHostAction | null;
+  readonly clipboardWrite?: string | null;
+  readonly statusMessage?: string | null;
+}
+
 export interface FrameLine {
   lineNumber: number;
   text: string;
   displayWidth: number;
   rawLength?: number;
+  hasRtl?: boolean;
   runnableScript?: string | null;
 }
 
@@ -302,6 +365,7 @@ export interface ViewportFrame {
   language: LanguageId;
   languagePackId?: string | null;
   indentStyle: IndentStyle;
+  tabSize?: number;
   caret: EditorPosition;
   carets: Caret[];
   lines: FrameLine[];
@@ -312,6 +376,8 @@ export interface ViewportFrame {
   matchingBracket?: MatchingBracketPair | null;
   viewportBrackets?: readonly BracketColorSpan[];
   largeFileProfile?: LargeFileProfile;
+  textSafetyFindings?: readonly TextSafetyFinding[];
+  vimState?: VimStatusDto | null;
 }
 
 export interface SearchOptions {
@@ -560,7 +626,20 @@ export interface EditorBackendApi {
     options: SearchOptions,
   ): Promise<{ replaced: number; frame: ViewportFrame }>;
   setLineEnding(bufferId: string, lineEnding: LineEnding): Promise<ViewportFrame>;
-  setIndentStyle(bufferId: string, indentStyle: IndentStyle): Promise<ViewportFrame>;
+  setIndentStyle(
+    bufferId: string,
+    indentStyle: IndentStyle,
+    tabSize?: number,
+  ): Promise<ViewportFrame>;
+  setVimEnabled?(bufferId: string, enabled: boolean): Promise<ViewportFrame>;
+  handleVimKey?(
+    bufferId: string,
+    input: VimKeyInput,
+    viewId?: EditorViewId,
+  ): Promise<VimKeyResponse>;
+  checkSpelling?(bufferId: string, firstLine: number, lastLine: number): Promise<SpellIssue[]>;
+  addSpellWord?(word: string): Promise<string[]>;
+  ignoreSpellWord?(bufferId: string, word: string): Promise<boolean>;
   setLanguage?(bufferId: string, language: LanguageId): Promise<ViewportFrame>;
   setEncoding?(
     bufferId: string,
@@ -648,6 +727,13 @@ interface MemoryBuffer {
   encoding: EncodingKind;
   language: LanguageId;
   indentStyle: IndentStyle;
+  tabSize: number;
+  vimEnabled: boolean;
+  vimMode: VimMode;
+  vimPendingKeys: string;
+  vimCommandPrefix: string;
+  vimCommandLine: string;
+  ignoredSpellWords: Set<string>;
   carets: Caret[];
   secondaryCarets: Caret[];
   cursorHistory: Caret[][];
@@ -1638,6 +1724,13 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       readOnly: Boolean(options.readOnly || options.truncated),
       truncated: Boolean(options.truncated),
       largeFileWarning: options.largeFileWarning ?? null,
+      tabSize: language === 'python' || language === 'java' ? 4 : 2,
+      vimEnabled: false,
+      vimMode: 'normal',
+      vimPendingKeys: '',
+      vimCommandPrefix: '',
+      vimCommandLine: '',
+      ignoredSpellWords: new Set<string>(),
     };
     this.buffers.set(id, buf);
     return this.toSummary(buf);
@@ -3413,13 +3506,184 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     return this.frameFromLastViewport(buf);
   }
 
-  async setIndentStyle(bufferId: string, indentStyle: IndentStyle): Promise<ViewportFrame> {
+  async setIndentStyle(
+    bufferId: string,
+    indentStyle: IndentStyle,
+    tabSize?: number,
+  ): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
+    const clampedSize = Math.max(1, Math.min(16, Math.round(indentStyle.size)));
     buf.indentStyle = {
       useTabs: indentStyle.useTabs,
-      size: Math.max(1, Math.min(8, Math.round(indentStyle.size))),
+      size: clampedSize,
     };
+    buf.tabSize =
+      tabSize !== undefined ? Math.max(1, Math.min(16, Math.round(tabSize))) : clampedSize;
     return this.frameFromLastViewport(buf);
+  }
+
+  async setVimEnabled(bufferId: string, enabled: boolean): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    buf.vimEnabled = enabled;
+    buf.vimMode = 'normal';
+    buf.vimPendingKeys = '';
+    buf.vimCommandPrefix = '';
+    buf.vimCommandLine = '';
+    return this.frameFromLastViewport(buf);
+  }
+
+  async handleVimKey(
+    bufferId: string,
+    input: VimKeyInput,
+    viewId: EditorViewId = 'primary',
+  ): Promise<VimKeyResponse> {
+    const buf = this.requireBuffer(bufferId);
+    let hostAction: VimHostAction | null = null;
+    if (!buf.vimEnabled) {
+      return {
+        frame: this.withView(buf, viewId, () => this.frameFromLastViewport(buf)),
+        handled: false,
+        status: this.vimStatusFor(buf),
+      };
+    }
+    if (buf.vimMode === 'insert') {
+      if (input.key === 'Escape') {
+        buf.vimMode = 'normal';
+      } else if (input.key === 'Backspace') {
+        await this.deleteBackward(bufferId, viewId);
+      } else if (input.key === 'Enter') {
+        await this.insertNewline(bufferId, viewId);
+      } else if (input.key.length === 1 && !input.ctrl && !input.alt && !input.meta) {
+        await this.insertText(bufferId, input.key, viewId);
+      }
+    } else if (buf.vimMode === 'commandLine') {
+      if (input.key === 'Escape') {
+        buf.vimMode = 'normal';
+        buf.vimCommandPrefix = '';
+        buf.vimCommandLine = '';
+      } else if (input.key === 'Backspace') {
+        buf.vimCommandLine = buf.vimCommandLine.slice(0, -1);
+      } else if (input.key === 'Enter') {
+        const cmd = buf.vimCommandLine.trim();
+        buf.vimMode = 'normal';
+        buf.vimCommandPrefix = '';
+        buf.vimCommandLine = '';
+        if (cmd === 'w') hostAction = { kind: 'save' };
+        else if (cmd === 'q') hostAction = { kind: 'close' };
+        else if (cmd === 'wq') hostAction = { kind: 'saveAndClose' };
+        else if (cmd === 'q!') hostAction = { kind: 'forceClose' };
+      } else if (input.key.length === 1) {
+        buf.vimCommandLine += input.key;
+      }
+    } else {
+      if (input.key === 'i') {
+        buf.vimMode = 'insert';
+      } else if (input.key === ':') {
+        buf.vimMode = 'commandLine';
+        buf.vimCommandPrefix = ':';
+        buf.vimCommandLine = '';
+      } else if (input.key === 'v') {
+        buf.vimMode = buf.vimMode === 'visual' ? 'normal' : 'visual';
+      } else if (input.key === 'V') {
+        buf.vimMode = buf.vimMode === 'visualLine' ? 'normal' : 'visualLine';
+      } else if (input.key === 'h') {
+        await this.moveCarets(bufferId, 'left', 'char', buf.vimMode !== 'normal', viewId);
+      } else if (input.key === 'l') {
+        await this.moveCarets(bufferId, 'right', 'char', buf.vimMode !== 'normal', viewId);
+      } else if (input.key === 'j') {
+        await this.moveCarets(bufferId, 'down', 'char', buf.vimMode !== 'normal', viewId);
+      } else if (input.key === 'k') {
+        await this.moveCarets(bufferId, 'up', 'char', buf.vimMode !== 'normal', viewId);
+      } else if (input.key === 'x') {
+        await this.deleteForward(bufferId, viewId);
+      } else if (input.key === 'u') {
+        await this.undo(bufferId, viewId);
+      } else if (input.key === 'Escape') {
+        buf.vimMode = 'normal';
+        buf.vimPendingKeys = '';
+      }
+    }
+    return {
+      frame: this.withView(buf, viewId, () => this.frameFromLastViewport(buf)),
+      handled: true,
+      status: this.vimStatusFor(buf),
+      hostAction,
+    };
+  }
+
+  private readonly userSpellDict = new Set<string>();
+
+  async checkSpelling(
+    bufferId: string,
+    firstLine: number,
+    lastLine: number,
+  ): Promise<SpellIssue[]> {
+    const buf = this.requireBuffer(bufferId);
+    const lines = splitLines(buf.text);
+    const issues: SpellIssue[] = [];
+    const start = Math.max(1, firstLine);
+    const end = Math.min(lines.length, lastLine);
+    const knownTypos: Record<string, string[]> = {
+      funtion: ['function'],
+      mesage: ['message'],
+      overveiw: ['overview'],
+      paragraf: ['paragraph'],
+      teh: ['the'],
+      recieve: ['receive'],
+    };
+    for (let ln = start; ln <= end; ln += 1) {
+      const text = lines[ln - 1] ?? '';
+      const isProse =
+        buf.language === 'markdown' ||
+        buf.language === 'plainText' ||
+        text.includes('//') ||
+        text.includes('"') ||
+        text.includes("'");
+      if (!isProse) continue;
+      for (const m of text.matchAll(/\b[A-Za-z]{3,}\b/g)) {
+        const word = m[0];
+        const lower = word.toLowerCase();
+        if (this.userSpellDict.has(lower) || buf.ignoredSpellWords.has(lower)) continue;
+        const suggestions = knownTypos[lower];
+        if (suggestions && m.index !== undefined) {
+          issues.push({
+            lineNumber: ln,
+            startCol: m.index + 1,
+            endCol: m.index + 1 + word.length,
+            word,
+            suggestions,
+          });
+        }
+      }
+    }
+    return issues;
+  }
+
+  async addSpellWord(word: string): Promise<string[]> {
+    const clean = word.trim().toLowerCase();
+    if (clean) this.userSpellDict.add(clean);
+    return Array.from(this.userSpellDict).sort();
+  }
+
+  async ignoreSpellWord(bufferId: string, word: string): Promise<boolean> {
+    const buf = this.requireBuffer(bufferId);
+    const clean = word.trim().toLowerCase();
+    if (clean) buf.ignoredSpellWords.add(clean);
+    return true;
+  }
+
+  private vimStatusFor(buf: MemoryBuffer): VimStatusDto {
+    return {
+      enabled: buf.vimEnabled,
+      mode: buf.vimMode,
+      pendingKeys: buf.vimPendingKeys,
+      commandPrefix: buf.vimCommandPrefix,
+      commandLine: buf.vimCommandLine,
+      recordingRegister: null,
+      activeRegister: null,
+      searchPattern: null,
+      statusMessage: null,
+    };
   }
 
   async setLanguage(bufferId: string, language: LanguageId): Promise<ViewportFrame> {
@@ -3879,6 +4143,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
         text: sliced,
         displayWidth: codePointLength(sliced),
         rawLength,
+        hasRtl: /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/.test(sliced),
         runnableScript,
       });
       spans.push(highlightLineInMemory(buf.language, fullLine, firstCol, visibleCols, markupState));
@@ -3963,6 +4228,44 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       this.scheduleDerivedPush(buf);
     }
 
+    const textSafetyFindings: TextSafetyFinding[] = [];
+    for (const fl of lines) {
+      if (!/[^\x20-\x7E\t]/.test(fl.text)) continue;
+      let col = firstCol + 1;
+      for (const ch of fl.text) {
+        const cp = ch.codePointAt(0) ?? 0;
+        const hex = 'U+' + cp.toString(16).toUpperCase().padStart(4, '0');
+        if (
+          (cp >= 0x202a && cp <= 0x202e) ||
+          (cp >= 0x2066 && cp <= 0x2069) ||
+          cp === 0x200e ||
+          cp === 0x200f ||
+          cp === 0x061c
+        ) {
+          textSafetyFindings.push({
+            lineNumber: fl.lineNumber,
+            startCol: col,
+            endCol: col + 1,
+            codePoint: hex,
+            label: cp === 0x202e ? 'RLO' : 'BIDI',
+            kind: 'bidiControl',
+            message: `Invisible Bidi control ${hex} (Trojan Source risk)`,
+          });
+        } else if (cp === 0x200b || cp === 0x200c || cp === 0xfeff || cp === 0x2060) {
+          textSafetyFindings.push({
+            lineNumber: fl.lineNumber,
+            startCol: col,
+            endCol: col + 1,
+            codePoint: hex,
+            label: 'INV',
+            kind: 'invisibleChar',
+            message: `Invisible character ${hex}`,
+          });
+        }
+        col += 1;
+      }
+    }
+
     return {
       totalLines,
       totalBytes,
@@ -3977,6 +4280,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       readOnly: buf.readOnly,
       language: buf.language,
       indentStyle: { ...buf.indentStyle },
+      tabSize: buf.tabSize,
       caret: { ...primary.head },
       carets: this.cloneCarets(buf.carets),
       lines,
@@ -3987,6 +4291,8 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       matchingBracket,
       viewportBrackets,
       largeFileProfile,
+      textSafetyFindings,
+      vimState: buf.vimEnabled ? this.vimStatusFor(buf) : null,
     };
   }
 
