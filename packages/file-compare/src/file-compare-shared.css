@@ -1,0 +1,210 @@
+.dc-fc-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.dc-fc-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.dc-fc-btn,
+.dc-fc-mini-btn,
+.dc-fc-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--dc-border);
+  background: var(--dc-bg-surface);
+  color: var(--dc-text);
+  padding: 3px 8px;
+  border-radius: var(--dc-radius-sm);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+.dc-fc-btn:hover:not(:disabled),
+.dc-fc-mini-btn:hover:not(:disabled),
+.dc-fc-chip:hover {
+  background: var(--dc-bg-hover);
+}
+
+.dc-fc-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dc-fc-btn.active,
+.dc-fc-chip.active {
+  background: var(--dc-bg-selected);
+  border-color: var(--dc-accent);
+  font-weight: 600;
+}
+
+.dc-fc-btn.primary {
+  background: var(--dc-accent);
+  color: var(--dc-accent-fg);
+  border-color: var(--dc-accent);
+}
+
+.dc-fc-field,
+.dc-fc-check,
+.dc-fc-dir-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--dc-text-muted);
+}
+
+.dc-fc-select,
+.dc-fc-input {
+  border: 1px solid var(--dc-border);
+  background: var(--dc-bg-surface);
+  color: var(--dc-text);
+  border-radius: var(--dc-radius-sm);
+  padding: 2px 6px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.dc-fc-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 6px;
+  border-radius: var(--dc-radius-sm);
+  font-family: var(--dc-font-mono);
+  font-size: 11px;
+  border: 1px solid var(--dc-border-subtle);
+}
+
+.dc-fc-badge.added {
+  background: var(--ed-diff-added);
+  color: var(--dc-text);
+}
+
+.dc-fc-badge.removed {
+  background: var(--ed-diff-removed);
+  color: var(--dc-text);
+}
+
+.dc-fc-badge.modified {
+  background: var(--ed-diff-modified);
+  color: var(--dc-text);
+}
+
+.dc-fc-badge.neutral {
+  background: var(--dc-bg-surface);
+  color: var(--dc-text-muted);
+}
+
+.dc-fc-hint {
+  margin-left: auto;
+  color: var(--dc-text-muted);
+  font-size: 11px;
+}
+
+.dc-fc-pane-header,
+.dc-fc-gutter-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dc-text-muted);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.dc-fc-pane-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.dc-fc-textarea {
+  flex: 1 1 auto;
+  min-height: 0;
+  border: 0;
+  resize: none;
+  padding: 8px;
+  background: var(--ed-bg);
+  color: var(--ed-text);
+  font-family: var(--dc-font-mono);
+  font-size: var(--dc-font-size-code);
+  line-height: 1.45;
+}
+
+.dc-fc-textarea.compact {
+  min-height: 110px;
+  max-height: 180px;
+  border-top: 1px solid var(--dc-border-subtle);
+}
+
+.dc-fc-merge-badges,
+.dc-fc-merge-actions,
+.dc-fc-chips,
+.dc-fc-folder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.dc-fc-selected-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  padding: 2px 8px;
+  border-radius: var(--dc-radius-sm);
+  border: 1px solid var(--dc-border-subtle);
+  background: var(--dc-bg-surface);
+  color: var(--dc-text);
+  font-family: var(--dc-font-mono);
+  font-size: 11px;
+}
+
+.dc-fc-selected-entry-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dc-fc-tab:focus-visible,
+.dc-fc-btn:focus-visible,
+.dc-fc-mini-btn:focus-visible,
+.dc-fc-chip:focus-visible,
+.dc-fc-hunk-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}
+
+.dc-fc-merge-bar,
+.dc-fc-folder-bar,
+.dc-fc-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--dc-bg-surface-alt);
+  border-bottom: 1px solid var(--dc-border-subtle);
+}

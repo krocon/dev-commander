@@ -1,0 +1,31 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--dc-bg-surface);
+  color: var(--dc-text);
+  font-family: var(--dc-font-ui);
+  font-size: var(--dc-font-size-ui);
+}
+
+.dc-fc-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dc-fc-root .dc-fc-toolbar,
+.dc-fc-root .dc-fc-stats {
+  scrollbar-width: none;
+}
+
+.dc-fc-root .dc-fc-toolbar::-webkit-scrollbar,
+.dc-fc-root .dc-fc-stats::-webkit-scrollbar {
+  display: none;
+}
