@@ -1,9 +1,10 @@
 //! Asynchronous background workspace indexer with `tokio` worker, cooperative cancellation,
 //! streaming progress events, and live incremental file-watcher updates (`crates/dc-index`).
 
+use crate::embeddings::{EmbeddingConfig, EmbeddingProviderKind};
 use crate::models::{IndexProgressEvent, IndexStats};
 use crate::parser::to_rel_path;
-use crate::store::WorkspaceIndexStore;
+use crate::store::{WorkspaceIndexStore, embed_pending_chunks_async};
 use dc_core::{DcError, DcErrorCode, DcResult, WorkspaceWatcher, is_ignored_watch_path};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,6 +69,26 @@ pub fn start_background_indexer(
     watch_after_initial: bool,
     on_progress: Arc<dyn Fn(IndexProgressEvent) + Send + Sync>,
 ) -> DcResult<BackgroundIndexerHandle> {
+    start_background_indexer_with_embeddings(
+        workspace_root,
+        db_path,
+        watch_after_initial,
+        None,
+        None,
+        on_progress,
+    )
+}
+
+/// Starts a background indexing task with optional incremental semantic embedding updates
+/// whenever the initial scan or the live `WorkspaceWatcher` updates files on disk.
+pub fn start_background_indexer_with_embeddings(
+    workspace_root: PathBuf,
+    db_path: PathBuf,
+    watch_after_initial: bool,
+    embed_config: Option<EmbeddingConfig>,
+    embed_api_key: Option<String>,
+    on_progress: Arc<dyn Fn(IndexProgressEvent) + Send + Sync>,
+) -> DcResult<BackgroundIndexerHandle> {
     if !workspace_root.is_dir() {
         return Err(DcError::with_path(
             DcErrorCode::NotFound,
@@ -79,6 +100,7 @@ pub fn start_background_indexer(
     let canonical_root = std::fs::canonicalize(&workspace_root).unwrap_or(workspace_root);
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let cancel_for_task = Arc::clone(&cancel_flag);
+    let rt_handle = tokio::runtime::Handle::current();
 
     let join_handle = tokio::task::spawn_blocking(move || -> DcResult<IndexStats> {
         let mut store = WorkspaceIndexStore::open(&db_path)?;
@@ -88,6 +110,37 @@ pub fn start_background_indexer(
             Some(cancel_for_task.as_ref()),
             Some(&progress_cb),
         )?;
+
+        let run_incremental_embed = |phase: &str| {
+            let Some(ref cfg) = embed_config else {
+                return;
+            };
+            if cfg.provider == EmbeddingProviderKind::Disabled || cfg.validate().is_err() {
+                return;
+            }
+            if cancel_for_task.load(Ordering::SeqCst) {
+                return;
+            }
+            let embed_started = Instant::now();
+            if let Ok((embedded_new, _)) = rt_handle.block_on(embed_pending_chunks_async(
+                &db_path,
+                cfg,
+                embed_api_key.as_deref(),
+                Some(2_000),
+            )) && embedded_new > 0
+            {
+                on_progress(IndexProgressEvent {
+                    phase: phase.to_string(),
+                    processed_files: u64::try_from(embedded_new).unwrap_or(u64::MAX),
+                    total_files: u64::try_from(embedded_new).unwrap_or(u64::MAX),
+                    current_file: Some(cfg.model.clone()),
+                    elapsed_ms: u64::try_from(embed_started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                });
+            }
+        };
+
+        run_incremental_embed("embedding");
 
         if !watch_after_initial || cancel_for_task.load(Ordering::SeqCst) {
             return Ok(stats);
@@ -141,6 +194,7 @@ pub fn start_background_indexer(
                             elapsed_ms: u64::try_from(started.elapsed().as_millis())
                                 .unwrap_or(u64::MAX),
                         });
+                        run_incremental_embed("embedding");
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,

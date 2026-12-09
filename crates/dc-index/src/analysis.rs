@@ -1220,14 +1220,21 @@ fn tokenize_for_clones(text: &str, language: &str) -> Vec<CloneToken> {
                 i += 1;
                 while i < len {
                     if bytes[i] == b'\\' && i + 1 < len {
-                        i += 2;
+                        i += 1;
+                        if let Some(escaped) = code[i..].chars().next() {
+                            i += escaped.len_utf8();
+                        }
                         continue;
                     }
                     if bytes[i] == q {
                         i += 1;
                         break;
                     }
-                    i += 1;
+                    if let Some(ch) = code[i..].chars().next() {
+                        i += ch.len_utf8();
+                    } else {
+                        break;
+                    }
                 }
                 let raw = code[start..i].to_string();
                 tokens.push(CloneToken {
@@ -1288,8 +1295,8 @@ fn tokenize_for_clones(text: &str, language: &str) -> Vec<CloneToken> {
                 });
                 continue;
             }
-            // Two-char operator or single punct
-            if i + 1 < len {
+            // Two-char operator or single punct (only slice ASCII pairs to preserve UTF-8 boundaries)
+            if i + 1 < len && bytes[i].is_ascii() && bytes[i + 1].is_ascii() {
                 let two = &code[i..i + 2];
                 if matches!(
                     two,
@@ -2280,5 +2287,24 @@ pub fn crash_early(x: i32) -> i32 {
         assert!(issues.iter().any(|i| {
             i.kind == DeadCodeIssueKind::UnreachableCode && i.rel_path == "src/lib.rs"
         }));
+    }
+
+    #[test]
+    fn detect_code_clones_handles_multibyte_utf8_punctuation_without_panicking() {
+        // Regression test for UTF-8 char-boundary panic on `&code[i..i + 2]` when encountering
+        // multi-byte symbols such as em-dash `—` (3 bytes), `ɵ` (2 bytes), or 4-byte emoji.
+        let body = "export function renderLabel(a: string) {\n\
+            const sep = '—';\n\
+            const sym = ɵ;\n\
+            const escaped = \"\\—\";\n\
+            const rocket = '🚀';\n\
+            return [a, sep, sym, escaped, rocket].join('—');\n\
+        }\n";
+        let files = vec![
+            ("src/a.ts".to_string(), body.to_string()),
+            ("src/b.ts".to_string(), body.to_string()),
+        ];
+        let clones = detect_code_clones(&files, 10);
+        assert!(!clones.is_empty());
     }
 }
