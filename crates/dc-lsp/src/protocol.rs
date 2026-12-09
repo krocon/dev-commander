@@ -668,7 +668,7 @@ pub struct LspProgressStatus {
     pub done: bool,
 }
 
-/// Language servers managed by `dc-lsp` (JS/TS, ESLint, Angular, Vue, Rust, Java, Web, SQL, Python).
+/// Language servers managed by `dc-lsp` (30+ registry servers + custom user/project servers).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS,
 )]
@@ -688,6 +688,23 @@ pub enum LspServerKind {
     Sql,
     Python,
     PythonRuff,
+    Go,
+    Clangd,
+    CSharp,
+    Php,
+    Ruby,
+    Kotlin,
+    Swift,
+    Bash,
+    Yaml,
+    Toml,
+    Dockerfile,
+    Lua,
+    Zig,
+    Terraform,
+    GraphQl,
+    Protobuf,
+    Custom,
 }
 
 impl LspServerKind {
@@ -707,6 +724,23 @@ impl LspServerKind {
             Self::Sql => "SQL Language Server",
             Self::Python => "Python (basedpyright / pyright)",
             Self::PythonRuff => "Ruff (Python Linter)",
+            Self::Go => "gopls (Go Language Server)",
+            Self::Clangd => "clangd (C / C++)",
+            Self::CSharp => "csharp-ls (C# / .NET)",
+            Self::Php => "Intelephense (PHP)",
+            Self::Ruby => "ruby-lsp (Ruby)",
+            Self::Kotlin => "kotlin-language-server (Kotlin)",
+            Self::Swift => "sourcekit-lsp (Swift)",
+            Self::Bash => "bash-language-server (Bash)",
+            Self::Yaml => "yaml-language-server (YAML)",
+            Self::Toml => "Taplo (TOML)",
+            Self::Dockerfile => "dockerfile-language-server",
+            Self::Lua => "lua-language-server (Lua)",
+            Self::Zig => "zls (Zig Language Server)",
+            Self::Terraform => "terraform-ls (Terraform / HCL)",
+            Self::GraphQl => "GraphQL Language Server",
+            Self::Protobuf => "protols (Protobuf)",
+            Self::Custom => "Custom Language Server",
         }
     }
 
@@ -726,6 +760,23 @@ impl LspServerKind {
             Self::Sql => "SQL",
             Self::Python => "Python",
             Self::PythonRuff => "Ruff",
+            Self::Go => "Go",
+            Self::Clangd => "C/C++",
+            Self::CSharp => "C#",
+            Self::Php => "PHP",
+            Self::Ruby => "Ruby",
+            Self::Kotlin => "Kotlin",
+            Self::Swift => "Swift",
+            Self::Bash => "Bash",
+            Self::Yaml => "YAML",
+            Self::Toml => "TOML",
+            Self::Dockerfile => "Docker",
+            Self::Lua => "Lua",
+            Self::Zig => "Zig",
+            Self::Terraform => "HCL",
+            Self::GraphQl => "GraphQL",
+            Self::Protobuf => "Proto",
+            Self::Custom => "Custom",
         }
     }
 
@@ -743,6 +794,23 @@ impl LspServerKind {
             Self::Sql => "go install github.com/sqls-server/sqls@latest",
             Self::Python => "pipx install basedpyright  # or: npm i -g pyright",
             Self::PythonRuff => "pipx install ruff  # or: brew install ruff",
+            Self::Go => "go install golang.org/x/tools/gopls@latest",
+            Self::Clangd => "brew install llvm  # or install clangd",
+            Self::CSharp => "dotnet tool install csharp-ls",
+            Self::Php => "npm install intelephense",
+            Self::Ruby => "gem install ruby-lsp",
+            Self::Kotlin => "brew install kotlin-language-server",
+            Self::Swift => "Install Xcode Command Line Tools or Swift toolchain",
+            Self::Bash => "npm install bash-language-server",
+            Self::Yaml => "npm install yaml-language-server",
+            Self::Toml => "cargo install taplo-cli --features lsp",
+            Self::Dockerfile => "npm install dockerfile-language-server-nodejs",
+            Self::Lua => "brew install lua-language-server",
+            Self::Zig => "brew install zls",
+            Self::Terraform => "brew install hashicorp/tap/terraform-ls",
+            Self::GraphQl => "npm install graphql-language-service-cli",
+            Self::Protobuf => "cargo install protols",
+            Self::Custom => "Configure custom server in Settings > Languages & LSP or .dc/lsp.json",
         }
     }
 }
@@ -1051,7 +1119,13 @@ pub enum LspServerState {
 #[serde(rename_all = "camelCase")]
 pub struct LspServerStatus {
     pub kind: LspServerKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub server_id: Option<String>,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub version: Option<String>,
     pub state: LspServerState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]

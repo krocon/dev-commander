@@ -305,7 +305,9 @@ impl LspClient {
         let position_encoding = Arc::new(RwLock::new(PositionEncoding::Utf16));
         let initial_status = LspServerStatus {
             kind,
+            server_id: None,
             name: name.into(),
+            version: None,
             state: LspServerState::Starting,
             binary_path,
             workspace_root,
@@ -919,6 +921,13 @@ impl LspClient {
             st.state = LspServerState::Ready;
             st.workspace_root = Some(workspace_root.to_string_lossy().into_owned());
             st.position_encoding = negotiated_encoding;
+            if let Some(ver) = result
+                .get("serverInfo")
+                .and_then(|s| s.get("version"))
+                .and_then(Value::as_str)
+            {
+                st.version = Some(ver.to_owned());
+            }
             st.message = Some("Ready".to_owned());
         });
         Ok(result)
@@ -2526,6 +2535,26 @@ fn workspace_configuration_value(
                 _ => Value::Null,
             }
         }
+        LspServerKind::Go => match section {
+            "" | "gopls" => json!({ "staticcheck": true, "usePlaceholders": true }),
+            _ => Value::Null,
+        },
+        LspServerKind::Clangd
+        | LspServerKind::CSharp
+        | LspServerKind::Php
+        | LspServerKind::Ruby
+        | LspServerKind::Kotlin
+        | LspServerKind::Swift
+        | LspServerKind::Bash
+        | LspServerKind::Yaml
+        | LspServerKind::Toml
+        | LspServerKind::Dockerfile
+        | LspServerKind::Lua
+        | LspServerKind::Zig
+        | LspServerKind::Terraform
+        | LspServerKind::GraphQl
+        | LspServerKind::Protobuf
+        | LspServerKind::Custom => Value::Null,
     }
 }
 
@@ -2860,6 +2889,7 @@ pub struct LspOrchestrator {
     workspace_folders: RwLock<Vec<PathBuf>>,
     formatting_priority: RwLock<HashMap<String, Vec<LspServerKind>>>,
     java_bundles: RwLock<Vec<String>>,
+    config_dir: RwLock<Option<PathBuf>>,
     events: broadcast::Sender<LspEvent>,
 }
 
@@ -2875,6 +2905,7 @@ impl Default for LspOrchestrator {
             workspace_folders: RwLock::new(Vec::new()),
             formatting_priority: RwLock::new(HashMap::new()),
             java_bundles: RwLock::new(Vec::new()),
+            config_dir: RwLock::new(None),
             events,
         }
     }
@@ -2883,6 +2914,26 @@ impl Default for LspOrchestrator {
 impl LspOrchestrator {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Configures the IDE application config directory used for isolated LSP server discovery
+    /// (`<config_dir>/lsp-servers/`) and custom server configs (`lsp.json`, `.dc/lsp.json`).
+    pub fn set_config_dir(&self, dir: PathBuf) {
+        let mut guard = match self.config_dir.write() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = Some(dir);
+    }
+
+    /// Returns `<config_dir>/lsp-servers` if configured.
+    #[must_use]
+    pub fn lsp_servers_dir(&self) -> Option<PathBuf> {
+        let guard = match self.config_dir.read() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.as_ref().map(|d| d.join("lsp-servers"))
     }
 
     /// Returns the shared [`DocumentRopeStore`] used by all managed clients.
@@ -3289,17 +3340,22 @@ impl LspOrchestrator {
             }
         }
 
-        // Check project_root first, then registered workspace folders for local node_modules/.venv
-        let mut detected =
-            crate::discovery::detect_language_servers_for_trust(project_root, workspace_trusted)
-                .into_iter()
-                .find(|s| s.kind == kind);
+        // Check IDE-managed installs + project_root + workspace folders
+        let lsp_servers_dir = self.lsp_servers_dir();
+        let mut detected = crate::discovery::detect_language_servers_for_trust_with_dir(
+            project_root,
+            workspace_trusted,
+            lsp_servers_dir.as_deref(),
+        )
+        .into_iter()
+        .find(|s| s.kind == kind);
         if detected.is_none() {
             for folder in self.workspace_folders() {
                 if folder != project_root {
-                    detected = crate::discovery::detect_language_servers_for_trust(
+                    detected = crate::discovery::detect_language_servers_for_trust_with_dir(
                         &folder,
                         workspace_trusted,
+                        lsp_servers_dir.as_deref(),
                     )
                     .into_iter()
                     .find(|s| s.kind == kind);

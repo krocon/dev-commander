@@ -6,11 +6,14 @@
 //! - Async multi-server [`LspClient`] & [`LspOrchestrator`] with diagnostics/progress streaming (`client`)
 
 pub mod client;
+pub mod custom;
 pub mod discovery;
+pub mod installer;
 pub mod java_env;
 pub mod position;
 pub mod protocol;
 pub mod python_env;
+pub mod registry;
 pub mod semantic_tokens;
 pub mod workspace_edit;
 
@@ -21,12 +24,24 @@ pub use client::{
     build_workspace_configuration_response_with_trust, file_uri_to_path, path_to_file_uri,
     server_kind_for_language_id, server_kind_for_path,
 };
+pub use custom::{
+    CustomLspConfigFile, CustomLspServerSpec, CustomLspServersSnapshot,
+    PROJECT_CUSTOM_LSP_REL_PATH, PROJECT_LSP_APPROVALS_FILE, ProjectLspServerEntry,
+    USER_CUSTOM_LSP_FILE, approve_project_lsp_server, compute_custom_server_spec_hash,
+    effective_custom_servers_for_workspace, load_custom_servers_snapshot,
+    load_project_custom_servers_confined, load_user_custom_servers, save_user_custom_servers,
+    validate_custom_server_spec,
+};
 pub use discovery::{
     DetectedServer, DocumentServerPlan, RustRunnableKind, RustRunnableTarget,
     ServerDiscoverySource, detect_cargo_workspace_root, detect_language_servers,
-    detect_language_servers_for_trust, detect_language_servers_with_env,
-    detect_language_servers_with_env_and_trust, detect_project_root_for_file,
-    extract_rust_runnable_targets, server_kinds_for_language_id, server_kinds_for_path,
+    detect_language_servers_for_trust, detect_language_servers_for_trust_with_dir,
+    detect_language_servers_with_env, detect_language_servers_with_env_and_trust,
+    detect_project_root_for_file, extract_rust_runnable_targets, find_executable_in_path,
+    server_kinds_for_language_id, server_kinds_for_path,
+};
+pub use installer::{
+    LspServerInstaller, MAX_LSP_ARCHIVE_ENTRIES, MAX_LSP_DOWNLOAD_BYTES, MAX_LSP_EXTRACTED_BYTES,
 };
 pub use java_env::{
     JDTLS_INSTALL_HINT, JavaBuildTool, JavaEnvProbeConfig, JavaEnvironmentInfo, JdkInstallation,
@@ -77,6 +92,13 @@ pub use python_env::{
     PythonDiscoveryEnv, PythonEnvDiscoveryResult, PythonEnvSource, PythonEnvironment,
     detect_python_environment, detect_python_environment_with_env, find_python_in_venv,
     read_pyvenv_cfg_version, venv_bin_dir, workspace_venv_bin_dirs,
+};
+pub use registry::{
+    InstalledLspLockFile, InstalledLspServerLock, LspArchiveKind, LspInstallProgress,
+    LspInstallResult, LspInstallStage, LspInstallStrategy, LspRegistryArtifact, LspRegistryEntry,
+    LspRegistryFile, LspRegistryServerStatus, current_target_platform, find_registry_entry,
+    list_lsp_registry_statuses, load_installed_servers_lock, lsp_registry_entries,
+    save_installed_servers_lock,
 };
 pub use semantic_tokens::{
     DetectedWebLspServer, LspDecodedSemanticToken, LspSemanticTokenLegend,

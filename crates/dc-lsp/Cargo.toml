@@ -10,12 +10,17 @@ repository.workspace = true
 
 [dependencies]
 dc-core.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
 ropey.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ts-rs.workspace = true
 sha2.workspace = true
+tar.workspace = true
 tokio.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 dc-editor-core.workspace = true

@@ -10,10 +10,13 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ServerDiscoverySource {
+    IdeManaged,
+    CustomConfig,
     WorkspaceNodeModules,
     WorkspaceVenv,
     SystemPath,
     Rustup,
+    GoBin,
     JavaEnv,
 }
 
@@ -22,6 +25,9 @@ pub enum ServerDiscoverySource {
 #[serde(rename_all = "camelCase")]
 pub struct DetectedServer {
     pub kind: LspServerKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub server_id: Option<String>,
     pub name: String,
     pub command: PathBuf,
     pub args: Vec<String>,
@@ -267,6 +273,33 @@ fn find_in_path_env(path_env: &OsStr, binary: &str) -> Option<PathBuf> {
     None
 }
 
+/// Locates an executable binary in the current process `PATH`.
+pub fn find_executable_in_path(binary: &str) -> Option<PathBuf> {
+    let path_env = std::env::var_os("PATH")?;
+    find_in_path_env(&path_env, binary)
+}
+
+fn default_go_bin() -> Option<PathBuf> {
+    if let Some(gobin) = std::env::var_os("GOBIN")
+        && !gobin.is_empty()
+    {
+        return Some(PathBuf::from(gobin));
+    }
+    if let Some(gopath) = std::env::var_os("GOPATH")
+        && !gopath.is_empty()
+    {
+        return Some(PathBuf::from(gopath).join("bin"));
+    }
+    #[cfg(unix)]
+    let home = std::env::var_os("HOME");
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(any(unix, windows)))]
+    let home: Option<std::ffi::OsString> = None;
+
+    home.map(|h| PathBuf::from(h).join("go").join("bin"))
+}
+
 fn default_cargo_home() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("CARGO_HOME")
         && !dir.is_empty()
@@ -300,14 +333,117 @@ pub fn detect_language_servers_for_trust(
     workspace_root: &Path,
     workspace_trusted: bool,
 ) -> Vec<DetectedServer> {
+    detect_language_servers_for_trust_with_dir(workspace_root, workspace_trusted, None)
+}
+
+/// Detects available language servers across IDE-managed installs (`lsp_servers_dir`),
+/// trusted workspace-local binaries, global `PATH`, `CARGO_HOME`, `GOPATH/bin`, and `JavaEnv`.
+pub fn detect_language_servers_for_trust_with_dir(
+    workspace_root: &Path,
+    workspace_trusted: bool,
+    lsp_servers_dir: Option<&Path>,
+) -> Vec<DetectedServer> {
     let path_env = std::env::var_os("PATH");
     let cargo_home = default_cargo_home();
-    let mut detected = detect_language_servers_with_env_and_trust(
+    let mut detected = Vec::new();
+    let mut resolved_kinds: HashSet<LspServerKind> = HashSet::new();
+
+    // Pass 0: IDE-managed isolated server installs under `<app_config_dir>/lsp-servers/`.
+    if let Some(dir) = lsp_servers_dir
+        && let Ok(lock) = crate::registry::load_installed_servers_lock(dir)
+        && let Ok(entries) = crate::registry::lsp_registry_entries()
+    {
+        for entry in entries {
+            if let Some(installed) = lock.servers.get(&entry.id)
+                && installed.entrypoint.is_file()
+            {
+                resolved_kinds.insert(entry.server_kind);
+                detected.push(DetectedServer {
+                    kind: entry.server_kind,
+                    server_id: Some(entry.id.clone()),
+                    name: entry.display_name.clone(),
+                    command: installed.entrypoint.clone(),
+                    args: entry.args.clone(),
+                    source: ServerDiscoverySource::IdeManaged,
+                });
+            }
+        }
+    }
+
+    let env_detected = detect_language_servers_with_env_and_trust(
         workspace_root,
         path_env.as_deref(),
         cargo_home.as_deref(),
         workspace_trusted,
     );
+    for srv in env_detected {
+        if !resolved_kinds.contains(&srv.kind) {
+            resolved_kinds.insert(srv.kind);
+            detected.push(srv);
+        }
+    }
+
+    // Pass 2b: Registry-driven discovery across PATH, CARGO_HOME/bin, and GOPATH/bin for all
+    // 30+ servers in `crates/dc-lsp/data/lsp-registry.json`.
+    let go_bin = default_go_bin();
+    let cargo_bin = cargo_home.as_ref().map(|c| c.join("bin"));
+    if let Ok(entries) = crate::registry::lsp_registry_entries() {
+        for entry in entries {
+            if resolved_kinds.contains(&entry.server_kind) {
+                continue;
+            }
+            for bin in &entry.binary_names {
+                if let Some(paths) = path_env.as_deref()
+                    && let Some(cmd) = find_in_path_env(paths, bin)
+                {
+                    resolved_kinds.insert(entry.server_kind);
+                    detected.push(DetectedServer {
+                        kind: entry.server_kind,
+                        server_id: Some(entry.id.clone()),
+                        name: entry.display_name.clone(),
+                        command: cmd,
+                        args: entry.args.clone(),
+                        source: ServerDiscoverySource::SystemPath,
+                    });
+                    break;
+                }
+                if entry.server_kind == LspServerKind::Go
+                    && let Some(ref gbin) = go_bin
+                    && let Some(cmd) = resolve_executable_in_dir(gbin, bin)
+                {
+                    resolved_kinds.insert(entry.server_kind);
+                    detected.push(DetectedServer {
+                        kind: entry.server_kind,
+                        server_id: Some(entry.id.clone()),
+                        name: entry.display_name.clone(),
+                        command: cmd,
+                        args: entry.args.clone(),
+                        source: ServerDiscoverySource::GoBin,
+                    });
+                    break;
+                }
+                if let Some(ref cbin) = cargo_bin
+                    && matches!(
+                        entry.server_kind,
+                        LspServerKind::Toml | LspServerKind::Protobuf
+                    )
+                    && let Some(cmd) = resolve_executable_in_dir(cbin, bin)
+                {
+                    resolved_kinds.insert(entry.server_kind);
+                    detected.push(DetectedServer {
+                        kind: entry.server_kind,
+                        server_id: Some(entry.id.clone()),
+                        name: entry.display_name.clone(),
+                        command: cmd,
+                        args: entry.args.clone(),
+                        source: ServerDiscoverySource::Rustup,
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
     if !detected.iter().any(|s| s.kind == LspServerKind::Java) {
         let java_env = crate::java_env::detect_java_environment(workspace_root, workspace_trusted);
         if java_env.jdk_version_valid
@@ -315,6 +451,7 @@ pub fn detect_language_servers_for_trust(
         {
             detected.push(DetectedServer {
                 kind: LspServerKind::Java,
+                server_id: Some("jdtls".to_owned()),
                 name: LspServerKind::Java.display_name().to_owned(),
                 command: cmd,
                 args,
@@ -356,6 +493,7 @@ pub fn detect_language_servers_with_env_and_trust(
                 resolved_kinds.insert(candidate.kind);
                 detected.push(DetectedServer {
                     kind: candidate.kind,
+                    server_id: None,
                     name: candidate.display_name.to_owned(),
                     command: cmd,
                     args: candidate.args.iter().map(|s| (*s).to_owned()).collect(),
@@ -376,6 +514,7 @@ pub fn detect_language_servers_with_env_and_trust(
                     resolved_kinds.insert(candidate.kind);
                     detected.push(DetectedServer {
                         kind: candidate.kind,
+                        server_id: None,
                         name: candidate.display_name.to_owned(),
                         command: cmd,
                         args: candidate.args.iter().map(|s| (*s).to_owned()).collect(),
@@ -403,6 +542,7 @@ pub fn detect_language_servers_with_env_and_trust(
                 }
                 detected.push(DetectedServer {
                     kind: candidate.kind,
+                    server_id: None,
                     name: candidate.display_name.to_owned(),
                     command: cmd,
                     args,
@@ -420,6 +560,7 @@ pub fn detect_language_servers_with_env_and_trust(
         if let Some(cmd) = resolve_executable_in_dir(&cargo_bin, "rust-analyzer") {
             detected.push(DetectedServer {
                 kind: LspServerKind::RustAnalyzer,
+                server_id: Some("rust-analyzer".to_owned()),
                 name: "rust-analyzer".to_owned(),
                 command: cmd,
                 args: Vec::new(),
@@ -541,6 +682,70 @@ pub fn server_kinds_for_language_id(language_id: &str) -> Option<DocumentServerP
             primary: LspServerKind::Python,
             supplementary: vec![LspServerKind::PythonRuff],
         },
+        "go" | "golang" => DocumentServerPlan {
+            primary: LspServerKind::Go,
+            supplementary: Vec::new(),
+        },
+        "c" | "cpp" | "c++" | "cxx" => DocumentServerPlan {
+            primary: LspServerKind::Clangd,
+            supplementary: Vec::new(),
+        },
+        "csharp" | "c_sharp" | "cs" => DocumentServerPlan {
+            primary: LspServerKind::CSharp,
+            supplementary: Vec::new(),
+        },
+        "php" => DocumentServerPlan {
+            primary: LspServerKind::Php,
+            supplementary: Vec::new(),
+        },
+        "ruby" | "rb" => DocumentServerPlan {
+            primary: LspServerKind::Ruby,
+            supplementary: Vec::new(),
+        },
+        "kotlin" | "kt" => DocumentServerPlan {
+            primary: LspServerKind::Kotlin,
+            supplementary: Vec::new(),
+        },
+        "swift" => DocumentServerPlan {
+            primary: LspServerKind::Swift,
+            supplementary: Vec::new(),
+        },
+        "bash" | "sh" | "shell" | "shellscript" | "zsh" => DocumentServerPlan {
+            primary: LspServerKind::Bash,
+            supplementary: Vec::new(),
+        },
+        "yaml" | "yml" => DocumentServerPlan {
+            primary: LspServerKind::Yaml,
+            supplementary: Vec::new(),
+        },
+        "toml" => DocumentServerPlan {
+            primary: LspServerKind::Toml,
+            supplementary: Vec::new(),
+        },
+        "dockerfile" | "containerfile" => DocumentServerPlan {
+            primary: LspServerKind::Dockerfile,
+            supplementary: Vec::new(),
+        },
+        "lua" => DocumentServerPlan {
+            primary: LspServerKind::Lua,
+            supplementary: Vec::new(),
+        },
+        "zig" => DocumentServerPlan {
+            primary: LspServerKind::Zig,
+            supplementary: Vec::new(),
+        },
+        "hcl" | "terraform" | "tf" => DocumentServerPlan {
+            primary: LspServerKind::Terraform,
+            supplementary: Vec::new(),
+        },
+        "graphql" | "gql" => DocumentServerPlan {
+            primary: LspServerKind::GraphQl,
+            supplementary: Vec::new(),
+        },
+        "protobuf" | "proto" => DocumentServerPlan {
+            primary: LspServerKind::Protobuf,
+            supplementary: Vec::new(),
+        },
         _ => return None,
     };
     Some(plan)
@@ -594,6 +799,70 @@ pub fn server_kinds_for_path(path: &Path) -> Option<DocumentServerPlan> {
         "py" | "pyi" | "pyw" => DocumentServerPlan {
             primary: LspServerKind::Python,
             supplementary: vec![LspServerKind::PythonRuff],
+        },
+        "go" => DocumentServerPlan {
+            primary: LspServerKind::Go,
+            supplementary: Vec::new(),
+        },
+        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => DocumentServerPlan {
+            primary: LspServerKind::Clangd,
+            supplementary: Vec::new(),
+        },
+        "cs" | "csx" => DocumentServerPlan {
+            primary: LspServerKind::CSharp,
+            supplementary: Vec::new(),
+        },
+        "php" | "phtml" | "php5" => DocumentServerPlan {
+            primary: LspServerKind::Php,
+            supplementary: Vec::new(),
+        },
+        "rb" | "rake" | "gemspec" | "ru" => DocumentServerPlan {
+            primary: LspServerKind::Ruby,
+            supplementary: Vec::new(),
+        },
+        "kt" | "kts" => DocumentServerPlan {
+            primary: LspServerKind::Kotlin,
+            supplementary: Vec::new(),
+        },
+        "swift" => DocumentServerPlan {
+            primary: LspServerKind::Swift,
+            supplementary: Vec::new(),
+        },
+        "sh" | "bash" | "zsh" | "ksh" => DocumentServerPlan {
+            primary: LspServerKind::Bash,
+            supplementary: Vec::new(),
+        },
+        "yaml" | "yml" => DocumentServerPlan {
+            primary: LspServerKind::Yaml,
+            supplementary: Vec::new(),
+        },
+        "toml" => DocumentServerPlan {
+            primary: LspServerKind::Toml,
+            supplementary: Vec::new(),
+        },
+        "dockerfile" | "containerfile" => DocumentServerPlan {
+            primary: LspServerKind::Dockerfile,
+            supplementary: Vec::new(),
+        },
+        "lua" => DocumentServerPlan {
+            primary: LspServerKind::Lua,
+            supplementary: Vec::new(),
+        },
+        "zig" | "zon" => DocumentServerPlan {
+            primary: LspServerKind::Zig,
+            supplementary: Vec::new(),
+        },
+        "tf" | "tfvars" | "hcl" => DocumentServerPlan {
+            primary: LspServerKind::Terraform,
+            supplementary: Vec::new(),
+        },
+        "graphql" | "gql" => DocumentServerPlan {
+            primary: LspServerKind::GraphQl,
+            supplementary: Vec::new(),
+        },
+        "proto" => DocumentServerPlan {
+            primary: LspServerKind::Protobuf,
+            supplementary: Vec::new(),
         },
         _ => return None,
     };
@@ -738,6 +1007,87 @@ pub fn detect_project_root_for_file(
         )
         .unwrap_or(fallback),
         LspServerKind::Sql => fallback,
+        LspServerKind::Go => {
+            find_nearest_marker_within(start_dir, boundary, &["go.work", "go.mod"])
+                .unwrap_or(fallback)
+        }
+        LspServerKind::Clangd => find_nearest_marker_within(
+            start_dir,
+            boundary,
+            &[
+                "compile_commands.json",
+                "CMakeLists.txt",
+                ".clangd",
+                "Makefile",
+            ],
+        )
+        .unwrap_or(fallback),
+        LspServerKind::CSharp => find_nearest_marker_within(
+            start_dir,
+            boundary,
+            &["global.json", "Directory.Build.props"],
+        )
+        .unwrap_or(fallback),
+        LspServerKind::Php => {
+            find_nearest_marker_within(start_dir, boundary, &["composer.json"]).unwrap_or(fallback)
+        }
+        LspServerKind::Ruby => {
+            find_nearest_marker_within(start_dir, boundary, &["Gemfile", ".ruby-version"])
+                .unwrap_or(fallback)
+        }
+        LspServerKind::Kotlin => find_nearest_marker_within(
+            start_dir,
+            boundary,
+            &[
+                "settings.gradle.kts",
+                "build.gradle.kts",
+                "build.gradle",
+                "pom.xml",
+            ],
+        )
+        .unwrap_or(fallback),
+        LspServerKind::Swift => {
+            find_nearest_marker_within(start_dir, boundary, &["Package.swift"]).unwrap_or(fallback)
+        }
+        LspServerKind::Toml => find_nearest_marker_within(
+            start_dir,
+            boundary,
+            &[".taplo.toml", "Cargo.toml", "pyproject.toml"],
+        )
+        .unwrap_or(fallback),
+        LspServerKind::Lua => find_nearest_marker_within(
+            start_dir,
+            boundary,
+            &[".luarc.json", ".luarc.jsonc", ".stylua.toml"],
+        )
+        .unwrap_or(fallback),
+        LspServerKind::Zig => {
+            find_nearest_marker_within(start_dir, boundary, &["build.zig", "build.zig.zon"])
+                .unwrap_or(fallback)
+        }
+        LspServerKind::Terraform => {
+            find_nearest_marker_within(start_dir, boundary, &["main.tf", "versions.tf"])
+                .unwrap_or(fallback)
+        }
+        LspServerKind::GraphQl => find_nearest_marker_within(
+            start_dir,
+            boundary,
+            &[
+                ".graphqlrc",
+                ".graphqlrc.json",
+                ".graphqlrc.yml",
+                "graphql.config.ts",
+            ],
+        )
+        .unwrap_or(fallback),
+        LspServerKind::Protobuf => {
+            find_nearest_marker_within(start_dir, boundary, &["buf.yaml", "protols.toml"])
+                .unwrap_or(fallback)
+        }
+        LspServerKind::Bash
+        | LspServerKind::Yaml
+        | LspServerKind::Dockerfile
+        | LspServerKind::Custom => fallback,
     }
 }
 
