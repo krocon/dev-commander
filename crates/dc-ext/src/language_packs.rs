@@ -522,6 +522,16 @@ pub fn set_language_pack_enabled(
             format!("invalid language pack id '{pack_id}'"),
         ));
     }
+    let status = {
+        let mut reg = global_language_pack_registry().write().map_err(|_| {
+            DcError::new(
+                DcErrorCode::Internal,
+                "language pack registry lock poisoned",
+            )
+        })?;
+        reg.set_enabled(pack_id, enabled)?
+    };
+
     let mut state = load_state(config_dir)?;
     if enabled {
         state.disabled_pack_ids.remove(pack_id);
@@ -529,14 +539,7 @@ pub fn set_language_pack_enabled(
         state.disabled_pack_ids.insert(pack_id.to_owned(), true);
     }
     save_state(config_dir, &state)?;
-
-    let mut reg = global_language_pack_registry().write().map_err(|_| {
-        DcError::new(
-            DcErrorCode::Internal,
-            "language pack registry lock poisoned",
-        )
-    })?;
-    reg.set_enabled(pack_id, enabled)
+    Ok(status)
 }
 
 /// Uninstalls an extension-provided language pack from disk and unregisters it live.
@@ -549,7 +552,8 @@ pub fn uninstall_language_pack_extension(config_dir: &Path, pack_id: &str) -> Dc
     }
     let root = language_packs_root(config_dir);
     let target = root.join(pack_id);
-    if target.exists() {
+    let existed_on_disk = target.exists();
+    if existed_on_disk {
         let confined = resolve_confined_path(&root, &target)?;
         fs::remove_dir_all(&confined).map_err(|err| DcError::from_io(err, &confined))?;
     }
@@ -563,7 +567,7 @@ pub fn uninstall_language_pack_extension(config_dir: &Path, pack_id: &str) -> Dc
             "language pack registry lock poisoned",
         )
     })?;
-    if !reg.unregister_extension_pack(pack_id) && !target.exists() {
+    if !reg.unregister_extension_pack(pack_id) && !existed_on_disk {
         return Err(DcError::new(
             DcErrorCode::NotFound,
             format!("extension language pack '{pack_id}' is not installed"),
@@ -725,5 +729,112 @@ mod tests {
                 .join("ext-bad-sha")
                 .exists()
         );
+    }
+
+    #[test]
+    fn handles_disk_only_uninstall_unknown_toggle_and_restores_shadowed_builtin() {
+        let config_dir = TempDir::new().expect("config dir");
+
+        // 1. Toggling an unknown pack ID MUST fail BEFORE polluting `language-packs-state.json`
+        let err = set_language_pack_enabled(config_dir.path(), "does-not-exist-pack", false)
+            .expect_err("unknown pack toggle must fail");
+        assert_eq!(err.code, DcErrorCode::NotFound);
+        let state_file = config_dir
+            .path()
+            .join("extensions")
+            .join(LANGUAGE_PACKS_STATE_FILE);
+        assert!(
+            !state_file.exists(),
+            "state file must not be created/polluted on unknown pack error"
+        );
+
+        // 2. Uninstalling a pack that exists ONLY on disk (not loaded in memory) MUST return Ok(())
+        let disk_only_dir = language_packs_root(config_dir.path()).join("disk-only-pack");
+        fs::create_dir_all(&disk_only_dir).expect("mkdir disk only");
+        fs::write(disk_only_dir.join("marker.txt"), "x").expect("write marker");
+        uninstall_language_pack_extension(config_dir.path(), "disk-only-pack")
+            .expect("disk-only pack uninstall must succeed");
+        assert!(!disk_only_dir.exists());
+
+        // 3. Installing an extension with a built-in pack ID (`lua`) and then uninstalling it
+        //    MUST restore the built-in `lua` pack rather than permanently deleting it!
+        let source_dir = TempDir::new().expect("source dir");
+        let bundled_lua_wasm =
+            include_bytes!("../../dc-editor-core/data/language-packs/lua/tree-sitter-lua.wasm.gz");
+        let bundled_lua_hi =
+            include_str!("../../dc-editor-core/data/language-packs/lua/highlights.scm");
+        fs::write(
+            source_dir.path().join("tree-sitter-lua.wasm.gz"),
+            bundled_lua_wasm,
+        )
+        .expect("write wasm");
+        fs::write(source_dir.path().join("highlights.scm"), bundled_lua_hi)
+            .expect("write highlights");
+        let override_manifest = LanguagePackManifest {
+            id: "lua".to_owned(),
+            name: "Lua User Override".to_owned(),
+            version: "9.9.9".to_owned(),
+            license: "MIT".to_owned(),
+            upstream: "https://example.invalid/lua".to_owned(),
+            file_associations: LanguageFileAssociations {
+                extensions: vec!["lua".to_owned()],
+                filenames: Vec::new(),
+                shebangs: Vec::new(),
+            },
+            grammar: LanguageGrammarSpec {
+                kind: GrammarRuntimeKind::Wasm,
+                symbol_name: "lua".to_owned(),
+                wasm_path: Some("tree-sitter-lua.wasm.gz".to_owned()),
+                sha256: None,
+            },
+            queries: LanguageQueryPaths {
+                highlights: Some("highlights.scm".to_owned()),
+                ..Default::default()
+            },
+            editor_config: LanguageEditorConfig {
+                line_comment: Some(";;".to_owned()),
+                block_comment: None,
+                brackets: vec![["(".to_owned(), ")".to_owned()]],
+                auto_closing_pairs: Vec::new(),
+                tab_size: 3,
+                use_tabs: true,
+            },
+            lsp_server_ids: Vec::new(),
+            source: LanguagePackSource::Extension,
+            enabled: true,
+        };
+        atomic_write_json(
+            &source_dir.path().join(LANGUAGE_PACK_MANIFEST_FILE),
+            &override_manifest,
+        )
+        .expect("write override manifest");
+
+        let installed = install_language_pack_extension(config_dir.path(), source_dir.path(), true)
+            .expect("install shadowing extension");
+        assert_eq!(
+            installed.status.manifest.source,
+            LanguagePackSource::Extension
+        );
+
+        // Verify dynamic `manifest.editor_config` applies live in `EditorSession`!
+        let mut session = EditorSession::from_document(
+            Document::from_text("local x = 1\n").with_path(PathBuf::from("test.lua")),
+        );
+        assert_eq!(
+            (session.indent_style().use_tabs, session.indent_style().size),
+            (true, 3)
+        );
+        assert!(dc_editor_core::toggle_line_comment(&mut session));
+        assert!(session.document().text().starts_with(";; local x = 1"));
+
+        // Uninstall override -> built-in `lua` pack MUST be restored!
+        uninstall_language_pack_extension(config_dir.path(), "lua")
+            .expect("uninstall shadowing extension");
+        let restored = dc_editor_core::list_language_packs()
+            .into_iter()
+            .find(|p| p.manifest.id == "lua")
+            .expect("built-in lua pack must be restored after uninstall");
+        assert_eq!(restored.manifest.source, LanguagePackSource::BuiltInWasm);
+        assert!(restored.manifest.enabled);
     }
 }

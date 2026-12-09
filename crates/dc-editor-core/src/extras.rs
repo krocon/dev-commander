@@ -5,6 +5,7 @@
 
 use crate::document::{CoalesceKind, Document};
 use crate::highlight::LanguageId;
+use crate::language_pack::editor_config_for_pack;
 use crate::session::EditorSession;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -14,6 +15,34 @@ use std::collections::HashMap;
 pub struct CommentStyle {
     pub line: Option<&'static str>,
     pub block: Option<(&'static str, &'static str)>,
+}
+
+/// Owned comment delimiters resolved dynamically from a language pack's `manifest.editor_config`
+/// (with static fallback to [`comment_style_for`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedCommentStyle {
+    pub line: Option<String>,
+    pub block: Option<(String, String)>,
+}
+
+/// Resolves comment delimiters for `session`, preferring the active language pack's
+/// `manifest.editor_config` (including dynamic `dc-ext` language packs with `PlainText` fallback).
+#[must_use]
+pub fn comment_style_for_session(session: &EditorSession) -> OwnedCommentStyle {
+    if let Some(pack_id) = session.language_pack_id()
+        && let Some(cfg) = editor_config_for_pack(pack_id)
+        && (cfg.line_comment.is_some() || cfg.block_comment.is_some())
+    {
+        return OwnedCommentStyle {
+            line: cfg.line_comment,
+            block: cfg.block_comment.map(|[a, b]| (a, b)),
+        };
+    }
+    let fallback = comment_style_for(session.language());
+    OwnedCommentStyle {
+        line: fallback.line.map(str::to_owned),
+        block: fallback.block.map(|(a, b)| (a.to_owned(), b.to_owned())),
+    }
 }
 
 /// Returns the comment syntax for `language`.
@@ -86,8 +115,8 @@ pub fn comment_style_for(language: LanguageId) -> CommentStyle {
 
 /// Toggles line comments across all lines touched by active carets/selections.
 pub fn toggle_line_comment(session: &mut EditorSession) -> bool {
-    let style = comment_style_for(session.language());
-    let Some(prefix) = style.line else {
+    let style = comment_style_for_session(session);
+    let Some(prefix) = style.line.as_deref() else {
         return toggle_block_comment(session);
     };
 
@@ -146,10 +175,12 @@ pub fn toggle_line_comment(session: &mut EditorSession) -> bool {
 
 /// Toggles block comments around the active selection(s) or current line.
 pub fn toggle_block_comment(session: &mut EditorSession) -> bool {
-    let style = comment_style_for(session.language());
-    let Some((open, close)) = style.block else {
+    let style = comment_style_for_session(session);
+    let Some((open, close)) = style.block.as_ref() else {
         return false;
     };
+    let open = open.as_str();
+    let close = close.as_str();
 
     let open_chars = open.chars().count();
     let close_chars = close.chars().count();

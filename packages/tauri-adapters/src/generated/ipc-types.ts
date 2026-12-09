@@ -2216,6 +2216,8 @@ export interface DetectedServer {
   command: string;
   args: string[];
   source: ServerDiscoverySource;
+  initializationOptions?: JsonValue | null;
+  env?: Record<string, string>;
 }
 
 export interface DevContainerBuildSpec {
@@ -3623,7 +3625,7 @@ export interface LogEntry {
 
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug';
 
-export type LspArchiveKind = 'tarGz' | 'zip' | 'binary';
+export type LspArchiveKind = 'tarGz' | 'tarXz' | 'zip' | 'binary';
 
 export interface LspCallHierarchyCall {
   item: LspCallHierarchyItem;

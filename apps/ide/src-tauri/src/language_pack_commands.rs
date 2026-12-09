@@ -58,14 +58,15 @@ pub async fn language_pack_set_enabled(
     state: State<'_, BackendState>,
 ) -> DcResult<LanguagePackStatus> {
     require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
-    let status = tokio::task::spawn_blocking(move || {
+    let editors = std::sync::Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
         let cfg = app_config_dir();
-        set_language_pack_enabled(&cfg, &pack_id, enabled)
+        let status = set_language_pack_enabled(&cfg, &pack_id, enabled)?;
+        reload_all_open_buffer_language_packs(&editors);
+        Ok(status)
     })
     .await
-    .map_err(join_err)??;
-    reload_all_open_buffer_language_packs(&state);
-    Ok(status)
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -82,14 +83,15 @@ pub async fn language_pack_install_extension(
             "Installing a language pack extension requires explicit user confirmation.",
         ));
     }
-    let result = tokio::task::spawn_blocking(move || {
+    let editors = std::sync::Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
         let cfg = app_config_dir();
-        install_language_pack_extension(&cfg, Path::new(&source_path), confirmed)
+        let result = install_language_pack_extension(&cfg, Path::new(&source_path), confirmed)?;
+        reload_all_open_buffer_language_packs(&editors);
+        Ok(result)
     })
     .await
-    .map_err(join_err)??;
-    reload_all_open_buffer_language_packs(&state);
-    Ok(result)
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -99,14 +101,15 @@ pub async fn language_pack_uninstall_extension(
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
     require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
+    let editors = std::sync::Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
         let cfg = app_config_dir();
-        uninstall_language_pack_extension(&cfg, &pack_id)
+        uninstall_language_pack_extension(&cfg, &pack_id)?;
+        reload_all_open_buffer_language_packs(&editors);
+        Ok(())
     })
     .await
-    .map_err(join_err)??;
-    reload_all_open_buffer_language_packs(&state);
-    Ok(())
+    .map_err(join_err)?
 }
 
 #[tauri::command]

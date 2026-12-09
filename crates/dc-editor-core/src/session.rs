@@ -16,8 +16,9 @@ use crate::extras::{
 use crate::folding::{FoldRange, compute_fold_ranges};
 use crate::highlight::{HighlightSpan, Highlighter, LanguageId, TokenKind};
 use crate::language_pack::{
-    detect_language_pack_id_for_path, extract_folds_with_pack_query,
-    highlight_line_with_pack_query, language_id_for_pack_id, pack_id_for_language_id,
+    LanguageEditorConfig, detect_language_pack_id_for_path, editor_config_for_pack,
+    extract_folds_with_pack_query, highlight_line_with_pack_query, language_id_for_pack_id,
+    pack_id_for_language_id,
 };
 use crate::postfix::expand_postfix;
 use crate::read_only_encoding::{ReadOnlyReason, detect_read_only_reason};
@@ -135,6 +136,19 @@ impl IndentStyle {
             " ".repeat(usize::from(self.size.max(1)))
         }
     }
+}
+
+fn indent_style_for_pack_or_language(pack_id: Option<&str>, language: LanguageId) -> IndentStyle {
+    if let Some(id) = pack_id
+        && let Some(cfg) = editor_config_for_pack(id)
+        && (cfg.use_tabs || cfg.tab_size != 2 || cfg.line_comment.is_some())
+    {
+        return IndentStyle {
+            use_tabs: cfg.use_tabs,
+            size: cfg.tab_size.clamp(1, 16) as u8,
+        };
+    }
+    IndentStyle::default_for_language(language)
 }
 
 /// Current viewport scroll origin (1-based top line, 0-based left column).
@@ -328,7 +342,7 @@ impl EditorSession {
             }
             None => LanguageId::from_path_and_content(document.path(), first_line.as_deref()),
         };
-        let indent_style = IndentStyle::default_for_language(language);
+        let indent_style = indent_style_for_pack_or_language(detected_pack.as_deref(), language);
         let mut ts_state = IncrementalTsState::new_with_pack(language, detected_pack);
         let _ = ts_state.ensure_parsed(&document);
         Self {
@@ -996,11 +1010,19 @@ impl EditorSession {
             .as_deref()
             .map(language_id_for_pack_id)
             .unwrap_or(LanguageId::PlainText);
+        self.indent_style = indent_style_for_pack_or_language(pack_id.as_deref(), lang);
         self.highlighter.set_language(lang);
         self.ts_state.set_language_pack(lang, pack_id);
         self.semantic_tokens.clear();
         self.fold_ranges_rev = None;
         let _ = self.ts_state.ensure_parsed(&self.document);
+    }
+
+    /// Returns the active language pack's [`LanguageEditorConfig`] (comments, brackets, indent),
+    /// if a language pack is bound to this session.
+    #[must_use]
+    pub fn editor_config(&self) -> Option<LanguageEditorConfig> {
+        self.ts_state.pack_id().and_then(editor_config_for_pack)
     }
 
     /// Re-detects and reloads the language pack for this buffer's path (called when a language
@@ -1016,6 +1038,7 @@ impl EditorSession {
             .unwrap_or_else(|| {
                 LanguageId::from_path_and_content(self.document.path(), first_line.as_deref())
             });
+        self.indent_style = indent_style_for_pack_or_language(detected_pack.as_deref(), lang);
         self.highlighter.set_language(lang);
         self.ts_state.invalidate();
         self.ts_state.set_language_pack(lang, detected_pack);
@@ -2270,5 +2293,30 @@ mod tests {
         let f3 = session.viewport_frame(1, 10, 0, 80);
         assert_eq!(f3.document_revision, session.document().revision());
         assert_ne!(f3.document_revision, f2.document_revision);
+    }
+
+    #[test]
+    fn session_applies_manifest_editor_config_for_indent_comments_and_brackets() {
+        let go_session = EditorSession::from_document(
+            Document::from_text("package main\nfunc main() {}\n")
+                .with_path(std::path::PathBuf::from("cmd/main.go")),
+        );
+        assert_eq!(go_session.language_pack_id(), Some("go"));
+        assert!(
+            go_session.indent_style().use_tabs,
+            "Go manifest specifies useTabs: true"
+        );
+        assert_eq!(go_session.indent_style().size, 4);
+        let go_cfg = go_session.editor_config().expect("go editor_config");
+        assert_eq!(go_cfg.line_comment.as_deref(), Some("//"));
+        assert!(!go_cfg.brackets.is_empty());
+
+        let mut lua_session = EditorSession::from_document(
+            Document::from_text("local x = 1\n").with_path(std::path::PathBuf::from("init.lua")),
+        );
+        assert!(!lua_session.indent_style().use_tabs);
+        assert_eq!(lua_session.indent_style().size, 2);
+        assert!(toggle_line_comment(&mut lua_session));
+        assert!(lua_session.document().text().starts_with("-- local x = 1"));
     }
 }

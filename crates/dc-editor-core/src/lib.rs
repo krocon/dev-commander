@@ -55,9 +55,10 @@ pub use expected_type::{
     classify_type_name, types_are_compatible, unwrap_type_wrappers,
 };
 pub use extras::{
-    ColorSwatch, CommentStyle, CompletionItem, FrameColorSwatch, SnippetExpansion, TabStop,
-    comment_style_for, complete_words, detect_runnable_script, expand_snippet, extract_css_colors,
-    toggle_block_comment, toggle_line_comment,
+    ColorSwatch, CommentStyle, CompletionItem, FrameColorSwatch, OwnedCommentStyle,
+    SnippetExpansion, TabStop, comment_style_for, comment_style_for_session, complete_words,
+    detect_runnable_script, expand_snippet, extract_css_colors, toggle_block_comment,
+    toggle_line_comment,
 };
 pub use folding::{FoldKind, FoldRange, FoldingState, compute_fold_ranges};
 pub use gutter::{
@@ -74,7 +75,7 @@ pub use language_pack::{
     LanguagePackQuerySources, LanguagePackRegistry, LanguagePackSource, LanguagePackStatus,
     LanguagePackSuggestion, LanguageQueryPaths, MAX_WASM_GRAMMAR_BYTES, PackOutlineSymbol,
     capture_name_to_token_kind, decompress_wasm_bytes, detect_language_pack_id_for_path,
-    extract_ast_nodes_with_pack_query, extract_folds_with_pack_query,
+    editor_config_for_pack, extract_ast_nodes_with_pack_query, extract_folds_with_pack_query,
     extract_outline_symbols_for_pack, extract_outline_symbols_with_pack_query,
     get_or_load_wasm_pack, global_language_pack_registry, highlight_line_str_with_pack_query,
     highlight_line_with_pack_query, is_wasm_builtin_language, language_id_for_pack_id,

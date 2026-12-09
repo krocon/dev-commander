@@ -274,6 +274,7 @@ impl std::fmt::Debug for CompiledLanguagePack {
     }
 }
 
+#[derive(Clone)]
 struct RegisteredPackEntry {
     manifest: LanguagePackManifest,
     payload: LanguagePackPayload,
@@ -281,6 +282,7 @@ struct RegisteredPackEntry {
 
 /// Registry owning all language pack manifests and lazily compiled Tree-sitter WASM grammars.
 pub struct LanguagePackRegistry {
+    builtins: BTreeMap<String, RegisteredPackEntry>,
     packs: BTreeMap<String, RegisteredPackEntry>,
     compiled: HashMap<String, Arc<CompiledLanguagePack>>,
 }
@@ -606,6 +608,18 @@ struct NativePackSpec<'a> {
 }
 
 fn native_pack_entry(spec: NativePackSpec<'_>) -> (String, RegisteredPackEntry) {
+    let comment_style = crate::extras::comment_style_for(spec.lang);
+    let default_indent = crate::session::IndentStyle::default_for_language(spec.lang);
+    let editor_config = LanguageEditorConfig {
+        line_comment: comment_style.line.map(str::to_owned),
+        block_comment: comment_style
+            .block
+            .map(|(open, close)| [open.to_owned(), close.to_owned()]),
+        tab_size: usize::from(default_indent.size),
+        use_tabs: default_indent.use_tabs,
+        ..LanguageEditorConfig::default()
+    };
+
     let manifest = LanguagePackManifest {
         id: spec.id.to_owned(),
         name: spec.name.to_owned(),
@@ -624,7 +638,7 @@ fn native_pack_entry(spec: NativePackSpec<'_>) -> (String, RegisteredPackEntry) 
             sha256: None,
         },
         queries: LanguageQueryPaths::default(),
-        editor_config: LanguageEditorConfig::default(),
+        editor_config,
         lsp_server_ids: spec
             .lsp_server_ids
             .iter()
@@ -998,7 +1012,9 @@ impl LanguagePackRegistry {
             textobjects: None::<&str>
         );
 
+        let builtins = packs.clone();
         Self {
+            builtins,
             packs,
             compiled: HashMap::new(),
         }
@@ -1028,13 +1044,17 @@ impl LanguagePackRegistry {
         );
     }
 
-    /// Unregisters an extension language pack (built-in packs cannot be removed, only disabled).
+    /// Unregisters an extension language pack. If the uninstalled extension shadowed a built-in
+    /// pack ID, the original built-in pack is cleanly restored.
     pub fn unregister_extension_pack(&mut self, pack_id: &str) -> bool {
         if let Some(entry) = self.packs.get(pack_id)
             && entry.manifest.source == LanguagePackSource::Extension
         {
             self.packs.remove(pack_id);
             self.compiled.remove(pack_id);
+            if let Some(builtin) = self.builtins.get(pack_id) {
+                self.packs.insert(pack_id.to_owned(), builtin.clone());
+            }
             return true;
         }
         false
@@ -1384,6 +1404,16 @@ pub fn detect_language_pack_id_for_path(
         .read()
         .ok()
         .and_then(|reg| reg.detect_pack_id(path, first_line))
+}
+
+/// Returns the [`LanguageEditorConfig`] (comments, brackets, tab size, use_tabs) for an active
+/// language pack in the global registry.
+#[must_use]
+pub fn editor_config_for_pack(pack_id: &str) -> Option<LanguageEditorConfig> {
+    global_language_pack_registry().read().ok().and_then(|reg| {
+        let m = reg.manifest(pack_id)?;
+        m.enabled.then(|| m.editor_config.clone())
+    })
 }
 
 /// Returns a language pack suggestion for `path`.

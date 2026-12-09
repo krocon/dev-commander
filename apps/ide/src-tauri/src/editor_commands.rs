@@ -94,8 +94,10 @@ pub(crate) fn lsp_language_id_for(lang: LanguageId, path: Option<&Path>) -> &'st
 
 /// Reloads language packs on all currently open editor sessions (called when a language pack is
 /// installed, enabled, disabled, or uninstalled via `dc-ext`).
-pub(crate) fn reload_all_open_buffer_language_packs(state: &BackendState) {
-    if let Ok(mut guard) = state.editors.lock() {
+pub(crate) fn reload_all_open_buffer_language_packs(
+    editors: &std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, EditorSession>>>,
+) {
+    if let Ok(mut guard) = editors.lock() {
         for session in guard.values_mut() {
             session.reload_language_pack();
         }

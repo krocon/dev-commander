@@ -33,43 +33,65 @@ fn infer_language_for_uri(uri: &str, editor_lang: Option<&'static str>) -> Strin
     if let Some(lang) = editor_lang {
         return lang.to_owned();
     }
-    if let Some(path) = file_uri_to_path(uri)
-        && let Some(ext) = path.extension().and_then(|e| e.to_str())
-    {
-        return match ext.to_ascii_lowercase().as_str() {
-            "ts" | "mts" | "cts" => "typescript",
-            "tsx" => "typescriptreact",
-            "js" | "mjs" | "cjs" => "javascript",
-            "jsx" => "javascriptreact",
-            "rs" => "rust",
-            "py" | "pyi" | "pyw" => "python",
-            "java" => "java",
-            "html" | "htm" => "html",
-            "css" | "scss" | "less" => "css",
-            "json" | "jsonc" => "json",
-            "vue" => "vue",
-            "svelte" => "svelte",
-            "sql" | "ddl" | "dml" => "sql",
-            "go" => "go",
-            "c" | "h" => "c",
-            "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
-            "cs" | "csx" => "csharp",
-            "php" | "phtml" => "php",
-            "rb" | "rake" | "gemspec" => "ruby",
-            "kt" | "kts" => "kotlin",
-            "swift" => "swift",
-            "sh" | "bash" | "zsh" => "bash",
-            "yaml" | "yml" => "yaml",
-            "toml" => "toml",
-            "dockerfile" | "containerfile" => "dockerfile",
-            "graphql" | "gql" => "graphql",
-            "lua" => "lua",
-            "zig" | "zon" => "zig",
-            "tf" | "tfvars" | "hcl" => "hcl",
-            "proto" => "protobuf",
-            _ => "plaintext",
+    if let Some(path) = file_uri_to_path(uri) {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            let lower = name.to_ascii_lowercase();
+            if lower == "dockerfile"
+                || lower.starts_with("dockerfile.")
+                || lower == "containerfile"
+                || lower.starts_with("containerfile.")
+            {
+                return "dockerfile".to_owned();
+            }
+            if matches!(
+                lower.as_str(),
+                "gemfile" | "rakefile" | "guardfile" | "vagrantfile"
+            ) {
+                return "ruby".to_owned();
+            }
+            if matches!(lower.as_str(), "go.mod" | "go.work") {
+                return "go".to_owned();
+            }
+            if lower == "package.swift" {
+                return "swift".to_owned();
+            }
         }
-        .to_owned();
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            return match ext.to_ascii_lowercase().as_str() {
+                "ts" | "mts" | "cts" => "typescript",
+                "tsx" => "typescriptreact",
+                "js" | "mjs" | "cjs" => "javascript",
+                "jsx" => "javascriptreact",
+                "rs" => "rust",
+                "py" | "pyi" | "pyw" => "python",
+                "java" => "java",
+                "html" | "htm" => "html",
+                "css" | "scss" | "less" => "css",
+                "json" | "jsonc" => "json",
+                "vue" => "vue",
+                "svelte" => "svelte",
+                "sql" | "ddl" | "dml" => "sql",
+                "go" => "go",
+                "c" | "h" => "c",
+                "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
+                "cs" | "csx" => "csharp",
+                "php" | "phtml" => "php",
+                "rb" | "rake" | "gemspec" => "ruby",
+                "kt" | "kts" => "kotlin",
+                "swift" => "swift",
+                "sh" | "bash" | "zsh" => "bash",
+                "yaml" | "yml" => "yaml",
+                "toml" => "toml",
+                "dockerfile" | "containerfile" => "dockerfile",
+                "graphql" | "gql" => "graphql",
+                "lua" => "lua",
+                "zig" | "zon" => "zig",
+                "tf" | "tfvars" | "hcl" => "hcl",
+                "proto" => "protobuf",
+                _ => "plaintext",
+            }
+            .to_owned();
+        }
     }
     "plaintext".to_owned()
 }
@@ -1203,6 +1225,27 @@ mod tests {
         assert_eq!(
             open_new_rope.to_string(),
             "// unsaved draft 🚀\nconst 🚀 = renamedFn();\n"
+        );
+    }
+
+    #[test]
+    fn infers_language_id_for_extensionless_dockerfile_containerfile_gemfile_rakefile() {
+        assert_eq!(
+            infer_language_for_uri("file:///repo/Dockerfile", None),
+            "dockerfile"
+        );
+        assert_eq!(
+            infer_language_for_uri("file:///repo/Dockerfile.dev", None),
+            "dockerfile"
+        );
+        assert_eq!(
+            infer_language_for_uri("file:///repo/Containerfile", None),
+            "dockerfile"
+        );
+        assert_eq!(infer_language_for_uri("file:///repo/Gemfile", None), "ruby");
+        assert_eq!(
+            infer_language_for_uri("file:///repo/Rakefile", None),
+            "ruby"
         );
     }
 }
