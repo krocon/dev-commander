@@ -1,0 +1,53 @@
+/* Worktrees & Stash Panels */
+.dc-gb-panel-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dc-gb-card {
+  background: var(--dc-bg-surface);
+  border: 1px solid var(--dc-border);
+  border-radius: var(--dc-radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dc-gb-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dc-gb-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--dc-radius-sm);
+  border: 1px solid var(--dc-border-subtle);
+  background: var(--dc-bg-surface-alt);
+}
+
+.dc-gb-patch-pre {
+  margin: 0;
+  padding: 10px;
+  border-radius: var(--dc-radius-sm);
+  background: var(--ed-bg);
+  color: var(--ed-text);
+  border: 1px solid var(--dc-border-subtle);
+  font-family: var(--dc-font-mono);
+  font-size: 11px;
+  overflow: auto;
+  max-height: 260px;
+}

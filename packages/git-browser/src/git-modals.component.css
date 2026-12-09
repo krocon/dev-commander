@@ -1,0 +1,103 @@
+.dc-gb-form-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.dc-gb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dc-gb-list-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.dc-gb-list-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.dc-gb-list-sub {
+  font-family: var(--dc-font-mono);
+  font-size: 11px;
+  color: var(--dc-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* VCS Operations Popup */
+.dc-gb-vcs-popup {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dc-gb-vcs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.dc-gb-vcs-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--dc-border-subtle);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+  color: var(--dc-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dc-gb-vcs-item:hover,
+.dc-gb-vcs-item.active {
+  background: var(--dc-bg-selected);
+  border-color: var(--dc-accent);
+}
+
+.dc-gb-vcs-item-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dc-gb-vcs-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dc-gb-vcs-label {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.dc-gb-vcs-desc {
+  font-size: 11px;
+  color: var(--dc-text-muted);
+}
+
+.dc-gb-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--dc-text);
+}
