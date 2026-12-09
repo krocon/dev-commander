@@ -395,6 +395,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Channel::new(|_| Ok(())),
             state.clone(),
         )
@@ -1453,7 +1454,7 @@ mod tests {
 
         let err_pr = crate::session_commands::agent_session_create_pr(
             dc_ai::SessionCreatePrRequest {
-                workspace_root: untrusted_str,
+                workspace_root: untrusted_str.clone(),
                 session_id: "s-1".to_string(),
                 title: "PR".to_string(),
                 body: "Body".to_string(),
@@ -1461,10 +1462,53 @@ mod tests {
                 draft: false,
                 push_branch: true,
             },
-            state,
+            state.clone(),
         )
         .await
         .expect_err("agent_session_create_pr must fail in Restricted Mode");
         assert_eq!(err_pr.code, DcErrorCode::PermissionDenied);
+
+        // Prompt 016: Restricted Mode MUST block @url, @git-diff, @commit, @mcp, ai_memory_save, ai_memory_delete
+        for kind in [
+            dc_ai::MentionKind::Url,
+            dc_ai::MentionKind::GitDiff,
+            dc_ai::MentionKind::Commit,
+            dc_ai::MentionKind::McpResource,
+        ] {
+            let err = crate::context_commands::ai_resolve_mention(
+                Some(untrusted_str.clone()),
+                dc_ai::ResolveMentionRequest {
+                    kind: Some(kind),
+                    target: Some("https://example.com".to_string()),
+                    ..Default::default()
+                },
+                state.clone(),
+            )
+            .await
+            .expect_err(&format!(
+                "ai_resolve_mention({kind:?}) must fail in Restricted Mode"
+            ));
+            assert_eq!(err.code, DcErrorCode::PermissionDenied);
+        }
+
+        let err_mem_save = crate::context_commands::ai_memory_save(
+            untrusted_str.clone(),
+            dc_ai::SaveProjectMemoryRequest {
+                slug: None,
+                title: "Untrusted".to_string(),
+                content: "Blocked write".to_string(),
+                tags: Vec::new(),
+                source: "user".to_string(),
+            },
+        )
+        .await
+        .expect_err("ai_memory_save must fail in Restricted Mode");
+        assert_eq!(err_mem_save.code, DcErrorCode::PermissionDenied);
+
+        let err_mem_del =
+            crate::context_commands::ai_memory_delete(untrusted_str, "note".to_string())
+                .await
+                .expect_err("ai_memory_delete must fail in Restricted Mode");
+        assert_eq!(err_mem_del.code, DcErrorCode::PermissionDenied);
     }
 }

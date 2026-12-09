@@ -203,6 +203,7 @@ impl IdeMcpHost for IdeMcpHostImpl {
                 "ide_get_symbols" => self.tool_get_symbols(&arguments).await,
                 "ide_get_hover" => self.tool_get_hover(&arguments).await,
                 "ide_search_workspace" => self.tool_search_workspace(&arguments).await,
+                "codebase_search" => self.tool_codebase_search(&arguments).await,
                 "ide_list_run_configs" => self.tool_list_run_configs().await,
                 "ide_git_status" => self.tool_git_status().await,
                 "ide_git_diff" => self.tool_git_diff(&arguments).await,
@@ -830,7 +831,7 @@ impl IdeMcpHostImpl {
         let ws_clone = ws_root.clone();
         let indexed = tokio::task::spawn_blocking(move || {
             let db_path =
-                WorkspaceIndexStore::default_cache_db_path(&cfg_dir.join("cache"), &ws_clone);
+                crate::indexer_arch_commands::workspace_index_db_path(&cfg_dir, &ws_clone);
             let store = WorkspaceIndexStore::open(&db_path)?;
             store.search_symbols(&q, 50)
         })
@@ -878,7 +879,7 @@ impl IdeMcpHostImpl {
         let ws_clone = ws_root.clone();
         let (fts_hits, sym_hits) = tokio::task::spawn_blocking(move || -> DcResult<_> {
             let db_path =
-                WorkspaceIndexStore::default_cache_db_path(&cfg_dir.join("cache"), &ws_clone);
+                crate::indexer_arch_commands::workspace_index_db_path(&cfg_dir, &ws_clone);
             let mut store = WorkspaceIndexStore::open(&db_path)?;
             if store.stats().map(|s| s.indexed_files).unwrap_or(0) == 0 {
                 let _ = store.index_workspace(&ws_clone, None);
@@ -903,6 +904,79 @@ impl IdeMcpHostImpl {
             "fulltextHits": fts_filtered,
             "symbolHits": sym_filtered,
         }))
+    }
+
+    async fn tool_codebase_search(&self, arguments: &Value) -> DcResult<Value> {
+        let ws_root = self.require_workspace()?;
+        let query = arguments
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DcError::new(DcErrorCode::InvalidInput, "Missing required 'query'"))?
+            .to_string();
+        let limit = arguments
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(10)
+            .clamp(1, 30) as usize;
+        let path_prefix = arguments
+            .get("pathPrefix")
+            .or_else(|| arguments.get("path_prefix"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let context_files: Vec<String> = arguments
+            .get("contextFiles")
+            .or_else(|| arguments.get("context_files"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let cfg_dir = app_config_dir();
+        let db_path = crate::indexer_arch_commands::workspace_index_db_path(&cfg_dir, &ws_root);
+        let ws_init = ws_root.clone();
+        let db_init = db_path.clone();
+        tokio::task::spawn_blocking(move || -> DcResult<()> {
+            let mut store = WorkspaceIndexStore::open(&db_init)?;
+            if store.stats().map(|s| s.indexed_files).unwrap_or(0) == 0 {
+                let _ = store.index_workspace(&ws_init, None);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(join_err)??;
+
+        let embed_cfg = dc_index::load_embedding_config(&cfg_dir).unwrap_or_default();
+        let rules = load_ai_ignore(&ws_root);
+        let mut res = dc_index::hybrid_search_async(
+            &db_path,
+            &query,
+            &embed_cfg,
+            None,
+            dc_index::HybridSearchOptions {
+                limit,
+                context_files,
+                path_prefix,
+            },
+            move |rel| rules.is_ignored(rel),
+        )
+        .await?;
+        for hit in &mut res.hits {
+            let (clean, _) = dc_ai::redact_agent_secrets(&hit.snippet);
+            hit.snippet = clean;
+        }
+        serde_json::to_value(&res).map_err(|err| {
+            DcError::new(
+                DcErrorCode::Internal,
+                format!("Failed to serialize codebase_search result: {err}"),
+            )
+        })
     }
 
     async fn tool_list_run_configs(&self) -> DcResult<Value> {

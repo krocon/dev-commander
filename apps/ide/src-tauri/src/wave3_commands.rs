@@ -382,7 +382,7 @@ pub async fn index_workspace_summary(workspace_root: String) -> DcResult<IndexSt
     let root = PathBuf::from(workspace_root);
     let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
-        let db_path = WorkspaceIndexStore::default_cache_db_path(&cfg, &root);
+        let db_path = crate::indexer_arch_commands::workspace_index_db_path(&cfg, &root);
         let mut store = WorkspaceIndexStore::open(&db_path)?;
         store.index_workspace(&root, None)
     })
@@ -399,7 +399,7 @@ pub async fn index_search_symbols(
     let root = PathBuf::from(workspace_root);
     let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
-        let db_path = WorkspaceIndexStore::default_cache_db_path(&cfg, &root);
+        let db_path = crate::indexer_arch_commands::workspace_index_db_path(&cfg, &root);
         let store = WorkspaceIndexStore::open(&db_path)?;
         store.search_symbols(&query, limit)
     })

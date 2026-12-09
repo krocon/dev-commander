@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Rust -> TypeScript IPC contract generator (`export_ipc_types`).
 //!
 //! Exports:
@@ -282,6 +283,24 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_ai::SessionReviewDiff>();
     c.register::<dc_ai::SessionIntegrationResult>();
     c.register::<dc_ai::AgentSessionHubEvent>();
+    // Context Engine (Prompt 016)
+    c.register::<dc_ai::ContextItemKind>();
+    c.register::<dc_ai::ContextItem>();
+    c.register::<dc_ai::ContextBundle>();
+    c.register::<dc_ai::MentionKind>();
+    c.register::<dc_ai::ResolveMentionRequest>();
+    c.register::<dc_ai::MentionCandidate>();
+    c.register::<dc_ai::RuleSourceKind>();
+    c.register::<dc_ai::UserRuleEntry>();
+    c.register::<dc_ai::ActiveRuleEntry>();
+    c.register::<dc_ai::ResolvedRulesReport>();
+    c.register::<dc_ai::PersistedChatMessage>();
+    c.register::<dc_ai::PersistedChatSessionSummary>();
+    c.register::<dc_ai::PersistedChatSession>();
+    c.register::<dc_ai::ChatSearchHit>();
+    c.register::<dc_ai::ProjectMemoryNote>();
+    c.register::<dc_ai::SaveProjectMemoryRequest>();
+    c.register::<dc_ai::MemoryProposal>();
 
     // 10. Debug
     c.register::<dc_debug::AdapterTransportKind>();
@@ -344,6 +363,13 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_index::FileMetricsSummary>();
     c.register::<dc_index::CodeCloneGroup>();
     c.register::<dc_index::DeadCodeIssue>();
+    c.register::<dc_index::CodeChunkRecord>();
+    c.register::<dc_index::EmbeddingProviderKind>();
+    c.register::<dc_index::EmbeddingConfig>();
+    c.register::<dc_index::SemanticIndexMode>();
+    c.register::<dc_index::SemanticIndexStatus>();
+    c.register::<dc_index::HybridSearchHit>();
+    c.register::<dc_index::HybridSearchResult>();
 
     // 16. Architecture
     c.register::<dc_arch::ArchGraphReport>();
@@ -1885,6 +1911,106 @@ fn build_contract_fixtures() -> Result<Value, String> {
         auto_start: true,
     };
 
+    let ctx_mention_item = dc_ai::build_sanitized_text_item(
+        "mention-file-1".to_string(),
+        dc_ai::ContextItemKind::OpenFile,
+        "@file:math.ts".to_string(),
+        Some("src/math.ts".to_string()),
+        "export function add(a: number, b: number) { return a + b; }",
+        24 * 1024,
+    );
+    let ctx_mention_candidate = dc_ai::MentionCandidate {
+        kind: dc_ai::MentionKind::File,
+        target: "src/math.ts".to_string(),
+        label: "math.ts".to_string(),
+        detail: "src/math.ts".to_string(),
+    };
+    let ctx_rules_report = dc_ai::ResolvedRulesReport {
+        rules: vec![dc_ai::ActiveRuleEntry {
+            id: "rule:AGENTS.md".to_string(),
+            source_kind: dc_ai::RuleSourceKind::AgentsMd,
+            title: "AGENTS.md".to_string(),
+            path: "AGENTS.md".to_string(),
+            scope: "root".to_string(),
+            match_reason: "Workspace root rule".to_string(),
+            matched_glob: None,
+            precedence: 10,
+            byte_len: 28,
+            token_estimate: 7,
+            truncated: false,
+            truncation_notice: None,
+            content: "Always run tests before done".to_string(),
+        }],
+        total_bytes: 28,
+        total_tokens: 7,
+    };
+    let ctx_semantic_status = dc_index::SemanticIndexStatus {
+        mode: dc_index::SemanticIndexMode::Hybrid,
+        provider: dc_index::EmbeddingProviderKind::Ollama,
+        model: "nomic-embed-text".to_string(),
+        cloud_consent: false,
+        total_chunks: 42,
+        embedded_chunks: 42,
+        pending_chunks: 0,
+        vector_dimensions: 768,
+        exact_scan_limit: 50_000,
+        reason: "Hybrid active (FTS5 + 42 vectors + import graph, model 'nomic-embed-text')."
+            .to_string(),
+    };
+    let ctx_hybrid_result = dc_index::HybridSearchResult {
+        query: "add numbers".to_string(),
+        mode: dc_index::SemanticIndexMode::Hybrid,
+        model: "nomic-embed-text".to_string(),
+        hits: vec![dc_index::HybridSearchHit {
+            chunk_id: "src/math.ts#1-3#0".to_string(),
+            rel_path: "src/math.ts".to_string(),
+            symbol_name: Some("add".to_string()),
+            symbol_kind: Some("function".to_string()),
+            start_line: 1,
+            end_line: 3,
+            language: "typescript".to_string(),
+            snippet: "export function add(a: number, b: number) { return a + b; }".to_string(),
+            score: 0.025,
+            fts_score: 1.5,
+            vector_score: Some(0.91),
+            graph_boost: 0.003,
+            match_reasons: vec!["FTS5 #1".to_string(), "Vector cosine 0.91".to_string()],
+        }],
+        elapsed_ms: 4,
+        total_chunks: 42,
+        embedded_chunks: 42,
+        ignored_filtered: 0,
+        notice: None,
+    };
+    let ctx_memory_note = dc_ai::ProjectMemoryNote {
+        id: "memory:build-rules".to_string(),
+        slug: "build-rules".to_string(),
+        title: "Build Rules".to_string(),
+        rel_path: ".dc/memory/build-rules.md".to_string(),
+        content: "Use pnpm check before commit.".to_string(),
+        tags: vec!["ci".to_string()],
+        source: "agent-confirmed".to_string(),
+        updated_at_ms: 1_765_000_000_000,
+        byte_len: 29,
+        token_estimate: 8,
+    };
+    let ctx_chat_summary = dc_ai::PersistedChatSessionSummary {
+        id: "chat-1".to_string(),
+        title: "Context Engine Design".to_string(),
+        workspace_root: "/workspace".to_string(),
+        provider_id: "anthropic-claude".to_string(),
+        model: "claude-sonnet-4-6".to_string(),
+        created_at_ms: 1_765_000_000_000,
+        updated_at_ms: 1_765_000_005_000,
+        message_count: 2,
+        preview: "Use hybrid search.".to_string(),
+    };
+    let req_resolve_mention = dc_ai::ResolveMentionRequest {
+        kind: Some(dc_ai::MentionKind::File),
+        target: Some("src/math.ts".to_string()),
+        ..Default::default()
+    };
+
     Ok(json!({
         "ideBackend": {
             "appInfo": ser(&app_info)?,
@@ -2047,6 +2173,16 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "worktreeDeletion": ser(&agent_session_wt_delete)?,
             "hubEvent": ser(&agent_session_hub_event)?,
         },
+        "contextEngine": {
+            "mentionItem": ser(&ctx_mention_item)?,
+            "mentionCandidate": ser(&ctx_mention_candidate)?,
+            "rulesReport": ser(&ctx_rules_report)?,
+            "semanticStatus": ser(&ctx_semantic_status)?,
+            "hybridSearch": ser(&ctx_hybrid_result)?,
+            "memoryNote": ser(&ctx_memory_note)?,
+            "chatSummary": ser(&ctx_chat_summary)?,
+            "resolveMentionRequest": ser(&req_resolve_mention)?,
+        },
         "requests": {
             "launchConfiguration": ser(&req_launch_config)?,
             "breakpoint": ser(&debug_breakpoint)?,
@@ -2143,6 +2279,7 @@ fn run() -> Result<(), String> {
                ConnectionTestResult,\n\
                ContainerInfo,\n\
                ContainerRunRequest,\n\
+               ContextItem,\n\
                CreateAgentSessionRequest,\n\
                CreateGistRequest,\n\
                CreateGistResult,\n\
@@ -2164,6 +2301,7 @@ fn run() -> Result<(), String> {
                HeapSnapshotDeltaRow,\n\
                HelmReleaseInfo,\n\
                HttpDocument,\n\
+               HybridSearchResult,\n\
                IdeMcpCallLogEntry,\n\
                IdeMcpClientConfigSnippet,\n\
                IdeMcpServerStatus,\n\
@@ -2187,22 +2325,28 @@ fn run() -> Result<(), String> {
                MarketplaceSearchResult,\n\
                McpElicitationRequest,\n\
                McpPromptInfo,\n\
+               MentionCandidate,\n\
                MergeResult,\n\
                OsProcessInfo,\n\
                PersistedAgentSession,\n\
+               PersistedChatSessionSummary,\n\
                ProcessResourceSnapshot,\n\
                ProfileStoreState,\n\
                ProjectMcpServerEntry,\n\
+               ProjectMemoryNote,\n\
                ProviderCredentialStatus,\n\
                QueryResult,\n\
                RecoveryBufferEntry,\n\
                RemotePresence,\n\
+               ResolveMentionRequest,\n\
+               ResolvedRulesReport,\n\
                SafeDeleteReport,\n\
                SafeMovePreview,\n\
                SandboxHostState,\n\
                SandboxStatus,\n\
                ScratchFileEntry,\n\
                SecretFinding,\n\
+               SemanticIndexStatus,\n\
                SessionIntegrationResult,\n\
                SessionReviewDiff,\n\
                SftpEntry,\n\
@@ -2340,6 +2484,16 @@ fn run() -> Result<(), String> {
                  integrationResult: SessionIntegrationResult;\n\
                  worktreeDeletion: WorktreeDeletionReport;\n\
                  hubEvent: AgentSessionHubEvent;\n\
+               }};\n\
+               contextEngine: {{\n\
+                 mentionItem: ContextItem;\n\
+                 mentionCandidate: MentionCandidate;\n\
+                 rulesReport: ResolvedRulesReport;\n\
+                 semanticStatus: SemanticIndexStatus;\n\
+                 hybridSearch: HybridSearchResult;\n\
+                 memoryNote: ProjectMemoryNote;\n\
+                 chatSummary: PersistedChatSessionSummary;\n\
+                 resolveMentionRequest: ResolveMentionRequest;\n\
                }};\n\
                requests: {{\n\
                  launchConfiguration: LaunchConfiguration;\n\

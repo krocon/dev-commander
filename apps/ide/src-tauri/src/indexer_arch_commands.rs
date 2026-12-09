@@ -15,7 +15,7 @@ use dc_editor_core::{SsrMatch, structural_search};
 use dc_index::{
     BackgroundIndexerHandle, CodeCloneGroup, DeadCodeIssue, FullTextQueryHit, IndexProgressEvent,
     IndexStats, WorkspaceIndexStore, collect_workspace_text_files, detect_code_clones,
-    detect_dead_code, start_background_indexer,
+    detect_dead_code, load_embedding_config, start_background_indexer_with_embeddings,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -95,6 +95,17 @@ fn extract_graph_for_level(root: &std::path::Path, level: &str) -> DcResult<Arch
 // Background Indexer & Code Analysis (Prompt 056)
 // ---------------------------------------------------------------------------
 
+/// Single authoritative SQLite index database path shared by Background Indexer,
+/// AI Chat, Agent Loop, Session Hub, and IDE MCP Server.
+pub(crate) fn workspace_index_db_path(
+    config_dir: &std::path::Path,
+    workspace_root: &std::path::Path,
+) -> PathBuf {
+    let canonical =
+        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    WorkspaceIndexStore::default_cache_db_path(config_dir, &canonical)
+}
+
 #[tauri::command]
 pub async fn index_start_background(
     workspace_root: String,
@@ -110,12 +121,18 @@ pub async fn index_start_background(
     }
     let root = PathBuf::from(&workspace_root);
     let cfg = app_config_dir();
-    let db_path = WorkspaceIndexStore::default_cache_db_path(&cfg, &root);
+    let db_path = workspace_index_db_path(&cfg, &root);
+    let embed_cfg = load_embedding_config(&cfg).ok().filter(|c| {
+        c.provider == dc_index::EmbeddingProviderKind::Ollama
+            || (c.provider.is_cloud() && c.cloud_embeddings_consent)
+    });
 
-    let handle = start_background_indexer(
+    let handle = start_background_indexer_with_embeddings(
         root,
         db_path,
         true,
+        embed_cfg,
+        None,
         Arc::new(move |event| {
             let _ = on_progress.send(event);
         }),
@@ -138,7 +155,7 @@ pub async fn index_invalidate_caches(workspace_root: String) -> DcResult<IndexSt
     let root = PathBuf::from(workspace_root);
     let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
-        let db_path = WorkspaceIndexStore::default_cache_db_path(&cfg, &root);
+        let db_path = workspace_index_db_path(&cfg, &root);
         let mut store = WorkspaceIndexStore::open(&db_path)?;
         store.invalidate_caches()?;
         store.stats()
@@ -152,7 +169,7 @@ pub async fn index_stats(workspace_root: String) -> DcResult<IndexStats> {
     let root = PathBuf::from(workspace_root);
     let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
-        let db_path = WorkspaceIndexStore::default_cache_db_path(&cfg, &root);
+        let db_path = workspace_index_db_path(&cfg, &root);
         let store = WorkspaceIndexStore::open(&db_path)?;
         store.stats()
     })
@@ -169,7 +186,7 @@ pub async fn index_search_fulltext(
     let root = PathBuf::from(workspace_root);
     let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
-        let db_path = WorkspaceIndexStore::default_cache_db_path(&cfg, &root);
+        let db_path = workspace_index_db_path(&cfg, &root);
         let store = WorkspaceIndexStore::open(&db_path)?;
         store.search_fulltext(&query, limit)
     })

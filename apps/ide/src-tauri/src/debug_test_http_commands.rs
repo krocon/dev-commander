@@ -251,6 +251,16 @@ impl DebugSessionRegistry {
 pub struct TestRuntimeRegistry {
     active_runs: Mutex<HashMap<String, Arc<AtomicBool>>>,
     live_watcher: Mutex<Option<LiveTestWatcher>>,
+    last_failures: Mutex<Vec<TestCaseResult>>,
+}
+
+impl TestRuntimeRegistry {
+    pub(crate) fn last_failures_snapshot(&self) -> Vec<TestCaseResult> {
+        self.last_failures
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1320,6 +1330,18 @@ pub async fn test_run_suite(
     }
 
     let summary = run_result?;
+    if let Ok(mut guard) = state.test_registry.last_failures.lock() {
+        *guard = results
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    dc_test::TestStatus::Failed | dc_test::TestStatus::Error
+                )
+            })
+            .cloned()
+            .collect();
+    }
     Ok(TestRunExecutionDto {
         summary,
         results,

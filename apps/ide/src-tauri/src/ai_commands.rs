@@ -19,16 +19,15 @@ use dc_ai::{
     ModelDiscoveryCache, OsKeyringStore, PersistedAgentSession, ProviderCredentialStatus,
     SandboxStatus, SecretStore, SecretStoreMcpAdapter, TerminalAiSuggestion, ThinkingConfig,
     answer_codebase_question_live, check_claude_auth_status, detect_local_fim_models,
-    detect_sandbox_status, generate_doc_comment_live, generate_inline_code_live,
-    load_api_providers, load_mcp_servers, provider_credential_statuses_with_store,
-    resolve_provider_api_key_with_store, run_agent_loop_v2, run_ai_code_review_live,
-    run_claude_auth_login, run_claude_auth_logout, run_streaming_chat_with_read_tools,
-    save_api_providers, suggest_terminal_command_live, unsupported_workflow_error,
+    detect_sandbox_status, generate_doc_comment_live, load_api_providers, load_mcp_servers,
+    provider_credential_statuses_with_store, resolve_provider_api_key_with_store,
+    run_agent_loop_v2, run_claude_auth_login, run_claude_auth_logout,
+    run_streaming_chat_with_read_tools, save_api_providers, suggest_terminal_command_live,
+    unsupported_workflow_error,
 };
 use dc_core::{DcError, DcErrorCode, DcResult, resolve_confined_path};
 use dc_editor_core::EditorSession;
 use dc_git::GitRepo;
-use dc_index::WorkspaceIndexStore;
 use dc_lsp::{
     LocationQueryKind, LspDocumentChangeStep, LspOrchestrator, LspPosition,
     apply_editor_text_edits, effective_ordered_steps, file_uri_to_path, path_to_file_uri,
@@ -1029,7 +1028,32 @@ pub async fn ai_stream_chat(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|ws| WorkspaceIndexStore::default_cache_db_path(&dir.join("cache"), Path::new(ws)));
+        .map(|ws| crate::indexer_arch_commands::workspace_index_db_path(&dir, Path::new(ws)));
+    let user_rules = dc_ai::load_user_rules(&dir).unwrap_or_default();
+    let mut context = context;
+    if !context
+        .items
+        .iter()
+        .any(|i| i.kind == dc_ai::ContextItemKind::ProjectRules)
+    {
+        let ref_paths: Vec<String> = context
+            .items
+            .iter()
+            .filter_map(|i| i.path.clone())
+            .collect();
+        if let Ok(report) = dc_ai::resolve_effective_rules(
+            workspace_root
+                .as_deref()
+                .map(Path::new)
+                .filter(|p| p.is_dir()),
+            &ref_paths,
+            &user_rules,
+        ) {
+            for item in report.to_context_items() {
+                context.add_item(item);
+            }
+        }
+    }
     let cancel = CancellationHandle::new();
 
     state
@@ -1110,10 +1134,11 @@ pub async fn ai_generate_inline_code(
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let user_rules = dc_ai::load_user_rules(&app_config_dir()).unwrap_or_default();
     let ignore_rules = load_workspace_ignore(workspace_root.as_deref());
     let cancel = CancellationHandle::new();
 
-    generate_inline_code_live(
+    dc_ai::generate_inline_code_live_with_rules(
         &provider_cfg,
         &model,
         api_key.as_deref(),
@@ -1122,6 +1147,8 @@ pub async fn ai_generate_inline_code(
         &original_code,
         &prompt,
         previous_proposal.as_deref(),
+        workspace_root.as_deref().map(Path::new),
+        &user_rules,
         ignore_rules.as_ref(),
         &state.ai_registry.transport,
         &cancel,
@@ -1148,6 +1175,7 @@ pub async fn ai_agent_run(
     resume_session_id: Option<String>,
     budget: Option<AgentBudgetConfig>,
     thinking: Option<ThinkingConfig>,
+    extra_context: Option<ContextBundle>,
     on_event: Channel<AgentEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<LiveAgentSessionResult> {
@@ -1263,7 +1291,8 @@ pub async fn ai_agent_run(
         })
     });
 
-    let index_db = WorkspaceIndexStore::default_cache_db_path(&dir.join("cache"), &ws_path);
+    let index_db = crate::indexer_arch_commands::workspace_index_db_path(&dir, &ws_path);
+    let user_rules = dc_ai::load_user_rules(&dir).unwrap_or_default();
     let session_store = AgentSessionStore::new(agent_sessions_dir(&dir));
     let tool_host = IdeAgentToolHost::from_state(&state);
 
@@ -1286,6 +1315,8 @@ pub async fn ai_agent_run(
         thinking,
         subagent_depth: 0,
         read_only_subagent: false,
+        user_rules,
+        extra_context: extra_context.unwrap_or_default(),
     };
 
     let ctx = AgentLoopV2Context {
@@ -1704,13 +1735,16 @@ pub async fn ai_code_review_live(
         return Ok(Vec::new());
     }
 
+    let user_rules = dc_ai::load_user_rules(&app_config_dir()).unwrap_or_default();
     let cancel = CancellationHandle::new();
-    run_ai_code_review_live(
+    dc_ai::run_ai_code_review_live_with_rules(
         &provider_cfg,
         model.as_deref().unwrap_or(""),
         api_key.as_deref(),
         &payload,
         file_path.as_deref().unwrap_or(&scope),
+        Some(&ws_path),
+        &user_rules,
         ignore_rules.as_ref(),
         &state.ai_registry.transport,
         &cancel,
@@ -1824,7 +1858,7 @@ pub async fn ai_codebase_qa_live(
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
     let ws_path = PathBuf::from(&workspace_root);
-    let index_db = WorkspaceIndexStore::default_cache_db_path(&dir.join("cache"), &ws_path);
+    let index_db = crate::indexer_arch_commands::workspace_index_db_path(&dir, &ws_path);
     let cancel = CancellationHandle::new();
 
     answer_codebase_question_live(

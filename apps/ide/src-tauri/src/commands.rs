@@ -48,7 +48,7 @@ use dc_sql::{
     save_connections, test_sql_connection,
 };
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -123,6 +123,9 @@ pub struct StaticServerInfo {
     pub root_dir: String,
 }
 
+/// Bounded per-terminal ring buffer `(cwd, recent_lines)` for `@terminal` context mentions.
+pub type TerminalOutputRingMap = HashMap<String, (Option<String>, VecDeque<String>)>;
+
 /// Shared native backend state owned by Tauri and accessed with short-lived locks.
 pub struct BackendState {
     pub editors: Arc<Mutex<HashMap<String, EditorSession>>>,
@@ -130,6 +133,8 @@ pub struct BackendState {
     pub editor_titles: Arc<Mutex<HashMap<String, String>>>,
     pub frecency: Arc<Mutex<dc_editor_core::CompletionFrecencyScorer>>,
     pub pty: Arc<PtyManager>,
+    pub recent_terminal_output: Arc<Mutex<TerminalOutputRingMap>>,
+    pub last_terminal_session_id: Arc<Mutex<Option<String>>>,
     pub lsp: Arc<dc_lsp::LspOrchestrator>,
     pub debug_registry: DebugSessionRegistry,
     pub test_registry: TestRuntimeRegistry,
@@ -170,6 +175,8 @@ impl Default for BackendState {
                 dc_editor_core::CompletionFrecencyScorer::load_from_dir(&app_config_dir()),
             )),
             pty,
+            recent_terminal_output: Arc::new(Mutex::new(HashMap::new())),
+            last_terminal_session_id: Arc::new(Mutex::new(None)),
             lsp,
             debug_registry,
             test_registry: TestRuntimeRegistry::default(),
@@ -1044,8 +1051,36 @@ pub async fn shell_spawn_session(
     }
 
     let pty = Arc::clone(&state.pty);
+    let term_buf = Arc::clone(&state.recent_terminal_output);
+    let last_sid = Arc::clone(&state.last_terminal_session_id);
+    let req_cwd = request.cwd.clone();
     tokio::task::spawn_blocking(move || {
         pty.spawn_session(request, move |chunk| {
+            let text = if !chunk.spans.is_empty() {
+                chunk
+                    .spans
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect::<String>()
+            } else {
+                chunk.raw.clone()
+            };
+            if !text.is_empty() {
+                if let Ok(mut guard) = term_buf.lock() {
+                    let entry = guard
+                        .entry(chunk.session_id.clone())
+                        .or_insert_with(|| (req_cwd.clone(), VecDeque::with_capacity(200)));
+                    for line in text.lines() {
+                        if entry.1.len() >= 200 {
+                            entry.1.pop_front();
+                        }
+                        entry.1.push_back(line.to_string());
+                    }
+                }
+                if let Ok(mut sid_guard) = last_sid.lock() {
+                    *sid_guard = Some(chunk.session_id.clone());
+                }
+            }
             let _ = on_chunk.send(chunk);
         })
     })

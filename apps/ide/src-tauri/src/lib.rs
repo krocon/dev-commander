@@ -9,6 +9,7 @@ mod ai_commands;
 #[cfg(test)]
 mod command_manifest;
 mod commands;
+mod context_commands;
 mod debug_test_http_commands;
 mod devtools_profiler_commands;
 #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
@@ -635,6 +636,24 @@ pub fn run() {
             session_commands::agent_session_run_gates,
             session_commands::agent_session_integrate,
             session_commands::agent_session_create_pr,
+            context_commands::ai_resolve_mention,
+            context_commands::ai_list_mention_candidates,
+            context_commands::ai_resolve_effective_rules,
+            context_commands::ai_load_user_rules,
+            context_commands::ai_save_user_rules,
+            context_commands::index_semantic_status,
+            context_commands::index_load_embedding_config,
+            context_commands::index_save_embedding_config,
+            context_commands::index_rebuild_semantic,
+            context_commands::index_hybrid_search,
+            context_commands::ai_chat_list_sessions,
+            context_commands::ai_chat_load_session,
+            context_commands::ai_chat_save_session,
+            context_commands::ai_chat_delete_session,
+            context_commands::ai_chat_search_sessions,
+            context_commands::ai_memory_list,
+            context_commands::ai_memory_save,
+            context_commands::ai_memory_delete,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

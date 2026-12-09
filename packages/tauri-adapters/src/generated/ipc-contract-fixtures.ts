@@ -30,6 +30,7 @@ import type {
   ConnectionTestResult,
   ContainerInfo,
   ContainerRunRequest,
+  ContextItem,
   CreateAgentSessionRequest,
   CreateGistRequest,
   CreateGistResult,
@@ -51,6 +52,7 @@ import type {
   HeapSnapshotDeltaRow,
   HelmReleaseInfo,
   HttpDocument,
+  HybridSearchResult,
   IdeMcpCallLogEntry,
   IdeMcpClientConfigSnippet,
   IdeMcpServerStatus,
@@ -74,22 +76,28 @@ import type {
   MarketplaceSearchResult,
   McpElicitationRequest,
   McpPromptInfo,
+  MentionCandidate,
   MergeResult,
   OsProcessInfo,
   PersistedAgentSession,
+  PersistedChatSessionSummary,
   ProcessResourceSnapshot,
   ProfileStoreState,
   ProjectMcpServerEntry,
+  ProjectMemoryNote,
   ProviderCredentialStatus,
   QueryResult,
   RecoveryBufferEntry,
   RemotePresence,
+  ResolveMentionRequest,
+  ResolvedRulesReport,
   SafeDeleteReport,
   SafeMovePreview,
   SandboxHostState,
   SandboxStatus,
   ScratchFileEntry,
   SecretFinding,
+  SemanticIndexStatus,
   SessionIntegrationResult,
   SessionReviewDiff,
   SftpEntry,
@@ -236,6 +244,16 @@ export interface RustIpcContractFixtures {
     integrationResult: SessionIntegrationResult;
     worktreeDeletion: WorktreeDeletionReport;
     hubEvent: AgentSessionHubEvent;
+  };
+  contextEngine: {
+    mentionItem: ContextItem;
+    mentionCandidate: MentionCandidate;
+    rulesReport: ResolvedRulesReport;
+    semanticStatus: SemanticIndexStatus;
+    hybridSearch: HybridSearchResult;
+    memoryNote: ProjectMemoryNote;
+    chatSummary: PersistedChatSessionSummary;
+    resolveMentionRequest: ResolveMentionRequest;
   };
   requests: {
     launchConfiguration: LaunchConfiguration;
@@ -2262,6 +2280,110 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
         comparisonGroupId: 'cmp-1',
         entrySource: 'sessionsCenter',
       },
+    },
+  },
+  contextEngine: {
+    mentionItem: {
+      id: 'mention-file-1',
+      kind: 'openFile',
+      label: '@file:math.ts',
+      path: 'src/math.ts',
+      content: 'export function add(a: number, b: number) { return a + b; }',
+      byteLen: 59,
+      tokenEstimate: 15,
+      truncated: false,
+      redactedSecrets: 0,
+      included: true,
+    },
+    mentionCandidate: {
+      kind: 'file',
+      target: 'src/math.ts',
+      label: 'math.ts',
+      detail: 'src/math.ts',
+    },
+    rulesReport: {
+      rules: [
+        {
+          id: 'rule:AGENTS.md',
+          sourceKind: 'agentsMd',
+          title: 'AGENTS.md',
+          path: 'AGENTS.md',
+          scope: 'root',
+          matchReason: 'Workspace root rule',
+          precedence: 10,
+          byteLen: 28,
+          tokenEstimate: 7,
+          truncated: false,
+          content: 'Always run tests before done',
+        },
+      ],
+      totalBytes: 28,
+      totalTokens: 7,
+    },
+    semanticStatus: {
+      mode: 'hybrid',
+      provider: 'ollama',
+      model: 'nomic-embed-text',
+      cloudConsent: false,
+      totalChunks: 42,
+      embeddedChunks: 42,
+      pendingChunks: 0,
+      vectorDimensions: 768,
+      exactScanLimit: 50000,
+      reason: "Hybrid active (FTS5 + 42 vectors + import graph, model 'nomic-embed-text').",
+    },
+    hybridSearch: {
+      query: 'add numbers',
+      mode: 'hybrid',
+      model: 'nomic-embed-text',
+      hits: [
+        {
+          chunkId: 'src/math.ts#1-3#0',
+          relPath: 'src/math.ts',
+          symbolName: 'add',
+          symbolKind: 'function',
+          startLine: 1,
+          endLine: 3,
+          language: 'typescript',
+          snippet: 'export function add(a: number, b: number) { return a + b; }',
+          score: 0.025,
+          ftsScore: 1.5,
+          vectorScore: 0.91,
+          graphBoost: 0.003,
+          matchReasons: ['FTS5 #1', 'Vector cosine 0.91'],
+        },
+      ],
+      elapsedMs: 4,
+      totalChunks: 42,
+      embeddedChunks: 42,
+      ignoredFiltered: 0,
+    },
+    memoryNote: {
+      id: 'memory:build-rules',
+      slug: 'build-rules',
+      title: 'Build Rules',
+      relPath: '.dc/memory/build-rules.md',
+      content: 'Use pnpm check before commit.',
+      tags: ['ci'],
+      source: 'agent-confirmed',
+      updatedAtMs: 1765000000000,
+      byteLen: 29,
+      tokenEstimate: 8,
+    },
+    chatSummary: {
+      id: 'chat-1',
+      title: 'Context Engine Design',
+      workspaceRoot: '/workspace',
+      providerId: 'anthropic-claude',
+      model: 'claude-sonnet-4-6',
+      createdAtMs: 1765000000000,
+      updatedAtMs: 1765000005000,
+      messageCount: 2,
+      preview: 'Use hybrid search.',
+    },
+    resolveMentionRequest: {
+      kind: 'file',
+      target: 'src/math.ts',
     },
   },
   requests: {

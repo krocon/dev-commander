@@ -549,6 +549,24 @@ export const IDE_IPC_COMMANDS = [
   'agent_session_run_gates',
   'agent_session_integrate',
   'agent_session_create_pr',
+  'ai_resolve_mention',
+  'ai_list_mention_candidates',
+  'ai_resolve_effective_rules',
+  'ai_load_user_rules',
+  'ai_save_user_rules',
+  'index_semantic_status',
+  'index_load_embedding_config',
+  'index_save_embedding_config',
+  'index_rebuild_semantic',
+  'index_hybrid_search',
+  'ai_chat_list_sessions',
+  'ai_chat_load_session',
+  'ai_chat_save_session',
+  'ai_chat_delete_session',
+  'ai_chat_search_sessions',
+  'ai_memory_list',
+  'ai_memory_save',
+  'ai_memory_delete',
 ] as const;
 
 export type IdeIpcCommandName = (typeof IDE_IPC_COMMANDS)[number];
@@ -792,6 +810,22 @@ export interface AcpUsageSnapshot {
   thoughtTokens?: number | null;
   costAmount?: number | null;
   costCurrency?: string | null;
+}
+
+export interface ActiveRuleEntry {
+  id: string;
+  sourceKind: RuleSourceKind;
+  title: string;
+  path: string;
+  scope: string;
+  matchReason: string;
+  matchedGlob?: string | null;
+  precedence: number;
+  byteLen: number;
+  tokenEstimate: number;
+  truncated: boolean;
+  truncationNotice?: string | null;
+  content: string;
 }
 
 export interface ActiveSshTunnelInfo {
@@ -1402,6 +1436,16 @@ export interface ChatMessage {
 
 export type ChatRole = 'system' | 'user' | 'assistant';
 
+export interface ChatSearchHit {
+  sessionId: string;
+  sessionTitle: string;
+  messageId: string;
+  role: ChatRole;
+  snippet: string;
+  updatedAtMs: number;
+  score: number;
+}
+
 export type CliAgentKind = 'claudeCode' | 'geminiCli' | 'codexCli';
 
 export interface CliAgentProfile {
@@ -1411,6 +1455,18 @@ export interface CliAgentProfile {
   binary: string;
   defaultArgs: string[];
   available: boolean;
+}
+
+export interface CodeChunkRecord {
+  chunkId: string;
+  relPath: string;
+  symbolName?: string | null;
+  symbolKind?: string | null;
+  startLine: number;
+  endLine: number;
+  language: string;
+  content: string;
+  contentHash: string;
 }
 
 export interface CodeCloneGroup {
@@ -1623,6 +1679,45 @@ export interface ContainerRunRequest {
 }
 
 export type ContainerState = 'running' | 'exited' | 'paused' | 'created' | 'restarting';
+
+export interface ContextBundle {
+  items: ContextItem[];
+  totalBytes: number;
+}
+
+export interface ContextItem {
+  id: string;
+  kind: ContextItemKind;
+  label: string;
+  path?: string | null;
+  content: string;
+  byteLen: number;
+  tokenEstimate: number;
+  truncated: boolean;
+  originalBytes?: number | null;
+  truncationNotice?: string | null;
+  redactedSecrets: number;
+  mimeType?: string | null;
+  imageBase64?: string | null;
+  included: boolean;
+}
+
+export type ContextItemKind =
+  | 'selection'
+  | 'openFile'
+  | 'folder'
+  | 'symbol'
+  | 'openTabs'
+  | 'diagnostics'
+  | 'gitDiff'
+  | 'commit'
+  | 'terminalError'
+  | 'testFailures'
+  | 'url'
+  | 'image'
+  | 'mcpResource'
+  | 'projectRules'
+  | 'projectMemory';
 
 export type CopyReferenceFormat =
   | 'absolutePath'
@@ -2204,6 +2299,19 @@ export interface EditorPosition {
   column: number;
 }
 
+export interface EmbeddingConfig {
+  provider: EmbeddingProviderKind;
+  endpoint: string;
+  model: string;
+  /**
+   * Must be explicitly `true` before any code chunks are sent to a cloud embedding API.
+   */
+  cloudEmbeddingsConsent: boolean;
+  batchSize: number;
+}
+
+export type EmbeddingProviderKind = 'disabled' | 'ollama' | 'openAi' | 'gemini';
+
 export type EncodingKind =
   | 'utf8'
   | 'utf8Bom'
@@ -2618,6 +2726,37 @@ export interface HttpTimingBreakdown {
   ttfbMs: number;
   transferMs: number;
   totalMs: number;
+}
+
+export interface HybridSearchHit {
+  chunkId: string;
+  relPath: string;
+  symbolName?: string | null;
+  symbolKind?: string | null;
+  startLine: number;
+  endLine: number;
+  language: string;
+  snippet: string;
+  score: number;
+  ftsScore: number;
+  /**
+   * `None` in `fts5Only` mode — never fabricated when embeddings are unavailable.
+   */
+  vectorScore?: number | null;
+  graphBoost: number;
+  matchReasons: string[];
+}
+
+export interface HybridSearchResult {
+  query: string;
+  mode: SemanticIndexMode;
+  model: string;
+  hits: HybridSearchHit[];
+  elapsedMs: number;
+  totalChunks: number;
+  embeddedChunks: number;
+  ignoredFiltered: number;
+  notice?: string | null;
 }
 
 export interface IconThemeContribution {
@@ -3736,6 +3875,37 @@ export interface McpToolInfo {
 
 export type McpTransportKind = 'stdio' | 'sse' | 'streamableHttp';
 
+export interface MemoryProposal {
+  id: string;
+  suggestedSlug: string;
+  title: string;
+  content: string;
+  tags: string[];
+  rationale: string;
+}
+
+export interface MentionCandidate {
+  kind: MentionKind;
+  target: string;
+  label: string;
+  detail: string;
+}
+
+export type MentionKind =
+  | 'file'
+  | 'folder'
+  | 'symbol'
+  | 'selection'
+  | 'openTabs'
+  | 'gitDiff'
+  | 'commit'
+  | 'problems'
+  | 'terminal'
+  | 'testFailures'
+  | 'url'
+  | 'image'
+  | 'mcpResource';
+
 export interface MergeChunk {
   id: number;
   kind: MergeChunkKind;
@@ -3944,6 +4114,38 @@ export interface PersistedAgentSession {
   touchedFiles: string[];
 }
 
+export interface PersistedChatMessage {
+  id: string;
+  role: ChatRole;
+  content: string;
+  timestamp: string;
+  blocks?: ChatContentBlock[];
+  usage?: AiUsageMetrics | null;
+}
+
+export interface PersistedChatSession {
+  id: string;
+  title: string;
+  workspaceRoot: string;
+  providerId: string;
+  model: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  messages: PersistedChatMessage[];
+}
+
+export interface PersistedChatSessionSummary {
+  id: string;
+  title: string;
+  workspaceRoot: string;
+  providerId: string;
+  model: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  messageCount: number;
+  preview: string;
+}
+
 export type PositionEncoding = 'utf8' | 'utf16' | 'utf32';
 
 export interface ProcessResourceSnapshot {
@@ -3973,6 +4175,22 @@ export interface ProjectMcpServerEntry {
   signatureSha256: string;
   approved: boolean;
   workspaceTrusted: boolean;
+}
+
+export interface ProjectMemoryNote {
+  id: string;
+  slug: string;
+  title: string;
+  relPath: string;
+  content: string;
+  tags: string[];
+  /**
+   * `"user"` or `"agent-confirmed"`.
+   */
+  source: string;
+  updatedAtMs: number;
+  byteLen: number;
+  tokenEstimate: number;
 }
 
 export interface ProjectMetadata {
@@ -4072,9 +4290,58 @@ export interface ReplaceSummary {
   items: ReplacePreviewItem[];
 }
 
+export interface ResolveMentionRequest {
+  kind: MentionKind | null;
+  /**
+   * Target identifier depending on `kind`:
+   * - `File`/`Folder`/`Image`: workspace-relative or confined path
+   * - `Symbol`: symbol query or `path::symbol`
+   * - `GitDiff`: `"workingTree"` (default), `"staged"`, or `"branch:<name>"`
+   * - `Commit`: commit hash or `"HEAD"`
+   * - `Problems`: optional workspace-relative file filter
+   * - `Terminal`: optional shell session id
+   * - `Url`: `https://...` URL
+   * - `McpResource`: `"<serverId>::<uri>"`
+   */
+  target?: string | null;
+  /**
+   * Optional explicit label override.
+   */
+  label?: string | null;
+  /**
+   * Optional pasted/dropped inline payload (e.g. `data:image/png;base64,...` for `@image`
+   * or active editor selection fallback when buffer is browser-only).
+   */
+  inlinePayload?: string | null;
+  /**
+   * Optional MIME type for pasted/dropped `@image`.
+   */
+  mimeType?: string | null;
+  /**
+   * Optional byte budget override (clamped to `1024..=MAX_MENTION_BYTES_CAP`).
+   */
+  maxBytes?: number | null;
+}
+
+export interface ResolvedRulesReport {
+  rules: ActiveRuleEntry[];
+  totalBytes: number;
+  totalTokens: number;
+}
+
 export type ReviewCategory = 'bug' | 'security' | 'performance' | 'maintainability' | 'missingTest';
 
 export type ReviewSeverity = 'critical' | 'high' | 'medium' | 'low';
+
+export type RuleSourceKind =
+  | 'userGlobal'
+  | 'agentsMd'
+  | 'claudeMd'
+  | 'geminiMd'
+  | 'cursorRules'
+  | 'cursorRuleFile'
+  | 'copilotInstructions'
+  | 'gitHubInstructions';
 
 export interface SafeDeleteReport {
   targetPath: string;
@@ -4130,6 +4397,17 @@ export interface SandboxStatus {
   detail: string;
 }
 
+export interface SaveProjectMemoryRequest {
+  slug?: string | null;
+  title: string;
+  content: string;
+  tags: string[];
+  /**
+   * `"user"` or `"agent-confirmed"`.
+   */
+  source: string;
+}
+
 export interface ScratchFileEntry {
   name: string;
   path: string;
@@ -4159,6 +4437,21 @@ export interface SecretFinding {
   description: string;
   severity: VulnerabilitySeverity;
   redactedPreview: string;
+}
+
+export type SemanticIndexMode = 'hybrid' | 'fts5Only';
+
+export interface SemanticIndexStatus {
+  mode: SemanticIndexMode;
+  provider: EmbeddingProviderKind;
+  model: string;
+  cloudConsent: boolean;
+  totalChunks: number;
+  embeddedChunks: number;
+  pendingChunks: number;
+  vectorDimensions: number;
+  exactScanLimit: number;
+  reason: string;
 }
 
 export type ServerDiscoverySource =
@@ -4554,6 +4847,14 @@ export interface TokenBudgetSummary {
 export type TrustDecision = 'trusted' | 'restricted';
 
 export type TrustPromptState = 'trusted' | 'restricted' | 'undecided';
+
+export interface UserRuleEntry {
+  id: string;
+  title: string;
+  content: string;
+  globs: string[];
+  enabled: boolean;
+}
 
 export type ValidationSeverity = 'error' | 'warning';
 

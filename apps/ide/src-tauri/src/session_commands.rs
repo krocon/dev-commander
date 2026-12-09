@@ -35,7 +35,6 @@ use dc_ai::{
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_editor_core::EditorSession;
 use dc_git::{CreatePullRequestRequest, CreatePullRequestResult, GitRepo, create_pull_request};
-use dc_index::WorkspaceIndexStore;
 use dc_lsp::LspOrchestrator;
 use dc_shell::PtyManager;
 use dc_test::{
@@ -1004,12 +1003,13 @@ async fn spawn_builtin_background_task(
         });
 
         let index_db =
-            WorkspaceIndexStore::default_cache_db_path(&config_dir.join("cache"), &eff_path);
+            crate::indexer_arch_commands::workspace_index_db_path(&config_dir, &eff_path);
         let v2_store = AgentSessionStore::new(&v2_sessions_dir);
         let (mode, budget_config) = {
             let guard = session_shared.lock().unwrap_or_else(|e| e.into_inner());
             (guard.mode, guard.budget_config.clone())
         };
+        let user_rules = dc_ai::load_user_rules(&config_dir).unwrap_or_default();
         let req = AgentLoopV2Request {
             session_id: session_id.clone(),
             goal: prompt_text,
@@ -1019,6 +1019,8 @@ async fn spawn_builtin_background_task(
             thinking: None,
             subagent_depth: 0,
             read_only_subagent: false,
+            user_rules,
+            extra_context: dc_ai::ContextBundle::default(),
         };
         let ctx = AgentLoopV2Context {
             engine: &engine,

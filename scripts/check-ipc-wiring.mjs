@@ -124,6 +124,11 @@ const DANGEROUS_COMMANDS = new Set([
   'agent_session_run_gates',
   'agent_session_integrate',
   'agent_session_create_pr',
+  // Context Engine: Mentions (network/git/MCP), Memory writes & Semantic Rebuild (Prompt 016)
+  'ai_resolve_mention',
+  'index_rebuild_semantic',
+  'ai_memory_save',
+  'ai_memory_delete',
   // Docker CLI, Compose & OCI Registry network calls
   'docker_daemon_status',
   'docker_list_containers',
@@ -783,6 +788,24 @@ function main() {
         'allow-agent-session-run-gates',
         'allow-agent-session-integrate',
         'allow-agent-session-create-pr',
+        'allow-ai-resolve-mention',
+        'allow-ai-list-mention-candidates',
+        'allow-ai-resolve-effective-rules',
+        'allow-ai-load-user-rules',
+        'allow-ai-save-user-rules',
+        'allow-index-semantic-status',
+        'allow-index-load-embedding-config',
+        'allow-index-save-embedding-config',
+        'allow-index-rebuild-semantic',
+        'allow-index-hybrid-search',
+        'allow-ai-chat-list-sessions',
+        'allow-ai-chat-load-session',
+        'allow-ai-chat-save-session',
+        'allow-ai-chat-delete-session',
+        'allow-ai-chat-search-sessions',
+        'allow-ai-memory-list',
+        'allow-ai-memory-save',
+        'allow-ai-memory-delete',
       ];
       for (const forbidden of forbiddenInDetached) {
         if (detachedRaw.includes(`"${forbidden}"`)) {
