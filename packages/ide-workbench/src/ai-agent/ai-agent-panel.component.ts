@@ -1,4 +1,13 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import {
   DataGridComponent,
   DcIconComponent,
@@ -19,6 +28,14 @@ import {
   px70,
   px80,
 } from '@guiexpert/table';
+import { ContextItem, ResolveMentionRequest } from '../ai/ai.models';
+import { AiAssistantService, estimateContextTokens, formatContextTokens } from '../ai/ai.service';
+import { DC_CONTEXT_DRAG_MIME, parseDragContextPayload } from '../ai/context-drag.models';
+import {
+  ContextDrawerTab,
+  ContextRulesMemoryDrawerComponent,
+} from '../ai/context-rules-memory-drawer.component';
+import { MentionPickerComponent } from '../ai/mention-picker.component';
 import {
   AcpAgentDescriptor,
   AgentApprovalPolicy,
@@ -64,7 +81,12 @@ const QUICK_GOALS: readonly string[] = [
 
 @Component({
   selector: 'dc-ai-agent-panel',
-  imports: [DataGridComponent, DcIconComponent],
+  imports: [
+    DataGridComponent,
+    DcIconComponent,
+    MentionPickerComponent,
+    ContextRulesMemoryDrawerComponent,
+  ],
   host: {
     class: 'dc-ai-agent-panel-host',
   },
@@ -951,7 +973,109 @@ const QUICK_GOALS: readonly string[] = [
               </div>
             }
 
-            <form class="dc-ag-goal-bar" (submit)="submitGoal($event)">
+            <div class="dc-ag-presets" role="group" aria-label="Agent context, rules, and memory">
+              <button
+                type="button"
+                class="dc-ag-chip"
+                data-testid="agent-open-mention-picker"
+                (click)="openAgentMentionPicker()"
+              >
+                + &#64;mention
+              </button>
+              <button
+                type="button"
+                class="dc-ag-chip"
+                [class.active]="agentContextDrawerOpen() && agentContextDrawerTab() === 'rules'"
+                data-testid="agent-active-rules-btn"
+                (click)="toggleAgentContextDrawer('rules')"
+              >
+                Active Rules ({{ aiAssistant.activeRulesReport().rules.length }})
+              </button>
+              <button
+                type="button"
+                class="dc-ag-chip"
+                [class.active]="agentContextDrawerOpen() && agentContextDrawerTab() === 'memory'"
+                data-testid="agent-memory-btn"
+                (click)="toggleAgentContextDrawer('memory')"
+              >
+                Memory ({{ aiAssistant.projectMemories().length }})
+              </button>
+              @for (item of agent.agentContextItems(); track item.id) {
+                <span class="dc-ag-chip active" data-testid="agent-context-chip">
+                  <button
+                    type="button"
+                    class="dc-ag-btn"
+                    [attr.aria-pressed]="item.included"
+                    (click)="agent.toggleAgentContextItem(item.id)"
+                  >
+                    {{ item.label }} ({{ formatAgentItemTokens(item) }})
+                  </button>
+                  <button
+                    type="button"
+                    class="dc-ag-btn"
+                    [attr.aria-label]="'Inspect ' + item.label"
+                    (click)="toggleInspectedAgentItem(item.id)"
+                  >
+                    <dc-icon name="info" [size]="10" />
+                  </button>
+                  <button
+                    type="button"
+                    class="dc-ag-btn"
+                    [attr.aria-label]="'Remove ' + item.label"
+                    (click)="agent.removeAgentContextItem(item.id)"
+                  >
+                    <dc-icon name="close" [size]="10" />
+                  </button>
+                </span>
+              }
+            </div>
+
+            @if (inspectedAgentItem(); as inspected) {
+              <div class="dc-ag-card" role="region" aria-label="Agent context preview">
+                <div class="dc-ag-title-row">
+                  <strong>{{ inspected.label }}</strong>
+                  <span class="dc-ag-muted">
+                    {{ formatAgentItemTokens(inspected) }}
+                    @if (inspected.truncated && inspected.truncationNotice) {
+                      · {{ inspected.truncationNotice }}
+                    }
+                  </span>
+                  <button
+                    type="button"
+                    class="dc-ag-btn"
+                    (click)="inspectedAgentContextId.set(null)"
+                  >
+                    Close
+                  </button>
+                </div>
+                <pre class="dc-ag-code">{{ inspected.content }}</pre>
+              </div>
+            }
+
+            @if (agentContextDrawerOpen()) {
+              <dc-context-rules-memory-drawer
+                [initialTab]="agentContextDrawerTab()"
+                [referencedPaths]="agentReferencedPaths()"
+                (closed)="agentContextDrawerOpen.set(false)"
+              />
+            }
+
+            <form
+              class="dc-ag-goal-bar"
+              [class.drag-over]="agentDragOver()"
+              (submit)="submitGoal($event)"
+              (dragover)="onAgentDragOver($event)"
+              (dragleave)="agentDragOver.set(false)"
+              (drop)="onAgentDrop($event)"
+            >
+              <dc-mention-picker
+                [open]="agentMentionOpen()"
+                [query]="agentMentionQuery()"
+                listboxId="dc-ag-mention-listbox"
+                [activeFilePath]="activeFilePath() || null"
+                (mentionResolved)="onAgentMentionPicked($event)"
+                (closed)="closeAgentMentionPicker()"
+              />
               <div class="dc-ag-mode-toggle" role="radiogroup" aria-label="Agent execution mode">
                 <button
                   type="button"
@@ -980,9 +1104,16 @@ const QUICK_GOALS: readonly string[] = [
                 id="dc-ag-goal-input"
                 type="text"
                 class="dc-ag-input"
-                placeholder="Describe multi-file goal (plan, edit, diagnostics, tests)..."
+                placeholder="Describe multi-file goal (type @ for context mentions, drop items or paste image)..."
+                role="combobox"
+                aria-autocomplete="list"
+                [attr.aria-expanded]="agentMentionOpen()"
+                [attr.aria-controls]="agentMentionOpen() ? 'dc-ag-mention-listbox' : null"
+                [attr.aria-activedescendant]="agentMentionPickerRef()?.activeOptionId() ?? null"
                 [value]="goalDraft()"
                 (input)="onGoalInput($event)"
+                (keydown)="onGoalKeydown($event)"
+                (paste)="onAgentPaste($event)"
               />
               <div class="dc-ag-goal-actions">
                 <button
@@ -2136,6 +2267,8 @@ export class AiAgentPanelComponent {
   readonly workspaceName = input<string>('dev-commander');
   readonly workspaceRoot = input<string>('');
   readonly activeFilePath = input<string>('');
+  readonly activeSelection = input<string>('');
+  readonly openTabPaths = input<readonly string[]>([]);
 
   readonly openLocation = output<AiAgentLocationEvent>();
   readonly openDiffReview = output<AiDiffReviewRequest>();
@@ -2147,6 +2280,37 @@ export class AiAgentPanelComponent {
   readonly quickGoals = QUICK_GOALS;
 
   readonly activeTab = signal<AiAgentPanelTab>('agent');
+  readonly aiAssistant = inject(AiAssistantService);
+  readonly agentMentionPickerRef = viewChild(MentionPickerComponent);
+  readonly agentMentionOpen = signal<boolean>(false);
+  readonly agentMentionQuery = signal<string>('');
+  readonly agentMentionTriggerIndex = signal<number>(-1);
+  readonly agentDragOver = signal<boolean>(false);
+  readonly agentContextDrawerOpen = signal<boolean>(false);
+  readonly agentContextDrawerTab = signal<ContextDrawerTab>('rules');
+  readonly inspectedAgentContextId = signal<string | null>(null);
+
+  readonly inspectedAgentItem = computed<ContextItem | null>(() => {
+    const id = this.inspectedAgentContextId();
+    if (!id) {
+      return null;
+    }
+    return this.agent.agentContextItems().find((i) => i.id === id) ?? null;
+  });
+
+  readonly agentReferencedPaths = computed<readonly string[]>(() => {
+    const out: string[] = [];
+    const active = this.activeFilePath().trim();
+    if (active) {
+      out.push(active);
+    }
+    for (const item of this.agent.agentContextItems()) {
+      if (item.included && item.path) {
+        out.push(item.path);
+      }
+    }
+    return out;
+  });
   readonly goalDraft = signal<string>('');
   readonly planFeedbackDraft = signal<string>('');
   readonly showBudgetSettings = signal<boolean>(false);
@@ -2464,7 +2628,162 @@ export class AiAgentPanelComponent {
   }
 
   onGoalInput(event: Event): void {
-    this.goalDraft.set((event.target as HTMLInputElement).value);
+    const inputEl = event.target as HTMLInputElement;
+    const val = inputEl.value;
+    this.goalDraft.set(val);
+
+    const caret = inputEl.selectionStart ?? val.length;
+    const prefix = val.slice(0, caret);
+    const match = /(?:^|\s)@([^\n]*)$/.exec(prefix);
+    if (match) {
+      this.agentMentionTriggerIndex.set(prefix.lastIndexOf('@'));
+      this.agentMentionQuery.set(match[1] ?? '');
+      this.agentMentionOpen.set(true);
+    } else if (this.agentMentionTriggerIndex() >= 0) {
+      this.closeAgentMentionPicker();
+    }
+  }
+
+  onGoalKeydown(event: KeyboardEvent): void {
+    if (this.agentMentionOpen() && this.agentMentionPickerRef()?.handleKeydown(event)) {
+      return;
+    }
+  }
+
+  openAgentMentionPicker(): void {
+    this.agentMentionQuery.set('');
+    this.agentMentionTriggerIndex.set(-1);
+    this.agentMentionOpen.set(true);
+  }
+
+  closeAgentMentionPicker(): void {
+    this.agentMentionOpen.set(false);
+    this.agentMentionQuery.set('');
+    this.agentMentionTriggerIndex.set(-1);
+  }
+
+  toggleAgentContextDrawer(tab: ContextDrawerTab): void {
+    if (this.agentContextDrawerOpen() && this.agentContextDrawerTab() === tab) {
+      this.agentContextDrawerOpen.set(false);
+      return;
+    }
+    this.agentContextDrawerTab.set(tab);
+    this.agentContextDrawerOpen.set(true);
+    void this.aiAssistant.refreshActiveRules(this.agentReferencedPaths());
+    void this.aiAssistant.refreshProjectMemories();
+  }
+
+  formatAgentItemTokens(item: ContextItem): string {
+    return formatContextTokens(item.tokenEstimate ?? estimateContextTokens(item.content));
+  }
+
+  toggleInspectedAgentItem(id: string): void {
+    this.inspectedAgentContextId.update((cur) => (cur === id ? null : id));
+  }
+
+  async onAgentMentionPicked(request: ResolveMentionRequest): Promise<void> {
+    const triggerIdx = this.agentMentionTriggerIndex();
+    if (triggerIdx >= 0) {
+      const before = this.goalDraft().slice(0, triggerIdx).trimEnd();
+      this.goalDraft.set(before ? `${before} ` : '');
+    }
+    this.closeAgentMentionPicker();
+    const enriched: ResolveMentionRequest = {
+      ...request,
+      inlinePayload:
+        request.kind === 'selection' && !request.inlinePayload
+          ? this.activeSelection()
+          : request.kind === 'openTabs' && !request.inlinePayload && this.openTabPaths().length > 0
+            ? this.openTabPaths().join('\n')
+            : request.inlinePayload,
+      target:
+        request.kind === 'selection' && !request.target
+          ? this.activeFilePath() || undefined
+          : request.target,
+    };
+    const resolved = await this.aiAssistant.resolveAndAttachMention(enriched);
+    if (resolved) {
+      this.agent.attachAgentContextItem(resolved);
+    }
+  }
+
+  onAgentDragOver(event: DragEvent): void {
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'copy';
+    }
+    this.agentDragOver.set(true);
+  }
+
+  async onAgentDrop(event: DragEvent): Promise<void> {
+    event.preventDefault();
+    this.agentDragOver.set(false);
+    const dt = event.dataTransfer;
+    if (!dt) {
+      return;
+    }
+    const payload = parseDragContextPayload(dt.getData(DC_CONTEXT_DRAG_MIME));
+    if (payload) {
+      const item = await this.aiAssistant.attachDroppedContext(payload);
+      if (item) {
+        this.agent.attachAgentContextItem(item);
+      }
+      return;
+    }
+    if (dt.files && dt.files.length > 0) {
+      for (const file of Array.from(dt.files)) {
+        if (file.type.startsWith('image/')) {
+          this.attachAgentImageFile(file);
+        }
+      }
+      return;
+    }
+    const plain = dt.getData('text/plain').trim();
+    if (plain && !plain.includes('\n')) {
+      const item = await this.aiAssistant.resolveAndAttachMention({ kind: 'file', target: plain });
+      if (item) {
+        this.agent.attachAgentContextItem(item);
+      }
+    }
+  }
+
+  onAgentPaste(event: ClipboardEvent): void {
+    const items = event.clipboardData?.items;
+    if (!items) {
+      return;
+    }
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          event.preventDefault();
+          this.attachAgentImageFile(file);
+        }
+      }
+    }
+  }
+
+  private attachAgentImageFile(file: File): void {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) {
+        return;
+      }
+      void this.aiAssistant
+        .resolveAndAttachMention({
+          kind: 'image',
+          label: `@image:${file.name || 'pasted'}`,
+          inlinePayload: dataUrl,
+          mimeType: file.type || 'image/png',
+        })
+        .then((resolved) => {
+          if (resolved) {
+            this.agent.attachAgentContextItem(resolved);
+          }
+        });
+    };
+    reader.readAsDataURL(file);
   }
 
   onSessionChange(event: Event): void {

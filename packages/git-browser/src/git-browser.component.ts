@@ -989,7 +989,13 @@ function statusBadgeLetter(status: FileStatusKind): string {
           <!-- Column 3: Commit Details + Changed Files + Inline File Compare -->
           <aside class="dc-gb-detail-pane" aria-label="Commit details">
             @if (selectedDetail(); as detail) {
-              <div class="dc-gb-detail-header">
+              <div
+                class="dc-gb-detail-header"
+                draggable="true"
+                data-testid="git-commit-drag-context"
+                title="Drag commit into AI Chat or Agent to attach as @commit context"
+                (dragstart)="onCommitDragStart($event, detail.commit.hash, detail.commit.subject)"
+              >
                 <div class="dc-gb-detail-subject">{{ detail.commit.subject }}</div>
                 @if (detail.body && detail.body !== detail.commit.subject) {
                   <p class="dc-gb-detail-body">{{ detail.body }}</p>
@@ -4585,6 +4591,23 @@ export class GitBrowserComponent {
     }
     this.copiedHash.set(hash);
     this.notify(`Copied commit hash ${hash.slice(0, 7)}.`, false);
+  }
+
+  onCommitDragStart(event: DragEvent, hash: string, subject: string): void {
+    if (!event.dataTransfer) {
+      return;
+    }
+    event.dataTransfer.effectAllowed = 'copy';
+    event.dataTransfer.setData('text/plain', hash);
+    event.dataTransfer.setData(
+      'application/x-dc-context',
+      JSON.stringify({
+        kind: 'commit',
+        hash,
+        subject,
+        label: `@commit:${hash.slice(0, 7)}`,
+      }),
+    );
   }
 
   async createPatchForCommit(hash: string): Promise<void> {

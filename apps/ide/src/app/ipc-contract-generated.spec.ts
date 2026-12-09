@@ -115,6 +115,14 @@ import {
   type WorkspaceSsrMatch,
   type WorkspaceState,
   type WorkspaceTask,
+  type ContextItem,
+  type HybridSearchResult,
+  type MentionCandidate,
+  type PersistedChatSessionSummary,
+  type ProjectMemoryNote,
+  type ResolveMentionRequest,
+  type ResolvedRulesReport,
+  type SemanticIndexStatus,
   type WorkspaceTrustState,
 } from '@dev-commander/tauri-adapters/ipc-types';
 import { TauriShellBackend } from '@dev-commander/tauri-adapters/shell';
@@ -1190,5 +1198,66 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const received: string[] = [];
     await backend.subscribeEvents((ev) => received.push(ev.kind));
     expect(received).toEqual(['sessionUpdated']);
+  });
+
+  it('30. TauriAiBackend & TauriCodeAnalysisBackend map real Rust Prompt-016 Context Engine fixtures', async () => {
+    const fx = RUST_IPC_CONTRACT_FIXTURES.contextEngine;
+    const mentionItem = fx.mentionItem satisfies ContextItem;
+    const mentionCandidate = fx.mentionCandidate satisfies MentionCandidate;
+    const rulesReport = fx.rulesReport satisfies ResolvedRulesReport;
+    const semanticStatus = fx.semanticStatus satisfies SemanticIndexStatus;
+    const hybridSearch = fx.hybridSearch satisfies HybridSearchResult;
+    const memoryNote = fx.memoryNote satisfies ProjectMemoryNote;
+    const chatSummary = fx.chatSummary satisfies PersistedChatSessionSummary;
+    const resolveReq = fx.resolveMentionRequest satisfies ResolveMentionRequest;
+
+    expect(resolveReq.kind).toBe('file');
+
+    mockTauri((cmd) => {
+      switch (cmd) {
+        case 'ai_resolve_mention':
+          return mentionItem;
+        case 'ai_list_mention_candidates':
+          return [mentionCandidate];
+        case 'ai_resolve_effective_rules':
+          return rulesReport;
+        case 'ai_memory_list':
+          return [memoryNote];
+        case 'ai_chat_list_sessions':
+          return [chatSummary];
+        case 'index_semantic_status':
+          return semanticStatus;
+        case 'index_hybrid_search':
+          return hybridSearch;
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    const aiBackend = new TauriAiBackend();
+    const resolved = await aiBackend.resolveMention('/workspace', {
+      ...resolveReq,
+      kind: resolveReq.kind ?? 'file',
+    });
+    expect(resolved.label).toBe('@file:math.ts');
+    expect(resolved.tokenEstimate).toBe(15);
+    expect((await aiBackend.listMentionCandidates('/workspace', 'file', 'math'))[0]?.target).toBe(
+      'src/math.ts',
+    );
+    expect((await aiBackend.resolveEffectiveRules('/workspace', ['src/math.ts'])).totalTokens).toBe(
+      7,
+    );
+    expect((await aiBackend.listProjectMemories('/workspace'))[0]?.relPath).toBe(
+      '.dc/memory/build-rules.md',
+    );
+    expect((await aiBackend.listChatSessions('/workspace', 20))[0]?.id).toBe('chat-1');
+
+    const analysisBackend = new TauriCodeAnalysisBackend();
+    const st = await analysisBackend.getSemanticIndexStatus('/workspace');
+    expect(st.mode).toBe('hybrid');
+    expect(st.exactScanLimit).toBe(50000);
+    const search = await analysisBackend.hybridSearch('/workspace', 'add numbers', 10);
+    expect(search.hits[0]?.symbolName).toBe('add');
+    expect(search.hits[0]?.vectorScore).toBeCloseTo(0.91, 2);
   });
 });

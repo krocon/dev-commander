@@ -1,5 +1,10 @@
 import { InjectionToken } from '@angular/core';
-import { ApiProviderConfig, DiscoveredModelsResult, ThinkingConfig } from '../ai/ai.models';
+import {
+  ApiProviderConfig,
+  ContextBundle,
+  DiscoveredModelsResult,
+  ThinkingConfig,
+} from '../ai/ai.models';
 
 export type AiAgentPanelTab = 'agent' | 'diffReview' | 'codeReview' | 'codebaseQa';
 
@@ -725,6 +730,7 @@ export interface AiAgentBackendApi {
       readonly resumeSessionId?: string | null;
       readonly budget?: AgentBudgetConfig | null;
       readonly thinking?: ThinkingConfig | null;
+      readonly extraContext?: ContextBundle | null;
     },
     onEvent: (event: BackendAgentEvent) => void,
   ): Promise<LiveAgentRunResult>;

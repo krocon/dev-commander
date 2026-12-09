@@ -611,7 +611,12 @@ test.describe('Real Desktop E2E: Prompt 011 AI Provider Routing, Discovery, Cach
         name: string;
         cache_control?: { type: string };
       }[];
-      expect(tools1.map((t) => t.name)).toEqual(['read_file', 'search_workspace', 'list_symbols']);
+      expect(tools1.map((t) => t.name)).toEqual([
+        'read_file',
+        'codebase_search',
+        'search_workspace',
+        'list_symbols',
+      ]);
       expect(tools1[tools1.length - 1]?.cache_control).toEqual({ type: 'ephemeral' });
 
       // Verify Turn 2 request preserved verbatim thinking + signature + redacted_thinking + real disk tool_result

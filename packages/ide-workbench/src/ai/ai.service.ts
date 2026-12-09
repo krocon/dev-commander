@@ -1,6 +1,7 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import {
   AI_BACKEND_API,
+  ActiveRuleEntry,
   AiBackendApi,
   AiChatSession,
   AiMarkdownSegment,
@@ -10,6 +11,7 @@ import {
   ApiProviderConfig,
   ChatContentBlock,
   ChatMessage,
+  ChatSearchHit,
   ChatToolEvent,
   ClaudeLoginMode,
   CliAgentLaunchRequest,
@@ -47,12 +49,23 @@ import {
   McpServerStatus,
   McpToolInfo,
   McpTransportKind,
+  MemoryProposal,
+  MentionCandidate,
+  MentionKind,
   ModelCatalogEntry,
+  PersistedChatSession,
+  PersistedChatSessionSummary,
   ProjectMcpServerEntry,
+  ProjectMemoryNote,
   QuickAiActionKind,
+  ResolveMentionRequest,
+  ResolvedRulesReport,
+  SaveProjectMemoryRequest,
   ThinkingConfig,
   ThinkingEffort,
+  UserRuleEntry,
 } from './ai.models';
+import { DcDragContextPayload } from './context-drag.models';
 import {
   OFFLINE_MODEL_CATALOG,
   defaultCapabilitiesForKind,
@@ -155,15 +168,45 @@ export function getContextKindTag(kind: ContextItemKind): string {
       return '@selection';
     case 'openFile':
       return '@file';
+    case 'folder':
+      return '@folder';
+    case 'symbol':
+      return '@symbol';
+    case 'openTabs':
+      return '@open-tabs';
     case 'diagnostics':
-      return '@diagnostics';
+      return '@problems';
     case 'gitDiff':
       return '@git-diff';
+    case 'commit':
+      return '@commit';
     case 'terminalError':
       return '@terminal';
+    case 'testFailures':
+      return '@test-failures';
+    case 'url':
+      return '@url';
+    case 'image':
+      return '@image';
+    case 'mcpResource':
+      return '@mcp';
     case 'projectRules':
       return '@rules';
+    case 'projectMemory':
+      return '@memory';
   }
+}
+
+export function estimateContextTokens(text: string): number {
+  const len = text.length;
+  return len === 0 ? 0 : Math.ceil(len / 4);
+}
+
+export function formatContextTokens(tokens: number): string {
+  if (tokens < 1000) {
+    return `${tokens} tok`;
+  }
+  return `${(tokens / 1000).toFixed(1)}k tok`;
 }
 
 export function formatContextBytes(byteLen: number): string {
@@ -215,6 +258,9 @@ function utf8ByteLength(text: string): number {
  */
 export class BrowserAiBackendFake implements AiBackendApi {
   private readonly storedKeys = new Map<string, string>();
+  private userRulesStore: UserRuleEntry[] = [];
+  private chatSessionsStore = new Map<string, PersistedChatSession>();
+  private projectMemoriesStore: ProjectMemoryNote[] = [];
   private claudeAuth: CliAuthStatus = {
     agent: 'claudeCode',
     installed: true,
@@ -646,6 +692,278 @@ export class BrowserAiBackendFake implements AiBackendApi {
     };
   }
 
+  async resolveMention(
+    workspaceRoot: string | null,
+    request: ResolveMentionRequest,
+  ): Promise<ContextItem> {
+    const target = request.target?.trim() || '';
+    const content =
+      request.inlinePayload?.trim() ||
+      `Resolved ${request.kind} context${target ? ` for ${target}` : ''} (${workspaceRoot ?? 'browser-preview'})`;
+    const kindMap: Record<MentionKind, ContextItemKind> = {
+      file: 'openFile',
+      folder: 'folder',
+      symbol: 'symbol',
+      selection: 'selection',
+      openTabs: 'openTabs',
+      gitDiff: 'gitDiff',
+      commit: 'commit',
+      problems: 'diagnostics',
+      terminal: 'terminalError',
+      testFailures: 'testFailures',
+      url: 'url',
+      image: 'image',
+      mcpResource: 'mcpResource',
+    };
+    const label =
+      request.label?.trim() ||
+      `${getContextKindTag(kindMap[request.kind])}${target ? `:${target.split('/').pop()}` : ''}`;
+    return {
+      id: `fake-mention-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      kind: kindMap[request.kind],
+      label,
+      path: target || null,
+      content,
+      byteLen: utf8ByteLength(content),
+      tokenEstimate: estimateContextTokens(content),
+      truncated: false,
+      originalBytes: null,
+      truncationNotice: null,
+      redactedSecrets: 0,
+      mimeType: request.kind === 'image' ? (request.mimeType ?? 'image/png') : null,
+      imageBase64:
+        request.kind === 'image' && request.inlinePayload?.includes('base64,')
+          ? (request.inlinePayload.split('base64,')[1] ?? null)
+          : null,
+      included: true,
+    };
+  }
+
+  async listMentionCandidates(
+    _workspaceRoot: string | null,
+    kind: MentionKind,
+    query: string,
+  ): Promise<readonly MentionCandidate[]> {
+    const q = query.trim().toLowerCase();
+    const defaults: Record<MentionKind, readonly MentionCandidate[]> = {
+      file: [
+        { kind: 'file', target: 'src/app.ts', label: 'app.ts', detail: 'src/app.ts' },
+        { kind: 'file', target: 'src/math.ts', label: 'math.ts', detail: 'src/math.ts' },
+        { kind: 'file', target: 'README.md', label: 'README.md', detail: 'README.md' },
+      ],
+      folder: [
+        { kind: 'folder', target: 'src', label: 'src/', detail: 'Workspace folder' },
+        { kind: 'folder', target: 'packages', label: 'packages/', detail: 'Workspace folder' },
+      ],
+      symbol: [
+        {
+          kind: 'symbol',
+          target: 'src/math.ts::add::1',
+          label: 'add',
+          detail: 'function (src/math.ts:1)',
+        },
+      ],
+      selection: [],
+      openTabs: [{ kind: 'file', target: 'src/app.ts', label: 'app.ts', detail: 'src/app.ts' }],
+      gitDiff: [
+        {
+          kind: 'gitDiff',
+          target: 'workingTree',
+          label: '@git-diff (working tree)',
+          detail: 'Unstaged working tree changes',
+        },
+        {
+          kind: 'gitDiff',
+          target: 'staged',
+          label: '@git-diff (staged)',
+          detail: 'Staged index changes',
+        },
+      ],
+      commit: [
+        {
+          kind: 'commit',
+          target: 'HEAD',
+          label: '@commit:HEAD',
+          detail: 'Latest commit',
+        },
+      ],
+      problems: [],
+      terminal: [],
+      testFailures: [],
+      url: [],
+      image: [],
+      mcpResource: [],
+    };
+    const items = defaults[kind] ?? [];
+    if (!q) {
+      return items;
+    }
+    return items.filter(
+      (c) => c.label.toLowerCase().includes(q) || c.detail.toLowerCase().includes(q),
+    );
+  }
+
+  async resolveEffectiveRules(
+    _workspaceRoot: string | null,
+    _referencedPaths: readonly string[],
+  ): Promise<ResolvedRulesReport> {
+    const entries: ActiveRuleEntry[] = [
+      {
+        id: 'rule:AGENTS.md',
+        sourceKind: 'agentsMd',
+        title: 'AGENTS.md',
+        path: 'AGENTS.md',
+        scope: 'root',
+        matchReason: 'Workspace root rule',
+        matchedGlob: null,
+        precedence: 10,
+        byteLen: 112,
+        tokenEstimate: 28,
+        truncated: false,
+        truncationNotice: null,
+        content: 'Follow Angular 22 signals and Rust zero-unwrap discipline.',
+      },
+      ...this.userRulesStore
+        .filter((u) => u.enabled && u.content.trim().length > 0)
+        .map<ActiveRuleEntry>((u) => ({
+          id: `user-rule:${u.id}`,
+          sourceKind: 'userGlobal',
+          title: u.title,
+          path: 'User Settings',
+          scope: 'global',
+          matchReason: 'User global rule (always active)',
+          matchedGlob: null,
+          precedence: 0,
+          byteLen: utf8ByteLength(u.content),
+          tokenEstimate: estimateContextTokens(u.content),
+          truncated: false,
+          truncationNotice: null,
+          content: u.content,
+        })),
+    ];
+    return {
+      rules: entries,
+      totalBytes: entries.reduce((sum, r) => sum + r.byteLen, 0),
+      totalTokens: entries.reduce((sum, r) => sum + r.tokenEstimate, 0),
+    };
+  }
+
+  async loadUserRules(): Promise<readonly UserRuleEntry[]> {
+    return [...this.userRulesStore];
+  }
+
+  async saveUserRules(rules: readonly UserRuleEntry[]): Promise<readonly UserRuleEntry[]> {
+    this.userRulesStore = [...rules];
+    return [...this.userRulesStore];
+  }
+
+  async listChatSessions(): Promise<readonly PersistedChatSessionSummary[]> {
+    return Array.from(this.chatSessionsStore.values())
+      .map((s) => ({
+        id: s.id,
+        title: s.title,
+        workspaceRoot: s.workspaceRoot,
+        providerId: s.providerId,
+        model: s.model,
+        createdAtMs: s.createdAtMs,
+        updatedAtMs: s.updatedAtMs,
+        messageCount: s.messages.length,
+        preview: s.messages[s.messages.length - 1]?.content.slice(0, 120) ?? '',
+      }))
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }
+
+  async loadChatSession(
+    _workspaceRoot: string | null,
+    sessionId: string,
+  ): Promise<PersistedChatSession | null> {
+    return this.chatSessionsStore.get(sessionId) ?? null;
+  }
+
+  async saveChatSession(
+    _workspaceRoot: string | null,
+    session: PersistedChatSession,
+  ): Promise<PersistedChatSessionSummary> {
+    this.chatSessionsStore.set(session.id, session);
+    return {
+      id: session.id,
+      title: session.title,
+      workspaceRoot: session.workspaceRoot,
+      providerId: session.providerId,
+      model: session.model,
+      createdAtMs: session.createdAtMs,
+      updatedAtMs: session.updatedAtMs,
+      messageCount: session.messages.length,
+      preview: session.messages[session.messages.length - 1]?.content.slice(0, 120) ?? '',
+    };
+  }
+
+  async deleteChatSession(_workspaceRoot: string | null, sessionId: string): Promise<boolean> {
+    return this.chatSessionsStore.delete(sessionId);
+  }
+
+  async searchChatSessions(
+    _workspaceRoot: string | null,
+    query: string,
+  ): Promise<readonly ChatSearchHit[]> {
+    const q = query.trim().toLowerCase();
+    if (!q) {
+      return [];
+    }
+    const hits: ChatSearchHit[] = [];
+    for (const s of this.chatSessionsStore.values()) {
+      for (const m of s.messages) {
+        if (m.content.toLowerCase().includes(q) || s.title.toLowerCase().includes(q)) {
+          hits.push({
+            sessionId: s.id,
+            sessionTitle: s.title,
+            messageId: m.id,
+            role: m.role,
+            snippet: m.content.slice(0, 140),
+            updatedAtMs: s.updatedAtMs,
+            score: 1.0,
+          });
+        }
+      }
+    }
+    return hits;
+  }
+
+  async listProjectMemories(): Promise<readonly ProjectMemoryNote[]> {
+    return [...this.projectMemoriesStore];
+  }
+
+  async saveProjectMemory(
+    _workspaceRoot: string,
+    request: SaveProjectMemoryRequest,
+  ): Promise<ProjectMemoryNote> {
+    const slug =
+      (request.slug?.trim() || request.title.trim())
+        .toLowerCase()
+        .replace(/[^a-z0-9_]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'note';
+    const note: ProjectMemoryNote = {
+      id: `memory:${slug}`,
+      slug,
+      title: request.title.trim(),
+      relPath: `.dc/memory/${slug}.md`,
+      content: request.content.trim(),
+      tags: request.tags ? [...request.tags] : [],
+      source: request.source === 'agent-confirmed' ? 'agent-confirmed' : 'user',
+      updatedAtMs: Date.now(),
+      byteLen: utf8ByteLength(request.content.trim()),
+      tokenEstimate: estimateContextTokens(request.content.trim()),
+    };
+    this.projectMemoriesStore = [note, ...this.projectMemoriesStore.filter((n) => n.slug !== slug)];
+    return note;
+  }
+
+  async deleteProjectMemory(_workspaceRoot: string, slug: string): Promise<boolean> {
+    const before = this.projectMemoriesStore.length;
+    this.projectMemoriesStore = this.projectMemoriesStore.filter((n) => n.slug !== slug);
+    return this.projectMemoriesStore.length < before;
+  }
+
   private composeReply(
     providerLabel: string,
     model: string,
@@ -1057,6 +1375,34 @@ export class AiAssistantService {
     this.mcpServersSignal().some((srv) => srv.enabled && srv.exposeIdeContextOptIn),
   );
 
+  // --- Context Engine State (Prompt 016: Active Rules, Persistent Chat, Project Memory) ---
+  private readonly activeRulesReportSignal = signal<ResolvedRulesReport>({
+    rules: [],
+    totalBytes: 0,
+    totalTokens: 0,
+  });
+  private readonly userRulesSignal = signal<readonly UserRuleEntry[]>([]);
+  private readonly savedChatSummariesSignal = signal<readonly PersistedChatSessionSummary[]>([]);
+  private readonly chatSearchHitsSignal = signal<readonly ChatSearchHit[]>([]);
+  private readonly projectMemoriesSignal = signal<readonly ProjectMemoryNote[]>([]);
+  private readonly pendingMemoryProposalsSignal = signal<readonly MemoryProposal[]>([]);
+  private readonly mentionBusySignal = signal<boolean>(false);
+
+  readonly activeRulesReport = this.activeRulesReportSignal.asReadonly();
+  readonly userRules = this.userRulesSignal.asReadonly();
+  readonly savedChatSummaries = this.savedChatSummariesSignal.asReadonly();
+  readonly chatSearchHits = this.chatSearchHitsSignal.asReadonly();
+  readonly projectMemories = this.projectMemoriesSignal.asReadonly();
+  readonly pendingMemoryProposals = this.pendingMemoryProposalsSignal.asReadonly();
+  readonly mentionBusy = this.mentionBusySignal.asReadonly();
+
+  readonly totalContextTokens = computed<number>(() =>
+    this.includedContextItems().reduce(
+      (sum, item) => sum + (item.tokenEstimate ?? estimateContextTokens(item.content)),
+      0,
+    ),
+  );
+
   async initialize(workspaceRoot = '/workspace/dev-commander'): Promise<void> {
     this.workspaceRootSignal.set(workspaceRoot);
     this.errorMessageSignal.set(null);
@@ -1104,6 +1450,11 @@ export class AiAssistantService {
       if (mcpEpoch === this.mcpServersEpoch) {
         this.mcpServersSignal.set(mcpServers);
       }
+      // Hydrate Prompt 016 Context Engine state (multi-format rules, user rules, memories, saved chats)
+      void this.refreshActiveRules();
+      void this.loadUserRules();
+      void this.refreshProjectMemories();
+      void this.hydratePersistedChatSessions();
       await this.refreshExposedIdeTools();
       await this.refreshMcpStatuses();
       await this.ensureMcpEventSubscriptions();
@@ -1519,10 +1870,413 @@ export class AiAssistantService {
       path,
       content,
       byteLen: utf8ByteLength(content),
+      tokenEstimate: estimateContextTokens(content),
+      truncated: false,
+      originalBytes: null,
+      truncationNotice: null,
+      redactedSecrets: 0,
       included,
     };
     this.contextItemsSignal.update((list) => [...list, item]);
+    if (path) {
+      void this.refreshActiveRules();
+    }
     return item;
+  }
+
+  attachResolvedContextItem(item: ContextItem): ContextItem {
+    this.contextItemsSignal.update((list) => [
+      ...list.filter((existing) => existing.id !== item.id),
+      item,
+    ]);
+    if (item.path) {
+      void this.refreshActiveRules();
+    }
+    return item;
+  }
+
+  async resolveAndAttachMention(request: ResolveMentionRequest): Promise<ContextItem | null> {
+    if (!this.backend.resolveMention) {
+      this.errorMessageSignal.set('Mention resolver backend is unavailable.');
+      return null;
+    }
+    this.mentionBusySignal.set(true);
+    this.errorMessageSignal.set(null);
+    try {
+      const ws = this.workspaceRootSignal().trim() || null;
+      const item = await this.backend.resolveMention(ws, request);
+      this.attachResolvedContextItem(item);
+      if (item.truncated && item.truncationNotice) {
+        this.statusMessageSignal.set(`${item.label}: ${item.truncationNotice}`);
+      } else {
+        this.statusMessageSignal.set(
+          `Attached ${item.label} (${formatContextTokens(item.tokenEstimate ?? estimateContextTokens(item.content))})`,
+        );
+      }
+      return item;
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+      return null;
+    } finally {
+      this.mentionBusySignal.set(false);
+    }
+  }
+
+  async listMentionCandidates(
+    kind: MentionKind,
+    query: string,
+    limit = 20,
+  ): Promise<readonly MentionCandidate[]> {
+    if (!this.backend.listMentionCandidates) {
+      return [];
+    }
+    try {
+      const ws = this.workspaceRootSignal().trim() || null;
+      return await this.backend.listMentionCandidates(ws, kind, query, limit);
+    } catch {
+      return [];
+    }
+  }
+
+  async attachDroppedContext(payload: DcDragContextPayload): Promise<ContextItem | null> {
+    switch (payload.kind) {
+      case 'file':
+        return this.resolveAndAttachMention({
+          kind: 'file',
+          target: payload.path,
+          label: payload.label ?? null,
+        });
+      case 'folder':
+        return this.resolveAndAttachMention({
+          kind: 'folder',
+          target: payload.path,
+          label: payload.label ?? null,
+        });
+      case 'problems':
+        return this.resolveAndAttachMention({
+          kind: 'problems',
+          target: payload.path ?? null,
+          label: payload.label ?? null,
+        });
+      case 'commit':
+        return this.resolveAndAttachMention({
+          kind: 'commit',
+          target: payload.hash,
+          label: payload.label ?? `@commit:${payload.hash.slice(0, 7)}`,
+        });
+    }
+  }
+
+  async refreshActiveRules(
+    extraReferencedPaths: readonly string[] = [],
+  ): Promise<ResolvedRulesReport> {
+    if (!this.backend.resolveEffectiveRules) {
+      return this.activeRulesReportSignal();
+    }
+    const ws = this.workspaceRootSignal().trim() || null;
+    const refs = new Set<string>();
+    for (const p of extraReferencedPaths) {
+      const clean = p.trim();
+      if (clean) {
+        refs.add(clean);
+      }
+    }
+    for (const item of this.contextItemsSignal()) {
+      if (item.included && item.path && item.kind !== 'projectRules') {
+        refs.add(item.path);
+      }
+    }
+    try {
+      const report = await this.backend.resolveEffectiveRules(ws, Array.from(refs));
+      if (report && Array.isArray(report.rules)) {
+        this.activeRulesReportSignal.set(report);
+        return report;
+      }
+      return this.activeRulesReportSignal();
+    } catch {
+      return this.activeRulesReportSignal();
+    }
+  }
+
+  async loadUserRules(): Promise<readonly UserRuleEntry[]> {
+    if (!this.backend.loadUserRules) {
+      return this.userRulesSignal();
+    }
+    try {
+      const loaded = await this.backend.loadUserRules();
+      if (Array.isArray(loaded)) {
+        this.userRulesSignal.set(loaded);
+        return loaded;
+      }
+      return this.userRulesSignal();
+    } catch {
+      return this.userRulesSignal();
+    }
+  }
+
+  async saveUserRules(rules: readonly UserRuleEntry[]): Promise<readonly UserRuleEntry[]> {
+    if (!this.backend.saveUserRules) {
+      this.userRulesSignal.set(rules);
+      return rules;
+    }
+    const saved = await this.backend.saveUserRules(rules);
+    this.userRulesSignal.set(saved);
+    await this.refreshActiveRules();
+    return saved;
+  }
+
+  async hydratePersistedChatSessions(): Promise<void> {
+    if (!this.backend.listChatSessions) {
+      return;
+    }
+    const ws = this.workspaceRootSignal().trim() || null;
+    try {
+      const summaries = await this.backend.listChatSessions(ws, 100);
+      if (!Array.isArray(summaries)) {
+        return;
+      }
+      this.savedChatSummariesSignal.set(summaries);
+      const current = this.sessionsSignal();
+      const hasOnlyEmptyDefault = current.length === 1 && current[0].messages.length === 0;
+      if (hasOnlyEmptyDefault && summaries.length > 0 && this.backend.loadChatSession) {
+        const latest = await this.backend.loadChatSession(ws, summaries[0].id);
+        if (latest) {
+          const restored: AiChatSession = {
+            id: latest.id,
+            title: latest.title,
+            providerId: (latest.providerId as AiProviderKind) || this.activeProviderIdSignal(),
+            model: latest.model || this.activeModelSignal(),
+            createdAt: new Date(latest.createdAtMs || Date.now()).toISOString(),
+            messages: latest.messages.map((m) => ({
+              id: m.id,
+              role: m.role,
+              content: m.content,
+              timestamp: m.timestamp,
+              ...(m.blocks && m.blocks.length > 0 ? { blocks: m.blocks } : {}),
+            })),
+          };
+          this.sessionsSignal.set([restored]);
+          this.activeSessionIdSignal.set(restored.id);
+        }
+      }
+    } catch {
+      // Keep in-memory session when store cannot be read.
+    }
+  }
+
+  async persistSession(sessionId?: string): Promise<void> {
+    if (!this.backend.saveChatSession) {
+      return;
+    }
+    const targetId = sessionId ?? this.activeSession().id;
+    const session = this.sessionsSignal().find((s) => s.id === targetId);
+    if (!session || session.messages.length === 0) {
+      return;
+    }
+    const ws = this.workspaceRootSignal().trim() || null;
+    const createdMs = Date.parse(session.createdAt) || Date.now();
+    const payload: PersistedChatSession = {
+      id: session.id,
+      title: session.title,
+      workspaceRoot: ws ?? '',
+      providerId: this.activeProviderIdSignal(),
+      model: this.activeModelSignal(),
+      createdAtMs: createdMs,
+      updatedAtMs: Date.now(),
+      messages: session.messages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        timestamp: m.timestamp,
+        blocks: m.blocks ? [...m.blocks] : [],
+        usage: null,
+      })),
+    };
+    try {
+      const summary = await this.backend.saveChatSession(ws, payload);
+      if (summary && typeof summary.id === 'string') {
+        this.savedChatSummariesSignal.update((list) => [
+          summary,
+          ...list.filter((item) => item.id !== summary.id),
+        ]);
+      }
+    } catch {
+      // Persistence failure should not interrupt active chat UX.
+    }
+  }
+
+  async openPersistedChatSession(sessionId: string): Promise<boolean> {
+    const existing = this.sessionsSignal().find((s) => s.id === sessionId);
+    if (existing) {
+      this.activeSessionIdSignal.set(existing.id);
+      return true;
+    }
+    if (!this.backend.loadChatSession) {
+      return false;
+    }
+    const ws = this.workspaceRootSignal().trim() || null;
+    const loaded = await this.backend.loadChatSession(ws, sessionId);
+    if (!loaded) {
+      return false;
+    }
+    const restored: AiChatSession = {
+      id: loaded.id,
+      title: loaded.title,
+      providerId: (loaded.providerId as AiProviderKind) || this.activeProviderIdSignal(),
+      model: loaded.model || this.activeModelSignal(),
+      createdAt: new Date(loaded.createdAtMs || Date.now()).toISOString(),
+      messages: loaded.messages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        timestamp: m.timestamp,
+        ...(m.blocks && m.blocks.length > 0 ? { blocks: m.blocks } : {}),
+      })),
+    };
+    this.sessionsSignal.update((list) => [...list.filter((s) => s.id !== restored.id), restored]);
+    this.activeSessionIdSignal.set(restored.id);
+    return true;
+  }
+
+  async deletePersistedChatSession(sessionId: string): Promise<void> {
+    this.sessionsSignal.update((list) => {
+      const remaining = list.filter((s) => s.id !== sessionId);
+      if (remaining.length > 0) {
+        return remaining;
+      }
+      return [
+        {
+          id: `chat-${Date.now()}`,
+          title: 'New Chat',
+          providerId: this.activeProviderIdSignal(),
+          model: this.activeModelSignal(),
+          createdAt: new Date().toISOString(),
+          messages: [],
+        },
+      ];
+    });
+    if (this.activeSessionIdSignal() === sessionId) {
+      const first = this.sessionsSignal()[0];
+      if (first) {
+        this.activeSessionIdSignal.set(first.id);
+      }
+    }
+    if (this.backend.deleteChatSession) {
+      const ws = this.workspaceRootSignal().trim() || null;
+      await this.backend.deleteChatSession(ws, sessionId).catch(() => false);
+    }
+    this.savedChatSummariesSignal.update((list) => list.filter((s) => s.id !== sessionId));
+  }
+
+  async searchPersistedChats(query: string): Promise<readonly ChatSearchHit[]> {
+    const q = query.trim();
+    if (!q || !this.backend.searchChatSessions) {
+      this.chatSearchHitsSignal.set([]);
+      return [];
+    }
+    const ws = this.workspaceRootSignal().trim() || null;
+    try {
+      const hits = await this.backend.searchChatSessions(ws, q, 30);
+      this.chatSearchHitsSignal.set(hits);
+      return hits;
+    } catch {
+      this.chatSearchHitsSignal.set([]);
+      return [];
+    }
+  }
+
+  async refreshProjectMemories(): Promise<readonly ProjectMemoryNote[]> {
+    const ws = this.workspaceRootSignal().trim();
+    if (!ws || !this.backend.listProjectMemories) {
+      return this.projectMemoriesSignal();
+    }
+    try {
+      const notes = await this.backend.listProjectMemories(ws);
+      if (Array.isArray(notes)) {
+        this.projectMemoriesSignal.set(notes);
+        return notes;
+      }
+      return this.projectMemoriesSignal();
+    } catch {
+      return this.projectMemoriesSignal();
+    }
+  }
+
+  proposeProjectMemory(proposal: Omit<MemoryProposal, 'id'>): MemoryProposal {
+    const entry: MemoryProposal = {
+      id: this.nextId('memprop'),
+      ...proposal,
+    };
+    this.pendingMemoryProposalsSignal.update((list) => [entry, ...list]);
+    return entry;
+  }
+
+  dismissMemoryProposal(proposalId: string): void {
+    this.pendingMemoryProposalsSignal.update((list) => list.filter((p) => p.id !== proposalId));
+  }
+
+  async confirmMemoryProposal(
+    proposalId: string,
+    overrides?: {
+      readonly title?: string;
+      readonly content?: string;
+      readonly tags?: readonly string[];
+    },
+  ): Promise<ProjectMemoryNote | null> {
+    const prop = this.pendingMemoryProposalsSignal().find((p) => p.id === proposalId);
+    if (!prop) {
+      return null;
+    }
+    const saved = await this.saveProjectMemory({
+      slug: prop.suggestedSlug,
+      title: overrides?.title?.trim() || prop.title,
+      content: overrides?.content?.trim() || prop.content,
+      tags: overrides?.tags ?? prop.tags,
+      source: 'agent-confirmed',
+    });
+    if (saved) {
+      this.dismissMemoryProposal(proposalId);
+    }
+    return saved;
+  }
+
+  async saveProjectMemory(request: SaveProjectMemoryRequest): Promise<ProjectMemoryNote | null> {
+    const ws = this.workspaceRootSignal().trim();
+    if (!ws || !this.backend.saveProjectMemory) {
+      this.errorMessageSignal.set('Open a trusted workspace to save project memories.');
+      return null;
+    }
+    this.errorMessageSignal.set(null);
+    try {
+      const saved = await this.backend.saveProjectMemory(ws, request);
+      this.projectMemoriesSignal.update((list) => [
+        saved,
+        ...list.filter((n) => n.slug !== saved.slug),
+      ]);
+      this.statusMessageSignal.set(`Saved project memory to ${saved.relPath}`);
+      return saved;
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+      return null;
+    }
+  }
+
+  async deleteProjectMemory(slug: string): Promise<boolean> {
+    const ws = this.workspaceRootSignal().trim();
+    if (!ws || !this.backend.deleteProjectMemory) {
+      return false;
+    }
+    try {
+      const deleted = await this.backend.deleteProjectMemory(ws, slug);
+      if (deleted) {
+        this.projectMemoriesSignal.update((list) => list.filter((n) => n.slug !== slug));
+        this.statusMessageSignal.set(`Deleted project memory '${slug}'`);
+      }
+      return deleted;
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+      return false;
+    }
   }
 
   toggleContextItem(id: string): void {
@@ -1639,6 +2393,7 @@ export class AiAssistantService {
     } finally {
       this.isStreamingSignal.set(false);
       this.activeAbortController = null;
+      void this.persistSession(sessionId);
     }
   }
 

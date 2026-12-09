@@ -89,6 +89,20 @@ import {
   StartMultiAgentRequest,
   WorktreeDeletionReport,
   AiBackendApi,
+  ChatSearchHit,
+  ContextItem,
+  EmbeddingConfig,
+  HybridSearchResult,
+  MentionCandidate,
+  MentionKind,
+  PersistedChatSession,
+  PersistedChatSessionSummary,
+  ProjectMemoryNote,
+  ResolveMentionRequest,
+  ResolvedRulesReport,
+  SaveProjectMemoryRequest,
+  SemanticIndexStatus,
+  UserRuleEntry,
   SandboxStatusDto,
   AiReviewFindingItem,
   AiReviewScope,
@@ -1942,6 +1956,112 @@ export class TauriAiBackend implements AiBackendApi {
       clientKind,
     });
   }
+
+  async resolveMention(
+    workspaceRoot: string | null,
+    request: ResolveMentionRequest,
+  ): Promise<ContextItem> {
+    return invokeCommand<ContextItem>('ai_resolve_mention', {
+      workspaceRoot,
+      request,
+    });
+  }
+
+  async listMentionCandidates(
+    workspaceRoot: string | null,
+    kind: MentionKind,
+    query: string,
+    limit = 20,
+  ): Promise<readonly MentionCandidate[]> {
+    return invokeCommand<MentionCandidate[]>('ai_list_mention_candidates', {
+      workspaceRoot,
+      kind,
+      query,
+      limit,
+    });
+  }
+
+  async resolveEffectiveRules(
+    workspaceRoot: string | null,
+    referencedPaths: readonly string[],
+  ): Promise<ResolvedRulesReport> {
+    return invokeCommand<ResolvedRulesReport>('ai_resolve_effective_rules', {
+      workspaceRoot,
+      referencedPaths,
+    });
+  }
+
+  async loadUserRules(): Promise<readonly UserRuleEntry[]> {
+    return invokeCommand<UserRuleEntry[]>('ai_load_user_rules');
+  }
+
+  async saveUserRules(rules: readonly UserRuleEntry[]): Promise<readonly UserRuleEntry[]> {
+    return invokeCommand<UserRuleEntry[]>('ai_save_user_rules', { rules });
+  }
+
+  async listChatSessions(
+    workspaceRoot: string | null,
+    limit = 100,
+  ): Promise<readonly PersistedChatSessionSummary[]> {
+    return invokeCommand<PersistedChatSessionSummary[]>('ai_chat_list_sessions', {
+      workspaceRoot,
+      limit,
+    });
+  }
+
+  async loadChatSession(
+    workspaceRoot: string | null,
+    sessionId: string,
+  ): Promise<PersistedChatSession | null> {
+    return invokeCommand<PersistedChatSession | null>('ai_chat_load_session', {
+      workspaceRoot,
+      sessionId,
+    });
+  }
+
+  async saveChatSession(
+    workspaceRoot: string | null,
+    session: PersistedChatSession,
+  ): Promise<PersistedChatSessionSummary> {
+    return invokeCommand<PersistedChatSessionSummary>('ai_chat_save_session', {
+      workspaceRoot,
+      session,
+    });
+  }
+
+  async deleteChatSession(workspaceRoot: string | null, sessionId: string): Promise<boolean> {
+    return invokeCommand<boolean>('ai_chat_delete_session', {
+      workspaceRoot,
+      sessionId,
+    });
+  }
+
+  async searchChatSessions(
+    workspaceRoot: string | null,
+    query: string,
+    limit = 30,
+  ): Promise<readonly ChatSearchHit[]> {
+    return invokeCommand<ChatSearchHit[]>('ai_chat_search_sessions', {
+      workspaceRoot,
+      query,
+      limit,
+    });
+  }
+
+  async listProjectMemories(workspaceRoot: string): Promise<readonly ProjectMemoryNote[]> {
+    return invokeCommand<ProjectMemoryNote[]>('ai_memory_list', { workspaceRoot });
+  }
+
+  async saveProjectMemory(
+    workspaceRoot: string,
+    request: SaveProjectMemoryRequest,
+  ): Promise<ProjectMemoryNote> {
+    return invokeCommand<ProjectMemoryNote>('ai_memory_save', { workspaceRoot, request });
+  }
+
+  async deleteProjectMemory(workspaceRoot: string, slug: string): Promise<boolean> {
+    return invokeCommand<boolean>('ai_memory_delete', { workspaceRoot, slug });
+  }
 }
 
 /**
@@ -2002,6 +2122,7 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
       readonly resumeSessionId?: string | null;
       readonly budget?: AgentBudgetConfig | null;
       readonly thinking?: ThinkingConfig | null;
+      readonly extraContext?: ContextBundle | null;
     },
     onEvent: (event: BackendAgentEvent) => void,
   ): Promise<LiveAgentRunResult> {
@@ -2019,6 +2140,7 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
       resumeSessionId: request.resumeSessionId ?? null,
       budget: request.budget ?? null,
       thinking: request.thinking ?? null,
+      extraContext: request.extraContext ?? null,
       onEvent: channel,
     });
   }
@@ -3841,6 +3963,52 @@ export class TauriCodeAnalysisBackend implements CodeAnalysisBackendApi {
   async invalidateCaches(workspaceRoot: string): Promise<BackendIndexStats> {
     return invokeCommand<BackendIndexStats>('index_invalidate_caches', {
       workspaceRoot,
+    });
+  }
+
+  async getSemanticIndexStatus(workspaceRoot: string): Promise<SemanticIndexStatus> {
+    return invokeCommand<SemanticIndexStatus>('index_semantic_status', { workspaceRoot });
+  }
+
+  async loadEmbeddingConfig(): Promise<EmbeddingConfig> {
+    return invokeCommand<EmbeddingConfig>('index_load_embedding_config');
+  }
+
+  async saveEmbeddingConfig(config: EmbeddingConfig): Promise<EmbeddingConfig> {
+    return invokeCommand<EmbeddingConfig>('index_save_embedding_config', { config });
+  }
+
+  async rebuildSemanticIndex(
+    workspaceRoot: string,
+    onProgress: (event: BackendIndexProgressEvent) => void,
+  ): Promise<SemanticIndexStatus> {
+    const onProgressChannel = createIpcChannel<RustIndexProgressEvent>((ev) => {
+      onProgress({
+        phase: ev.phase,
+        processedFiles: ev.processedFiles,
+        totalFiles: ev.totalFiles,
+        currentPath: ev.currentFile ?? null,
+      });
+    });
+    return invokeCommand<SemanticIndexStatus>('index_rebuild_semantic', {
+      workspaceRoot,
+      onProgress: onProgressChannel,
+    });
+  }
+
+  async hybridSearch(
+    workspaceRoot: string,
+    query: string,
+    limit = 10,
+    pathPrefix?: string | null,
+    contextFiles?: readonly string[],
+  ): Promise<HybridSearchResult> {
+    return invokeCommand<HybridSearchResult>('index_hybrid_search', {
+      workspaceRoot,
+      query,
+      limit,
+      pathPrefix: pathPrefix ?? null,
+      contextFiles: contextFiles ?? null,
     });
   }
 

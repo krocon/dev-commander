@@ -2,6 +2,59 @@ export type AnalysisPanelTab = 'metrics' | 'clones' | 'dead-code' | 'indexer';
 
 export type MetricsHotspotFilter = 'all' | 'complex' | 'large' | 'lowMaintainability';
 
+export type EmbeddingProviderKind = 'disabled' | 'ollama' | 'openAi' | 'gemini';
+
+export type SemanticIndexMode = 'hybrid' | 'fts5Only';
+
+export interface EmbeddingConfig {
+  readonly provider: EmbeddingProviderKind;
+  readonly endpoint: string;
+  readonly model: string;
+  readonly cloudEmbeddingsConsent: boolean;
+  readonly batchSize: number;
+}
+
+export interface SemanticIndexStatus {
+  readonly mode: SemanticIndexMode;
+  readonly provider: EmbeddingProviderKind;
+  readonly model: string;
+  readonly cloudConsent: boolean;
+  readonly totalChunks: number;
+  readonly embeddedChunks: number;
+  readonly pendingChunks: number;
+  readonly vectorDimensions: number;
+  readonly exactScanLimit: number;
+  readonly reason: string;
+}
+
+export interface HybridSearchHit {
+  readonly chunkId: string;
+  readonly relPath: string;
+  readonly symbolName?: string | null;
+  readonly symbolKind?: string | null;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly language: string;
+  readonly snippet: string;
+  readonly score: number;
+  readonly ftsScore: number;
+  readonly vectorScore?: number | null;
+  readonly graphBoost: number;
+  readonly matchReasons: readonly string[];
+}
+
+export interface HybridSearchResult {
+  readonly query: string;
+  readonly mode: SemanticIndexMode;
+  readonly model: string;
+  readonly hits: readonly HybridSearchHit[];
+  readonly elapsedMs: number;
+  readonly totalChunks: number;
+  readonly embeddedChunks: number;
+  readonly ignoredFiltered: number;
+  readonly notice?: string | null;
+}
+
 export interface IndexStatusSummary {
   readonly indexedFiles: number;
   readonly totalFiles: number;

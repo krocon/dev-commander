@@ -1,4 +1,13 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { DcSafeHtmlDirective, renderMarkdownGfm } from '@dev-commander/super-editor';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
@@ -12,16 +21,25 @@ import {
   McpTransportKind,
   ModelCatalogEntry,
   QuickAiActionKind,
+  ResolveMentionRequest,
   ThinkingEffort,
 } from './ai.models';
 import {
   AiAssistantService,
+  estimateContextTokens,
   formatContextBytes,
+  formatContextTokens,
   formatContextWindow,
   getProviderConsoleUrl,
   getProviderKindLabel,
   parseMarkdownSegments,
 } from './ai.service';
+import { DC_CONTEXT_DRAG_MIME, parseDragContextPayload } from './context-drag.models';
+import {
+  ContextDrawerTab,
+  ContextRulesMemoryDrawerComponent,
+} from './context-rules-memory-drawer.component';
+import { MentionPickerComponent } from './mention-picker.component';
 
 interface QuickActionDescriptor {
   readonly kind: QuickAiActionKind;
@@ -37,7 +55,12 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
 
 @Component({
   selector: 'dc-ai-assistant-panel',
-  imports: [DcIconComponent, DcSafeHtmlDirective],
+  imports: [
+    DcIconComponent,
+    DcSafeHtmlDirective,
+    MentionPickerComponent,
+    ContextRulesMemoryDrawerComponent,
+  ],
   host: {
     class: 'dc-ai-assistant-host',
   },
@@ -225,7 +248,75 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
         >
           + New Chat
         </button>
+        <button
+          type="button"
+          class="dc-ai-mini-btn"
+          [class.active]="historySearchOpen()"
+          aria-label="Search persisted chat history"
+          data-testid="chat-history-toggle"
+          (click)="toggleHistorySearch()"
+        >
+          History ({{ ai.savedChatSummaries().length }})
+        </button>
       </div>
+
+      @if (historySearchOpen()) {
+        <div class="dc-ai-history-drawer" data-testid="chat-history-drawer">
+          <input
+            type="search"
+            class="dc-ai-input"
+            placeholder="Search saved project chats (FTS5)..."
+            aria-label="Search saved chat sessions"
+            data-testid="chat-history-search-input"
+            [value]="historySearchQuery()"
+            (input)="onHistorySearchInput($event)"
+          />
+          @if (historySearchQuery().trim().length > 0) {
+            <div class="dc-ai-history-list">
+              @for (hit of ai.chatSearchHits(); track hit.sessionId + ':' + hit.messageId) {
+                <button
+                  type="button"
+                  class="dc-ai-history-item"
+                  (click)="openSavedSession(hit.sessionId)"
+                >
+                  <strong>{{ hit.sessionTitle }}</strong>
+                  <span class="dc-ai-muted">{{ hit.snippet }}</span>
+                </button>
+              }
+              @if (ai.chatSearchHits().length === 0) {
+                <span class="dc-ai-muted">No matching saved chats.</span>
+              }
+            </div>
+          } @else {
+            <div class="dc-ai-history-list">
+              @for (s of ai.savedChatSummaries(); track s.id) {
+                <div class="dc-ai-history-row">
+                  <button
+                    type="button"
+                    class="dc-ai-history-item"
+                    data-testid="saved-chat-item"
+                    (click)="openSavedSession(s.id)"
+                  >
+                    <strong>{{ s.title }}</strong>
+                    <span class="dc-ai-muted">{{ s.messageCount }} msgs · {{ s.preview }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="dc-ai-chip-remove"
+                    [attr.aria-label]="'Delete saved session ' + s.title"
+                    (click)="ai.deletePersistedChatSession(s.id)"
+                  >
+                    <dc-icon name="trash" [size]="11" />
+                  </button>
+                </div>
+              }
+              @if (ai.savedChatSummaries().length === 0) {
+                <span class="dc-ai-muted">No saved chat sessions for this project yet.</span>
+              }
+            </div>
+          }
+        </div>
+      }
 
       <!-- CLI Agents Quick-Launch Pills -->
       <div class="dc-ai-cli-bar" role="toolbar" aria-label="CLI Coding Agents">
@@ -253,39 +344,78 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
         <div class="dc-ai-context-header">
           <span class="dc-ai-bar-label">
             Context ({{ ai.includedContextItems().length }}/{{ ai.contextItems().length }} active,
-            {{ formattedContextBytes() }})
+            {{ formattedContextTokens() }}, {{ formattedContextBytes() }})
           </span>
           <div class="dc-ai-context-add-group">
+            <button
+              type="button"
+              class="dc-ai-mini-btn"
+              data-testid="chat-open-mention-picker"
+              (click)="openMentionPickerManual()"
+            >
+              + &#64;mention
+            </button>
             <button type="button" class="dc-ai-mini-btn" (click)="attachActiveFile()">
               + &#64;file
             </button>
-            <button type="button" class="dc-ai-mini-btn" (click)="attachActiveSymbol()">
-              + &#64;symbol
-            </button>
             <button type="button" class="dc-ai-mini-btn" (click)="attachGitDiff()">
               + &#64;git-diff
+            </button>
+            <button
+              type="button"
+              class="dc-ai-mini-btn"
+              [class.active]="contextDrawerOpen() && contextDrawerTab() === 'rules'"
+              data-testid="chat-active-rules-btn"
+              (click)="toggleContextDrawer('rules')"
+            >
+              Active Rules ({{ ai.activeRulesReport().rules.length }})
+            </button>
+            <button
+              type="button"
+              class="dc-ai-mini-btn"
+              [class.active]="contextDrawerOpen() && contextDrawerTab() === 'memory'"
+              data-testid="chat-memory-btn"
+              (click)="toggleContextDrawer('memory')"
+            >
+              Memory ({{ ai.projectMemories().length }})
             </button>
           </div>
         </div>
 
         <div class="dc-ai-chips" role="list" aria-label="Context chips">
           @for (item of ai.contextItems(); track item.id) {
-            <div class="dc-ai-chip" [class.excluded]="!item.included" role="listitem">
+            <div
+              class="dc-ai-chip"
+              [class.excluded]="!item.included"
+              [class.truncated]="item.truncated"
+              role="listitem"
+              data-testid="context-chip"
+            >
               <button
                 type="button"
                 class="dc-ai-chip-toggle"
                 [attr.aria-pressed]="item.included"
                 [title]="
-                  item.included ? 'Click to exclude from prompt' : 'Click to include in prompt'
+                  item.truncated && item.truncationNotice
+                    ? item.truncationNotice
+                    : item.included
+                      ? 'Click to exclude from prompt'
+                      : 'Click to include in prompt'
                 "
                 (click)="ai.toggleContextItem(item.id)"
               >
                 <span class="dc-ai-chip-label">{{ item.label }}</span>
-                <span class="dc-ai-chip-size">{{ formatBytes(item.byteLen) }}</span>
+                <span class="dc-ai-chip-size" data-testid="context-chip-tokens">{{
+                  formatItemTokens(item)
+                }}</span>
+                @if (item.truncated) {
+                  <span class="dc-ai-chip-trunc" title="Truncated with visible notice">trunc</span>
+                }
               </button>
               <button
                 type="button"
                 class="dc-ai-chip-inspect"
+                data-testid="context-chip-inspect"
                 [attr.aria-label]="'Inspect ' + item.label"
                 (click)="inspectContext(item)"
               >
@@ -303,17 +433,25 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
           }
           @if (ai.contextItems().length === 0) {
             <span class="dc-ai-muted"
-              >No context attached. Add &#64;file, &#64;symbol, or &#64;git-diff.</span
+              >Type &#64; to attach files, symbols, git diff, problems, terminal, URLs, images, or
+              drop items here.</span
             >
           }
         </div>
 
         @if (inspectedContext(); as inspected) {
-          <div class="dc-ai-context-preview" role="region" aria-label="Context payload preview">
+          <div
+            class="dc-ai-context-preview"
+            role="region"
+            aria-label="Context payload preview"
+            data-testid="context-chip-preview"
+          >
             <div class="dc-ai-preview-head">
               <strong>{{ inspected.label }}</strong>
               <span class="dc-ai-muted">
-                {{ inspected.path ?? inspected.kind }} ({{ formatBytes(inspected.byteLen) }})
+                {{ inspected.path ?? inspected.kind }} · {{ formatItemTokens(inspected) }} ({{
+                  formatBytes(inspected.byteLen)
+                }})
               </span>
               <button
                 type="button"
@@ -324,10 +462,30 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
                 Close
               </button>
             </div>
+            @if (inspected.truncated && inspected.truncationNotice) {
+              <div class="dc-ai-trunc-banner" role="status">
+                {{ inspected.truncationNotice }}
+              </div>
+            }
+            @if (inspected.kind === 'image' && inspected.imageBase64 && inspected.mimeType) {
+              <img
+                class="dc-ai-preview-img"
+                [src]="'data:' + inspected.mimeType + ';base64,' + inspected.imageBase64"
+                [alt]="inspected.label"
+              />
+            }
             <pre class="dc-ai-preview-code">{{ inspected.content }}</pre>
           </div>
         }
       </section>
+
+      @if (contextDrawerOpen()) {
+        <dc-context-rules-memory-drawer
+          [initialTab]="contextDrawerTab()"
+          [referencedPaths]="activeReferencedPaths()"
+          (closed)="contextDrawerOpen.set(false)"
+        />
+      }
 
       <!-- Quick AI Actions -->
       <div class="dc-ai-quick-bar" role="toolbar" aria-label="Quick AI Actions">
@@ -1066,8 +1224,24 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
         </aside>
       }
 
-      <!-- Prompt Composer -->
-      <form class="dc-ai-composer" (submit)="submitPrompt($event)">
+      <!-- Prompt Composer (supports @-mentions, Drag-and-Drop, and Image Paste) -->
+      <form
+        class="dc-ai-composer"
+        [class.drag-over]="composerDragOver()"
+        (submit)="submitPrompt($event)"
+        (dragover)="onComposerDragOver($event)"
+        (dragleave)="onComposerDragLeave()"
+        (drop)="onComposerDrop($event)"
+      >
+        <dc-mention-picker
+          [open]="mentionPickerOpen()"
+          [query]="mentionQuery()"
+          listboxId="dc-ai-mention-listbox"
+          [activeSelectionText]="activeSelection()"
+          [activeFilePath]="activeFilePath()"
+          (mentionResolved)="onMentionPicked($event)"
+          (closed)="closeMentionPicker()"
+        />
         @if (matchingSlashPrompts().length > 0) {
           <div
             id="dc-ai-slash-menu"
@@ -1094,10 +1268,16 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
           id="dc-ai-prompt-input"
           class="dc-ai-textarea"
           rows="2"
-          placeholder="Ask about selected code, diagnostics, git diff, or architecture... (Cmd+Enter to send)"
+          placeholder="Type @ to mention files/symbols/git/problems/terminal/URLs, drop items or paste image... (Cmd+Enter to send)"
+          role="combobox"
+          aria-autocomplete="list"
+          [attr.aria-expanded]="mentionPickerOpen()"
+          [attr.aria-controls]="mentionPickerOpen() ? 'dc-ai-mention-listbox' : null"
+          [attr.aria-activedescendant]="mentionPickerRef()?.activeOptionId() ?? null"
           [value]="draftPrompt()"
           (input)="onPromptInput($event)"
           (keydown)="onPromptKeydown($event)"
+          (paste)="onComposerPaste($event)"
         ></textarea>
 
         <div class="dc-ai-composer-footer">
@@ -1943,15 +2123,97 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
     .dc-ai-slash-item:focus-visible {
       background: var(--dc-bg-selected);
     }
+
+    .dc-ai-composer.drag-over {
+      outline: 2px dashed var(--dc-accent);
+      outline-offset: -2px;
+      background: var(--dc-bg-surface-alt);
+    }
+
+    .dc-ai-chip.truncated {
+      border-color: var(--dc-warning);
+    }
+
+    .dc-ai-chip-trunc {
+      padding: 0 4px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-warning);
+      color: var(--dc-bg-editor);
+      font-size: 9.5px;
+      font-weight: 700;
+    }
+
+    .dc-ai-trunc-banner {
+      padding: 4px 8px;
+      margin-bottom: 4px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-warning);
+      color: var(--dc-warning);
+      font-size: 11px;
+    }
+
+    .dc-ai-preview-img {
+      max-width: 100%;
+      max-height: 140px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      margin-bottom: 6px;
+      object-fit: contain;
+    }
+
+    .dc-ai-history-drawer {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface);
+      max-height: 180px;
+      overflow-y: auto;
+    }
+
+    .dc-ai-history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .dc-ai-history-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .dc-ai-history-item {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 4px 6px;
+      border: 1px solid var(--dc-border-subtle);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-editor);
+      color: var(--dc-text);
+      font-family: var(--dc-font-ui);
+      font-size: 11px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .dc-ai-history-item:hover {
+      border-color: var(--dc-accent);
+    }
   `,
 })
 export class AiAssistantPanelComponent {
   protected readonly ai = inject(AiAssistantService);
+  protected readonly mentionPickerRef = viewChild(MentionPickerComponent);
 
   readonly workspaceRoot = input<string>('/workspace/dev-commander');
   readonly activeFilePath = input<string | null>(null);
   readonly activeSelection = input<string>('');
   readonly activeDiagnostic = input<string | null>(null);
+  readonly openTabPaths = input<readonly string[]>([]);
 
   readonly launchCliAgent = output<CliAgentLaunchRequest>();
   readonly insertCodeAtCaret = output<string>();
@@ -1977,6 +2239,32 @@ export class AiAssistantPanelComponent {
   protected readonly newMcpBearerEnv = signal<string>('');
   protected readonly newMcpHeaders = signal<string>('');
   protected readonly copyFeedback = signal<string | null>(null);
+  protected readonly mentionPickerOpen = signal<boolean>(false);
+  protected readonly mentionQuery = signal<string>('');
+  protected readonly mentionTriggerIndex = signal<number>(-1);
+  protected readonly composerDragOver = signal<boolean>(false);
+  protected readonly contextDrawerOpen = signal<boolean>(false);
+  protected readonly contextDrawerTab = signal<ContextDrawerTab>('rules');
+  protected readonly historySearchOpen = signal<boolean>(false);
+  protected readonly historySearchQuery = signal<string>('');
+
+  protected readonly formattedContextTokens = computed<string>(() =>
+    formatContextTokens(this.ai.totalContextTokens()),
+  );
+
+  protected readonly activeReferencedPaths = computed<readonly string[]>(() => {
+    const out: string[] = [];
+    const active = this.activeFilePath()?.trim();
+    if (active) {
+      out.push(active);
+    }
+    for (const item of this.ai.includedContextItems()) {
+      if (item.path) {
+        out.push(item.path);
+      }
+    }
+    return out;
+  });
 
   protected readonly matchingSlashPrompts = computed<readonly McpPromptInfo[]>(() => {
     const draft = this.draftPrompt().trim();
@@ -2178,26 +2466,168 @@ export class AiAssistantPanelComponent {
   protected attachActiveFile(): void {
     const path = this.activeFilePath()?.trim();
     if (!path) {
+      this.openMentionPickerManual();
       return;
     }
-    const fileName = path.split(/[\\/]/).pop() ?? path;
-    const content = this.activeSelection().trim() || `// Active file: ${path}`;
-    this.ai.addContextItem('openFile', `@file:${fileName}`, content, path, true);
+    void this.ai.resolveAndAttachMention({ kind: 'file', target: path });
   }
 
   protected attachActiveSymbol(): void {
     const snippet = this.activeSelection().trim();
-    if (!snippet) {
+    if (snippet) {
+      void this.ai.resolveAndAttachMention({
+        kind: 'selection',
+        target: this.activeFilePath(),
+        inlinePayload: snippet,
+      });
       return;
     }
-    this.ai.addContextItem('selection', '@symbol', snippet, this.activeFilePath(), true);
+    this.openMentionPickerManual();
   }
 
   protected attachGitDiff(): void {
-    const root = this.workspaceRoot().trim();
-    const snippet = this.activeSelection().trim();
-    const content = snippet || `// Working-tree diff context for ${root || 'workspace'}`;
-    this.ai.addContextItem('gitDiff', '@git-diff', content, root || null, true);
+    void this.ai.resolveAndAttachMention({ kind: 'gitDiff', target: 'workingTree' });
+  }
+
+  protected formatItemTokens(item: ContextItem): string {
+    return formatContextTokens(item.tokenEstimate ?? estimateContextTokens(item.content));
+  }
+
+  protected openMentionPickerManual(): void {
+    this.mentionQuery.set('');
+    this.mentionTriggerIndex.set(-1);
+    this.mentionPickerOpen.set(true);
+  }
+
+  protected closeMentionPicker(): void {
+    this.mentionPickerOpen.set(false);
+    this.mentionQuery.set('');
+    this.mentionTriggerIndex.set(-1);
+  }
+
+  protected toggleContextDrawer(tab: ContextDrawerTab): void {
+    if (this.contextDrawerOpen() && this.contextDrawerTab() === tab) {
+      this.contextDrawerOpen.set(false);
+      return;
+    }
+    this.contextDrawerTab.set(tab);
+    this.contextDrawerOpen.set(true);
+    void this.ai.refreshActiveRules(this.activeReferencedPaths());
+    void this.ai.refreshProjectMemories();
+  }
+
+  protected toggleHistorySearch(): void {
+    const next = !this.historySearchOpen();
+    this.historySearchOpen.set(next);
+    if (next) {
+      void this.ai.hydratePersistedChatSessions();
+    }
+  }
+
+  protected onHistorySearchInput(event: Event): void {
+    const q = (event.target as HTMLInputElement).value;
+    this.historySearchQuery.set(q);
+    void this.ai.searchPersistedChats(q);
+  }
+
+  protected async openSavedSession(sessionId: string): Promise<void> {
+    await this.ai.openPersistedChatSession(sessionId);
+    this.historySearchOpen.set(false);
+  }
+
+  protected onMentionPicked(request: ResolveMentionRequest): void {
+    const triggerIdx = this.mentionTriggerIndex();
+    if (triggerIdx >= 0) {
+      const current = this.draftPrompt();
+      const before = current.slice(0, triggerIdx).trimEnd();
+      this.draftPrompt.set(before ? `${before} ` : '');
+    }
+    this.closeMentionPicker();
+    const enriched: ResolveMentionRequest = {
+      ...request,
+      inlinePayload:
+        request.kind === 'selection' && !request.inlinePayload
+          ? this.activeSelection()
+          : request.kind === 'openTabs' && !request.inlinePayload && this.openTabPaths().length > 0
+            ? this.openTabPaths().join('\n')
+            : request.inlinePayload,
+      target:
+        request.kind === 'selection' && !request.target
+          ? (this.activeFilePath() ?? undefined)
+          : request.target,
+    };
+    void this.ai.resolveAndAttachMention(enriched);
+  }
+
+  protected onComposerDragOver(event: DragEvent): void {
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'copy';
+    }
+    this.composerDragOver.set(true);
+  }
+
+  protected onComposerDragLeave(): void {
+    this.composerDragOver.set(false);
+  }
+
+  protected onComposerDrop(event: DragEvent): void {
+    event.preventDefault();
+    this.composerDragOver.set(false);
+    const dt = event.dataTransfer;
+    if (!dt) {
+      return;
+    }
+    const dcPayload = parseDragContextPayload(dt.getData(DC_CONTEXT_DRAG_MIME));
+    if (dcPayload) {
+      void this.ai.attachDroppedContext(dcPayload);
+      return;
+    }
+    if (dt.files && dt.files.length > 0) {
+      for (const file of Array.from(dt.files)) {
+        if (file.type.startsWith('image/')) {
+          this.readAndAttachImageFile(file);
+        }
+      }
+      return;
+    }
+    const plain = dt.getData('text/plain').trim();
+    if (plain && !plain.includes('\n')) {
+      void this.ai.resolveAndAttachMention({ kind: 'file', target: plain });
+    }
+  }
+
+  protected onComposerPaste(event: ClipboardEvent): void {
+    const items = event.clipboardData?.items;
+    if (!items) {
+      return;
+    }
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          event.preventDefault();
+          this.readAndAttachImageFile(file);
+        }
+      }
+    }
+  }
+
+  private readAndAttachImageFile(file: File): void {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) {
+        return;
+      }
+      void this.ai.resolveAndAttachMention({
+        kind: 'image',
+        label: `@image:${file.name || 'pasted'}`,
+        inlinePayload: dataUrl,
+        mimeType: file.type || 'image/png',
+      });
+    };
+    reader.readAsDataURL(file);
   }
 
   protected inspectContext(item: ContextItem): void {
@@ -2221,10 +2651,27 @@ export class AiAssistantPanelComponent {
   }
 
   protected onPromptInput(event: Event): void {
-    this.draftPrompt.set((event.target as HTMLTextAreaElement).value);
+    const textarea = event.target as HTMLTextAreaElement;
+    const val = textarea.value;
+    this.draftPrompt.set(val);
+
+    const caret = textarea.selectionStart ?? val.length;
+    const prefix = val.slice(0, caret);
+    const match = /(?:^|\s)@([^\n]*)$/.exec(prefix);
+    if (match) {
+      const atIdx = prefix.lastIndexOf('@');
+      this.mentionTriggerIndex.set(atIdx);
+      this.mentionQuery.set(match[1] ?? '');
+      this.mentionPickerOpen.set(true);
+    } else if (this.mentionTriggerIndex() >= 0) {
+      this.closeMentionPicker();
+    }
   }
 
   protected onPromptKeydown(event: KeyboardEvent): void {
+    if (this.mentionPickerOpen() && this.mentionPickerRef()?.handleKeydown(event)) {
+      return;
+    }
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault();
       void this.sendDraft();

@@ -124,7 +124,21 @@ export interface ApiProviderConfig {
 }
 
 export type ContextItemKind =
-  'selection' | 'openFile' | 'diagnostics' | 'gitDiff' | 'terminalError' | 'projectRules';
+  | 'selection'
+  | 'openFile'
+  | 'folder'
+  | 'symbol'
+  | 'openTabs'
+  | 'diagnostics'
+  | 'gitDiff'
+  | 'commit'
+  | 'terminalError'
+  | 'testFailures'
+  | 'url'
+  | 'image'
+  | 'mcpResource'
+  | 'projectRules'
+  | 'projectMemory';
 
 export interface ContextItem {
   readonly id: string;
@@ -133,7 +147,168 @@ export interface ContextItem {
   readonly path: string | null;
   readonly content: string;
   readonly byteLen: number;
+  readonly tokenEstimate?: number;
+  readonly truncated?: boolean;
+  readonly originalBytes?: number | null;
+  readonly truncationNotice?: string | null;
+  readonly redactedSecrets?: number;
+  readonly mimeType?: string | null;
+  readonly imageBase64?: string | null;
   readonly included: boolean;
+}
+
+export type MentionKind =
+  | 'file'
+  | 'folder'
+  | 'symbol'
+  | 'selection'
+  | 'openTabs'
+  | 'gitDiff'
+  | 'commit'
+  | 'problems'
+  | 'terminal'
+  | 'testFailures'
+  | 'url'
+  | 'image'
+  | 'mcpResource';
+
+export interface ResolveMentionRequest {
+  readonly kind: MentionKind;
+  readonly target?: string | null;
+  readonly label?: string | null;
+  readonly inlinePayload?: string | null;
+  readonly mimeType?: string | null;
+  readonly maxBytes?: number | null;
+}
+
+export interface MentionCandidate {
+  readonly kind: MentionKind;
+  readonly target: string;
+  readonly label: string;
+  readonly detail: string;
+}
+
+export type RuleSourceKind =
+  | 'userGlobal'
+  | 'agentsMd'
+  | 'claudeMd'
+  | 'geminiMd'
+  | 'cursorRules'
+  | 'cursorRuleFile'
+  | 'copilotInstructions'
+  | 'gitHubInstructions';
+
+export interface UserRuleEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly content: string;
+  readonly globs: readonly string[];
+  readonly enabled: boolean;
+}
+
+export interface ActiveRuleEntry {
+  readonly id: string;
+  readonly sourceKind: RuleSourceKind;
+  readonly title: string;
+  readonly path: string;
+  readonly scope: string;
+  readonly matchReason: string;
+  readonly matchedGlob?: string | null;
+  readonly precedence: number;
+  readonly byteLen: number;
+  readonly tokenEstimate: number;
+  readonly truncated: boolean;
+  readonly truncationNotice?: string | null;
+  readonly content: string;
+}
+
+export interface ResolvedRulesReport {
+  readonly rules: readonly ActiveRuleEntry[];
+  readonly totalBytes: number;
+  readonly totalTokens: number;
+}
+
+export interface AiUsageMetrics {
+  readonly inputTokens?: number | null;
+  readonly outputTokens?: number | null;
+  readonly totalTokens?: number | null;
+  readonly cacheCreationInputTokens?: number | null;
+  readonly cacheReadInputTokens?: number | null;
+  readonly thinkingTokens?: number | null;
+  readonly estimatedCostUsd?: number | null;
+  readonly costKnown?: boolean | null;
+}
+
+export interface PersistedChatMessage {
+  readonly id: string;
+  readonly role: ChatRole;
+  readonly content: string;
+  readonly timestamp: string;
+  readonly blocks?: readonly ChatContentBlock[];
+  readonly usage?: AiUsageMetrics | null;
+}
+
+export interface PersistedChatSessionSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly workspaceRoot: string;
+  readonly providerId: string;
+  readonly model: string;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+  readonly messageCount: number;
+  readonly preview: string;
+}
+
+export interface PersistedChatSession {
+  readonly id: string;
+  readonly title: string;
+  readonly workspaceRoot: string;
+  readonly providerId: string;
+  readonly model: string;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+  readonly messages: readonly PersistedChatMessage[];
+}
+
+export interface ChatSearchHit {
+  readonly sessionId: string;
+  readonly sessionTitle: string;
+  readonly messageId: string;
+  readonly role: ChatRole;
+  readonly snippet: string;
+  readonly updatedAtMs: number;
+  readonly score: number;
+}
+
+export interface ProjectMemoryNote {
+  readonly id: string;
+  readonly slug: string;
+  readonly title: string;
+  readonly relPath: string;
+  readonly content: string;
+  readonly tags: readonly string[];
+  readonly source: string;
+  readonly updatedAtMs: number;
+  readonly byteLen: number;
+  readonly tokenEstimate: number;
+}
+
+export interface SaveProjectMemoryRequest {
+  readonly slug?: string | null;
+  readonly title: string;
+  readonly content: string;
+  readonly tags?: readonly string[];
+  readonly source?: string;
+}
+
+export interface MemoryProposal {
+  readonly id: string;
+  readonly suggestedSlug: string;
+  readonly title: string;
+  readonly content: string;
+  readonly tags: readonly string[];
+  readonly rationale: string;
 }
 
 export interface ContextBundle {
@@ -673,6 +848,47 @@ export interface AiBackendApi {
   getIdeMcpClientConfigSnippet?(
     clientKind: McpClientSnippetKind,
   ): Promise<IdeMcpClientConfigSnippet>;
+  // Context Engine (Prompt 016): Mentions, Multi-format Rules, Persistent Chat, Project Memory
+  resolveMention?(
+    workspaceRoot: string | null,
+    request: ResolveMentionRequest,
+  ): Promise<ContextItem>;
+  listMentionCandidates?(
+    workspaceRoot: string | null,
+    kind: MentionKind,
+    query: string,
+    limit?: number,
+  ): Promise<readonly MentionCandidate[]>;
+  resolveEffectiveRules?(
+    workspaceRoot: string | null,
+    referencedPaths: readonly string[],
+  ): Promise<ResolvedRulesReport>;
+  loadUserRules?(): Promise<readonly UserRuleEntry[]>;
+  saveUserRules?(rules: readonly UserRuleEntry[]): Promise<readonly UserRuleEntry[]>;
+  listChatSessions?(
+    workspaceRoot: string | null,
+    limit?: number,
+  ): Promise<readonly PersistedChatSessionSummary[]>;
+  loadChatSession?(
+    workspaceRoot: string | null,
+    sessionId: string,
+  ): Promise<PersistedChatSession | null>;
+  saveChatSession?(
+    workspaceRoot: string | null,
+    session: PersistedChatSession,
+  ): Promise<PersistedChatSessionSummary>;
+  deleteChatSession?(workspaceRoot: string | null, sessionId: string): Promise<boolean>;
+  searchChatSessions?(
+    workspaceRoot: string | null,
+    query: string,
+    limit?: number,
+  ): Promise<readonly ChatSearchHit[]>;
+  listProjectMemories?(workspaceRoot: string): Promise<readonly ProjectMemoryNote[]>;
+  saveProjectMemory?(
+    workspaceRoot: string,
+    request: SaveProjectMemoryRequest,
+  ): Promise<ProjectMemoryNote>;
+  deleteProjectMemory?(workspaceRoot: string, slug: string): Promise<boolean>;
 }
 
 export const AI_BACKEND_API = new InjectionToken<AiBackendApi>('DC_AI_BACKEND_API');

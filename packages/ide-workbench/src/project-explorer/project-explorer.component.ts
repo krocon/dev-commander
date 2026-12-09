@@ -2055,8 +2055,16 @@ export class ProjectExplorerComponent implements OnInit {
     }
     this.draggedRow = row;
     if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.effectAllowed = 'copyMove';
       event.dataTransfer.setData('text/plain', row.node.path);
+      event.dataTransfer.setData(
+        'application/x-dc-context',
+        JSON.stringify({
+          kind: row.node.isDir ? 'folder' : 'file',
+          path: row.node.path,
+          label: `${row.node.isDir ? '@folder' : '@file'}:${row.node.name}`,
+        }),
+      );
     }
   }
 

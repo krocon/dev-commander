@@ -27,6 +27,8 @@ import {
   CloneType,
   CodeMetricRow,
   DeadCodeRow,
+  EmbeddingConfig,
+  EmbeddingProviderKind,
   MetricsHotspotFilter,
 } from './analysis.models';
 import { CodeAnalysisService } from './code-analysis.service';
@@ -383,6 +385,154 @@ export interface AnalysisExportEvent {
                   aria-valuemax="100"
                 >
                   <div class="dc-an-progress-fill" [style.width.%]="store.indexProgressPct()"></div>
+                </div>
+              </div>
+
+              <!-- Semantic Index & Hybrid Retrieval (Prompt 016) -->
+              <div class="dc-an-card" data-testid="semantic-index-card">
+                <div class="dc-an-card-top">
+                  <div class="dc-an-row">
+                    <dc-icon
+                      name="sparkles"
+                      [tone]="store.semanticStatus().mode === 'hybrid' ? 'success' : 'accent'"
+                      [size]="14"
+                    />
+                    <span class="dc-an-card-title">Semantic Index &amp; Hybrid Retrieval</span>
+                    <span
+                      class="dc-an-pill"
+                      [class.dc-an-pill-ok]="store.semanticStatus().mode === 'hybrid'"
+                      data-testid="semantic-index-mode"
+                    >
+                      {{
+                        store.semanticStatus().mode === 'hybrid'
+                          ? 'Hybrid (FTS5 + Vectors + Graph)'
+                          : 'FTS5-only'
+                      }}
+                    </span>
+                  </div>
+                  <div class="dc-an-row">
+                    <button type="button" class="dc-an-btn" (click)="store.refreshSemanticStatus()">
+                      <dc-icon name="refresh" [size]="12" />
+                      <span>Refresh Status</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-an-btn dc-an-btn-accent"
+                      data-testid="rebuild-semantic-index-btn"
+                      [disabled]="store.isRebuildingSemantic()"
+                      (click)="onRebuildSemanticIndex()"
+                    >
+                      <dc-icon name="refresh" [size]="12" />
+                      <span>
+                        {{
+                          store.isRebuildingSemantic()
+                            ? 'Rebuilding...'
+                            : 'Rebuild Index (Index neu aufbauen)'
+                        }}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="dc-an-summary-grid">
+                  <div class="dc-an-stat">
+                    <span class="dc-an-stat-label">Code Chunks</span>
+                    <span class="dc-an-stat-value" data-testid="semantic-total-chunks">
+                      {{ store.semanticStatus().totalChunks }}
+                    </span>
+                  </div>
+                  <div class="dc-an-stat">
+                    <span class="dc-an-stat-label">Embedded Chunks</span>
+                    <span class="dc-an-stat-value" data-testid="semantic-embedded-chunks">
+                      {{ store.semanticStatus().embeddedChunks }}
+                    </span>
+                  </div>
+                  <div class="dc-an-stat">
+                    <span class="dc-an-stat-label">Model</span>
+                    <span class="dc-an-stat-value dc-an-mono">
+                      {{ store.semanticStatus().model || 'None (FTS5)' }}
+                    </span>
+                  </div>
+                  <div class="dc-an-stat">
+                    <span class="dc-an-stat-label">Exact Scan Cap</span>
+                    <span class="dc-an-stat-value">
+                      {{ store.semanticStatus().exactScanLimit }}
+                    </span>
+                  </div>
+                </div>
+
+                <p class="dc-an-muted" data-testid="semantic-status-reason">
+                  {{ store.semanticStatus().reason }}
+                </p>
+
+                @if (store.semanticError(); as semErr) {
+                  <p class="dc-an-muted" role="alert">{{ semErr }}</p>
+                }
+
+                <div class="dc-an-semantic-form">
+                  <label class="dc-an-field" for="dc-an-emb-provider">
+                    <span class="dc-an-stat-label">Embedding Provider</span>
+                    <select
+                      id="dc-an-emb-provider"
+                      class="dc-an-input"
+                      [value]="draftEmbeddingProvider()"
+                      (change)="onEmbeddingProviderChange($event)"
+                    >
+                      <option value="ollama">Local Ollama (Default)</option>
+                      <option value="disabled">Disabled (FTS5-only)</option>
+                      <option value="openAi">OpenAI Cloud (Requires Consent)</option>
+                      <option value="gemini">Google Gemini Cloud (Requires Consent)</option>
+                    </select>
+                  </label>
+                  <label class="dc-an-field" for="dc-an-emb-endpoint">
+                    <span class="dc-an-stat-label">Endpoint</span>
+                    <input
+                      id="dc-an-emb-endpoint"
+                      type="text"
+                      class="dc-an-input dc-an-mono"
+                      [value]="draftEmbeddingEndpoint()"
+                      (input)="onEmbeddingEndpointInput($event)"
+                    />
+                  </label>
+                  <label class="dc-an-field" for="dc-an-emb-model">
+                    <span class="dc-an-stat-label">Model</span>
+                    <input
+                      id="dc-an-emb-model"
+                      type="text"
+                      class="dc-an-input dc-an-mono"
+                      [value]="draftEmbeddingModel()"
+                      (input)="onEmbeddingModelInput($event)"
+                    />
+                  </label>
+                </div>
+
+                @if (
+                  draftEmbeddingProvider() === 'openAi' || draftEmbeddingProvider() === 'gemini'
+                ) {
+                  <label class="dc-an-check-pill" for="dc-an-emb-consent">
+                    <input
+                      id="dc-an-emb-consent"
+                      type="checkbox"
+                      [checked]="draftCloudConsent()"
+                      (change)="onCloudConsentChange($event)"
+                    />
+                    <span>
+                      Explicitly allow sending code chunks to
+                      {{ draftEmbeddingProvider() }} cloud embeddings API
+                    </span>
+                  </label>
+                }
+
+                <div class="dc-an-row">
+                  <button
+                    type="button"
+                    class="dc-an-btn"
+                    data-testid="save-embedding-config-btn"
+                    (click)="onSaveEmbeddingConfig()"
+                  >
+                    <dc-icon name="check" [size]="12" />
+                    <span>Save Embedding Settings</span>
+                  </button>
                 </div>
               </div>
 
@@ -787,6 +937,19 @@ export interface AnalysisExportEvent {
     .dc-an-muted {
       color: var(--dc-text-muted);
       font-size: 11px;
+      margin: 0;
+    }
+
+    .dc-an-semantic-form {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 6px;
+    }
+
+    .dc-an-field {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
     }
   `,
 })
@@ -810,6 +973,10 @@ export class CodeAnalysisPanelComponent {
   readonly selectedCloneIndex = signal<number>(0);
   readonly selectedDeadCodeIndex = signal<number>(0);
   readonly exportNotice = signal<string | null>(null);
+  readonly draftEmbeddingProvider = signal<EmbeddingProviderKind>('ollama');
+  readonly draftEmbeddingEndpoint = signal<string>('http://127.0.0.1:11434');
+  readonly draftEmbeddingModel = signal<string>('nomic-embed-text');
+  readonly draftCloudConsent = signal<boolean>(false);
 
   readonly selectedMetric = computed<CodeMetricRow | null>(() => {
     const list = this.store.filteredMetrics();
@@ -920,6 +1087,18 @@ export class CodeAnalysisPanelComponent {
     effect(() => {
       this.activeTab.set(this.initialTab());
     });
+    effect(() => {
+      const cfg = this.store.embeddingConfig();
+      this.draftEmbeddingProvider.set(cfg.provider);
+      this.draftEmbeddingEndpoint.set(cfg.endpoint);
+      this.draftEmbeddingModel.set(cfg.model);
+      this.draftCloudConsent.set(cfg.cloudEmbeddingsConsent);
+    });
+    effect(() => {
+      if (this.activeTab() === 'indexer') {
+        void this.store.refreshSemanticStatus();
+      }
+    });
   }
 
   tabBadge(tab: AnalysisPanelTab): number {
@@ -988,6 +1167,59 @@ export class CodeAnalysisPanelComponent {
   triggerInvalidateCaches(): void {
     this.store.invalidateCaches();
     this.invalidateCachesRequested.emit();
+  }
+
+  onEmbeddingProviderChange(event: Event): void {
+    const provider = (event.target as HTMLSelectElement).value as EmbeddingProviderKind;
+    this.draftEmbeddingProvider.set(provider);
+    if (provider === 'ollama') {
+      this.draftEmbeddingEndpoint.set('http://127.0.0.1:11434');
+      if (!this.draftEmbeddingModel() || this.draftEmbeddingModel().includes('embedding')) {
+        this.draftEmbeddingModel.set('nomic-embed-text');
+      }
+    } else if (provider === 'openAi') {
+      this.draftEmbeddingEndpoint.set('https://api.openai.com/v1');
+      this.draftEmbeddingModel.set('text-embedding-3-small');
+    } else if (provider === 'gemini') {
+      this.draftEmbeddingEndpoint.set('https://generativelanguage.googleapis.com/v1beta');
+      this.draftEmbeddingModel.set('text-embedding-004');
+    }
+  }
+
+  onEmbeddingEndpointInput(event: Event): void {
+    this.draftEmbeddingEndpoint.set((event.target as HTMLInputElement).value);
+  }
+
+  onEmbeddingModelInput(event: Event): void {
+    this.draftEmbeddingModel.set((event.target as HTMLInputElement).value);
+  }
+
+  onCloudConsentChange(event: Event): void {
+    this.draftCloudConsent.set((event.target as HTMLInputElement).checked);
+  }
+
+  async onSaveEmbeddingConfig(): Promise<void> {
+    const current = this.store.embeddingConfig();
+    const next: EmbeddingConfig = {
+      ...current,
+      provider: this.draftEmbeddingProvider(),
+      endpoint: this.draftEmbeddingEndpoint().trim(),
+      model: this.draftEmbeddingModel().trim(),
+      cloudEmbeddingsConsent: this.draftCloudConsent(),
+    };
+    await this.store.saveEmbeddingConfig(next);
+    this.exportNotice.set(`Saved embedding settings (${next.provider})`);
+  }
+
+  async onRebuildSemanticIndex(): Promise<void> {
+    try {
+      const st = await this.store.rebuildSemanticIndex();
+      this.exportNotice.set(
+        `Index rebuilt: ${st.totalChunks} chunks (${st.embeddedChunks} embedded, ${st.mode})`,
+      );
+    } catch (err) {
+      this.exportNotice.set(`Rebuild failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   private createRowSelectionOptions(

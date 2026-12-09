@@ -19,6 +19,11 @@ export interface LaunchDesktopAppOptions {
   readonly initialConfigFiles?: Readonly<Record<string, string>>;
   /** Optional extra environment variables passed to the launched desktop process (undefined removes a key). */
   readonly extraEnv?: Readonly<Record<string, string | undefined>>;
+  /**
+   * Optional pre-created config directory to reuse across restarts. When provided,
+   * `close()` does NOT remove this directory (caller owns cleanup).
+   */
+  readonly configDir?: string;
 }
 
 export interface DesktopAppSession {
@@ -262,7 +267,9 @@ async function launchViaDebugBridge(
         // ignore if already closing
       }
       await waitForProcessExit(child, 5_000);
-      fs.rmSync(configDir, { recursive: true, force: true });
+      if (!opts.configDir) {
+        fs.rmSync(configDir, { recursive: true, force: true });
+      }
     },
   };
 
@@ -449,7 +456,9 @@ async function launchViaTauriDriver(
         // ignore
       }
       await waitForProcessExit(driver, 5_000);
-      fs.rmSync(configDir, { recursive: true, force: true });
+      if (!opts.configDir) {
+        fs.rmSync(configDir, { recursive: true, force: true });
+      }
     },
   };
 
@@ -479,8 +488,9 @@ async function waitForWorkbenchBoot(session: DesktopAppSession): Promise<void> {
  */
 export async function launchDesktopApp(opts: LaunchDesktopAppOptions): Promise<DesktopAppSession> {
   const binaryPath = resolveDesktopDebugBinary();
-  const rawCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-e2e-cfg-'));
-  const configDir = fs.realpathSync(rawCfg);
+  const configDir = opts.configDir
+    ? fs.realpathSync(opts.configDir)
+    : fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-e2e-cfg-')));
   if (opts.initialConfigFiles) {
     for (const [relName, content] of Object.entries(opts.initialConfigFiles)) {
       const target = path.join(configDir, relName);

@@ -1007,6 +1007,19 @@ export class IdeWorkbenchController {
       : this.initialEditorBuffers.length;
   });
 
+  readonly openTabPaths = computed<readonly string[]>(() => {
+    const editor = this.editorRef();
+    if (editor && typeof editor.buffers === 'function') {
+      return editor
+        .buffers()
+        .map((buf) => buf.path ?? buf.title)
+        .filter((p): p is string => Boolean(p && p.trim().length > 0));
+    }
+    return this.files()
+      .map((f) => f.path)
+      .filter((p) => p.trim().length > 0);
+  });
+
   readonly showWelcomeScreen = computed<boolean>(
     () => this.activeEditorWorkspacePanel() === null && this.openEditorBufferCount() === 0,
   );

@@ -1,6 +1,12 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { DesktopRuntimeService } from '@dev-commander/ui-kit';
-import { ApiProviderConfig, DiscoveredModelsResult, ModelCatalogEntry } from '../ai/ai.models';
+import {
+  ApiProviderConfig,
+  ContextBundle,
+  ContextItem,
+  DiscoveredModelsResult,
+  ModelCatalogEntry,
+} from '../ai/ai.models';
 import { AgentSessionHubEvent, PendingSessionApproval } from './agent-sessions.models';
 import { AgentSessionsService } from './agent-sessions.service';
 import {
@@ -604,6 +610,29 @@ export class AiAgentService {
   readonly followLocationEvent = signal<AiAgentLocationEvent | null>(null);
   readonly diskFilesModified = signal<readonly AiDiskFileSyncEvent[]>([]);
   readonly acpAttachments = signal<readonly AcpPromptAttachment[]>([]);
+  readonly agentContextItems = signal<readonly ContextItem[]>([]);
+  readonly agentContextBundle = computed<ContextBundle>(() => {
+    const items = this.agentContextItems();
+    const totalBytes = items.filter((i) => i.included).reduce((sum, i) => sum + i.byteLen, 0);
+    return { items, totalBytes };
+  });
+
+  attachAgentContextItem(item: ContextItem): void {
+    this.agentContextItems.update((list) => [
+      ...list.filter((existing) => existing.id !== item.id),
+      item,
+    ]);
+  }
+
+  toggleAgentContextItem(id: string): void {
+    this.agentContextItems.update((list) =>
+      list.map((item) => (item.id === id ? { ...item, included: !item.included } : item)),
+    );
+  }
+
+  removeAgentContextItem(id: string): void {
+    this.agentContextItems.update((list) => list.filter((item) => item.id !== id));
+  }
   private activeAcpSessionId: string | null = null;
   private acpTurnCounter = 0;
 
@@ -2050,6 +2079,7 @@ export class AiAgentService {
           mode: this.agentMode(),
           resumeSessionId: existingSid,
           budget: this.budgetConfig(),
+          extraContext: this.agentContextBundle(),
         },
         (ev) => this.handleBackendAgentEvent(ev, ws),
       );

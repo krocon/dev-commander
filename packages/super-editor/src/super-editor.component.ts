@@ -7217,7 +7217,18 @@ export class SuperEditorComponent {
 
   onTabDragStart(event: DragEvent, bufferId: string): void {
     this.draggedTabId = bufferId;
-    event.dataTransfer?.setData('text/plain', bufferId);
+    const tab = this.buffers().find((b) => b.id === bufferId);
+    event.dataTransfer?.setData('text/plain', tab?.path ?? bufferId);
+    if (tab?.path) {
+      event.dataTransfer?.setData(
+        'application/x-dc-context',
+        JSON.stringify({
+          kind: 'file',
+          path: tab.path,
+          label: `@file:${tab.title}`,
+        }),
+      );
+    }
   }
 
   onTabDragOver(event: DragEvent): void {

@@ -5,10 +5,13 @@ import {
   CloneType,
   CodeMetricRow,
   DeadCodeRow,
+  EmbeddingConfig,
+  HybridSearchResult,
   IndexStatusSummary,
   MetricsHotspotFilter,
   MetricsSummary,
   MoveSymbolPreviewItem,
+  SemanticIndexStatus,
 } from './analysis.models';
 
 export interface BackendIndexProgressEvent {
@@ -71,6 +74,21 @@ export interface CodeAnalysisBackendApi {
   getWorkspaceMetrics(workspaceRoot: string): Promise<readonly CodeMetricRow[]>;
   getCodeClones(workspaceRoot: string, minTokens?: number): Promise<readonly CloneGroupRow[]>;
   getDeadCode(workspaceRoot: string): Promise<readonly DeadCodeRow[]>;
+  // Semantic Index, Embeddings & Hybrid Retrieval (Prompt 016)
+  getSemanticIndexStatus?(workspaceRoot: string): Promise<SemanticIndexStatus>;
+  loadEmbeddingConfig?(): Promise<EmbeddingConfig>;
+  saveEmbeddingConfig?(config: EmbeddingConfig): Promise<EmbeddingConfig>;
+  rebuildSemanticIndex?(
+    workspaceRoot: string,
+    onProgress: (event: BackendIndexProgressEvent) => void,
+  ): Promise<SemanticIndexStatus>;
+  hybridSearch?(
+    workspaceRoot: string,
+    query: string,
+    limit?: number,
+    pathPrefix?: string | null,
+    contextFiles?: readonly string[],
+  ): Promise<HybridSearchResult>;
 }
 
 export const CODE_ANALYSIS_BACKEND_API = new InjectionToken<CodeAnalysisBackendApi | null>(
@@ -465,6 +483,30 @@ export class CodeAnalysisService {
   readonly moveSymbolPreviews = signal<readonly MoveSymbolPreviewItem[]>(
     this.backend ? [] : INITIAL_MOVE_SYMBOL_PREVIEWS,
   );
+  readonly semanticStatus = signal<SemanticIndexStatus>({
+    mode: 'fts5Only',
+    provider: 'ollama',
+    model: 'nomic-embed-text',
+    cloudConsent: false,
+    totalChunks: 0,
+    embeddedChunks: 0,
+    pendingChunks: 0,
+    vectorDimensions: 0,
+    exactScanLimit: 50_000,
+    reason: this.backend
+      ? 'Open a workspace and run Rebuild Index to populate semantic chunks.'
+      : 'Browser preview mode: FTS5 + symbol + import-graph active (no local Ollama).',
+  });
+  readonly embeddingConfig = signal<EmbeddingConfig>({
+    provider: 'ollama',
+    endpoint: 'http://127.0.0.1:11434',
+    model: 'nomic-embed-text',
+    cloudEmbeddingsConsent: false,
+    batchSize: 32,
+  });
+  readonly isRebuildingSemantic = signal<boolean>(false);
+  readonly semanticError = signal<string | null>(null);
+  readonly lastHybridSearch = signal<HybridSearchResult | null>(null);
 
   resetWorkspace(): void {
     const prevRoot = this.workspaceRoot();
@@ -561,6 +603,7 @@ export class CodeAnalysisService {
     if (statsRes.status === 'fulfilled') {
       this.applyIndexStats(statsRes.value, 'Index up to date (SQLite WAL + FTS5)', workspaceRoot);
     }
+    void this.refreshSemanticStatus(workspaceRoot);
     if (metricsRes.status === 'fulfilled') {
       this.metrics.set(metricsRes.value);
     }
@@ -906,5 +949,146 @@ export class CodeAnalysisService {
   private nextId(prefix: string): string {
     this.seq += 1;
     return `${prefix}-${this.seq}`;
+  }
+
+  // --- Semantic Index, Embeddings & Hybrid Search (Prompt 016) ---
+  async refreshSemanticStatus(workspaceRoot?: string): Promise<SemanticIndexStatus> {
+    const root = (workspaceRoot ?? this.workspaceRoot()).trim();
+    if (this.backend?.loadEmbeddingConfig) {
+      try {
+        const cfg = await this.backend.loadEmbeddingConfig();
+        this.embeddingConfig.set(cfg);
+      } catch {
+        // Keep current config if unavailable.
+      }
+    }
+    if (!this.backend?.getSemanticIndexStatus || !root) {
+      return this.semanticStatus();
+    }
+    try {
+      const status = await this.backend.getSemanticIndexStatus(root);
+      this.semanticStatus.set(status);
+      this.semanticError.set(null);
+      return status;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.semanticError.set(msg);
+      return this.semanticStatus();
+    }
+  }
+
+  async saveEmbeddingConfig(config: EmbeddingConfig): Promise<EmbeddingConfig> {
+    this.semanticError.set(null);
+    if (!this.backend?.saveEmbeddingConfig) {
+      this.embeddingConfig.set(config);
+      this.semanticStatus.update((prev) => ({
+        ...prev,
+        provider: config.provider,
+        model: config.model,
+        cloudConsent: config.cloudEmbeddingsConsent,
+        mode:
+          config.provider === 'disabled' ||
+          ((config.provider === 'openAi' || config.provider === 'gemini') &&
+            !config.cloudEmbeddingsConsent)
+            ? 'fts5Only'
+            : prev.mode,
+        reason:
+          config.provider === 'disabled'
+            ? 'Embeddings disabled - using FTS5 + symbol + import-graph retrieval.'
+            : (config.provider === 'openAi' || config.provider === 'gemini') &&
+                !config.cloudEmbeddingsConsent
+              ? 'Cloud embeddings require explicit consent; using FTS5-only mode.'
+              : prev.reason,
+      }));
+      return config;
+    }
+    const saved = await this.backend.saveEmbeddingConfig(config);
+    this.embeddingConfig.set(saved);
+    await this.refreshSemanticStatus();
+    return saved;
+  }
+
+  async rebuildSemanticIndex(workspaceRoot?: string): Promise<SemanticIndexStatus> {
+    const root = (workspaceRoot ?? this.workspaceRoot()).trim();
+    this.isRebuildingSemantic.set(true);
+    this.semanticError.set(null);
+    try {
+      if (!this.backend?.rebuildSemanticIndex || !root) {
+        const cfg = this.embeddingConfig();
+        const simulated: SemanticIndexStatus = {
+          mode: 'fts5Only',
+          provider: cfg.provider,
+          model: cfg.model,
+          cloudConsent: cfg.cloudEmbeddingsConsent,
+          totalChunks: Math.max(this.indexedSymbols(), 12),
+          embeddedChunks: 0,
+          pendingChunks: Math.max(this.indexedSymbols(), 12),
+          vectorDimensions: 0,
+          exactScanLimit: 50_000,
+          reason: 'Browser preview mode: FTS5 + symbol + import-graph active (no local Ollama).',
+        };
+        this.semanticStatus.set(simulated);
+        return simulated;
+      }
+      const status = await this.backend.rebuildSemanticIndex(root, (ev) => {
+        this.indexStatus.update((prev) => ({
+          ...prev,
+          isIndexing: ev.phase !== 'complete',
+          indexedFiles: ev.processedFiles,
+          totalFiles: Math.max(ev.totalFiles, ev.processedFiles),
+          statusMessage:
+            ev.phase === 'embedding'
+              ? `Embedding chunks (${ev.processedFiles}) with ${ev.currentPath ?? this.embeddingConfig().model}...`
+              : `Rebuilding index (${ev.phase}): ${ev.processedFiles}/${ev.totalFiles}`,
+        }));
+      });
+      this.semanticStatus.set(status);
+      if (this.backend.getIndexStats && root) {
+        const st = await this.backend.getIndexStats(root);
+        this.indexStatus.update((prev) => ({
+          ...prev,
+          indexedFiles: st.indexedFiles,
+          totalFiles: Math.max(prev.totalFiles, st.indexedFiles),
+          indexedSymbols: st.totalSymbols,
+          indexedImports: st.totalImports,
+          isIndexing: false,
+          statusMessage: status.reason,
+        }));
+      }
+      return status;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.semanticError.set(msg);
+      throw err;
+    } finally {
+      this.isRebuildingSemantic.set(false);
+    }
+  }
+
+  async runHybridSearch(
+    query: string,
+    limit = 10,
+    pathPrefix?: string | null,
+    contextFiles?: readonly string[],
+  ): Promise<HybridSearchResult> {
+    const root = this.workspaceRoot().trim();
+    if (!this.backend?.hybridSearch || !root) {
+      const empty: HybridSearchResult = {
+        query,
+        mode: 'fts5Only',
+        model: this.embeddingConfig().model,
+        hits: [],
+        elapsedMs: 1,
+        totalChunks: this.semanticStatus().totalChunks,
+        embeddedChunks: this.semanticStatus().embeddedChunks,
+        ignoredFiltered: 0,
+        notice: 'Hybrid search requires an indexed workspace.',
+      };
+      this.lastHybridSearch.set(empty);
+      return empty;
+    }
+    const res = await this.backend.hybridSearch(root, query, limit, pathPrefix, contextFiles);
+    this.lastHybridSearch.set(res);
+    return res;
   }
 }

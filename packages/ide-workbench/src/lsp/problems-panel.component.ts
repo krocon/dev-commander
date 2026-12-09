@@ -229,7 +229,14 @@ const SEVERITY_CHIPS: readonly SeverityChipDescriptor[] = [
       </div>
 
       @if (lsp.selectedDiagnostic(); as selected) {
-        <aside class="dc-quickfix-bar" aria-label="Selected problem details and quick fixes">
+        <aside
+          class="dc-quickfix-bar"
+          aria-label="Selected problem details and quick fixes"
+          draggable="true"
+          data-testid="problems-drag-context"
+          title="Drag problem into AI Chat or Agent to attach as @problems context"
+          (dragstart)="onDiagnosticDragStart($event, selected)"
+        >
           <div class="dc-selected-meta">
             <span class="dc-selected-location">
               {{ formatFile(selected.uri) }}:{{ selected.range.start.line }}:{{
@@ -801,6 +808,25 @@ export class ProblemsPanelComponent implements OnInit {
 
   applyQuickFix(action: LspCodeAction): void {
     void this.lsp.applyQuickFix(action);
+  }
+
+  onDiagnosticDragStart(event: DragEvent, diagnostic: LspDiagnostic): void {
+    if (!event.dataTransfer) {
+      return;
+    }
+    const cleanPath = diagnostic.uri.replace(/^file:\/\//, '');
+    event.dataTransfer.effectAllowed = 'copy';
+    event.dataTransfer.setData('text/plain', `${cleanPath}:${diagnostic.range.start.line}`);
+    event.dataTransfer.setData(
+      'application/x-dc-context',
+      JSON.stringify({
+        kind: 'problems',
+        path: cleanPath,
+        line: diagnostic.range.start.line,
+        message: diagnostic.message,
+        label: `@problems:${this.formatFile(diagnostic.uri)}:${diagnostic.range.start.line}`,
+      }),
+    );
   }
 
   formatState(state: Parameters<typeof formatServerStateLabel>[0]): string {
