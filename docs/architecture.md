@@ -466,3 +466,47 @@ Die Teststrategie von Dev Commander trennt klar zwischen schnellen Logik-/Vertra
 | **4. Browser-UI & 24-Theme WCAG-AA AXE-Audit** | `pnpm test:e2e` (`e2e/*.spec.ts`, Projekt `web`) | Prueft visuelles Layout, Tastaturbedienung und Kontrast (WCAG AA) ueber alle 24 Themes im Browser-Modus. **Ersetzt keinen Desktop-IPC-Nachweis.** |
 | **5. Real-Tauri-Desktop-E2E (Workflows + KI-Routing + Agent-Loop v2 + ACP-Host + IDE-MCP + Agent Sessions + Context Engine + Next-Edit/KI-Git + LSP-Korrektheit + Sprachpakete/LSP-Registry + Editor-Performance & Large-Files + A11y/Bidi/Vim)** | `pnpm test:e2e:desktop` (`e2e/desktop/*.spec.ts`, Projekt `desktop`) | Startet das echte Tauri-Debug-Binary gegen kopierte Temp-Workspaces mit isolierter Temp-Config (`tauri-driver` auf Linux/Windows pro Push/PR, `desktop-e2e`-Bridge auf macOS naechtlich). Umfasst alle 23 gruenen Desktop-E2E-Tests: die 9 Kern-Workflows, Prompt `011`–`021` (inkl. `editor-performance.spec.ts`) sowie Prompt `022` (`a11y-bidi-vim.spec.ts`: synchrones `<textarea>` + `aria-live`, `.editorconfig`-Tab-Breiten 8/4/2 + Settings, Bidi-RTL + Trojan-Source-Badge und voller Rust-Vim-Workflow bis zum Disk-Save). |
 | **6. Release-Build & Bundle-Smoke-Tests** | `cargo check -p dev-commander-ide --release`, `.github/workflows/release.yml` | Beweist per `compile_error!`-Guard und Laufzeitprobe, dass Release-Bundles frei von `desktop-e2e`-Hooks sind, `dc --version` der Workspace-Version entspricht und die gebaute IDE-App stabil startet. |
+
+---
+
+## 11. Modulkarte, Schichtenregeln & Bundle-Architektur (Prompt 024)
+
+Jedes Paket unter `packages/*` (7 Pakete) und jeder Rust-Crate unter `crates/*` (23 Crates) besitzt eine eigene, knappe `README.md` mit Einstiegspunkten, Hauptmodulen, erlaubten Abhaengigkeiten und Testbefehlen.
+
+### 11.1 Erlaubter Import-DAG (durch `scripts/check-boundaries.mjs` erzwungen)
+
+| Schicht | Einheiten | Darf importieren | Darf NICHT importieren |
+|---|---|---|---|
+| **Leaf UI-Kit** | `packages/ui-kit` | Keine Workspace-Pakete | Alle anderen `@dev-commander/*`, `apps/*` |
+| **Standalone-Produktpakete** | `packages/super-editor`, `packages/shell-console` | `ui-kit` | `ide-workbench`, `tauri-adapters`, `apps/*` |
+| **Diff / Git Pakete** | `packages/file-compare` (`ui-kit`, `super-editor`), `packages/git-browser` (`ui-kit`, `file-compare`) | Nur angegebene Vorgaenger | `ide-workbench`, `tauri-adapters`, `apps/*` |
+| **Tauri-Adapter** | `packages/tauri-adapters` | `ui-kit`, `super-editor`, `file-compare`, `git-browser`, `shell-console` | `ide-workbench`, `apps/*` |
+| **IDE-Workbench** | `packages/ide-workbench` | `ui-kit`, `super-editor`, `file-compare`, `git-browser`, `shell-console` | `tauri-adapters`, `apps/*` |
+| **Standalone-Apps** | `apps/*-app` | `ui-kit`, zugehoeriges Produktpaket, `tauri-adapters` | `ide-workbench`, Geschwister-`apps/*` |
+| **Flaggschiff-IDE** | `apps/ide` | Alle 7 `@dev-commander/*`-Pakete | Andere `apps/*` |
+| **Tauri-freie Rust-Crates** | `crates/dc-*` (23 Crates) | Nur `dc-core` (+ explizite Domain-Vorgaenger laut `Cargo.toml`) | `tauri`, `apps/*` |
+| **Tauri IPC-Shell** | `apps/ide/src-tauri`, `apps/tauri-bridge` | `crates/dc-*`, `tauri` | Frontend-Dateien direkt |
+
+### 11.2 Modulkarte der modularisierten Kernsysteme
+
+| Bereich | Fassade / Einstiegspunkt | Zerlegte Untermodule & Verantwortlichkeiten |
+|---|---|---|
+| **IDE Domain-Backends (TS)** | `apps/ide/src/app/core/backend/tauri-domain-backends.ts` (Re-Export-Fassade) | 18 Domain-Dateien in `apps/ide/src/app/core/backend/domains/` (`ai-agent`, `ai`, `analysis-arch`, `backend-helpers`, `collab`, `database`, `debug`, `docker`, `extensions`, `http-client`, `lsp`, `marketplace`, `productivity-services`, `remote-k8s`, `security`, `test`, `web-profiler`, `workspace`). Alle DTOs stammen direkt aus `packages/tauri-adapters/src/generated/ipc-types.ts`. |
+| **Super-Editor (TS)** | `packages/super-editor/src/super-editor.component.ts` + `.html`/`.css` | `src/editor/` mit 12 komponenten-gebundenen Services (`editor-buffers`, `editor-render-state`, `editor-viewport-sync`, `editor-keyboard`, `editor-ime-input`, `editor-pointer`, `editor-completion`, `editor-intellisense`, `editor-ai-inline`, `editor-search-a11y`, `editor-menus-tabs`, `editor-effects.helper`) und 4 fokussierten Kind-Komponenten (`editor-primary-pane`, `editor-secondary-pane`, `editor-tab-bar`, `editor-status-strip`), gekoppelt ueber `SUPER_EDITOR_HOST` + Signals. Ergaenzt durch `editor-find-bar.component.ts`, `editor-deferred-overlays.component.ts`, `editor-backend.models.ts` + `src/in-memory/*`. |
+| **IDE-Workbench Controller (TS)** | `apps/ide/src/app/workbench/ide-workbench.controller.ts` | 14 fokussierte Domain-Services in `apps/ide/src/app/workbench/services/` (`workbench-runtime.state`, `workbench-computed`, `workbench-project`, `workbench-project-files`, `workbench-editor-tabs`, `workbench-editor-actions`, `workbench-navigation`, `workbench-git`, `workbench-run-debug`, `workbench-ai`, `workbench-tools`, `workbench-effects.helper`, `workbench-helpers`, `workbench-host.token`) + `lazy-workbench-services.ts` & `lazy-workbench-domain-facades.helper.ts`. Jeder Domain-Service registriert seine Actions ueber `registerActions(catalog)` im `ActionCatalogService`. |
+| **Git-Browser & File-Compare (TS)** | `packages/git-browser/src/git-browser.component.ts`, `packages/file-compare/src/file-compare.component.ts` | Git-Browser: `git-topbar`, `git-log-view`, `git-staging-view`, `git-worktrees-stash-view`, `git-file-history-tab`, `git-advanced-panels`, `git-modals`, `git-browser-ops.service`, `git-browser-staging-ai.service`, `git-graph.helper`, `git-changelist.helper`, `git-backend.fixtures`. File-Compare: `file-compare-toolbar`, `file-compare-diff-view`, `file-compare-merge-view`, `file-compare-folder-view`, `diff-merge.helper`, `diff-syntax.helper`. |
+| **Tauri IPC Commands (Rust)** | `apps/ide/src-tauri/src/commands/mod.rs` | Nach Domain geteilte Untermodule: `app_settings.rs`, `workspace_fs.rs`, `history_search.rs`, `git_diff.rs`, `docker_sql_ai_shell.rs`, `os_server_watch.rs`, `tests.rs` (unveraenderte `#[tauri::command]`-Namen & Signaturen; `pnpm ipc:check` + `pnpm ipc:types:check` 100% gruen). |
+| **Rust Core-Engines** | `crates/dc-ai/src/agent/mod.rs`, `crates/dc-debug/src/client/mod.rs`, `crates/dc-editor-core/src/ast/mod.rs`, `crates/dc-git/src/repo/mod.rs` | `dc-ai::agent` (`engine`, `policy`, `patch`, `ignore_redact`, `review_docs`, `mock_runner`, `tests`), `dc-debug::client` (`types`, `transport`, `dispatch`, `execution`, `inspection`, `tests`), `dc-editor-core::ast` (`types`, `helpers`, `parsers_code`, `parsers_markup`, `operations`, `tests`), `dc-git::repo` (`parsers`, `log_history`, `branches_remotes`, `staging_worktree`, `tests`). Volle API-Re-Export-Kompatibilitaet. |
+
+### 11.3 Lazy-Loading, Subpath-Entrypoints & Bundle-Budget
+
+- **Subpath-Exports fuer Tree-Shaking**: Startup-Pfade in `apps/ide` und `apps/*-app` importieren schlanke Entrypoints (`@dev-commander/super-editor/core`, `/token`, `/structured`, `@dev-commander/ide-workbench/tokens`, `@dev-commander/ui-kit/command-palette` usw.), damit `GuiExpert Table`, `StructuredEditorComponent`, Browser-Fakes (`*-in-memory`) und 16 Nicht-Startup-Domain-Services vollstaendig in Lazy-Chunks landen.
+- **On-Demand Service- & Backend-Aktivierung**: `LazyWorkbenchServices` (`apps/ide/src/app/workbench/services/lazy-workbench-services.ts`) + `WorkbenchServiceRegistry` (`packages/ide-workbench/src/runtime/lazy-service-registry.ts`) sowie `createLazyBackendProxy` (`packages/ui-kit/src/runtime/lazy-backend.ts`) laden schwere Panels, Backends und Services erst bei Bedarf, erhalten aber volle synchrone Signal- und `TestBed`-Kompatibilitaet.
+- **Verbindliches Budget**: `apps/ide/angular.json` erzwingt `initial`: `maximumWarning: "1.48MB"`, `maximumError: "1.5MB"` (bei realem Initial-Total von `1.47 MB` raw / `291 kB` transfer, Initial-JS `1.38 MB`) und `anyComponentStyle`: `16 kB` / `24 kB` mit **0 Budget-Warnungen** ueber alle 5 Apps (`pnpm build:all`).
+- **Kaltstart-Benchmark**: `node scripts/measure-cold-start.mjs` misst reproduzierbar ueber 3 Kaltstarts des echten Tauri-Binaries `bridgeReadyMs`, `interactiveMs`, `loadEventEndMs` und `perfNowMs`.
+
+### 11.4 1.000-Zeilen-Dateigroessen-Gate (`scripts/check-boundaries.mjs`)
+
+- `pnpm boundaries:check` prueft zusaetzlich zum Import-DAG jede Produktiv-Quelldatei unter `packages/**/*.ts`, `apps/**/*.ts` (ohne `*.spec.ts`, `*.test.ts`, `*.d.ts`, `packages/tauri-adapters/src/generated/**`) sowie `crates/**/*.rs` und `apps/**/*.rs` (ohne `*/tests/**`, `*/tests.rs`, `*/benches/**`).
+- **Harte Obergrenze**: `1.000 Zeilen`. Keine neue Datei darf > 1.000 Zeilen entstehen.
+- **Abnehmende Alt-Allowlist (`scripts/file-size-allowlist.json`)**: Ausschliesslich vorbestehende Altdateien sind mit exaktem Einzel-Cap eingetragen (keine der 11 Ziel-Dateien aus Prompt 024 ist enthalten). Waechst eine Allowlist-Datei ueber ihr Cap oder sinkt unter 1.000 Zeilen ohne aus der Allowlist entfernt zu werden, schlaegt das Gate sofort fehl.
