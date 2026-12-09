@@ -164,6 +164,7 @@ import {
   TauriMarketplaceBackend,
   TauriProductivityBackend,
   TauriProfilerBackend,
+  TauriReleaseTrustBackend,
   TauriRemoteK8sBackend,
   TauriSecurityCenterBackend,
   TauriTestBackend,
@@ -1528,5 +1529,72 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
       true,
     );
     expect(approved.workspaceTrusted).toBe(true);
+  });
+
+  it('35. TauriReleaseTrustBackend maps Rust updater & crash-report fixtures across all 10 commands', async () => {
+    const rt = RUST_IPC_CONTRACT_FIXTURES.releaseTrust;
+    mockTauri((cmd) => {
+      switch (cmd) {
+        case 'release_get_settings':
+        case 'release_save_settings':
+          return rt.statusSnapshot;
+        case 'updater_check':
+          return rt.checkOutcome;
+        case 'updater_verify_and_stage':
+          return rt.stageResult;
+        case 'updater_install_and_restart':
+          return rt.installOutcome;
+        case 'crash_report_record_webview_error':
+          return rt.crashSummary;
+        case 'crash_report_list':
+          return [rt.crashSummary];
+        case 'crash_report_preview':
+          return rt.crashPreview;
+        case 'crash_report_export':
+          return rt.crashExport;
+        case 'crash_report_delete':
+          return true;
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    const backend = new TauriReleaseTrustBackend();
+    const status = await backend.getSettings();
+    expect(status.currentVersion).toBe('1.0.0');
+    expect(status.settings.usageTelemetryOptIn).toBe(false);
+
+    const saved = await backend.saveSettings(status.settings);
+    expect(saved.activeEndpoint).toContain('github.com/krocon/dev-commander');
+
+    const check = await backend.checkForUpdate(true);
+    expect(check.status).toBe('available');
+    expect(check.availableVersion).toBe('1.1.0');
+
+    const staged = await backend.verifyAndStageUpdate(check);
+    expect(staged.verified).toBe(true);
+
+    const installed = await backend.installAndRestart('1.1.0', 'hotExitSnapshot');
+    expect(installed.installed).toBe(true);
+    expect(installed.hotExitSavedCount).toBe(1);
+
+    const rec = await backend.recordWebViewError({
+      source: 'webViewError',
+      message: 'err',
+      stack: 'stack',
+      context: 'ctx',
+    });
+    expect(rec.id).toBe(rt.crashSummary.id);
+
+    const list = await backend.listCrashReports();
+    expect(list.length).toBe(1);
+
+    const preview = await backend.previewCrashReport(rec.id);
+    expect(preview.scrubbedFields.length).toBeGreaterThan(0);
+
+    const exported = await backend.exportCrashReport(rec.id, false);
+    expect(exported.reportId).toBe(rec.id);
+
+    expect(await backend.deleteCrashReport(rec.id)).toBe(true);
   });
 });
