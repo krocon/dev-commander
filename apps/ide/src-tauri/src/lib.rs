@@ -6,6 +6,7 @@ compile_error!("The `desktop-e2e` feature must never be enabled in release build
 
 mod acp_commands;
 mod ai_commands;
+mod backend_connection;
 #[cfg(test)]
 mod command_manifest;
 mod commands;

@@ -17,6 +17,7 @@ pub mod packages;
 pub mod profiles;
 pub mod recovery;
 pub mod refactor;
+pub mod remote_trust;
 pub mod scratches;
 pub mod search;
 pub mod security;
@@ -116,6 +117,10 @@ pub use recovery::{
 pub use refactor::{
     ImportUpdateEdit, SafeDeleteReport, SafeDeleteUsage, SafeMovePreview, apply_safe_move_file,
     check_safe_delete, preview_safe_move_file,
+};
+pub use remote_trust::{
+    REMOTE_TRUST_SCHEME_PREFIX, build_remote_trust_uri, is_remote_trust_uri,
+    normalize_remote_trust_uri, remote_trust_uri_is_same_or_descendant,
 };
 pub use scratches::{
     SCRATCHES_DIR_NAME, ScratchFileEntry, create_scratch_file, delete_scratch_file, list_scratches,

@@ -217,9 +217,16 @@ pub fn is_workspace_capability_allowed(
 const MAX_TRUST_SYMLINK_HOPS: u8 = 32;
 
 fn normalize_trust_path(path: &Path) -> DcResult<String> {
+    if let Some(raw) = path.to_str()
+        && crate::remote_trust::is_remote_trust_uri(raw)
+    {
+        return crate::remote_trust::normalize_remote_trust_uri(raw);
+    }
     let resolved = normalize_trust_path_depth(path, 0)?;
-    let unified = resolved.to_string_lossy().replace('\\', "/");
-    Ok(normalize_trust_path_str(&unified, cfg!(windows)))
+    Ok(normalize_trust_path_str(
+        &resolved.to_string_lossy().replace('\\', "/"),
+        cfg!(windows),
+    ))
 }
 
 fn normalize_trust_path_depth(path: &Path, depth: u8) -> DcResult<PathBuf> {
@@ -313,47 +320,10 @@ fn normalize_trust_path_depth(path: &Path, depth: u8) -> DcResult<PathBuf> {
     Ok(resolved)
 }
 
-/// Normalizes a trust path string: strips Windows verbatim UNC prefixes (`\\?\` / `//?/`),
-/// normalizes separators, and applies case-folding when `case_insensitive` is `true` (Windows).
-pub fn normalize_trust_path_str(raw: &str, case_insensitive: bool) -> String {
-    let mut s = raw.replace('\\', "/");
-    if let Some(rest) = s
-        .strip_prefix("//?/UNC/")
-        .or_else(|| s.strip_prefix("//?/unc/"))
-    {
-        s = format!("//{rest}");
-    } else if let Some(rest) = s.strip_prefix("//?/") {
-        s = rest.to_string();
-    }
-    let trimmed = s.trim_end_matches('/');
-    let out = if trimmed.is_empty() {
-        "/".to_string()
-    } else {
-        trimmed.to_string()
-    };
-    if case_insensitive {
-        out.to_ascii_lowercase()
-    } else {
-        out
-    }
-}
+pub use crate::remote_trust::normalize_trust_path_str;
 
 fn path_is_same_or_descendant(candidate: &str, ancestor: &str) -> bool {
-    let cand_norm = normalize_trust_path_str(candidate, cfg!(windows));
-    let anc_norm = normalize_trust_path_str(ancestor, cfg!(windows));
-    if cand_norm.split('/').any(|seg| seg == "..") || anc_norm.split('/').any(|seg| seg == "..") {
-        return false;
-    }
-    let anc = anc_norm.trim_end_matches('/');
-    if anc.is_empty() {
-        return cand_norm.starts_with('/');
-    }
-    if cand_norm == anc {
-        return true;
-    }
-    cand_norm
-        .strip_prefix(anc)
-        .is_some_and(|rest| rest.starts_with('/'))
+    crate::remote_trust::trust_path_is_same_or_descendant(candidate, ancestor)
 }
 
 // ---------------------------------------------------------------------------
