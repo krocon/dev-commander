@@ -31,12 +31,14 @@ use crate::read_only_encoding::{
 use crate::semantic::{
     SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType, merge_semantic_over_syntax,
 };
+use crate::text_safety::{TextSafetyFinding, line_has_rtl, scan_line_text_safety};
 use crate::treesitter::{
     BackgroundParseJob, EnclosingBlockRange, IncrementalTsState, ts_compute_bracket_color_spans,
     ts_enclosing_block, ts_highlight_line,
 };
+use crate::vim::{VimKeyInput, VimKeyResponse, VimState, VimStatusDto, process_vim_key};
 use crate::vscode_ops::CaseTransformKind;
-use dc_core::{DcError, DcErrorCode, DcResult};
+use dc_core::{DcError, DcErrorCode, DcResult, EditorConfigProps};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -186,6 +188,9 @@ pub struct FrameLine {
     /// Full Unicode scalar length of this line (independent of horizontal viewport clipping).
     #[serde(default)]
     pub raw_length: usize,
+    /// `true` when the visible line contains strong right-to-left script characters (Arabic/Hebrew).
+    #[serde(default)]
+    pub has_rtl: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub runnable_script: Option<String>,
@@ -244,6 +249,9 @@ pub struct ViewportFrame {
     #[ts(optional = nullable)]
     pub language_pack_id: Option<String>,
     pub indent_style: IndentStyle,
+    /// Visual tab-stop width in columns (`1..=16`, default from `indent_style.size` or `.editorconfig` `tab_width`).
+    #[serde(default = "default_tab_size")]
+    pub tab_size: u8,
     /// Primary caret head position (kept for direct status bar & backwards compatibility).
     pub caret: EditorPosition,
     pub carets: Vec<Caret>,
@@ -264,6 +272,17 @@ pub struct ViewportFrame {
     /// Rust-authoritative graded large-file degradation profile.
     #[serde(default)]
     pub large_file_profile: LargeFileProfile,
+    /// Trojan-Source Bidi controls, invisible chars, and mixed-script homoglyphs in visible lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_safety_findings: Vec<TextSafetyFinding>,
+    /// Active Vim modal status when Vim mode is enabled on this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub vim_state: Option<VimStatusDto>,
+}
+
+const fn default_tab_size() -> u8 {
+    2
 }
 
 /// Incremental derived viewport data pushed asynchronously from Rust over `tauri::ipc::Channel`
@@ -326,11 +345,30 @@ pub fn minimap_slice_from_rope(rope: &ropey::Rope, max_samples: usize) -> Vec<St
     out
 }
 
-/// Computes terminal/monospace display column width of `text` using Unicode grapheme clusters.
+/// Computes terminal/monospace display column width of `text` using Unicode grapheme clusters
+/// and tab-stop expansion at `tab_size` columns starting from `start_visual_col`.
+pub fn grapheme_display_width_with_tab(
+    text: &str,
+    start_visual_col: usize,
+    tab_size: usize,
+) -> usize {
+    let step = tab_size.max(1);
+    let mut col = start_visual_col;
+    for g in text.graphemes(true) {
+        if g == "\t" {
+            col += step - (col % step);
+        } else {
+            col += g.width();
+        }
+    }
+    col.saturating_sub(start_visual_col)
+}
+
+/// Computes terminal/monospace display column width of `text` using Unicode grapheme clusters
+/// (defaults to 4-column tab stops for backwards compatibility; use
+/// [`grapheme_display_width_with_tab`] for session-configured tab width).
 pub fn grapheme_display_width(text: &str) -> usize {
-    text.graphemes(true)
-        .map(|g| if g == "\t" { 4 } else { g.width() })
-        .sum()
+    grapheme_display_width_with_tab(text, 0, 4)
 }
 
 /// Advances 1-based scalar column `col_1based` to the next grapheme boundary within `line`.
@@ -512,6 +550,7 @@ pub struct EditorSession {
     pub(crate) scroll: ScrollOffset,
     pub(crate) secondary_scroll: ScrollOffset,
     pub(crate) indent_style: IndentStyle,
+    pub(crate) tab_size: u8,
     pub(crate) highlighter: Highlighter,
     pub(crate) ts_state: IncrementalTsState,
     pub(crate) decorations: DecorationStore,
@@ -521,6 +560,8 @@ pub struct EditorSession {
     pub(crate) fold_ranges: Vec<FoldRange>,
     pub(crate) fold_ranges_rev: Option<u64>,
     pub(crate) semantic_tokens: Vec<SemanticTokenSpan>,
+    pub(crate) vim: VimState,
+    pub(crate) ignored_spell_words: BTreeSet<String>,
 }
 
 impl EditorSession {
@@ -556,6 +597,7 @@ impl EditorSession {
             scroll: ScrollOffset::default(),
             secondary_scroll: ScrollOffset::default(),
             indent_style,
+            tab_size: indent_style.size.clamp(1, 16),
             highlighter: Highlighter::new(language),
             ts_state,
             decorations: DecorationStore::new(),
@@ -565,6 +607,8 @@ impl EditorSession {
             fold_ranges: Vec::new(),
             fold_ranges_rev: None,
             semantic_tokens: Vec::new(),
+            vim: VimState::default(),
+            ignored_spell_words: BTreeSet::new(),
         }
     }
 
@@ -1354,7 +1398,115 @@ impl EditorSession {
     }
 
     pub fn set_indent_style(&mut self, indent_style: IndentStyle) {
-        self.indent_style = indent_style;
+        let clamped_size = indent_style.size.clamp(1, 16);
+        self.indent_style = IndentStyle {
+            use_tabs: indent_style.use_tabs,
+            size: clamped_size,
+        };
+        self.tab_size = clamped_size;
+    }
+
+    pub fn tab_size(&self) -> u8 {
+        self.tab_size.clamp(1, 16)
+    }
+
+    pub fn set_tab_size(&mut self, tab_size: u8) {
+        let clamped = tab_size.clamp(1, 16);
+        self.tab_size = clamped;
+        self.indent_style.size = clamped;
+    }
+
+    /// Applies resolved `.editorconfig` indentation, tab width, and line ending settings.
+    pub fn apply_editorconfig(&mut self, props: &EditorConfigProps) {
+        if let Some(ref style) = props.indent_style {
+            self.indent_style.use_tabs = style.eq_ignore_ascii_case("tab");
+        }
+        if let Some(indent_size) = props.indent_size {
+            self.indent_style.size = (indent_size.clamp(1, 16)) as u8;
+            if props.tab_width.is_none() {
+                self.tab_size = self.indent_style.size;
+            }
+        }
+        if let Some(tab_width) = props.tab_width {
+            self.tab_size = (tab_width.clamp(1, 16)) as u8;
+            if props.indent_size.is_none() {
+                self.indent_style.size = self.tab_size;
+            }
+        }
+        if let Some(ref eol) = props.end_of_line {
+            match eol.to_ascii_lowercase().as_str() {
+                "crlf" => self.document.set_line_ending(LineEnding::Crlf),
+                "lf" => self.document.set_line_ending(LineEnding::Lf),
+                _ => {}
+            }
+        }
+    }
+
+    /// Computes the 1-based visual display column at `pos`, expanding tabs using `self.tab_size()`.
+    #[must_use]
+    pub fn visual_column_at(&self, pos: EditorPosition) -> usize {
+        let line_idx = pos
+            .line
+            .saturating_sub(1)
+            .min(self.line_count().saturating_sub(1));
+        let col0 = pos.column.saturating_sub(1);
+        let prefix = self.document.line_prefix_chars(line_idx, col0);
+        grapheme_display_width_with_tab(&prefix, 0, usize::from(self.tab_size())) + 1
+    }
+
+    pub fn vim_enabled(&self) -> bool {
+        self.vim.enabled
+    }
+
+    pub fn set_vim_enabled(&mut self, enabled: bool) {
+        self.vim.set_enabled(enabled);
+    }
+
+    pub fn vim_status(&self) -> VimStatusDto {
+        self.vim.status_dto()
+    }
+
+    pub fn handle_vim_key(
+        &mut self,
+        input: &VimKeyInput,
+        first_line: usize,
+        visible_rows: usize,
+        first_col: usize,
+        visible_cols: usize,
+    ) -> VimKeyResponse {
+        process_vim_key(
+            self,
+            input,
+            first_line,
+            visible_rows,
+            first_col,
+            visible_cols,
+        )
+    }
+
+    pub fn ignore_spell_word(&mut self, word: &str) {
+        let clean = word.trim().to_lowercase();
+        if !clean.is_empty() {
+            self.ignored_spell_words.insert(clean);
+        }
+    }
+
+    pub fn ignored_spell_words(&self) -> &BTreeSet<String> {
+        &self.ignored_spell_words
+    }
+
+    /// Replaces character range `[start_char, end_char)` directly via `apply_document_edits`.
+    pub fn replace_char_range(
+        &mut self,
+        start_char: usize,
+        end_char: usize,
+        replacement: &str,
+        coalesce: CoalesceKind,
+    ) {
+        self.apply_document_edits(
+            vec![(start_char, end_char, replacement.to_owned())],
+            coalesce,
+        );
     }
 
     pub fn virtual_space(&self) -> bool {
@@ -1629,15 +1781,20 @@ impl EditorSession {
     }
 
     pub fn undo(&mut self) -> bool {
+        self.undo_returning_start_char().is_some()
+    }
+
+    /// Undoes the latest transaction and returns the earliest char offset of the restored edit
+    /// so modal editors (Vim `u`) can position the caret at the start of the restored change.
+    pub fn undo_returning_start_char(&mut self) -> Option<usize> {
         if self.read_only {
-            return false;
+            return None;
         }
         let sec = self.snapshot_secondary_char_offsets();
-        let Some(deltas) = self.document.undo() else {
-            return false;
-        };
+        let deltas = self.document.undo()?;
+        let earliest = deltas.iter().map(|d| d.0).min().unwrap_or(0);
         self.sync_after_history_deltas(&deltas, sec);
-        true
+        Some(earliest)
     }
 
     pub fn redo(&mut self) -> bool {
@@ -1790,7 +1947,9 @@ impl EditorSession {
         let mut lines = Vec::with_capacity(visible_rows);
         let mut spans = Vec::with_capacity(visible_rows);
         let mut colors = Vec::new();
+        let mut text_safety_findings = Vec::new();
         let mut max_line_cols = 0_usize;
+        let active_tab_size = usize::from(self.tab_size());
 
         let mut line_idx = start_idx;
         let mut last_rendered_idx = start_idx;
@@ -1827,7 +1986,15 @@ impl EditorSession {
             } else {
                 String::new()
             };
-            let display_width = grapheme_display_width(&visible_text);
+            let display_width = grapheme_display_width_with_tab(&visible_text, 0, active_tab_size);
+            let has_rtl = line_has_rtl(&visible_text);
+            if !visible_text.is_ascii() {
+                text_safety_findings.extend(scan_line_text_safety(
+                    line_number,
+                    &visible_text,
+                    first_col,
+                ));
+            }
 
             let has_semantics = !self.semantic_tokens.is_empty();
             let (line_spans, next_state) = if raw_len <= MAX_FULL_LINE_LEX_CHARS {
@@ -1985,6 +2152,7 @@ impl EditorSession {
                 text: visible_text,
                 display_width,
                 raw_length: raw_len,
+                has_rtl,
                 runnable_script,
             });
             spans.push(line_spans);
@@ -2049,6 +2217,7 @@ impl EditorSession {
                 .map(str::to_owned)
                 .or_else(|| pack_id_for_language_id(self.language()).map(str::to_owned)),
             indent_style: self.indent_style,
+            tab_size: self.tab_size(),
             caret: primary_head,
             carets: self.carets.clone(),
             lines,
@@ -2059,6 +2228,8 @@ impl EditorSession {
             matching_bracket,
             viewport_brackets,
             large_file_profile,
+            text_safety_findings,
+            vim_state: self.vim.enabled.then(|| self.vim.status_dto()),
         }
     }
 }
@@ -2648,5 +2819,50 @@ mod tests {
         assert_eq!(lua_session.indent_style().size, 2);
         assert!(toggle_line_comment(&mut lua_session));
         assert!(lua_session.document().text().starts_with("-- local x = 1"));
+    }
+
+    #[test]
+    fn configurable_tab_width_2_4_8_updates_display_width_visual_columns_and_editorconfig() {
+        let mut session = EditorSession::from_text("\tlet x = 1;\nab\tc");
+
+        for (tab_width, expected_line1_w, expected_line2_col) in
+            [(2_u8, 12, 5), (4_u8, 14, 5), (8_u8, 18, 9)]
+        {
+            session.set_tab_size(tab_width);
+            let frame = session.viewport_frame(1, 5, 0, 80);
+            assert_eq!(frame.tab_size, tab_width);
+            assert_eq!(frame.lines[0].display_width, expected_line1_w);
+            // Line 2 is `ab\tc`: column 4 (after `\t`) snaps to next tab stop multiple + 1.
+            assert_eq!(
+                session.visual_column_at(EditorPosition::new(2, 4)),
+                expected_line2_col
+            );
+        }
+
+        let props = EditorConfigProps {
+            indent_style: Some("tab".to_owned()),
+            indent_size: Some(4),
+            tab_width: Some(8),
+            end_of_line: Some("crlf".to_owned()),
+            ..EditorConfigProps::default()
+        };
+        session.apply_editorconfig(&props);
+        assert!(session.indent_style().use_tabs);
+        assert_eq!(session.indent_style().size, 4);
+        assert_eq!(session.tab_size(), 8);
+        assert_eq!(session.line_ending(), LineEnding::Crlf);
+    }
+
+    #[test]
+    fn viewport_frame_flags_rtl_lines_and_trojan_source_findings() {
+        let src = "const ok = 1;\nconst rtl = \"مرحبا\";\nconst bad = \"\u{202E}admin\";\n";
+        let session = EditorSession::from_text(src);
+        let frame = session.viewport_frame(1, 10, 0, 120);
+        assert!(!frame.lines[0].has_rtl);
+        assert!(frame.lines[1].has_rtl);
+        assert!(!frame.lines[2].has_rtl);
+        assert_eq!(frame.text_safety_findings.len(), 1);
+        assert_eq!(frame.text_safety_findings[0].line_number, 3);
+        assert_eq!(frame.text_safety_findings[0].code_point, "U+202E");
     }
 }

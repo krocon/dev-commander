@@ -24,11 +24,14 @@ pub mod search;
 pub mod semantic;
 pub mod session;
 pub mod snippets;
+pub mod spellcheck;
 pub mod ssr;
 pub mod statement_complete;
 pub mod sticky;
 pub mod structured;
+pub mod text_safety;
 pub mod treesitter;
+pub mod vim;
 pub mod vscode_ops;
 pub mod web_studio;
 
@@ -121,20 +124,31 @@ pub use semantic::{
 pub use session::{
     BatchTextEdit, Caret, EditorDerivedEvent, EditorSession, EditorSessionHandle,
     EditorSessionStore, FrameLine, FrameSpan, IndentStyle, ScrollOffset, ViewportFrame,
-    grapheme_display_width, minimap_slice_from_rope, next_grapheme_col, prev_grapheme_col,
-    slice_visible_columns,
+    grapheme_display_width, grapheme_display_width_with_tab, minimap_slice_from_rope,
+    next_grapheme_col, prev_grapheme_col, slice_visible_columns,
 };
 pub use snippets::{
     LiveTemplateEntry, ParsedSnippet, SnippetContext, SnippetTabstopGroup, SnippetTabstopRange,
     load_user_live_templates, parse_snippet, save_user_live_templates,
 };
+pub use spellcheck::{
+    SPELLCHECK_DICTIONARY_FILE, SpellIssue, add_user_spell_word, check_session_spelling,
+    damerau_levenshtein, load_user_spell_dictionary, save_user_spell_dictionary,
+};
 pub use ssr::{SsrMatch, structural_replace, structural_search};
 pub use statement_complete::{StatementCompletionEdit, complete_current_statement};
 pub use sticky::{StickyLine, compute_sticky_lines};
+pub use text_safety::{
+    TextSafetyFinding, TextSafetyIssueKind, is_rtl_char, line_has_rtl, scan_line_text_safety,
+};
 pub use treesitter::{
     BackgroundParseJob, EnclosingBlockRange, IncrementalTsState, MAX_TREESITTER_BYTES,
-    parse_rope_snapshot_cancellable, parse_with_tree_sitter, ts_compute_bracket_color_spans,
-    ts_enclosing_block, ts_highlight_line, ts_language_for,
+    TsTextObjectKind, parse_rope_snapshot_cancellable, parse_with_tree_sitter,
+    ts_compute_bracket_color_spans, ts_enclosing_block, ts_highlight_line, ts_language_for,
+    ts_text_object_char_range,
+};
+pub use vim::{
+    VimHostAction, VimKeyInput, VimKeyResponse, VimMode, VimState, VimStatusDto, process_vim_key,
 };
 pub use vscode_ops::{
     CaseTransformKind, MoveDirection, MoveGranularity, add_cursor_above, add_cursor_below,

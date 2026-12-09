@@ -47,6 +47,7 @@ pub use editor_tabs::{
 };
 pub use editorconfig::{
     EDITORCONFIG_FILE_NAME, EditorConfigProps, matches_editorconfig_glob, resolve_editorconfig,
+    resolve_editorconfig_confined,
 };
 pub use error::{DcError, DcErrorCode, DcResult};
 pub use external_terminal::{

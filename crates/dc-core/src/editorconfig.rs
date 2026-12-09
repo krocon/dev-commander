@@ -1,4 +1,5 @@
 use crate::error::{DcError, DcErrorCode, DcResult};
+use crate::fs::resolve_confined_path;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -6,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub const EDITORCONFIG_FILE_NAME: &str = ".editorconfig";
 
 /// Resolved `.editorconfig` formatting properties for a single file path.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EditorConfigProps {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42,6 +43,25 @@ struct EditorConfigSection {
 /// Resolves `.editorconfig` properties for `file_path` by walking up ancestor directories
 /// until a file containing `root = true` (or filesystem root) is reached.
 pub fn resolve_editorconfig(file_path: &Path) -> DcResult<EditorConfigProps> {
+    resolve_editorconfig_with_boundary(None, file_path)
+}
+
+/// Resolves `.editorconfig` properties for `file_path` strictly confined inside `workspace_root`
+/// when provided.
+///
+/// Enforces canonical/symlink containment via [`resolve_confined_path`] and stops ancestor
+/// traversal at `workspace_root` so `.editorconfig` files outside the workspace are never read.
+pub fn resolve_editorconfig_confined(
+    workspace_root: Option<&Path>,
+    file_path: &Path,
+) -> DcResult<EditorConfigProps> {
+    resolve_editorconfig_with_boundary(workspace_root, file_path)
+}
+
+fn resolve_editorconfig_with_boundary(
+    workspace_root: Option<&Path>,
+    file_path: &Path,
+) -> DcResult<EditorConfigProps> {
     if file_path.as_os_str().is_empty() {
         return Err(DcError::new(
             DcErrorCode::InvalidPath,
@@ -49,12 +69,16 @@ pub fn resolve_editorconfig(file_path: &Path) -> DcResult<EditorConfigProps> {
         ));
     }
 
-    let abs_path = if file_path.is_absolute() {
-        file_path.to_path_buf()
+    let (abs_path, canonical_boundary) = if let Some(root) = workspace_root {
+        let confined = resolve_confined_path(root, file_path)?;
+        let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        (confined, Some(canon_root))
+    } else if file_path.is_absolute() {
+        (file_path.to_path_buf(), None)
     } else {
         match std::env::current_dir() {
-            Ok(cwd) => cwd.join(file_path),
-            Err(_) => file_path.to_path_buf(),
+            Ok(cwd) => (cwd.join(file_path), None),
+            Err(_) => (file_path.to_path_buf(), None),
         }
     };
 
@@ -62,20 +86,35 @@ pub fn resolve_editorconfig(file_path: &Path) -> DcResult<EditorConfigProps> {
         return Ok(EditorConfigProps::default());
     };
 
-    // Walk up from closest parent to outermost root, stopping once `root = true` is found.
+    // Walk up from closest parent to outermost root, stopping once `root = true` or boundary is reached.
     let mut chain: Vec<(PathBuf, ParsedEditorConfig)> = Vec::new();
     let mut cursor = Some(start_dir);
     while let Some(dir) = cursor {
+        if let Some(ref boundary) = canonical_boundary
+            && !dir.starts_with(boundary)
+        {
+            break;
+        }
         let candidate = dir.join(EDITORCONFIG_FILE_NAME);
         if candidate.is_file() {
-            let raw = std::fs::read_to_string(&candidate)
-                .map_err(|err| DcError::from_io(err, &candidate))?;
+            let safe_candidate = if let Some(ref boundary) = canonical_boundary {
+                resolve_confined_path(boundary, &candidate)?
+            } else {
+                candidate
+            };
+            let raw = std::fs::read_to_string(&safe_candidate)
+                .map_err(|err| DcError::from_io(err, &safe_candidate))?;
             let parsed = parse_editorconfig(&raw);
             let is_root = parsed.is_root;
             chain.push((dir.to_path_buf(), parsed));
             if is_root {
                 break;
             }
+        }
+        if let Some(ref boundary) = canonical_boundary
+            && dir == boundary.as_path()
+        {
+            break;
         }
         cursor = dir.parent();
     }
@@ -643,5 +682,49 @@ mod tests {
     fn rejects_empty_path() {
         let err = resolve_editorconfig(Path::new("")).expect_err("empty path error");
         assert_eq!(err.code, DcErrorCode::InvalidPath);
+    }
+
+    #[test]
+    fn confined_resolution_stops_at_workspace_root_and_blocks_escape() {
+        let outer = TempDir::new().expect("outer temp dir");
+        let workspace = outer.path().join("workspace");
+        let src = workspace.join("src");
+        fs::create_dir_all(&src).expect("create src");
+
+        // Parent outside workspace sets tab_width = 8 (must NEVER leak into confined workspace!)
+        fs::write(
+            outer.path().join(".editorconfig"),
+            "[*]\nindent_size = 8\ntab_width = 8\n",
+        )
+        .expect("write outer editorconfig");
+
+        // Workspace sets tab_width = 4 for .rs without `root = true`
+        fs::write(
+            workspace.join(".editorconfig"),
+            "[*.rs]\nindent_style = tab\nindent_size = 4\ntab_width = 4\n",
+        )
+        .expect("write workspace editorconfig");
+
+        let ts_props = resolve_editorconfig_confined(Some(&workspace), &src.join("app.ts"))
+            .expect("resolve confined ts");
+        assert_eq!(
+            ts_props.tab_width, None,
+            "outer .editorconfig must not leak"
+        );
+
+        let rs_props = resolve_editorconfig_confined(Some(&workspace), &src.join("lib.rs"))
+            .expect("resolve confined rs");
+        assert_eq!(rs_props.indent_style.as_deref(), Some("tab"));
+        assert_eq!(rs_props.indent_size, Some(4));
+        assert_eq!(rs_props.tab_width, Some(4));
+
+        // Traversal outside workspace must fail with PermissionDenied / InvalidPath
+        let escape_err =
+            resolve_editorconfig_confined(Some(&workspace), &workspace.join("../outside.ts"))
+                .expect_err("traversal outside workspace must be rejected");
+        assert!(matches!(
+            escape_err.code,
+            DcErrorCode::PermissionDenied | DcErrorCode::InvalidPath
+        ));
     }
 }

@@ -324,6 +324,9 @@ pub enum CoalesceKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditTransaction {
     pub changes: Vec<EditChange>,
+    /// Optional sequential sub-transactions grouped into a single atomic undo/redo step
+    /// (used for Vim insert sessions and compound operator actions).
+    pub compound_steps: Vec<EditTransaction>,
     pub coalesce: CoalesceKind,
     pub before_state_id: u64,
     pub after_state_id: u64,
@@ -402,13 +405,16 @@ fn rope_change_record(
     }
 }
 
-/// Bounded undo/redo stack with word-boundary and time-window typing coalescing.
+/// Bounded undo/redo stack with word-boundary and time-window typing coalescing,
+/// plus explicit compound undo grouping (`begin_group` / `end_group`) for Vim sessions.
 #[derive(Debug, Clone, Default)]
 pub struct UndoStack {
     undo: Vec<EditTransaction>,
     redo: Vec<EditTransaction>,
     group_broken: bool,
     last_edit_ms: u64,
+    group_depth: usize,
+    pending_group: Vec<EditTransaction>,
 }
 
 fn now_millis() -> u64 {
@@ -441,8 +447,63 @@ impl UndoStack {
         self.group_broken = true;
     }
 
+    /// Starts an explicit compound undo group. All edits until the matching [`Self::end_group`]
+    /// are committed as one atomic undo/redo step.
+    pub fn begin_group(&mut self) {
+        self.group_depth = self.group_depth.saturating_add(1);
+        self.group_broken = true;
+    }
+
+    /// Ends the current explicit compound undo group and commits buffered steps atomically.
+    pub fn end_group(&mut self) {
+        if self.group_depth == 0 {
+            return;
+        }
+        self.group_depth -= 1;
+        if self.group_depth > 0 {
+            return;
+        }
+        let steps = std::mem::take(&mut self.pending_group);
+        if steps.is_empty() {
+            return;
+        }
+        self.redo.clear();
+        let tx = if steps.len() == 1 {
+            let mut single = steps.into_iter().next().unwrap_or(EditTransaction {
+                changes: Vec::new(),
+                compound_steps: Vec::new(),
+                coalesce: CoalesceKind::None,
+                before_state_id: 0,
+                after_state_id: 0,
+            });
+            single.coalesce = CoalesceKind::None;
+            single
+        } else {
+            let before_state_id = steps.first().map(|s| s.before_state_id).unwrap_or(0);
+            let after_state_id = steps.last().map(|s| s.after_state_id).unwrap_or(0);
+            EditTransaction {
+                changes: Vec::new(),
+                compound_steps: steps,
+                coalesce: CoalesceKind::None,
+                before_state_id,
+                after_state_id,
+            }
+        };
+        self.group_broken = true;
+        self.last_edit_ms = now_millis();
+        self.undo.push(tx);
+        if self.undo.len() > MAX_UNDO_ENTRIES {
+            let overflow = self.undo.len() - MAX_UNDO_ENTRIES;
+            self.undo.drain(0..overflow);
+        }
+    }
+
+    pub fn in_group(&self) -> bool {
+        self.group_depth > 0
+    }
+
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        !self.undo.is_empty() || !self.pending_group.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
@@ -450,7 +511,7 @@ impl UndoStack {
     }
 
     pub fn undo_len(&self) -> usize {
-        self.undo.len()
+        self.undo.len() + usize::from(!self.pending_group.is_empty())
     }
 
     pub fn redo_len(&self) -> usize {
@@ -460,15 +521,21 @@ impl UndoStack {
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.pending_group.clear();
+        self.group_depth = 0;
         self.group_broken = false;
         self.last_edit_ms = 0;
     }
 
     pub fn push(&mut self, tx: EditTransaction) {
-        if tx.changes.is_empty() {
+        if tx.changes.is_empty() && tx.compound_steps.is_empty() {
             return;
         }
         self.redo.clear();
+        if self.group_depth > 0 {
+            self.pending_group.push(tx);
+            return;
+        }
         let now = now_millis();
         let within_window = self.last_edit_ms == 0
             || now.saturating_sub(self.last_edit_ms) <= UNDO_COALESCE_WINDOW_MS;
@@ -477,9 +544,11 @@ impl UndoStack {
             && within_window
             && tx.coalesce != CoalesceKind::None
             && tx.changes.len() == 1
+            && tx.compound_steps.is_empty()
             && let Some(prev) = self.undo.last_mut()
             && prev.coalesce == tx.coalesce
             && prev.changes.len() == 1
+            && prev.compound_steps.is_empty()
             && let (Some(prev_change), Some(next_change)) =
                 (prev.changes.first_mut(), tx.changes.first())
             && Self::try_coalesce(prev_change, next_change, tx.coalesce)
@@ -562,6 +631,10 @@ impl UndoStack {
     }
 
     pub fn pop_undo(&mut self) -> Option<EditTransaction> {
+        if self.group_depth > 0 && !self.pending_group.is_empty() {
+            self.group_depth = 1;
+            self.end_group();
+        }
         self.group_broken = true;
         let tx = self.undo.pop()?;
         self.redo.push(tx.clone());
@@ -1260,6 +1333,7 @@ impl Document {
         }
         self.undo.push(EditTransaction {
             changes: recorded,
+            compound_steps: Vec::new(),
             coalesce,
             before_state_id,
             after_state_id,
@@ -1268,13 +1342,33 @@ impl Document {
         deltas
     }
 
-    /// Undoes the latest transaction and returns sorted edit deltas applied during undo.
-    pub fn undo(&mut self) -> Option<Vec<EditDelta>> {
-        let tx = self.undo.pop_undo()?;
-        let mut deltas = Vec::with_capacity(tx.changes.len());
-        let mut incremental_changes = Vec::with_capacity(tx.changes.len());
+    pub fn begin_undo_group(&mut self) {
+        self.undo.begin_group();
+    }
 
-        // Forward order of original edits maps cleanly when computing post-edit positions.
+    pub fn end_undo_group(&mut self) {
+        self.undo.end_group();
+    }
+
+    pub fn in_undo_group(&self) -> bool {
+        self.undo.in_group()
+    }
+
+    fn apply_undo_transaction_steps(
+        &mut self,
+        tx: &EditTransaction,
+        deltas_out: &mut Vec<EditDelta>,
+        incremental_out: &mut Vec<DocumentChangeRecord>,
+        rev: u64,
+    ) {
+        if !tx.compound_steps.is_empty() {
+            for step in tx.compound_steps.iter().rev() {
+                self.apply_undo_transaction_steps(step, deltas_out, incremental_out, rev);
+            }
+            return;
+        }
+
+        let mut step_deltas = Vec::with_capacity(tx.changes.len());
         let mut shift: isize = 0;
         let mut reverse_ops = Vec::with_capacity(tx.changes.len());
         for change in &tx.changes {
@@ -1287,7 +1381,7 @@ impl Document {
         }
 
         for (start, end, restore_text, restore_len) in reverse_ops.into_iter().rev() {
-            incremental_changes.push(rope_change_record(
+            incremental_out.push(rope_change_record(
                 &self.rope,
                 start,
                 end,
@@ -1299,19 +1393,11 @@ impl Document {
             if !restore_text.is_empty() {
                 self.rope.insert(start, &restore_text);
             }
-            deltas.push((start, end, restore_len));
+            step_deltas.push((start, end, restore_len));
         }
+        step_deltas.reverse();
+        deltas_out.extend(step_deltas);
 
-        deltas.reverse();
-        if !incremental_changes.is_empty() {
-            self.pending_changes
-                .push(DocumentMutationEvent::Incremental {
-                    changes: incremental_changes,
-                });
-        }
-        self.state_id = tx.before_state_id;
-        self.revision = self.revision.saturating_add(1);
-        let rev = self.revision;
         for change in &tx.changes {
             let start_pos = self.char_to_pos(change.start_char.min(self.rope.len_chars()));
             let edited_line_len = self.line_len_chars(start_pos.line.saturating_sub(1));
@@ -1330,20 +1416,28 @@ impl Document {
                 &change.old_text,
             );
         }
-        Some(deltas)
     }
 
-    /// Redoes the latest undone transaction and returns sorted edit deltas applied during redo.
-    pub fn redo(&mut self) -> Option<Vec<EditDelta>> {
-        let tx = self.undo.pop_redo()?;
-        let mut deltas = Vec::with_capacity(tx.changes.len());
-        let mut incremental_changes = Vec::with_capacity(tx.changes.len());
+    fn apply_redo_transaction_steps(
+        &mut self,
+        tx: &EditTransaction,
+        deltas_out: &mut Vec<EditDelta>,
+        incremental_out: &mut Vec<DocumentChangeRecord>,
+        rev: u64,
+    ) {
+        if !tx.compound_steps.is_empty() {
+            for step in &tx.compound_steps {
+                self.apply_redo_transaction_steps(step, deltas_out, incremental_out, rev);
+            }
+            return;
+        }
 
+        let mut step_deltas = Vec::with_capacity(tx.changes.len());
         for change in tx.changes.iter().rev() {
             let start = change.start_char.min(self.rope.len_chars());
             let end = change.end_char.clamp(start, self.rope.len_chars());
             let new_len = change.new_text.chars().count();
-            incremental_changes.push(rope_change_record(
+            incremental_out.push(rope_change_record(
                 &self.rope,
                 start,
                 end,
@@ -1355,19 +1449,11 @@ impl Document {
             if !change.new_text.is_empty() {
                 self.rope.insert(start, &change.new_text);
             }
-            deltas.push((start, end, new_len));
+            step_deltas.push((start, end, new_len));
         }
+        step_deltas.reverse();
+        deltas_out.extend(step_deltas);
 
-        deltas.reverse();
-        if !incremental_changes.is_empty() {
-            self.pending_changes
-                .push(DocumentMutationEvent::Incremental {
-                    changes: incremental_changes,
-                });
-        }
-        self.state_id = tx.after_state_id;
-        self.revision = self.revision.saturating_add(1);
-        let rev = self.revision;
         for change in &tx.changes {
             let start_pos = self.char_to_pos(change.start_char.min(self.rope.len_chars()));
             let edited_line_len = self.line_len_chars(start_pos.line.saturating_sub(1));
@@ -1386,6 +1472,43 @@ impl Document {
                 &change.new_text,
             );
         }
+    }
+
+    /// Undoes the latest transaction and returns sorted edit deltas applied during undo.
+    pub fn undo(&mut self) -> Option<Vec<EditDelta>> {
+        let tx = self.undo.pop_undo()?;
+        let mut deltas = Vec::new();
+        let mut incremental_changes = Vec::new();
+        let rev = self.revision.saturating_add(1);
+        self.apply_undo_transaction_steps(&tx, &mut deltas, &mut incremental_changes, rev);
+
+        if !incremental_changes.is_empty() {
+            self.pending_changes
+                .push(DocumentMutationEvent::Incremental {
+                    changes: incremental_changes,
+                });
+        }
+        self.state_id = tx.before_state_id;
+        self.revision = rev;
+        Some(deltas)
+    }
+
+    /// Redoes the latest undone transaction and returns sorted edit deltas applied during redo.
+    pub fn redo(&mut self) -> Option<Vec<EditDelta>> {
+        let tx = self.undo.pop_redo()?;
+        let mut deltas = Vec::new();
+        let mut incremental_changes = Vec::new();
+        let rev = self.revision.saturating_add(1);
+        self.apply_redo_transaction_steps(&tx, &mut deltas, &mut incremental_changes, rev);
+
+        if !incremental_changes.is_empty() {
+            self.pending_changes
+                .push(DocumentMutationEvent::Incremental {
+                    changes: incremental_changes,
+                });
+        }
+        self.state_id = tx.after_state_id;
+        self.revision = rev;
         Some(deltas)
     }
 }

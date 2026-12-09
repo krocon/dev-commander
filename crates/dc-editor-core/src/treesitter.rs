@@ -2275,6 +2275,195 @@ fn build_enclosing_block_range(node: Node<'_>, doc: &Document) -> Option<Enclosi
     })
 }
 
+/// Tree-sitter semantic text-object category for Vim (`if`/`af`, `ic`/`ac`, `ia`/`aa`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TsTextObjectKind {
+    Function,
+    Class,
+    Parameter,
+}
+
+fn is_ts_function_node(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_declaration"
+            | "function_expression"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "arrow_function"
+            | "function_item"
+            | "closure_expression"
+            | "function_definition"
+            | "method_declaration"
+            | "constructor_declaration"
+            | "func_literal"
+    )
+}
+
+fn is_ts_class_node(kind: &str) -> bool {
+    matches!(
+        kind,
+        "class_declaration"
+            | "abstract_class_declaration"
+            | "class_definition"
+            | "interface_declaration"
+            | "struct_item"
+            | "enum_item"
+            | "trait_item"
+            | "impl_item"
+            | "record_declaration"
+            | "enum_declaration"
+            | "type_spec"
+    )
+}
+
+fn is_ts_param_container(kind: &str) -> bool {
+    matches!(
+        kind,
+        "formal_parameters"
+            | "parameters"
+            | "arguments"
+            | "argument_list"
+            | "parameter_list"
+            | "type_parameters"
+            | "type_arguments"
+    )
+}
+
+fn find_inner_body_node<'a>(node: Node<'a>) -> Option<Node<'a>> {
+    if let Some(body) = node.child_by_field_name("body") {
+        return Some(body);
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if matches!(
+            child.kind(),
+            "statement_block"
+                | "block"
+                | "class_body"
+                | "declaration_list"
+                | "field_declaration_list"
+                | "enum_variant_list"
+                | "interface_body"
+                | "object_type"
+                | "suite"
+        ) {
+            return Some(child);
+        }
+    }
+    None
+}
+
+/// Resolves a Tree-sitter text-object char range `[start_char, end_char)` around `caret`
+/// for Vim `if`/`af`, `ic`/`ac`, and `ia`/`aa`.
+#[must_use]
+pub fn ts_text_object_char_range(
+    ts_tree: &Tree,
+    doc: &Document,
+    caret: EditorPosition,
+    kind: TsTextObjectKind,
+    around: bool,
+) -> Option<(usize, usize)> {
+    let rope = doc.rope();
+    let total_bytes = rope.len_bytes();
+    if total_bytes == 0 {
+        return None;
+    }
+    let char_idx = doc.pos_to_char(caret);
+    let byte_idx = rope.char_to_byte(char_idx).min(total_bytes);
+    let row = caret
+        .line
+        .saturating_sub(1)
+        .min(doc.line_count().saturating_sub(1));
+    let line_start_byte = rope.line_to_byte(row);
+    let col_byte = byte_idx.saturating_sub(line_start_byte);
+    let point = Point::new(row, col_byte);
+
+    let root = ts_tree.root_node();
+    let mut current = root.descendant_for_point_range(point, point);
+
+    if kind == TsTextObjectKind::Parameter {
+        while let Some(node) = current {
+            if let Some(parent) = node.parent()
+                && is_ts_param_container(parent.kind())
+                && node.is_named()
+            {
+                let mut start_byte = node.start_byte().min(total_bytes);
+                let mut end_byte = node.end_byte().clamp(start_byte, total_bytes);
+                if around {
+                    // Expand to consume trailing `, ` or leading `, ` if last parameter.
+                    let mut next = node.next_sibling();
+                    while let Some(s) = next {
+                        if s.kind() == "," {
+                            end_byte = s.end_byte().clamp(start_byte, total_bytes);
+                            let mut next_char = rope.byte_to_char(end_byte);
+                            while next_char < rope.len_chars() && rope.char(next_char) == ' ' {
+                                next_char += 1;
+                            }
+                            end_byte = rope.char_to_byte(next_char);
+                            break;
+                        }
+                        if s.is_named() {
+                            break;
+                        }
+                        next = s.next_sibling();
+                    }
+                    if end_byte == node.end_byte().clamp(start_byte, total_bytes) {
+                        let mut prev = node.prev_sibling();
+                        while let Some(s) = prev {
+                            if s.kind() == "," {
+                                start_byte = s.start_byte().min(total_bytes);
+                                break;
+                            }
+                            if s.is_named() {
+                                break;
+                            }
+                            prev = s.prev_sibling();
+                        }
+                    }
+                }
+                let sc = rope.byte_to_char(start_byte);
+                let ec = rope.byte_to_char(end_byte);
+                return (ec > sc).then_some((sc, ec));
+            }
+            current = node.parent();
+        }
+        return None;
+    }
+
+    while let Some(node) = current {
+        let matches_kind = match kind {
+            TsTextObjectKind::Function => is_ts_function_node(node.kind()),
+            TsTextObjectKind::Class => is_ts_class_node(node.kind()),
+            TsTextObjectKind::Parameter => false,
+        };
+        if matches_kind {
+            if around {
+                let sc = rope.byte_to_char(node.start_byte().min(total_bytes));
+                let ec = rope.byte_to_char(node.end_byte().min(total_bytes));
+                return (ec > sc).then_some((sc, ec));
+            }
+            if let Some(body) = find_inner_body_node(node) {
+                let mut sc = rope.byte_to_char(body.start_byte().min(total_bytes));
+                let mut ec = rope.byte_to_char(body.end_byte().min(total_bytes));
+                if ec > sc + 1 && rope.char(sc) == '{' && rope.char(ec - 1) == '}' {
+                    sc += 1;
+                    ec -= 1;
+                    if sc < ec && rope.char(sc) == '\n' {
+                        sc += 1;
+                    }
+                }
+                return (ec >= sc).then_some((sc, ec));
+            }
+            let sc = rope.byte_to_char(node.start_byte().min(total_bytes));
+            let ec = rope.byte_to_char(node.end_byte().min(total_bytes));
+            return (ec > sc).then_some((sc, ec));
+        }
+        current = node.parent();
+    }
+    None
+}
+
 fn line_col_to_point(line_1: usize, col_0: usize, lines: &[String]) -> Point {
     let row = line_1.saturating_sub(1);
     let byte_col = lines
