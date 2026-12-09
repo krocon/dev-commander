@@ -335,11 +335,11 @@ type PickerTargetTab = 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
       width: min(680px, calc(100vw - 32px));
       max-height: calc(100vh - 48px);
       padding: 0;
-      border: 1px solid var(--dc-border-strong);
+      border: 1px solid var(--dc-border);
       border-radius: var(--dc-radius-md);
       background: var(--dc-bg-elevated);
-      color: var(--dc-text-primary);
-      box-shadow: var(--dc-shadow-lg);
+      color: var(--dc-text);
+      box-shadow: var(--dc-shadow-popover);
       overflow: hidden;
     }
     .dc-rfp-dialog[open] {
@@ -401,21 +401,21 @@ type PickerTargetTab = 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
       font-size: 12px;
       border-radius: var(--dc-radius-sm);
       cursor: pointer;
-      border: 1px solid var(--dc-border-default);
+      border: 1px solid var(--dc-border);
       background: var(--dc-bg-surface);
-      color: var(--dc-text-primary);
+      color: var(--dc-text);
       padding: 4px 10px;
     }
     .dc-rfp-tab.active,
     .dc-rfp-chip.active {
       border-color: var(--dc-accent);
       background: var(--dc-bg-active);
-      color: var(--dc-text-primary);
+      color: var(--dc-text);
     }
     .dc-rfp-btn-primary {
       background: var(--dc-accent);
       border-color: var(--dc-accent);
-      color: var(--dc-text-on-accent);
+      color: var(--dc-accent-fg);
     }
     .dc-rfp-btn-primary:disabled,
     .dc-rfp-btn:disabled {
@@ -444,7 +444,7 @@ type PickerTargetTab = 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
       flex-direction: column;
       gap: 4px;
       font-size: 11px;
-      color: var(--dc-text-secondary);
+      color: var(--dc-text-muted);
     }
     .dc-rfp-grow {
       flex: 1;
@@ -454,9 +454,9 @@ type PickerTargetTab = 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
       font-size: 12px;
       padding: 5px 8px;
       border-radius: var(--dc-radius-sm);
-      border: 1px solid var(--dc-border-default);
-      background: var(--dc-bg-input);
-      color: var(--dc-text-primary);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-control);
+      color: var(--dc-text);
     }
     .dc-rfp-path-row {
       display: flex;
@@ -472,10 +472,10 @@ type PickerTargetTab = 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
       background: var(--dc-bg-surface);
       border: 1px solid var(--dc-border-subtle);
       font-size: 11px;
-      color: var(--dc-text-secondary);
+      color: var(--dc-text-muted);
     }
     .dc-rfp-trust-uri code {
-      color: var(--dc-text-primary);
+      color: var(--dc-text);
       font-family: var(--dc-font-mono);
     }
     .dc-rfp-chips {
@@ -496,7 +496,7 @@ type PickerTargetTab = 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
       align-items: center;
       padding: 4px 8px;
       font-size: 11px;
-      color: var(--dc-text-secondary);
+      color: var(--dc-text-muted);
       border-bottom: 1px solid var(--dc-border-subtle);
     }
     .dc-rfp-dir-list,
@@ -514,7 +514,7 @@ type PickerTargetTab = 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
       text-align: left;
       background: transparent;
       border: 0;
-      color: var(--dc-text-primary);
+      color: var(--dc-text);
       padding: 4px 6px;
       border-radius: var(--dc-radius-sm);
       cursor: pointer;
@@ -532,7 +532,7 @@ type PickerTargetTab = 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
       margin: 0 0 6px;
       font-size: 12px;
       font-weight: 600;
-      color: var(--dc-text-secondary);
+      color: var(--dc-text-muted);
     }
     .dc-rfp-recent-row {
       display: flex;
@@ -556,10 +556,10 @@ type PickerTargetTab = 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
       gap: 6px;
       padding: 6px 8px;
       border-radius: var(--dc-radius-sm);
-      border: 1px solid var(--dc-status-warning);
+      border: 1px solid var(--dc-warning);
       background: var(--dc-bg-surface);
       font-size: 12px;
-      color: var(--dc-text-primary);
+      color: var(--dc-text);
     }
   `,
 })
@@ -582,6 +582,7 @@ export class RemoteFolderPickerDialogComponent {
   readonly sshProxyJump = signal<string>('');
   readonly devContainerName = signal<string>('');
   readonly devContainerId = signal<string>('');
+  readonly devContainerConfigPath = signal<string | null>(null);
   readonly wslDistro = signal<string>('');
   readonly directLabel = signal<string>('local-server');
   readonly directServerBinary = signal<string>('');
@@ -610,6 +611,7 @@ export class RemoteFolderPickerDialogComponent {
           kind: 'devContainer',
           name: this.devContainerName().trim() || 'devcontainer',
           containerId: this.devContainerId().trim() || null,
+          configPath: this.devContainerConfigPath(),
         };
       case 'wsl':
         return {
@@ -656,6 +658,7 @@ export class RemoteFolderPickerDialogComponent {
       if (this.open()) {
         this.applyInitialTarget(
           this.initialTarget() ?? this.remoteSession.folderPickerInitialTarget(),
+          this.remoteSession.folderPickerInitialPath(),
         );
         if (!dialog.open) {
           dialog.returnValue = '';
@@ -679,6 +682,7 @@ export class RemoteFolderPickerDialogComponent {
 
   selectDevContainer(dc: DevContainerItem): void {
     this.devContainerName.set(dc.name);
+    this.devContainerConfigPath.set(dc.configPath || null);
     if (dc.workspaceFolder) {
       this.remotePath.set(dc.workspaceFolder);
     }
@@ -759,7 +763,13 @@ export class RemoteFolderPickerDialogComponent {
     this.closed.emit();
   }
 
-  private applyInitialTarget(target: RemoteTargetSpecItem | null): void {
+  private applyInitialTarget(
+    target: RemoteTargetSpecItem | null,
+    initialPath: string | null = null,
+  ): void {
+    if (initialPath && initialPath.trim()) {
+      this.remotePath.set(initialPath.trim());
+    }
     if (!target) {
       if (!this.sshHostAlias() && this.sshHosts().length > 0) {
         this.sshHostAlias.set(this.sshHosts()[0]?.alias ?? '');
@@ -779,6 +789,7 @@ export class RemoteFolderPickerDialogComponent {
       case 'devContainer':
         this.devContainerName.set(target.name);
         this.devContainerId.set(target.containerId ?? '');
+        this.devContainerConfigPath.set(target.configPath ?? null);
         break;
       case 'wsl':
         this.wslDistro.set(target.distro);

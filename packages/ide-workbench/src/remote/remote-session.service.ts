@@ -1,5 +1,6 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import {
+  DevContainerItem,
   LOCAL_REMOTE_CONNECTION_STATUS,
   REMOTE_K8S_BACKEND_API,
   RemoteBootstrapReportItem,
@@ -11,6 +12,7 @@ import {
   RemoteReconnectResultItem,
   RemoteTargetSpecItem,
   RemoteWorkspaceLifecycleEvent,
+  SshHostItem,
   WslDistroItem,
 } from './remote.models';
 
@@ -25,6 +27,7 @@ export class RemoteSessionService {
   private initialized = false;
   private lifecycleListeners: ((event: RemoteWorkspaceLifecycleEvent) => void)[] = [];
   private uiListeners: ((action: 'openFolderPicker' | 'openReconnectDialog') => void)[] = [];
+  private connectListeners: ((request: RemoteConnectWorkspaceRequest) => void)[] = [];
 
   readonly status = signal<RemoteConnectionStatus>(LOCAL_REMOTE_CONNECTION_STATUS);
   readonly recentProjects = signal<readonly RemoteRecentProjectItem[]>([]);
@@ -39,6 +42,7 @@ export class RemoteSessionService {
 
   readonly folderPickerOpen = signal<boolean>(false);
   readonly folderPickerInitialTarget = signal<RemoteTargetSpecItem | null>(null);
+  readonly folderPickerInitialPath = signal<string | null>(null);
   readonly reconnectDialogOpen = signal<boolean>(false);
   readonly disconnectReason = signal<string | null>(null);
   readonly disconnectedDirtyPaths = signal<readonly string[]>([]);
@@ -49,6 +53,13 @@ export class RemoteSessionService {
   readonly isDisconnected = computed<boolean>(
     () => this.status().kind !== 'local' && this.status().phase === 'disconnected',
   );
+  readonly transportBadgeMode = computed<'Local' | 'SshRemote' | 'DevContainer'>(() => {
+    const s = this.status();
+    if (s.kind === 'local') {
+      return 'Local';
+    }
+    return s.kind === 'devContainer' ? 'DevContainer' : 'SshRemote';
+  });
 
   readonly statusBarLabel = computed<string>(() => {
     const s = this.status();
@@ -81,6 +92,60 @@ export class RemoteSessionService {
     };
   }
 
+  onConnectRequest(listener: (request: RemoteConnectWorkspaceRequest) => void): () => void {
+    this.connectListeners.push(listener);
+    return () => {
+      this.connectListeners = this.connectListeners.filter((l) => l !== listener);
+    };
+  }
+
+  requestConnect(request: RemoteConnectWorkspaceRequest): void {
+    if (this.connectListeners.length > 0) {
+      for (const listener of this.connectListeners) {
+        listener(request);
+      }
+      return;
+    }
+    void this.connect(request).catch(() => {});
+  }
+
+  openSshHostPicker(host: SshHostItem): void {
+    this.openFolderPicker(
+      {
+        kind: 'ssh',
+        hostAlias: host.alias,
+        hostName: host.hostName || null,
+        user: host.user || null,
+        port: host.port || null,
+        identityFile: host.identityFile ?? null,
+        proxyJump: host.proxyJump ?? null,
+        forwardAgent: host.authMethod === 'ssh-agent',
+      },
+      host.remoteWorkspacePath || '/',
+    );
+  }
+
+  connectStartedDevContainer(
+    item: DevContainerItem,
+    containerId: string,
+    localWorkspaceRoot: string | null,
+  ): void {
+    this.requestConnect({
+      target: {
+        kind: 'devContainer',
+        name: item.name,
+        containerId,
+        configPath: item.configPath || null,
+        localWorkspaceRoot:
+          localWorkspaceRoot && localWorkspaceRoot !== '.' ? localWorkspaceRoot : null,
+      },
+      remotePath: item.workspaceFolder || '/workspace',
+      autoBootstrap: true,
+      allowVersionUpgrade: true,
+      autoForwardPorts: true,
+    });
+  }
+
   async initialize(): Promise<void> {
     if (this.initialized || !this.backend) {
       return;
@@ -101,9 +166,13 @@ export class RemoteSessionService {
     ]);
   }
 
-  openFolderPicker(initialTarget: RemoteTargetSpecItem | null = null): void {
+  openFolderPicker(
+    initialTarget: RemoteTargetSpecItem | null = null,
+    initialPath: string | null = null,
+  ): void {
     this.lastError.set(null);
     this.folderPickerInitialTarget.set(initialTarget);
+    this.folderPickerInitialPath.set(initialPath);
     this.folderPickerOpen.set(true);
     for (const listener of this.uiListeners) {
       listener('openFolderPicker');

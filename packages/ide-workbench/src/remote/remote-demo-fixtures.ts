@@ -1,0 +1,131 @@
+import { DevContainerItem, SftpRemoteEntry, SshHostItem, SshTunnelItem } from './remote.models';
+
+export const INITIAL_SSH_HOSTS: readonly SshHostItem[] = [
+  {
+    id: 'ssh-staging-dev',
+    alias: 'staging-dev',
+    hostName: '10.42.18.21',
+    user: 'dev',
+    port: 22,
+    identityFile: '~/.ssh/id_ed25519',
+    proxyJump: 'bastion-eu',
+    authMethod: 'ssh-agent',
+    remoteWorkspacePath: '/srv/workspaces/dev-commander',
+    status: 'connected',
+  },
+  {
+    id: 'ssh-rust-builder',
+    alias: 'rust-builder-arm64',
+    hostName: '10.42.19.88',
+    user: 'ci-runner',
+    port: 2222,
+    identityFile: '~/.ssh/id_ed25519_ci',
+    proxyJump: null,
+    authMethod: 'key-file',
+    remoteWorkspacePath: '/opt/builds/dev-commander',
+    status: 'disconnected',
+  },
+  {
+    id: 'ssh-bastion-eu',
+    alias: 'bastion-eu',
+    hostName: 'bastion.eu.internal',
+    user: 'ops',
+    port: 22,
+    identityFile: '~/.ssh/id_ed25519',
+    proxyJump: null,
+    authMethod: 'ssh-agent',
+    remoteWorkspacePath: '/home/ops',
+    status: 'disconnected',
+  },
+];
+
+export const INITIAL_SSH_TUNNELS: readonly SshTunnelItem[] = [
+  {
+    id: 'tun-pg',
+    hostAlias: 'staging-dev',
+    kind: 'local',
+    localPort: 15432,
+    remoteTarget: '127.0.0.1:5432',
+    active: true,
+  },
+  {
+    id: 'tun-vite',
+    hostAlias: 'staging-dev',
+    kind: 'remote',
+    localPort: 1460,
+    remoteTarget: '0.0.0.0:8080',
+    active: false,
+  },
+  {
+    id: 'tun-socks',
+    hostAlias: 'bastion-eu',
+    kind: 'dynamic',
+    localPort: 1080,
+    remoteTarget: 'SOCKS5',
+    active: false,
+  },
+];
+
+export const INITIAL_SFTP_ENTRIES: readonly SftpRemoteEntry[] = [
+  {
+    path: '/srv/workspaces/dev-commander/Cargo.toml',
+    name: 'Cargo.toml',
+    kind: 'file',
+    sizeBytes: 1842,
+    permissions: '-rw-r--r--',
+    modifiedAt: '2026-12-04 19:22',
+    localMirrorPath: 'Cargo.toml',
+  },
+  {
+    path: '/srv/workspaces/dev-commander/package.json',
+    name: 'package.json',
+    kind: 'file',
+    sizeBytes: 2310,
+    permissions: '-rw-r--r--',
+    modifiedAt: '2026-12-04 20:15',
+    localMirrorPath: 'package.json',
+  },
+  {
+    path: '/srv/workspaces/dev-commander/crates',
+    name: 'crates/',
+    kind: 'dir',
+    sizeBytes: 4096,
+    permissions: 'drwxr-xr-x',
+    modifiedAt: '2026-12-04 21:04',
+    localMirrorPath: 'crates',
+  },
+  {
+    path: '/srv/workspaces/dev-commander/deploy/k8s/api-deployment.yaml',
+    name: 'api-deployment.yaml',
+    kind: 'file',
+    sizeBytes: 1296,
+    permissions: '-rw-r--r--',
+    modifiedAt: '2026-12-04 22:10',
+    localMirrorPath: 'deploy/k8s/api-deployment.yaml',
+  },
+];
+
+export const INITIAL_DEV_CONTAINERS: readonly DevContainerItem[] = [
+  {
+    id: 'dc-rust-fullstack',
+    name: 'dev-commander-rust-node',
+    configPath: '.devcontainer/devcontainer.json',
+    sourceKind: 'dockerfile',
+    imageOrService: '.devcontainer/Dockerfile (Rust 1.86 + Node 24)',
+    workspaceFolder: '/workspaces/dev-commander',
+    forwardPorts: [1460, 5432, 9229],
+    postCreateCommand: 'pnpm install && cargo fetch',
+    status: 'stopped',
+  },
+  {
+    id: 'dc-postgres-compose',
+    name: 'dev-commander-compose-stack',
+    configPath: '.devcontainer/compose/devcontainer.json',
+    sourceKind: 'compose',
+    imageOrService: 'docker-compose.yml (service: workspace)',
+    workspaceFolder: '/workspaces/dev-commander',
+    forwardPorts: [1460, 5432, 6379],
+    postCreateCommand: 'pnpm install --frozen-lockfile',
+    status: 'stopped',
+  },
+];

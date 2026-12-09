@@ -125,12 +125,12 @@ import { RemoteSessionService } from './remote-session.service';
     }
     .dc-rcb-label {
       font-weight: 600;
-      color: var(--dc-text-primary);
+      color: var(--dc-text);
     }
     .dc-rcb-root,
     .dc-rcb-meta {
       font-size: 11px;
-      color: var(--dc-text-secondary);
+      color: var(--dc-text-muted);
       font-family: var(--dc-font-mono);
     }
     .dc-rcb-btn,
@@ -143,19 +143,19 @@ import { RemoteSessionService } from './remote-session.service';
       font-size: 11px;
       padding: 3px 8px;
       border-radius: var(--dc-radius-sm);
-      border: 1px solid var(--dc-border-default);
+      border: 1px solid var(--dc-border);
       background: var(--dc-bg-elevated);
-      color: var(--dc-text-primary);
+      color: var(--dc-text);
       cursor: pointer;
     }
     .dc-rcb-btn-primary {
       background: var(--dc-accent);
       border-color: var(--dc-accent);
-      color: var(--dc-text-on-accent);
+      color: var(--dc-accent-fg);
     }
     .dc-rcb-progress {
       font-size: 11px;
-      color: var(--dc-text-secondary);
+      color: var(--dc-text-muted);
     }
     .dc-rcb-lists {
       display: grid;
@@ -170,7 +170,7 @@ import { RemoteSessionService } from './remote-session.service';
     .dc-rcb-head {
       font-size: 11px;
       font-weight: 600;
-      color: var(--dc-text-secondary);
+      color: var(--dc-text-muted);
     }
     .dc-rcb-empty {
       font-size: 11px;

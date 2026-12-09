@@ -60,12 +60,8 @@ function formatBytes(sizeBytes: number): string {
         <div class="dc-rk-title-group">
           <dc-icon name="cloud" [size]="14" tone="accent" />
           <span class="dc-rk-title">Remote &amp; K8s</span>
-          <span class="dc-transport-badge" [attr.data-mode]="remote.transportMode()">
-            {{
-              remoteSession.isRemote()
-                ? remoteSession.statusBarLabel()
-                : remote.activeTransportLabel()
-            }}
+          <span class="dc-transport-badge" [attr.data-mode]="remoteSession.transportBadgeMode()">
+            {{ remoteSession.statusBarLabel() }}
           </span>
         </div>
 
@@ -91,17 +87,17 @@ function formatBytes(sizeBytes: number): string {
             <span
               class="dc-transport-badge"
               [attr.title]="
-                remote.workspaceTrusted()
+                effectiveWorkspaceTrusted()
                   ? 'Workspace is trusted in Security Center'
                   : 'Workspace is in Restricted Mode (manage trust in Security Center)'
               "
             >
               <dc-icon
-                [name]="remote.workspaceTrusted() ? 'shield' : 'shield-alert'"
+                [name]="effectiveWorkspaceTrusted() ? 'shield' : 'shield-alert'"
                 [size]="12"
-                [tone]="remote.workspaceTrusted() ? 'success' : 'warning'"
+                [tone]="effectiveWorkspaceTrusted() ? 'success' : 'warning'"
               />
-              <span>{{ remote.workspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
+              <span>{{ effectiveWorkspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
             </span>
           } @else {
             <button
@@ -130,7 +126,7 @@ function formatBytes(sizeBytes: number): string {
       <dc-remote-connections-bar
         (openFolderOnHostRequested)="remoteSession.openFolderPicker()"
         (disconnectRequested)="remoteSession.disconnect()"
-        (openRecentRequested)="remoteSession.openFolderPicker($event.target)"
+        (openRecentRequested)="remoteSession.openFolderPicker($event.target, $event.remotePath)"
         (openWslDistroRequested)="
           remoteSession.openFolderPicker({ kind: 'wsl', distro: $event.name })
         "
@@ -1188,6 +1184,11 @@ export class RemoteK8sPanelComponent {
     });
   });
 
+  readonly effectiveWorkspaceTrusted = computed<boolean>(() =>
+    this.remoteSession.isRemote()
+      ? this.remoteSession.status().workspaceTrusted
+      : this.remote.workspaceTrusted(),
+  );
   emitSshTerminal(): void {
     const host = this.remote.selectedHost();
     if (!host) {
@@ -1285,13 +1286,9 @@ export class RemoteK8sPanelComponent {
     selectionModel.addEventSelectionChangedListener({
       onSelectionChanged: () => {
         const indices = selectionModel.getMergedRowIndices();
-        if (indices.length > 0) {
-          onRowSelected(indices[0]);
-        }
+        if (indices.length > 0) onRowSelected(indices[0]);
       },
     });
-    return {
-      getSelectionModel: () => selectionModel,
-    };
+    return { getSelectionModel: () => selectionModel };
   }
 }

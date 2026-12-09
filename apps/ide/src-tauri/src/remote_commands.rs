@@ -12,8 +12,9 @@ use dc_remote::{
     RemoteBootstrapReport, RemoteConnectRequest, RemoteConnectionStatusDto, RemoteDirEntry,
     RemoteLifecycleEvent, RemotePortForwardInfo, RemoteRecentProject, RemoteReconnectResult,
     RemoteTargetSpec, WslDistroInfo, bootstrap_remote_server, build_docker_exec_argv,
-    build_ssh_exec_argv, build_wsl_exec_argv, list_wsl_distros_live, load_recent_remote_projects,
-    remove_recent_remote_project, shell_single_quote, validate_remote_path,
+    build_ssh_exec_argv, build_wsl_exec_argv, discover_devcontainers, list_wsl_distros_live,
+    load_recent_remote_projects, remove_recent_remote_project, shell_single_quote,
+    start_devcontainer_live, validate_remote_path,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -114,7 +115,7 @@ pub async fn remote_bootstrap_server(
 
 #[tauri::command]
 pub async fn remote_connect_workspace(
-    request: RemoteConnectRequest,
+    mut request: RemoteConnectRequest,
     state: State<'_, BackendState>,
 ) -> DcResult<RemoteConnectionStatusDto> {
     let normalized = validate_remote_path(&request.remote_path)?;
@@ -123,6 +124,86 @@ pub async fn remote_connect_workspace(
     tokio::task::spawn_blocking(move || require_trusted_workspace(Path::new(&check_uri)))
         .await
         .map_err(join_err)??;
+
+    // Hoch-7: If connecting to a Dev Container whose container is not started yet,
+    // trust-check the local workspace root and start it via `start_devcontainer_live`.
+    if let RemoteTargetSpec::DevContainer {
+        ref name,
+        ref mut container_id,
+        ref config_path,
+        ref local_workspace_root,
+        ..
+    } = request.target
+        && container_id
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+    {
+        let local_root = local_workspace_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| state.active_workspace_root())
+            .ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::InvalidInput,
+                    "Dev Container requires an active local workspace or running containerId",
+                )
+            })?;
+        let root_for_check = local_root.clone();
+        let wanted_name = name.clone();
+        let wanted_cfg = config_path.clone();
+        let config =
+            tokio::task::spawn_blocking(move || -> DcResult<dc_remote::DevContainerConfig> {
+                require_trusted_workspace(&root_for_check)?;
+                let configs = discover_devcontainers(&root_for_check)?;
+                configs
+                    .into_iter()
+                    .find(|c| {
+                        wanted_cfg
+                            .as_deref()
+                            .is_some_and(|p| c.source_path.as_deref() == Some(p))
+                            || c.name.eq_ignore_ascii_case(&wanted_name)
+                    })
+                    .ok_or_else(|| {
+                        DcError::new(
+                            DcErrorCode::NotFound,
+                            format!("Dev Container configuration '{wanted_name}' not found"),
+                        )
+                    })
+            })
+            .await
+            .map_err(join_err)??;
+
+        let conn_for_log = state.connection.clone();
+        let started = start_devcontainer_live(&local_root, &config, true, |line| {
+            conn_for_log.emit_lifecycle(RemoteLifecycleEvent::BootstrapProgress {
+                stage: "devcontainer".to_string(),
+                message: line,
+            });
+        })
+        .await?;
+        let cid = started.container_id.ok_or_else(|| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!(
+                    "Dev Container '{}' started without returning a containerId",
+                    config.name
+                ),
+            )
+        })?;
+        *container_id = Some(cid);
+        if (request.remote_path.trim().is_empty() || request.remote_path.trim() == "/")
+            && let Some(folder) = config
+                .workspace_folder
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            request.remote_path = folder.to_string();
+        }
+    }
 
     let dir = app_config_dir();
     state

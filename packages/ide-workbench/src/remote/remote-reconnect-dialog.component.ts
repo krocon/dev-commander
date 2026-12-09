@@ -79,11 +79,11 @@ import { DcIconComponent } from '@dev-commander/ui-kit';
     .dc-rrc-dialog {
       width: min(500px, calc(100vw - 32px));
       padding: 0;
-      border: 1px solid var(--dc-border-strong);
+      border: 1px solid var(--dc-border);
       border-radius: var(--dc-radius-md);
       background: var(--dc-bg-elevated);
-      color: var(--dc-text-primary);
-      box-shadow: var(--dc-shadow-lg);
+      color: var(--dc-text);
+      box-shadow: var(--dc-shadow-popover);
       overflow: hidden;
     }
     .dc-rrc-dialog[open] {
@@ -131,7 +131,7 @@ import { DcIconComponent } from '@dev-commander/ui-kit';
     .dc-rrc-lead {
       margin: 0;
       font-size: 12px;
-      color: var(--dc-text-primary);
+      color: var(--dc-text);
     }
     .dc-rrc-reason {
       padding: 6px 8px;
@@ -139,7 +139,7 @@ import { DcIconComponent } from '@dev-commander/ui-kit';
       background: var(--dc-bg-surface);
       border: 1px solid var(--dc-border-subtle);
       font-size: 11px;
-      color: var(--dc-text-secondary);
+      color: var(--dc-text-muted);
       overflow-x: auto;
     }
     .dc-rrc-protection {
@@ -148,20 +148,20 @@ import { DcIconComponent } from '@dev-commander/ui-kit';
       gap: 8px;
       padding: 8px 10px;
       border-radius: var(--dc-radius-sm);
-      border: 1px solid var(--dc-border-default);
+      border: 1px solid var(--dc-border);
       background: var(--dc-bg-surface);
       font-size: 12px;
     }
     .dc-rrc-sub {
       margin: 2px 0 0;
       font-size: 11px;
-      color: var(--dc-text-secondary);
+      color: var(--dc-text-muted);
     }
     .dc-rrc-paths {
       margin: 6px 0 0;
       padding-left: 16px;
       font-size: 11px;
-      color: var(--dc-text-secondary);
+      color: var(--dc-text-muted);
     }
     .dc-rrc-btn,
     .dc-rrc-btn-primary {
@@ -169,15 +169,15 @@ import { DcIconComponent } from '@dev-commander/ui-kit';
       font-size: 12px;
       border-radius: var(--dc-radius-sm);
       cursor: pointer;
-      border: 1px solid var(--dc-border-default);
+      border: 1px solid var(--dc-border);
       background: var(--dc-bg-surface);
-      color: var(--dc-text-primary);
+      color: var(--dc-text);
       padding: 5px 12px;
     }
     .dc-rrc-btn-primary {
       background: var(--dc-accent);
       border-color: var(--dc-accent);
-      color: var(--dc-text-on-accent);
+      color: var(--dc-accent-fg);
     }
     .dc-rrc-btn-primary:disabled {
       opacity: 0.5;

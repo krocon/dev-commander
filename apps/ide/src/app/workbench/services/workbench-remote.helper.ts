@@ -74,6 +74,11 @@ export async function initializeRemoteSessionRuntime(wb: WorkbenchHost): Promise
   );
 
   const svc = wb.envInjector.get(RemoteSessionService);
+  const unsubConnect = svc.onConnectRequest((request) => {
+    void runConnectRemoteWorkspace(wb, request, () =>
+      wb.tools.openSecuritySection('trust-security'),
+    );
+  });
   const unsubUi = svc.onUiRequest((action) => {
     if (action === 'openFolderPicker') {
       wb.remoteFolderPickerOpen.set(true);
@@ -109,6 +114,7 @@ export async function initializeRemoteSessionRuntime(wb: WorkbenchHost): Promise
     }
   });
   wb.destroyRef.onDestroy(() => {
+    unsubConnect();
     unsubUi();
     unsubscribe();
   });

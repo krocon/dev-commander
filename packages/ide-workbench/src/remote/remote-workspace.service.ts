@@ -12,149 +12,24 @@ import {
   K8sWorkloadRow,
   K8sYamlDiffRequest,
   KubeContextOption,
+  REMOTE_K8S_BACKEND_API,
   RemoteFileCompareRequest,
+  RemoteK8sBackendApi,
   RemotePanelTab,
   RemoteSshTerminalRequest,
+  RemoteWorkspaceFileDelegate,
   SftpRemoteEntry,
   SshHostItem,
   SshTunnelItem,
   WorkspaceTransportMode,
 } from './remote.models';
+import { RemoteSessionService } from './remote-session.service';
 import {
-  RemoteK8sBackendApi,
-  RemoteWorkspaceFileDelegate,
-  REMOTE_K8S_BACKEND_API,
-} from './remote.models';
-
-const INITIAL_SSH_HOSTS: readonly SshHostItem[] = [
-  {
-    id: 'ssh-staging-dev',
-    alias: 'staging-dev',
-    hostName: '10.42.18.21',
-    user: 'dev',
-    port: 22,
-    identityFile: '~/.ssh/id_ed25519',
-    proxyJump: 'bastion-eu',
-    authMethod: 'ssh-agent',
-    remoteWorkspacePath: '/srv/workspaces/dev-commander',
-    status: 'connected',
-  },
-  {
-    id: 'ssh-rust-builder',
-    alias: 'rust-builder-arm64',
-    hostName: '10.42.19.88',
-    user: 'ci-runner',
-    port: 2222,
-    identityFile: '~/.ssh/id_ed25519_ci',
-    proxyJump: null,
-    authMethod: 'key-file',
-    remoteWorkspacePath: '/opt/builds/dev-commander',
-    status: 'disconnected',
-  },
-  {
-    id: 'ssh-bastion-eu',
-    alias: 'bastion-eu',
-    hostName: 'bastion.eu.internal',
-    user: 'ops',
-    port: 22,
-    identityFile: '~/.ssh/id_ed25519',
-    proxyJump: null,
-    authMethod: 'ssh-agent',
-    remoteWorkspacePath: '/home/ops',
-    status: 'disconnected',
-  },
-];
-
-const INITIAL_SSH_TUNNELS: readonly SshTunnelItem[] = [
-  {
-    id: 'tun-pg',
-    hostAlias: 'staging-dev',
-    kind: 'local',
-    localPort: 15432,
-    remoteTarget: '127.0.0.1:5432',
-    active: true,
-  },
-  {
-    id: 'tun-vite',
-    hostAlias: 'staging-dev',
-    kind: 'remote',
-    localPort: 1460,
-    remoteTarget: '0.0.0.0:8080',
-    active: false,
-  },
-  {
-    id: 'tun-socks',
-    hostAlias: 'bastion-eu',
-    kind: 'dynamic',
-    localPort: 1080,
-    remoteTarget: 'SOCKS5',
-    active: false,
-  },
-];
-
-const INITIAL_SFTP_ENTRIES: readonly SftpRemoteEntry[] = [
-  {
-    path: '/srv/workspaces/dev-commander/Cargo.toml',
-    name: 'Cargo.toml',
-    kind: 'file',
-    sizeBytes: 1842,
-    permissions: '-rw-r--r--',
-    modifiedAt: '2026-12-04 19:22',
-    localMirrorPath: 'Cargo.toml',
-  },
-  {
-    path: '/srv/workspaces/dev-commander/package.json',
-    name: 'package.json',
-    kind: 'file',
-    sizeBytes: 2310,
-    permissions: '-rw-r--r--',
-    modifiedAt: '2026-12-04 20:15',
-    localMirrorPath: 'package.json',
-  },
-  {
-    path: '/srv/workspaces/dev-commander/crates',
-    name: 'crates/',
-    kind: 'dir',
-    sizeBytes: 4096,
-    permissions: 'drwxr-xr-x',
-    modifiedAt: '2026-12-04 21:04',
-    localMirrorPath: 'crates',
-  },
-  {
-    path: '/srv/workspaces/dev-commander/deploy/k8s/api-deployment.yaml',
-    name: 'api-deployment.yaml',
-    kind: 'file',
-    sizeBytes: 1296,
-    permissions: '-rw-r--r--',
-    modifiedAt: '2026-12-04 22:10',
-    localMirrorPath: 'deploy/k8s/api-deployment.yaml',
-  },
-];
-
-const INITIAL_DEV_CONTAINERS: readonly DevContainerItem[] = [
-  {
-    id: 'dc-rust-fullstack',
-    name: 'dev-commander-rust-node',
-    configPath: '.devcontainer/devcontainer.json',
-    sourceKind: 'dockerfile',
-    imageOrService: '.devcontainer/Dockerfile (Rust 1.86 + Node 24)',
-    workspaceFolder: '/workspaces/dev-commander',
-    forwardPorts: [1460, 5432, 9229],
-    postCreateCommand: 'pnpm install && cargo fetch',
-    status: 'stopped',
-  },
-  {
-    id: 'dc-postgres-compose',
-    name: 'dev-commander-compose-stack',
-    configPath: '.devcontainer/compose/devcontainer.json',
-    sourceKind: 'compose',
-    imageOrService: 'docker-compose.yml (service: workspace)',
-    workspaceFolder: '/workspaces/dev-commander',
-    forwardPorts: [1460, 5432, 6379],
-    postCreateCommand: 'pnpm install --frozen-lockfile',
-    status: 'stopped',
-  },
-];
+  INITIAL_DEV_CONTAINERS,
+  INITIAL_SFTP_ENTRIES,
+  INITIAL_SSH_HOSTS,
+  INITIAL_SSH_TUNNELS,
+} from './remote-demo-fixtures';
 
 const INITIAL_KUBE_CONTEXTS: readonly KubeContextOption[] = [
   {
@@ -365,6 +240,7 @@ export class RemoteWorkspaceService {
   }
 
   private readonly backend = inject(REMOTE_K8S_BACKEND_API, { optional: true });
+  private readonly remoteSession = inject(RemoteSessionService);
   private readonly runtime = inject(DesktopRuntimeService);
   private workspaceRootPath = '.';
   private activeLogStreamId: string | null = null;
@@ -678,21 +554,20 @@ export class RemoteWorkspaceService {
 
   connectSshHost(id: string): void {
     const target = this.sshHosts().find((h) => h.id === id);
-    if (!target) {
+    if (!target) return;
+    this.sftpCurrentPath.set(target.remoteWorkspacePath);
+    if (this.backend) {
+      this.statusMessage.set(`Select a folder on SSH host ${target.alias} to connect.`);
+      this.remoteSession.openSshHostPicker(target);
+      void this.refreshSftpDir(target.alias, target.remoteWorkspacePath);
       return;
     }
     this.sshHosts.update((list) =>
       list.map((h) => (h.id === id ? { ...h, status: 'connected' } : h)),
     );
-    this.transportMode.set('SshRemote');
-    this.activeRemoteTarget.set(target.alias);
-    this.sftpCurrentPath.set(target.remoteWorkspacePath);
     this.statusMessage.set(
-      `Connected to SSH host ${target.alias} (${target.user}@${target.hostName}:${target.port}) via ${target.authMethod}.`,
+      `Opened SSH host ${target.alias} (${target.user}@${target.hostName}:${target.port}).`,
     );
-    if (this.backend) {
-      void this.refreshSftpDir(target.alias, target.remoteWorkspacePath);
-    }
   }
 
   disconnectSshHost(id: string): void {
@@ -880,6 +755,34 @@ export class RemoteWorkspaceService {
       return { ok: false, blockedByTrust: true, message: msg };
     }
 
+    this.securityWarning.set(null);
+    const msg = `Starting Dev Container "${item.name}" (ports: ${item.forwardPorts.join(', ')})...`;
+    this.statusMessage.set(msg);
+    if (this.backend) {
+      void this.backend
+        .startDevContainer(this.workspaceRootPath, item, this.workspaceTrusted(), (line) =>
+          this.statusMessage.set(`[DevContainer] ${line}`),
+        )
+        .then((res) => {
+          if (res.started && res.containerId) {
+            this.devContainers.update((list) =>
+              list.map((c) => ({ ...c, status: c.id === id ? 'attached' : c.status })),
+            );
+            this.remoteSession.connectStartedDevContainer(
+              item,
+              res.containerId,
+              this.workspaceRootPath,
+            );
+          }
+        })
+        .catch((err) => {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          this.securityWarning.set(errMsg);
+          this.statusMessage.set(`Dev Container start failed: ${errMsg}`);
+          this.detachContainer();
+        });
+      return { ok: true, blockedByTrust: false, message: msg };
+    }
     this.devContainers.update((list) =>
       list.map((c) => ({
         ...c,
@@ -888,21 +791,6 @@ export class RemoteWorkspaceService {
     );
     this.transportMode.set('DevContainer');
     this.activeRemoteTarget.set(item.name);
-    this.securityWarning.set(null);
-    const msg = `Attached workspace to Dev Container "${item.name}" (ports: ${item.forwardPorts.join(', ')}).`;
-    this.statusMessage.set(msg);
-    if (this.backend) {
-      void this.backend
-        .startDevContainer(this.workspaceRootPath, item, this.workspaceTrusted(), (line) => {
-          this.statusMessage.set(`[DevContainer] ${line}`);
-        })
-        .catch((err) => {
-          const errMsg = err instanceof Error ? err.message : String(err);
-          this.securityWarning.set(errMsg);
-          this.statusMessage.set(`Dev Container start failed: ${errMsg}`);
-          this.detachContainer();
-        });
-    }
     return { ok: true, blockedByTrust: false, message: msg };
   }
 

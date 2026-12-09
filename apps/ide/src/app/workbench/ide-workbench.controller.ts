@@ -153,11 +153,7 @@ export class IdeWorkbenchController {
   readonly backendConnection = inject(BackendConnectionService);
   readonly remoteFolderPickerOpen = signal<boolean>(false);
   readonly remoteReconnectDialogOpen = signal<boolean>(false);
-  readonly remoteStatusBarLabel = computed<string>(() =>
-    this.backendConnection.isRemote()
-      ? this.backendConnection.statusLabel()
-      : this.remoteService.activeTransportLabel(),
-  );
+  readonly remoteStatusBarLabel = computed<string>(() => this.backendConnection.statusLabel());
   readonly architectureService = this.lazyServices.architectureService;
   readonly collabService = this.lazyServices.collabService;
   readonly commandHistory = inject(CommandHistoryService);
