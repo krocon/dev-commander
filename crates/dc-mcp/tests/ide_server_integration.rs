@@ -223,8 +223,8 @@ async fn ide_server_auth_origin_live_tools_approval_and_stdio_bridge() {
         Some(MCP_LATEST_PROTOCOL_VERSION)
     );
     assert_eq!(
-        client_status.tool_count, 18,
-        "read-only default exposes 18 tools"
+        client_status.tool_count, 19,
+        "read-only default exposes 19 tools (including codebase_search)"
     );
 
     let tools = authed_client
@@ -232,6 +232,7 @@ async fn ide_server_auth_origin_live_tools_approval_and_stdio_bridge() {
         .await
         .expect("list tools");
     assert!(tools.iter().any(|t| t.name == "ide_get_diagnostics"));
+    assert!(tools.iter().any(|t| t.name == "codebase_search"));
     assert!(tools.iter().any(|t| t.name == "ide_open_file"));
     assert!(
         !tools.iter().any(|t| t.name == "ide_rename_symbol"),
@@ -291,13 +292,13 @@ async fn ide_server_auth_origin_live_tools_approval_and_stdio_bridge() {
 
     // Toggle write tools ON -> server emits notifications/tools/list_changed over GET SSE!
     let updated_status = server.set_allow_write_tools(true).await;
-    assert_eq!(updated_status.exposed_tool_count, 24);
+    assert_eq!(updated_status.exposed_tool_count, 25);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             if let Ok(dc_mcp::McpClientEvent::ToolsListChanged { tools, .. }) =
                 authed_client_events.recv().await
             {
-                assert_eq!(tools.len(), 24);
+                assert_eq!(tools.len(), 25);
                 break;
             }
         }

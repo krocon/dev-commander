@@ -15,7 +15,7 @@ use crate::agent_session::{
     AgentTranscriptKind, DEFAULT_COMPACTION_TRIGGER_RATIO, PersistedAgentSession, now_epoch_ms,
 };
 use crate::agent_tools::{
-    AgentToolHost, NoopAgentToolHost, builtin_agent_tool_specs_v2, collect_scoped_rule_files,
+    AgentToolHost, NoopAgentToolHost, builtin_agent_tool_specs_v2, execute_codebase_search,
     execute_get_command_output, execute_glob_in_workspace, execute_grep_in_workspace,
     execute_list_files_in_workspace, execute_read_file_in_workspace, execute_sandboxed_command_v2,
     execute_search_workspace, execute_stop_command, format_command_approval_preview,
@@ -25,11 +25,13 @@ use crate::agent_tools::{
 use crate::catalog::embedded_model_catalog;
 use crate::live_workflows::{AsyncToolApprover, LiveAgentSessionResult};
 use crate::mcp::McpClientManager;
+use crate::memory::{list_project_memories, memories_to_context_items};
 use crate::models::{
     AiUsageMetrics, AiWorkflow, ApiProviderConfig, ChatContentBlock, ChatMessage, ChatRole,
-    HttpProviderConfig, LlmToolCallRequest, LlmToolSpec, ThinkingConfig,
+    ContextBundle, HttpProviderConfig, LlmToolCallRequest, LlmToolSpec, ThinkingConfig,
 };
-use crate::providers::{AiChatRequest, collect_project_rule_files};
+use crate::providers::AiChatRequest;
+use crate::rules::{UserRuleEntry, resolve_effective_rules};
 use crate::sandbox::BackgroundJobManager;
 use crate::transport::{AiHttpTransport, CancellationHandle};
 use dc_core::{DcError, DcErrorCode, DcResult};
@@ -84,6 +86,8 @@ pub struct AgentLoopV2Request {
     pub thinking: Option<ThinkingConfig>,
     pub subagent_depth: u8,
     pub read_only_subagent: bool,
+    pub user_rules: Vec<UserRuleEntry>,
+    pub extra_context: ContextBundle,
 }
 
 impl AgentLoopV2Request {
@@ -97,6 +101,8 @@ impl AgentLoopV2Request {
             thinking: None,
             subagent_depth: 0,
             read_only_subagent: false,
+            user_rules: Vec::new(),
+            extra_context: ContextBundle::default(),
         }
     }
 }
@@ -377,9 +383,24 @@ where
         });
     }
 
-    // Load root project rule files ONCE (AGENTS.md / CLAUDE.md / GEMINI.md) for stable prompt-cache prefix.
-    let root_rules_bundle =
-        collect_project_rule_files(ctx.engine.workspace_root()).unwrap_or_default();
+    // Load confirmed project memory notes ONCE (transparent, user-confirmed `.dc/memory/*.md`).
+    let confirmed_memories =
+        list_project_memories(ctx.engine.workspace_root(), Some(ctx.engine.ignore_rules()))
+            .unwrap_or_default();
+    let memory_context_items = memories_to_context_items(&confirmed_memories);
+
+    // Seed touched_files with any paths attached via @-mentions so glob/nested rules apply on Turn 1.
+    let mut initial_referenced_paths: Vec<String> = Vec::new();
+    for item in req.extra_context.included_items() {
+        if let Some(p) = item
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            initial_referenced_paths.push(p.to_string());
+        }
+    }
 
     // Pre-fetch active MCP server tools once for stable tool list prefix.
     let mut mcp_specs: Vec<LlmToolSpec> = Vec::new();
@@ -518,14 +539,23 @@ where
             req.read_only_subagent,
         );
 
-        // Combine stable root rules + sorted scoped directory rules (prefix stays cache-stable).
-        let mut turn_context = root_rules_bundle.clone();
-        if !touched_files.is_empty() {
-            let touched_vec: Vec<String> = touched_files.iter().cloned().collect();
-            let scoped = collect_scoped_rule_files(ctx.engine.workspace_root(), &touched_vec);
-            for item in scoped.items {
-                turn_context.add_item(item);
-            }
+        // Combine unified multi-format rules (root + nested AGENTS/CLAUDE/GEMINI + .cursorrules +
+        // .cursor/rules/* + .github/copilot-instructions.md + .github/instructions/* + user rules),
+        // confirmed project memories, and user-attached @-mentions (deterministic order for caching).
+        let mut ref_paths = initial_referenced_paths.clone();
+        ref_paths.extend(touched_files.iter().cloned());
+        let mut turn_context = resolve_effective_rules(
+            Some(ctx.engine.workspace_root()),
+            &ref_paths,
+            &req.user_rules,
+        )
+        .map(|r| r.to_context_bundle())
+        .unwrap_or_default();
+        for mem_item in &memory_context_items {
+            turn_context.add_item(mem_item.clone());
+        }
+        for attached in req.extra_context.included_items() {
+            turn_context.add_item(attached.clone());
         }
 
         // Context-window monitoring & cache-preserving compaction of older tool results.
@@ -2146,6 +2176,29 @@ async fn execute_read_only_tool_call(
                 },
             }
         }
+        "codebase_search" => {
+            let ws = engine.workspace_root();
+            let rules = engine.ignore_rules();
+            let outcome =
+                execute_codebase_search(ws, rules, index_db_path, None, None, &call_req.arguments)
+                    .await;
+            match outcome {
+                Ok((out, ignored, red)) => ReadToolOutcome {
+                    result: Ok(out),
+                    ignored,
+                    redactions: red,
+                    touched_path: None,
+                    subagent_usage: None,
+                },
+                Err(e) => ReadToolOutcome {
+                    result: Err(e),
+                    ignored: 0,
+                    redactions: 0,
+                    touched_path: None,
+                    subagent_usage: None,
+                },
+            }
+        }
         "search_workspace" => {
             let ws = engine.workspace_root().to_path_buf();
             let rules = engine.ignore_rules().clone();
@@ -2450,6 +2503,8 @@ async fn execute_read_only_tool_call(
                 thinking: None,
                 subagent_depth: parent_depth + 1,
                 read_only_subagent: true,
+                user_rules: Vec::new(),
+                extra_context: ContextBundle::default(),
             };
             let sub_ctx = AgentLoopV2Context {
                 engine,

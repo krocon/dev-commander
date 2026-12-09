@@ -238,6 +238,27 @@ pub fn ide_mcp_tool_catalog() -> Vec<IdeMcpToolSpec> {
             }),
         ),
         tool_spec(
+            "codebase_search",
+            "Hybrid Semantic Codebase Search",
+            "Hybrid retrieval (FTS5 + local/consented vector embeddings + import/symbol graph) over Tree-sitter code chunks respecting .dcaiignore.",
+            "project",
+            true,
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Natural-language or code concept query" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 30, "default": 10 },
+                    "pathPrefix": { "type": "string", "description": "Optional workspace-relative path prefix" },
+                    "contextFiles": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional workspace-relative files for import-graph boost"
+                    }
+                },
+                "required": ["query"]
+            }),
+        ),
+        tool_spec(
             "ide_list_run_configs",
             "List Run Configurations & Scripts",
             "Lists configured IDE run configurations and discovered workspace package scripts.",

@@ -1423,7 +1423,12 @@ async fn chat_read_only_tools_custom_system_prompt_rules_and_catalog_max_tokens(
         .collect();
     assert_eq!(
         tool_names,
-        vec!["read_file", "search_workspace", "list_symbols"]
+        vec![
+            "read_file",
+            "codebase_search",
+            "search_workspace",
+            "list_symbols"
+        ]
     );
 
     // Verify Turn 2 tool results enforce .dcaiignore and read-only boundary.

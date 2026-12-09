@@ -138,7 +138,7 @@ impl AgentToolHost for NoopAgentToolHost {}
 pub fn map_tool_name_to_kind(name: &str) -> AgentToolKind {
     match name {
         "read_file" => AgentToolKind::ReadFile,
-        "search_workspace" => AgentToolKind::SearchWorkspace,
+        "search_workspace" | "codebase_search" => AgentToolKind::SearchWorkspace,
         "list_files" | "list_symbols" => AgentToolKind::ListSymbols,
         "grep" => AgentToolKind::Grep,
         "glob" => AgentToolKind::Glob,
@@ -209,6 +209,24 @@ pub fn builtin_agent_tool_specs_v2(mode: AgentMode, allow_subagents: bool) -> Ve
                     "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
                 },
                 "required": ["pattern"]
+            }),
+        },
+        LlmToolSpec {
+            name: "codebase_search".to_string(),
+            description: "Hybrid semantic + FTS5 + import-graph code search across Tree-sitter chunks (respects .dcaiignore/.aiignore and redacts secrets). Reports honest mode (hybrid vs fts5Only).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Natural-language or symbol query" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 30 },
+                    "path_prefix": { "type": "string", "description": "Optional workspace-relative path prefix filter" },
+                    "context_files": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional workspace-relative files for import-graph proximity boost"
+                    }
+                },
+                "required": ["query"]
             }),
         },
         LlmToolSpec {
@@ -1038,6 +1056,140 @@ pub fn execute_list_files_in_workspace(
     );
     let lines: Vec<String> = files.into_iter().map(|(rel, _)| rel).collect();
     Ok((lines.join("\n"), ignored))
+}
+
+/// Hybrid semantic + FTS5 + import-graph codebase search (`codebase_search`).
+///
+/// Respects `.dcaiignore`/`.aiignore`, redacts secrets, and reports honestly whether
+/// vector embeddings (`hybrid`) or `fts5Only` retrieval was used.
+pub async fn execute_codebase_search(
+    workspace_root: &Path,
+    ignore_rules: &AiIgnoreRules,
+    index_db_path: Option<&Path>,
+    embed_config: Option<&dc_index::EmbeddingConfig>,
+    embed_api_key: Option<&str>,
+    args: &Value,
+) -> Result<(String, usize, usize), String> {
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if query.is_empty() {
+        return Err("codebase_search requires a non-empty query".to_string());
+    }
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(10)
+        .clamp(1, 30) as usize;
+    let path_prefix = args
+        .get("path_prefix")
+        .or_else(|| args.get("pathPrefix"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let context_files: Vec<String> = args
+        .get("context_files")
+        .or_else(|| args.get("contextFiles"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let options = dc_index::HybridSearchOptions {
+        limit,
+        context_files,
+        path_prefix,
+    };
+
+    let result = if let Some(db) = index_db_path {
+        // Ensure index has been populated at least once.
+        let db_init = db.to_path_buf();
+        let ws_init = workspace_root.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(mut store) = WorkspaceIndexStore::open(&db_init)
+                && store.stats().map(|s| s.indexed_files == 0).unwrap_or(false)
+            {
+                let _ = store.index_workspace(&ws_init, None);
+            }
+        })
+        .await;
+
+        let default_disabled = dc_index::EmbeddingConfig {
+            provider: dc_index::EmbeddingProviderKind::Disabled,
+            ..dc_index::EmbeddingConfig::default()
+        };
+        let cfg = embed_config.unwrap_or(&default_disabled);
+        let owned_ignore = ignore_rules.clone();
+        dc_index::hybrid_search_async(db, query, cfg, embed_api_key, options, move |rel| {
+            owned_ignore.is_ignored(rel)
+        })
+        .await
+        .map_err(|e| e.message)?
+    } else {
+        let ws_owned = workspace_root.to_path_buf();
+        let q_owned = query.to_string();
+        let owned_ignore = ignore_rules.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut store = WorkspaceIndexStore::open_in_memory().map_err(|e| e.message)?;
+            let _ = store.index_workspace(&ws_owned, None);
+            dc_index::hybrid_search_with_vector(&store, &q_owned, "", None, &options, |rel| {
+                owned_ignore.is_ignored(rel)
+            })
+            .map_err(|e| e.message)
+        })
+        .await
+        .map_err(|e| format!("codebase_search task failed: {e}"))??
+    };
+
+    let mut redactions = 0usize;
+    let mode_label = match result.mode {
+        dc_index::SemanticIndexMode::Hybrid => "hybrid (FTS5 + vector + import-graph)",
+        dc_index::SemanticIndexMode::Fts5Only => "fts5Only (FTS5 + symbol + import-graph)",
+    };
+
+    let mut out = format!(
+        "codebase_search mode={mode_label} chunks={}/{} elapsed={}ms\n",
+        result.embedded_chunks, result.total_chunks, result.elapsed_ms
+    );
+    if let Some(notice) = &result.notice {
+        out.push_str(&format!("note: {notice}\n"));
+    }
+    if result.hits.is_empty() {
+        out.push_str(&format!("No matches for '{query}'."));
+    } else {
+        for (idx, hit) in result.hits.iter().enumerate() {
+            let (clean_snip, red) = redact_agent_secrets(&hit.snippet);
+            redactions = redactions.saturating_add(red);
+            let sym = hit.symbol_name.as_deref().unwrap_or("(block)");
+            let vec_part = hit
+                .vector_score
+                .map(|v| format!(" vec={v:.3}"))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "\n[{}] {}:{}-{} {} (score={:.4}{vec_part}, reasons={})\n{}\n",
+                idx + 1,
+                hit.rel_path,
+                hit.start_line,
+                hit.end_line,
+                sym,
+                hit.score,
+                hit.match_reasons.join(", "),
+                clean_snip
+            ));
+        }
+    }
+
+    Ok((
+        truncate_tool_output(&out),
+        result.ignored_filtered as usize,
+        redactions,
+    ))
 }
 
 /// Searches workspace index (`dc-index` FTS5 + symbols).

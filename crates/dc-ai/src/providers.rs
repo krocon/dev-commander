@@ -148,13 +148,23 @@ impl AiChatRequest {
         let mut dynamic = ContextBundle::default();
         for item in self.context.included_items() {
             match item.kind {
-                ContextItemKind::ProjectRules | ContextItemKind::OpenFile => {
+                ContextItemKind::ProjectRules
+                | ContextItemKind::ProjectMemory
+                | ContextItemKind::OpenFile
+                | ContextItemKind::Folder
+                | ContextItemKind::OpenTabs => {
                     stable.add_item(item.clone());
                 }
                 ContextItemKind::Selection
+                | ContextItemKind::Symbol
                 | ContextItemKind::Diagnostics
                 | ContextItemKind::GitDiff
-                | ContextItemKind::TerminalError => {
+                | ContextItemKind::Commit
+                | ContextItemKind::TerminalError
+                | ContextItemKind::TestFailures
+                | ContextItemKind::Url
+                | ContextItemKind::Image
+                | ContextItemKind::McpResource => {
                     dynamic.add_item(item.clone());
                 }
             }

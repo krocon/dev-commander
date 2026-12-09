@@ -625,29 +625,63 @@ pub fn is_valid_env_var_name(name: &str) -> bool {
 }
 
 /// Kind of transparent context item attached to an AI request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ContextItemKind {
     Selection,
     OpenFile,
+    Folder,
+    Symbol,
+    OpenTabs,
     Diagnostics,
     GitDiff,
+    Commit,
     TerminalError,
+    TestFailures,
+    Url,
+    Image,
+    McpResource,
     ProjectRules,
+    ProjectMemory,
 }
 
 /// Individual inspectable and toggleable context item sent with a prompt.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextItem {
     pub id: String,
     pub kind: ContextItemKind,
     pub label: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub path: Option<String>,
     pub content: String,
     pub byte_len: usize,
+    #[serde(default)]
+    pub token_estimate: usize,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub original_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub truncation_notice: Option<String>,
+    #[serde(default)]
+    pub redacted_secrets: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub image_base64: Option<String>,
     pub included: bool,
+}
+
+/// Estimates token count for a text payload (~4 chars/token heuristic, min 1 when non-empty).
+pub fn estimate_context_tokens(content: &str) -> usize {
+    let chars = content.chars().count();
+    if chars == 0 { 0 } else { chars.div_ceil(4) }
 }
 
 impl ContextItem {
@@ -661,6 +695,7 @@ impl ContextItem {
     ) -> Self {
         let content = content.into();
         let byte_len = content.len();
+        let token_estimate = estimate_context_tokens(&content);
         Self {
             id: id.into(),
             kind,
@@ -668,13 +703,20 @@ impl ContextItem {
             path,
             content,
             byte_len,
+            token_estimate,
+            truncated: false,
+            original_bytes: None,
+            truncation_notice: None,
+            redacted_secrets: 0,
+            mime_type: None,
+            image_base64: None,
             included,
         }
     }
 }
 
 /// Transparent bundle of context items attached to an AI prompt.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextBundle {
     pub items: Vec<ContextItem>,

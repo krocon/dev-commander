@@ -5,13 +5,17 @@ pub mod agent_loop;
 pub mod agent_session;
 pub mod agent_tools;
 pub mod catalog;
+pub mod chat_store;
 pub mod claude_cli;
 pub mod credentials;
 pub mod inline_completion;
 pub mod live_workflows;
 pub mod mcp;
+pub mod memory;
+pub mod mentions;
 pub mod models;
 pub mod providers;
+pub mod rules;
 pub mod sandbox;
 pub mod sessions;
 pub mod streaming;
@@ -60,8 +64,29 @@ pub use agent_session::{
 };
 pub use agent_tools::{
     AgentToolHost, HostFileEdit, HostFuture, NoopAgentToolHost, PreparedStagedEdit,
-    builtin_agent_tool_specs_v2, collect_scoped_rule_files, format_command_approval_preview,
-    format_unified_diff_preview, map_tool_name_to_kind, prepare_edit_file, prepare_write_file,
+    builtin_agent_tool_specs_v2, collect_scoped_rule_files, execute_codebase_search,
+    format_command_approval_preview, format_unified_diff_preview, map_tool_name_to_kind,
+    prepare_edit_file, prepare_write_file,
+};
+pub use chat_store::{
+    ChatHistoryStore, ChatSearchHit, PersistedChatMessage, PersistedChatSession,
+    PersistedChatSessionSummary,
+};
+pub use memory::{
+    MemoryProposal, PROJECT_MEMORY_REL_DIR, ProjectMemoryNote, SaveProjectMemoryRequest,
+    delete_project_memory, list_project_memories, memories_to_context_items, sanitize_memory_slug,
+    save_project_memory,
+};
+pub use mentions::{
+    ActiveSelectionSnapshot, DEFAULT_MAX_MENTION_BYTES, MAX_IMAGE_ATTACHMENT_BYTES,
+    MAX_MENTION_BYTES_CAP, MAX_URL_FETCH_BYTES, MentionCandidate, MentionHostSnapshot, MentionKind,
+    OpenTabSnapshot, ProblemSnapshot, ResolveMentionRequest, TerminalOutputSnapshot,
+    TestFailureSnapshot, build_sanitized_text_item, filter_unified_diff_by_ignore,
+    is_public_routable_ip, list_mention_candidates, resolve_mention, validate_safe_https_url,
+};
+pub use rules::{
+    ActiveRuleEntry, ResolvedRulesReport, RuleSourceKind, USER_RULES_FILE_NAME, UserRuleEntry,
+    load_user_rules, resolve_effective_rules, save_user_rules,
 };
 pub use sandbox::{
     BackgroundJobManager, BackgroundJobSnapshot, SandboxBackendKind, SandboxExecutionOutput,
@@ -89,8 +114,9 @@ pub use worktree::{
 pub use live_workflows::{
     AsyncToolApprover, DEFAULT_CHAT_SYSTEM_PROMPT, LiveAgentSessionResult,
     answer_codebase_question_live, builtin_chat_read_tool_specs, generate_doc_comment_live,
-    generate_inline_code_live, run_ai_code_review_live, run_live_agent_session,
-    run_streaming_chat_with_read_tools, suggest_terminal_command_live,
+    generate_inline_code_live, generate_inline_code_live_with_rules, run_ai_code_review_live,
+    run_ai_code_review_live_with_rules, run_live_agent_session, run_streaming_chat_with_read_tools,
+    suggest_terminal_command_live,
 };
 
 pub use claude_cli::{

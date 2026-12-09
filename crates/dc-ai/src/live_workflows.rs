@@ -12,15 +12,18 @@ use crate::agent_loop::{AgentLoopV2Context, AgentLoopV2Request, run_agent_loop_v
 use crate::agent_session::{
     AgentBudgetConfig, AgentBudgetStatus, AgentMode, AgentPlanState, AgentTranscriptEntry,
 };
+use crate::agent_tools::execute_codebase_search;
 use crate::catalog::embedded_model_catalog;
 use crate::claude_cli::{stream_claude_cli_chat, stream_claude_cli_chat_with_options};
 use crate::mcp::McpClientManager;
+use crate::memory::{list_project_memories, memories_to_context_items};
 use crate::models::{
     AiStreamChunk, AiUsageMetrics, AiWorkflow, ApiProviderConfig, ChatContentBlock, ChatMessage,
     ChatRole, ChatToolEvent, ChatToolEventStatus, ContextBundle, ContextItem, ContextItemKind,
     InlineCodeResult, QuickAiActionKind, ResolvedAiRoute, ThinkingConfig,
 };
-use crate::providers::{AiChatRequest, build_quick_action_prompt, collect_project_rule_files};
+use crate::providers::{AiChatRequest, build_quick_action_prompt};
+use crate::rules::{UserRuleEntry, resolve_effective_rules};
 use crate::transport::{AiHttpTransport, AiStreamResult, CancellationHandle, LlmToolSpec};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_index::WorkspaceIndexStore;
@@ -146,18 +149,38 @@ where
 {
     let route = ResolvedAiRoute::for_workflow(provider_config, AiWorkflow::Chat)?;
 
-    // Merge workspace project rules (AGENTS.md / CLAUDE.md / GEMINI.md) when not already attached.
+    // Merge multi-format rules (root + nested AGENTS/CLAUDE/GEMINI, .cursorrules, .cursor/rules/*,
+    // .github/copilot-instructions.md, .github/instructions/*) and confirmed project memories when
+    // not already attached.
     let has_rules = context
         .items
         .iter()
         .any(|item| item.kind == ContextItemKind::ProjectRules);
+    let referenced_paths: Vec<String> = context
+        .items
+        .iter()
+        .filter_map(|item| item.path.clone())
+        .collect();
     if !has_rules
         && let Some(ws) = workspace_root
         && ws.is_dir()
-        && let Ok(rules_bundle) = collect_project_rule_files(ws)
+        && let Ok(report) = resolve_effective_rules(Some(ws), &referenced_paths, &[])
     {
-        for rule_item in rules_bundle.items {
+        for rule_item in report.to_context_items() {
             context.add_item(rule_item);
+        }
+    }
+    let has_memory = context
+        .items
+        .iter()
+        .any(|item| item.kind == ContextItemKind::ProjectMemory);
+    if !has_memory
+        && let Some(ws) = workspace_root
+        && ws.is_dir()
+        && let Ok(notes) = list_project_memories(ws, ignore_rules)
+    {
+        for mem_item in memories_to_context_items(&notes) {
+            context.add_item(mem_item);
         }
     }
 
@@ -460,7 +483,8 @@ where
                         &call.arguments,
                         &mut excluded_by_ignore,
                         &mut redacted_secrets,
-                    );
+                    )
+                    .await;
 
                     match exec_res {
                         Ok(out) => {
@@ -603,6 +627,41 @@ pub async fn generate_inline_code_live(
     transport: &AiHttpTransport,
     cancel: &CancellationHandle,
 ) -> DcResult<InlineCodeResult> {
+    generate_inline_code_live_with_rules(
+        provider_config,
+        model_override,
+        api_key,
+        file_path,
+        language,
+        original_code,
+        prompt,
+        previous_proposal,
+        None,
+        &[],
+        ignore_rules,
+        transport,
+        cancel,
+    )
+    .await
+}
+
+/// Generates inline code edits with full multi-format workspace rules and confirmed project memory.
+#[allow(clippy::too_many_arguments)]
+pub async fn generate_inline_code_live_with_rules(
+    provider_config: &ApiProviderConfig,
+    model_override: &str,
+    api_key: Option<&str>,
+    file_path: &str,
+    language: &str,
+    original_code: &str,
+    prompt: &str,
+    previous_proposal: Option<&str>,
+    workspace_root: Option<&Path>,
+    user_rules: &[UserRuleEntry],
+    ignore_rules: Option<&AiIgnoreRules>,
+    transport: &AiHttpTransport,
+    cancel: &CancellationHandle,
+) -> DcResult<InlineCodeResult> {
     if let Some(rules) = ignore_rules
         && rules.is_ignored(file_path)
     {
@@ -611,6 +670,21 @@ pub async fn generate_inline_code_live(
             "File is excluded from AI prompts by .dcaiignore / .aiignore",
             file_path,
         ));
+    }
+
+    let mut rule_context = resolve_effective_rules(
+        workspace_root.filter(|w| w.is_dir()),
+        &[file_path.to_string()],
+        user_rules,
+    )
+    .map(|r| r.to_context_bundle())
+    .unwrap_or_default();
+    if let Some(ws) = workspace_root.filter(|w| w.is_dir())
+        && let Ok(notes) = list_project_memories(ws, ignore_rules)
+    {
+        for item in memories_to_context_items(&notes) {
+            rule_context.add_item(item);
+        }
     }
 
     let base_code = previous_proposal.unwrap_or(original_code);
@@ -624,7 +698,7 @@ pub async fn generate_inline_code_live(
         model: model_override.to_string(),
         system_prompt: Some(format!(
             "You are Dev Commander's inline code editor for file `{file_path}` ({language}). \
-             Return ONLY the updated code block without extra prose."
+             Follow all attached project rules and return ONLY the updated code block without extra prose."
         )),
         messages: vec![ChatMessage::text(
             "inline-1",
@@ -632,7 +706,7 @@ pub async fn generate_inline_code_live(
             user_prompt,
             "",
         )],
-        context: ContextBundle::default(),
+        context: rule_context,
         max_tokens: None,
         temperature: Some(0.1),
         stream: false,
@@ -644,7 +718,7 @@ pub async fn generate_inline_code_live(
         AiWorkflow::InlineCode,
         &req,
         api_key,
-        None,
+        workspace_root,
         ignore_rules,
         transport,
         cancel,
@@ -683,6 +757,35 @@ pub async fn run_ai_code_review_live(
     transport: &AiHttpTransport,
     cancel: &CancellationHandle,
 ) -> DcResult<Vec<AiCodeReviewFinding>> {
+    run_ai_code_review_live_with_rules(
+        provider_config,
+        model_override,
+        api_key,
+        diff_or_code,
+        file_path,
+        None,
+        &[],
+        ignore_rules,
+        transport,
+        cancel,
+    )
+    .await
+}
+
+/// Runs a live LLM-backed code review with full multi-format workspace rules and project memory.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_ai_code_review_live_with_rules(
+    provider_config: &ApiProviderConfig,
+    model_override: &str,
+    api_key: Option<&str>,
+    diff_or_code: &str,
+    file_path: &str,
+    workspace_root: Option<&Path>,
+    user_rules: &[UserRuleEntry],
+    ignore_rules: Option<&AiIgnoreRules>,
+    transport: &AiHttpTransport,
+    cancel: &CancellationHandle,
+) -> DcResult<Vec<AiCodeReviewFinding>> {
     if let Some(rules) = ignore_rules
         && !file_path.is_empty()
         && rules.is_ignored(file_path)
@@ -694,15 +797,35 @@ pub async fn run_ai_code_review_live(
         ));
     }
 
+    let review_ref_paths: Vec<String> = if file_path.is_empty() {
+        Vec::new()
+    } else {
+        vec![file_path.to_string()]
+    };
+    let mut rule_context = resolve_effective_rules(
+        workspace_root.filter(|w| w.is_dir()),
+        &review_ref_paths,
+        user_rules,
+    )
+    .map(|r| r.to_context_bundle())
+    .unwrap_or_default();
+    if let Some(ws) = workspace_root.filter(|w| w.is_dir())
+        && let Ok(notes) = list_project_memories(ws, ignore_rules)
+    {
+        for item in memories_to_context_items(&notes) {
+            rule_context.add_item(item);
+        }
+    }
+
     // Defense-in-depth: detect raw secrets locally BEFORE redacting & sending to LLM.
     let mut guaranteed_secret_findings = detect_secret_findings(diff_or_code, file_path);
 
     let req = AiChatRequest {
         model: model_override.to_string(),
         system_prompt: Some(
-            "You are a senior code reviewer. Inspect the provided diff/code for bugs, security \
-             vulnerabilities, performance issues, maintainability problems, and missing tests. \
-             Respond ONLY with a valid JSON array of objects with keys: \
+            "You are a senior code reviewer. Inspect the provided diff/code against all attached \
+             project rules for bugs, security vulnerabilities, performance issues, maintainability \
+             problems, and missing tests. Respond ONLY with a valid JSON array of objects with keys: \
              filePath (string), line (integer >= 1), category (\"bug\"|\"security\"|\"performance\"|\"maintainability\"|\"missingTest\"), \
              severity (\"critical\"|\"high\"|\"medium\"|\"low\"), title (string), message (string), suggestedFix (string or null)."
                 .to_string(),
@@ -713,7 +836,7 @@ pub async fn run_ai_code_review_live(
             format!("File / scope: {file_path}\n\n```diff\n{diff_or_code}\n```"),
             "",
         )],
-        context: ContextBundle::default(),
+        context: rule_context,
         max_tokens: None,
         temperature: Some(0.1),
         stream: false,
@@ -725,7 +848,7 @@ pub async fn run_ai_code_review_live(
         AiWorkflow::CodeReview,
         &req,
         api_key,
-        None,
+        workspace_root,
         ignore_rules,
         transport,
         cancel,
@@ -983,6 +1106,20 @@ pub fn builtin_chat_read_tool_specs() -> Vec<LlmToolSpec> {
             }),
         },
         LlmToolSpec {
+            name: "codebase_search".to_string(),
+            description: "Hybrid semantic + FTS5 + import-graph code search across Tree-sitter chunks (respects .dcaiignore/.aiignore and redacts secrets).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Natural-language or symbol query" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 30 },
+                    "path_prefix": { "type": "string" },
+                    "context_files": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["query"]
+            }),
+        },
+        LlmToolSpec {
             name: "search_workspace".to_string(),
             description: "Searches workspace files and code symbols via dc-index FTS5 & symbol index.".to_string(),
             input_schema: json!({
@@ -1015,6 +1152,10 @@ fn summarize_chat_tool_invocation(name: &str, args: &Value) -> String {
             let p = args.get("path").and_then(Value::as_str).unwrap_or("");
             format!("read_file({p})")
         }
+        "codebase_search" => {
+            let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+            format!("codebase_search(\"{q}\")")
+        }
         "search_workspace" => {
             let q = args.get("query").and_then(Value::as_str).unwrap_or("");
             format!("search_workspace(\"{q}\")")
@@ -1032,7 +1173,7 @@ fn summarize_chat_tool_invocation(name: &str, args: &Value) -> String {
     }
 }
 
-fn execute_chat_read_tool(
+async fn execute_chat_read_tool(
     workspace_root: &Path,
     ignore_rules: &AiIgnoreRules,
     index_db_path: Option<&Path>,
@@ -1042,6 +1183,25 @@ fn execute_chat_read_tool(
     redacted_secrets: &mut usize,
 ) -> Result<String, String> {
     match name {
+        "codebase_search" => {
+            match execute_codebase_search(
+                workspace_root,
+                ignore_rules,
+                index_db_path,
+                None,
+                None,
+                args,
+            )
+            .await
+            {
+                Ok((out, ignored_cnt, red)) => {
+                    *excluded_by_ignore = excluded_by_ignore.saturating_add(ignored_cnt);
+                    *redacted_secrets = redacted_secrets.saturating_add(red);
+                    Ok(out)
+                }
+                Err(e) => Err(e),
+            }
+        }
         "read_file" => {
             let rel_path = args
                 .get("path")
@@ -1135,7 +1295,7 @@ fn execute_chat_read_tool(
             }
         }
         other => Err(format!(
-            "Tool '{other}' is not allowed in read-only AI Chat mode (only read_file, search_workspace, list_symbols are permitted)."
+            "Tool '{other}' is not allowed in read-only AI Chat mode (only read_file, codebase_search, search_workspace, list_symbols are permitted)."
         )),
     }
 }
