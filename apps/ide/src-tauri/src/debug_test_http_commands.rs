@@ -1275,47 +1275,13 @@ pub async fn test_run_suite(
     let mut coverage: Option<CoverageReport> = None;
 
     let run_result = run_tests_streaming(&request, Arc::clone(&cancel), |event| {
-        match &event {
-            TestRunEvent::TestFinished {
-                test_id,
-                full_name,
-                file_path,
-                line,
-                status,
-                duration_ms,
-                failure,
-                stdout,
-                stderr,
-                ..
-            } => {
-                let item = TestCaseResult {
-                    test_id: test_id.clone(),
-                    full_name: full_name.clone(),
-                    file_path: file_path.clone(),
-                    line: *line,
-                    status: *status,
-                    duration_ms: *duration_ms,
-                    failure: failure.clone(),
-                    stdout: stdout.clone(),
-                    stderr: stderr.clone(),
-                };
-                if let Some(existing) = results.iter_mut().find(|r| r.test_id == item.test_id) {
-                    *existing = item;
-                } else {
-                    results.push(item);
-                }
-            }
-            TestRunEvent::Output { line, .. } => {
-                if output_lines.len() >= MAX_OUTPUT_LINES {
-                    output_lines.remove(0);
-                }
-                output_lines.push(line.clone());
-            }
-            TestRunEvent::CoverageReady { report, .. } => {
-                coverage = Some(report.clone());
-            }
-            _ => {}
-        }
+        crate::test_runner_helpers::record_streamed_test_event(
+            &event,
+            &mut results,
+            &mut output_lines,
+            &mut coverage,
+            MAX_OUTPUT_LINES,
+        );
         let _ = on_event.send(event);
     })
     .await;

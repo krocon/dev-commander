@@ -762,6 +762,8 @@ function main() {
         'allow-debug-install-adapter',
         'allow-debug-uninstall-adapter',
         'allow-test-run-suite',
+        'allow-test-start-live-watch',
+        'allow-test-list-runners',
         'allow-docker-run-container',
         'allow-k8s-apply-yaml-live',
         'allow-k8s-scale-workload-live',

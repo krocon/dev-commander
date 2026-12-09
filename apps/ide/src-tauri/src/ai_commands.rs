@@ -38,14 +38,9 @@ use dc_lsp::{
     LocationQueryKind, LspDocumentChangeStep, LspOrchestrator, LspPosition,
     apply_editor_text_edits, effective_ordered_steps, file_uri_to_path, path_to_file_uri,
 };
-use dc_test::{
-    TestFramework, TestRunEvent, TestRunRequest, TestRunScope, TestStatus,
-    discover_workspace_tests, run_tests_streaming,
-};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -171,18 +166,6 @@ impl IdeAgentToolHost {
             .unwrap_or(&target_canon)
             .to_string_lossy()
             .replace('\\', "/")
-    }
-}
-
-fn parse_test_framework_hint(raw: &str) -> Option<TestFramework> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "vitest" => Some(TestFramework::Vitest),
-        "jest" => Some(TestFramework::Jest),
-        "playwright" => Some(TestFramework::Playwright),
-        "node" | "node-test" => Some(TestFramework::Node),
-        "cargo" | "rust" => Some(TestFramework::Cargo),
-        "nextest" => Some(TestFramework::Nextest),
-        _ => None,
     }
 }
 
@@ -435,124 +418,24 @@ impl AgentToolHost for IdeAgentToolHost {
     fn run_tests<'a>(
         &'a self,
         workspace_root: &'a Path,
-        filter: Option<&'a str>,
-        file_path: Option<&'a str>,
-        framework: Option<&'a str>,
+        args: &dc_ai::agent_test_args::AgentRunTestsArgs<'a>,
         cancel: &'a CancellationHandle,
     ) -> HostFuture<'a, Result<String, String>> {
+        let owned = dc_ai::agent_test_args::OwnedAgentRunTestsArgs {
+            filter: args.filter.map(ToString::to_string),
+            file_path: args.file_path.map(ToString::to_string),
+            framework: args.framework.map(ToString::to_string),
+            affected: args.affected,
+            changed_files: args.changed_files.to_vec(),
+            failed_only: args.failed_only,
+        };
         Box::pin(async move {
-            let ws_owned = workspace_root.to_path_buf();
-            let chosen_framework = if let Some(hint) = framework.and_then(parse_test_framework_hint)
-            {
-                hint
-            } else {
-                let ws_for_disc = ws_owned.clone();
-                let discovery =
-                    tokio::task::spawn_blocking(move || discover_workspace_tests(&ws_for_disc))
-                        .await
-                        .map_err(|e| format!("Test discovery join error: {e}"))?
-                        .map_err(|e| e.message)?;
-                discovery
-                    .frameworks
-                    .first()
-                    .map(|f| f.framework)
-                    .ok_or_else(|| {
-                        "No supported test framework (Vitest, Jest, Playwright, Node, Cargo, Nextest) detected in workspace."
-                            .to_string()
-                    })?
-            };
-
-            let target_files = if let Some(fp) = file_path.map(str::trim).filter(|s| !s.is_empty())
-            {
-                let confined =
-                    resolve_confined_path(workspace_root, Path::new(fp)).map_err(|e| e.message)?;
-                vec![Self::rel_display_path(workspace_root, &confined)]
-            } else {
-                Vec::new()
-            };
-
-            let scope = if !target_files.is_empty() {
-                TestRunScope::File
-            } else if filter.map(str::trim).is_some_and(|s| !s.is_empty()) {
-                TestRunScope::SingleTest
-            } else {
-                TestRunScope::All
-            };
-
-            let request = TestRunRequest {
-                run_id: format!("agent-test-{}", current_epoch_ms()),
-                workspace_root: workspace_root.to_string_lossy().into_owned(),
-                framework: chosen_framework,
-                scope,
-                target_files,
-                test_name_pattern: filter
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned),
-                test_ids: Vec::new(),
-                collect_coverage: false,
-                watch: false,
-                extra_args: Vec::new(),
-            };
-
-            let atomic_cancel = Arc::new(AtomicBool::new(cancel.is_cancelled()));
-            let bridge_flag = Arc::clone(&atomic_cancel);
-            let bridge_handle = cancel.clone();
-            let cancel_bridge = tokio::spawn(async move {
-                bridge_handle.cancelled().await;
-                bridge_flag.store(true, Ordering::Relaxed);
-            });
-
-            let mut failures = Vec::new();
-            let mut output_tail = Vec::new();
-            let run_res =
-                run_tests_streaming(&request, Arc::clone(&atomic_cancel), |ev| match ev {
-                    TestRunEvent::TestFinished {
-                        full_name,
-                        status,
-                        failure,
-                        ..
-                    } => {
-                        if matches!(status, TestStatus::Failed | TestStatus::Error) {
-                            let msg = failure
-                                .map(|f| f.message)
-                                .unwrap_or_else(|| "failed".to_string());
-                            failures.push(format!("FAIL {full_name}: {msg}"));
-                        }
-                    }
-                    TestRunEvent::Output { line, .. } => {
-                        if output_tail.len() >= 120 {
-                            output_tail.remove(0);
-                        }
-                        output_tail.push(line);
-                    }
-                    _ => {}
-                })
-                .await;
-
-            cancel_bridge.abort();
-            let summary = run_res.map_err(|e| e.message)?;
-
-            let mut report = format!(
-                "Test run ({:?}): total={}, passed={}, failed={}, skipped={}, errors={}, duration={}ms, cancelled={}",
-                chosen_framework,
-                summary.total,
-                summary.passed,
-                summary.failed,
-                summary.skipped,
-                summary.errors,
-                summary.duration_ms,
-                summary.cancelled
-            );
-            if !failures.is_empty() {
-                report.push_str("\n\nFailures:\n");
-                report.push_str(&failures.join("\n"));
-            }
-            if !output_tail.is_empty() {
-                report.push_str("\n\nOutput:\n");
-                report.push_str(&output_tail.join("\n"));
-            }
-            Ok(report)
+            crate::test_runner_helpers::execute_agent_run_tests(
+                workspace_root,
+                &owned.as_borrowed(),
+                cancel,
+            )
+            .await
         })
     }
 

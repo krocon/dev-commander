@@ -293,6 +293,7 @@ export const IDE_IPC_COMMANDS = [
   'debug_save_launch_configs',
   'test_discover_workspace',
   'test_plan_live_affected',
+  'test_list_runners',
   'http_parse_document',
   'http_execute_request',
   'http_import_curl',
@@ -1814,7 +1815,14 @@ export interface CouplingMetric {
   isHub: boolean;
 }
 
-export type CoverageFormat = 'lcov' | 'istanbulJson' | 'llvmCovJson';
+export type CoverageFormat =
+  | 'lcov'
+  | 'istanbulJson'
+  | 'llvmCovJson'
+  | 'coveragePyJson'
+  | 'coberturaXml'
+  | 'jacocoXml'
+  | 'goCoverProfile';
 
 export interface CoverageReport {
   format: CoverageFormat;
@@ -2224,6 +2232,17 @@ export interface DebugVariable {
   changed: boolean;
   pinned: boolean;
   memoryReference?: string | null;
+}
+
+export interface DeclarativeRunnerCommands {
+  program: string;
+  runArgs: string[];
+  discoverArgs: string[];
+  singleTestArgs: string[];
+  failedOnlyArgs: string[];
+  watchArgs: string[];
+  coverageArgs: string[];
+  testFnRegex?: string | null;
 }
 
 export type DecorationKind =
@@ -2743,6 +2762,7 @@ export interface GateCheckResult {
   summary: string;
   outputTail: string;
   ranAtMs?: number | null;
+  testReport?: StructuredTestRunReport | null;
 }
 
 export interface GeneratedFile {
@@ -3626,6 +3646,7 @@ export interface LanguagePackManifest {
   queries: LanguageQueryPaths;
   editorConfig: LanguageEditorConfig;
   lspServerIds: string[];
+  testRunners?: LanguagePackTestRunnerSpec[];
   source: LanguagePackSource;
   enabled: boolean;
 }
@@ -3649,6 +3670,29 @@ export interface LanguagePackSuggestion {
   suggestedPackName?: string | null;
   canInstallViaExtensions: boolean;
   message: string;
+}
+
+export interface LanguagePackTestRunnerSpec {
+  id: string;
+  displayName: string;
+  configMarkers: string[];
+  filePatterns: string[];
+  program: string;
+  runArgs: string[];
+  discoverArgs: string[];
+  singleTestArgs: string[];
+  failedOnlyArgs: string[];
+  watchArgs: string[];
+  coverageArgs: string[];
+  supportsWatch: boolean;
+  supportsCoverage: boolean;
+  supportsDebug: boolean;
+  debugAdapterId?: string | null;
+  /**
+   * Output format hint (`junitXml`, `goTestJson`, `dotnetTrx`, `pytestText`, `unittestText`, `genericLine`).
+   */
+  outputFormat?: string | null;
+  testFnRegex?: string | null;
 }
 
 export interface LanguageQueryPaths {
@@ -5483,6 +5527,32 @@ export interface StatusBarItemState {
   tooltip?: string | null;
 }
 
+export interface StructuredTestFailure {
+  testId: string;
+  name: string;
+  filePath?: string | null;
+  line?: number | null;
+  status: TestStatus;
+  durationMs: number;
+  message: string;
+  diff?: AssertionDiff | null;
+  stackTrace?: TestStackFrame[];
+  stackTraceTruncated: boolean;
+  omittedFrames: number;
+  excerpt?: string | null;
+}
+
+export interface StructuredTestRunReport {
+  runId: string;
+  framework: TestFramework;
+  scope: TestRunScope;
+  passed: boolean;
+  summary: TestRunSummary;
+  affectedFiles?: string[];
+  failures?: StructuredTestFailure[];
+  omittedFailures: number;
+}
+
 export interface SymbolQueryHit {
   relPath: string;
   name: string;
@@ -5543,7 +5613,20 @@ export interface TestFailureDetail {
   rawTrace?: string | null;
 }
 
-export type TestFramework = 'vitest' | 'jest' | 'playwright' | 'node' | 'cargo' | 'nextest';
+export type TestFramework =
+  | 'vitest'
+  | 'jest'
+  | 'playwright'
+  | 'node'
+  | 'cargo'
+  | 'nextest'
+  | 'pytest'
+  | 'unittest'
+  | 'junitMaven'
+  | 'junitGradle'
+  | 'goTest'
+  | 'dotnet'
+  | 'phpunit';
 
 export interface TestNode {
   id: string;
@@ -5562,6 +5645,20 @@ export interface TestNode {
 }
 
 export type TestNodeKind = 'workspace' | 'package' | 'file' | 'suite' | 'test';
+
+export type TestOutputFormat =
+  | 'vitestJson'
+  | 'jestJson'
+  | 'playwrightJson'
+  | 'nodeTap'
+  | 'cargoText'
+  | 'nextestText'
+  | 'junitXml'
+  | 'pytestText'
+  | 'unittestText'
+  | 'goTestJson'
+  | 'dotnetTrx'
+  | 'genericLine';
 
 export interface TestRunRequest {
   runId: string;
@@ -5589,6 +5686,28 @@ export interface TestRunSummary {
   durationMs: number;
   cancelled: boolean;
 }
+
+export interface TestRunnerDescriptor {
+  id: string;
+  displayName: string;
+  language: string;
+  framework?: TestFramework | null;
+  configMarkers: string[];
+  filePatterns: string[];
+  supportsWatch: boolean;
+  supportsCoverage: boolean;
+  supportsDebug: boolean;
+  supportsSingleTest: boolean;
+  supportsFailedOnly: boolean;
+  debugAdapterId?: string | null;
+  outputFormat: TestOutputFormat;
+  coverageFormats: CoverageFormat[];
+  source: TestRunnerSource;
+  languagePackId?: string | null;
+  commands?: DeclarativeRunnerCommands | null;
+}
+
+export type TestRunnerSource = 'builtIn' | 'languagePack';
 
 export interface TestStackFrame {
   functionName?: string | null;

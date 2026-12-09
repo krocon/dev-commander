@@ -25,6 +25,7 @@ mod platform_wave4_commands;
 mod release_commands;
 mod session_commands;
 mod sql_docker_commands;
+pub mod test_runner_helpers;
 mod trust;
 mod wave2_commands;
 mod wave3_commands;
@@ -61,6 +62,7 @@ pub fn run() {
             let app_cfg_dir = commands::app_config_dir();
             state.lsp.set_config_dir(app_cfg_dir.clone());
             let _ = dc_ext::sync_language_packs_into_registry(&app_cfg_dir);
+            test_runner_helpers::sync_language_pack_test_runners();
             // Start the local Streamable HTTP IDE MCP Server in read-only mode on 127.0.0.1:0.
             let ide_mcp_mgr = std::sync::Arc::clone(&state.ide_mcp_server);
             let ide_mcp_host =
@@ -388,6 +390,7 @@ pub fn run() {
             wave2_commands::debug_save_launch_configs,
             wave2_commands::test_discover_workspace,
             wave2_commands::test_plan_live_affected,
+            wave2_commands::test_list_runners,
             wave2_commands::http_parse_document,
             wave2_commands::http_execute_request,
             wave2_commands::http_import_curl,

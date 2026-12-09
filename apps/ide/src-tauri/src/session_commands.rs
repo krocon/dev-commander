@@ -36,15 +36,11 @@ use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_git::{CreatePullRequestRequest, CreatePullRequestResult, GitRepo, create_pull_request};
 use dc_lsp::LspOrchestrator;
 use dc_shell::PtyManager;
-use dc_test::{
-    TestRunEvent, TestRunRequest, TestRunScope, TestStatus, discover_workspace_tests,
-    run_tests_streaming,
-};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::State;
 use tauri::ipc::Channel;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, oneshot};
@@ -2256,136 +2252,17 @@ fn create_dir_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 async fn run_dc_test_gate(effective_root: &Path, source_workspace_root: &Path) -> GateCheckResult {
-    let started = Instant::now();
-    let now_ms = now_epoch_ms();
-    let root_buf = effective_root.to_path_buf();
-    let discovery = tokio::task::spawn_blocking(move || discover_workspace_tests(&root_buf)).await;
-
-    let disc = match discovery {
-        Ok(Ok(d)) => d,
-        Ok(Err(err)) => {
-            return GateCheckResult {
-                kind: SessionGateKind::Tests,
-                enabled: true,
-                status: SessionGateStatus::Failed,
-                duration_ms: started.elapsed().as_millis() as u64,
-                summary: format!("Test discovery failed: {}", err.message),
-                output_tail: err.message,
-                ran_at_ms: Some(now_ms),
-            };
-        }
-        Err(err) => {
-            return GateCheckResult {
-                kind: SessionGateKind::Tests,
-                enabled: true,
-                status: SessionGateStatus::Failed,
-                duration_ms: started.elapsed().as_millis() as u64,
-                summary: err.to_string(),
-                output_tail: err.to_string(),
-                ran_at_ms: Some(now_ms),
-            };
-        }
-    };
-
-    // Prefer a detected framework that actually has discovered tests in the worktree.
-    let framework_with_tests = disc
-        .roots
-        .iter()
-        .find(|n| n.count_tests() > 0)
-        .map(|n| n.framework);
-
-    let framework = framework_with_tests.or_else(|| disc.frameworks.first().map(|f| f.framework));
-
-    let framework = match framework {
-        Some(fw) => fw,
-        None => {
-            return GateCheckResult {
-                kind: SessionGateKind::Tests,
-                enabled: true,
-                status: SessionGateStatus::Skipped,
-                duration_ms: started.elapsed().as_millis() as u64,
-                summary: "No supported test framework detected in worktree".to_string(),
-                output_tail: String::new(),
-                ran_at_ms: Some(now_ms),
-            };
-        }
-    };
-
-    // If running a JS/TS test runner in an isolated worktree without its own `node_modules`,
-    // temporarily link the trusted source workspace's `node_modules` and clean it up via RAII.
-    let _nm_guard = if framework.is_js_ts() {
+    // Link `node_modules` into isolated JS/TS worktrees when needed (cleaned up via RAII).
+    let _nm_guard = if effective_root.join("package.json").is_file() {
         TempWorktreeNodeModulesGuard::link_if_needed(effective_root, source_workspace_root)
     } else {
         TempWorktreeNodeModulesGuard { link_path: None }
     };
-
-    let req = TestRunRequest {
-        run_id: format!("gate-test-{now_ms}"),
-        workspace_root: effective_root.to_string_lossy().into_owned(),
-        framework,
-        scope: TestRunScope::All,
-        target_files: Vec::new(),
-        test_name_pattern: None,
-        test_ids: Vec::new(),
-        collect_coverage: false,
-        watch: false,
-        extra_args: Vec::new(),
-    };
-    let cancel = Arc::new(AtomicBool::new(false));
-    let mut output_lines = Vec::new();
-    let mut passed_count = 0usize;
-    let mut failed_count = 0usize;
-
-    let exec_res = run_tests_streaming(&req, cancel, |ev| match ev {
-        TestRunEvent::Output { line, .. } => {
-            if output_lines.len() < 400 {
-                output_lines.push(line);
-            }
-        }
-        TestRunEvent::TestFinished { status, .. } => match status {
-            TestStatus::Passed => passed_count += 1,
-            TestStatus::Failed | TestStatus::Error => failed_count += 1,
-            _ => {}
-        },
-        _ => {}
-    })
-    .await;
-
-    let duration_ms = started.elapsed().as_millis() as u64;
-    match exec_res {
-        Ok(exec) => {
-            let effective_passed = exec.passed.max(passed_count);
-            let effective_failed = exec.failed.max(failed_count);
-            let passed = effective_failed == 0
-                && !exec.cancelled
-                && (effective_passed > 0 || exec.total > 0);
-            GateCheckResult {
-                kind: SessionGateKind::Tests,
-                enabled: true,
-                status: if passed {
-                    SessionGateStatus::Passed
-                } else {
-                    SessionGateStatus::Failed
-                },
-                duration_ms,
-                summary: format!(
-                    "{:?}: {} passed, {} failed (total {})",
-                    framework, effective_passed, effective_failed, exec.total
-                ),
-                output_tail: output_lines.join("\n"),
-                ran_at_ms: Some(now_ms),
-            }
-        }
-        Err(err) => GateCheckResult {
-            kind: SessionGateKind::Tests,
-            enabled: true,
-            status: SessionGateStatus::Failed,
-            duration_ms,
-            summary: format!("Test runner error: {}", err.message),
-            output_tail: err.message,
-            ran_at_ms: Some(now_ms),
-        },
-    }
+    crate::test_runner_helpers::run_structured_session_tests_gate(
+        effective_root,
+        source_workspace_root,
+    )
+    .await
 }
 
 fn detect_default_gate_command(root: &Path, kind: SessionGateKind) -> Option<String> {
@@ -2531,6 +2408,7 @@ pub async fn agent_session_run_gates(
                 summary: "No lint command configured or detected".to_string(),
                 output_tail: String::new(),
                 ran_at_ms: Some(now_epoch_ms()),
+                test_report: None,
             },
         };
     }
@@ -2571,6 +2449,7 @@ pub async fn agent_session_run_gates(
                 summary: "No build command configured or detected".to_string(),
                 output_tail: String::new(),
                 ran_at_ms: Some(now_epoch_ms()),
+                test_report: None,
             },
         };
     }

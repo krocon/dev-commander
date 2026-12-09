@@ -294,6 +294,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "debug_save_launch_configs",
     "test_discover_workspace",
     "test_plan_live_affected",
+    "test_list_runners",
     "http_parse_document",
     "http_execute_request",
     "http_import_curl",

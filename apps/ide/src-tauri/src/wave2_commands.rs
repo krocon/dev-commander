@@ -27,7 +27,8 @@ use dc_http::{
     parse_http_document, send_http_request_with_jar,
 };
 use dc_test::{
-    LiveTestingPlan, TestDiscoveryResult, TestNode, discover_workspace_tests, plan_affected_tests,
+    LiveTestingPlan, TestDiscoveryResult, TestNode, TestRunnerDescriptor,
+    list_registered_test_runners, plan_affected_tests_with_arch,
 };
 use std::path::PathBuf;
 
@@ -90,9 +91,11 @@ pub async fn debug_save_launch_configs(
 #[tauri::command]
 pub async fn test_discover_workspace(workspace_root: String) -> DcResult<TestDiscoveryResult> {
     let root = PathBuf::from(workspace_root);
-    tokio::task::spawn_blocking(move || discover_workspace_tests(&root))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        crate::test_runner_helpers::discover_tests_for_workspace(&root)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -103,7 +106,17 @@ pub async fn test_plan_live_affected(
 ) -> DcResult<LiveTestingPlan> {
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || {
-        plan_affected_tests(&changed_files, &root, &discovered_tests)
+        plan_affected_tests_with_arch(&changed_files, &root, &discovered_tests)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn test_list_runners() -> DcResult<Vec<TestRunnerDescriptor>> {
+    tokio::task::spawn_blocking(|| {
+        crate::test_runner_helpers::sync_language_pack_test_runners();
+        Ok(list_registered_test_runners())
     })
     .await
     .map_err(join_err)?

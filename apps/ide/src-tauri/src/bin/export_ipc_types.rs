@@ -12,6 +12,7 @@ use dev_commander_ide_lib::ipc_dtos::{
     ArchRulesCheckResult, BufferSummaryDto, StaticServerInfo, WasmSecurityProbeResult,
     WorkspaceSsrMatch, build_release_ipc_fixture,
 };
+use dev_commander_ide_lib::test_runner_helpers::build_prompt025_test_fixtures;
 use serde_json::{Value, json};
 use std::any::TypeId;
 use std::collections::{BTreeMap, HashSet};
@@ -377,11 +378,13 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_debug::DebugVariable>();
     c.register::<dc_debug::OsProcessInfo>();
 
-    // 11. Test Runner
+    // 11. Test Runner (Prompt 025 polyglot runners + structured agent test loop)
     c.register::<dc_test::TestDiscoveryResult>();
     c.register::<dc_test::TestRunRequest>();
     c.register::<dc_test::TestRunSummary>();
     c.register::<dc_test::CoverageReport>();
+    c.register::<dc_test::TestRunnerDescriptor>();
+    c.register::<dc_test::StructuredTestRunReport>();
 
     // 12. HTTP Client & API Explorer
     c.register::<dc_http::HttpDocument>();
@@ -2507,6 +2510,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
                     },
                     editor_config: dc_editor_core::LanguageEditorConfig::default(),
                     lsp_server_ids: vec!["gopls".to_string()],
+                    test_runners: Vec::new(),
                     source: dc_editor_core::LanguagePackSource::BuiltInWasm,
                     enabled: true,
                 },
@@ -2568,6 +2572,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
             })?,
         },
         "releaseTrust": build_release_ipc_fixture(),
+        "polyglotTests": build_prompt025_test_fixtures()?,
         "requests": {
             "launchConfiguration": ser(&req_launch_config)?,
             "breakpoint": ser(&debug_breakpoint)?,
@@ -2915,6 +2920,7 @@ fn run() -> Result<(), String> {
                }};\n\
                languagePacksLsp: {{ languagePackStatus: LanguagePackStatus; languagePackSuggestion: LanguagePackSuggestion; lspRegistryStatus: LspRegistryServerStatus; customServersSnapshot: CustomLspServersSnapshot; }};\n\
                releaseTrust: {{ statusSnapshot: ReleaseStatusSnapshot; checkOutcome: UpdateCheckOutcome; stageResult: UpdateStageResult; installRequest: UpdateInstallRequest; installOutcome: UpdateInstallOutcome; crashSummary: CrashReportSummary; crashPreview: CrashReportPreview; crashExport: CrashReportExportResult; crashSubmit: CrashReportSubmitResult; }};\n\
+               polyglotTests: {{ runners: TestRunnerDescriptor[]; structuredReport: StructuredTestRunReport; }};\n\
                requests: {{ launchConfiguration: LaunchConfiguration; breakpoint: BreakpointSpec; spawnShell: SpawnShellRequest; testRun: TestRunRequest; containerRun: ContainerRunRequest; workspaceSearch: WorkspaceSearchOptions; createGist: CreateGistRequest; thinkingConfig: ThinkingConfig; acpStartSession: AcpStartSessionRequest; createAgentSession: CreateAgentSessionRequest; }};\n\
              }}\n\n\
              export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {pretty};\n"

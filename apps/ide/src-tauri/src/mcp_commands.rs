@@ -27,14 +27,9 @@ use dc_mcp::{
     McpPromptInfo, McpServerConfig, ProjectMcpServerEntry, approve_project_mcp_server,
     discover_project_mcp_servers, load_mcp_servers, save_mcp_servers, scan_external_mcp_imports,
 };
-use dc_test::{
-    TestFramework, TestRunEvent, TestRunRequest, TestRunScope, TestStatus,
-    discover_workspace_tests, run_tests_streaming,
-};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -1284,103 +1279,7 @@ impl IdeMcpHostImpl {
 
     async fn tool_run_tests(&self, arguments: &Value) -> DcResult<Value> {
         let ws_root = self.require_workspace()?;
-        let filter = arguments
-            .get("filter")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        let file_path = arguments
-            .get("filePath")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        let framework_hint = arguments
-            .get("framework")
-            .and_then(Value::as_str)
-            .and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {
-                "vitest" => Some(TestFramework::Vitest),
-                "jest" => Some(TestFramework::Jest),
-                "playwright" => Some(TestFramework::Playwright),
-                "node" | "node-test" => Some(TestFramework::Node),
-                "cargo" | "rust" => Some(TestFramework::Cargo),
-                "nextest" => Some(TestFramework::Nextest),
-                _ => None,
-            });
-
-        let chosen_framework = if let Some(fw) = framework_hint {
-            fw
-        } else {
-            let ws_disc = ws_root.clone();
-            let disc = tokio::task::spawn_blocking(move || discover_workspace_tests(&ws_disc))
-                .await
-                .map_err(join_err)??;
-            disc.frameworks
-                .first()
-                .map(|f| f.framework)
-                .ok_or_else(|| {
-                    DcError::new(
-                        DcErrorCode::NotFound,
-                        "No supported test framework detected in workspace",
-                    )
-                })?
-        };
-
-        let mut target_files = Vec::new();
-        if let Some(ref rel) = file_path {
-            let confined = self.resolve_confined_allowed(&ws_root, rel)?;
-            target_files.push(confined.to_string_lossy().into_owned());
-        }
-        let scope = if !target_files.is_empty() {
-            TestRunScope::File
-        } else {
-            TestRunScope::All
-        };
-
-        let request = TestRunRequest {
-            run_id: format!("mcp-test-{}", dc_mcp::current_epoch_ms()),
-            framework: chosen_framework,
-            workspace_root: ws_root.to_string_lossy().into_owned(),
-            scope,
-            target_files,
-            test_name_pattern: filter,
-            test_ids: Vec::new(),
-            collect_coverage: false,
-            watch: false,
-            extra_args: Vec::new(),
-        };
-
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let failures = Arc::new(StdMutex::new(Vec::<Value>::new()));
-        let failures_cb = Arc::clone(&failures);
-
-        let summary = run_tests_streaming(&request, cancel_flag, move |ev| {
-            if let TestRunEvent::TestFinished {
-                full_name,
-                file_path,
-                status,
-                failure,
-                ..
-            } = ev
-                && status == TestStatus::Failed
-                && let Ok(mut g) = failures_cb.lock()
-                && g.len() < 40
-            {
-                g.push(json!({
-                    "name": full_name,
-                    "file": file_path,
-                    "message": failure.map(|f| f.message),
-                }));
-            }
-        })
-        .await?;
-
-        let failed_list = failures.lock().map(|g| g.clone()).unwrap_or_default();
-        Ok(json!({
-            "summary": summary,
-            "failures": failed_list,
-        }))
+        crate::test_runner_helpers::execute_mcp_run_tests(&ws_root, arguments).await
     }
 
     async fn tool_git_stage(&self, arguments: &Value) -> DcResult<Value> {

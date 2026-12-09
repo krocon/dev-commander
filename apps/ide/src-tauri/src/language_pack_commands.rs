@@ -37,7 +37,9 @@ fn join_err(err: tokio::task::JoinError) -> DcError {
 pub async fn language_pack_list() -> DcResult<Vec<LanguagePackStatus>> {
     tokio::task::spawn_blocking(|| {
         let cfg = app_config_dir();
-        sync_language_packs_into_registry(&cfg).or_else(|_| Ok(list_language_packs()))
+        let res = sync_language_packs_into_registry(&cfg).or_else(|_| Ok(list_language_packs()));
+        crate::test_runner_helpers::sync_language_pack_test_runners();
+        res
     })
     .await
     .map_err(join_err)?
@@ -63,6 +65,7 @@ pub async fn language_pack_set_enabled(
         let cfg = app_config_dir();
         let status = set_language_pack_enabled(&cfg, &pack_id, enabled)?;
         reload_all_open_buffer_language_packs(&editors);
+        crate::test_runner_helpers::sync_language_pack_test_runners();
         Ok(status)
     })
     .await
@@ -88,6 +91,7 @@ pub async fn language_pack_install_extension(
         let cfg = app_config_dir();
         let result = install_language_pack_extension(&cfg, Path::new(&source_path), confirmed)?;
         reload_all_open_buffer_language_packs(&editors);
+        crate::test_runner_helpers::sync_language_pack_test_runners();
         Ok(result)
     })
     .await
@@ -106,6 +110,7 @@ pub async fn language_pack_uninstall_extension(
         let cfg = app_config_dir();
         uninstall_language_pack_extension(&cfg, &pack_id)?;
         reload_all_open_buffer_language_packs(&editors);
+        crate::test_runner_helpers::sync_language_pack_test_runners();
         Ok(())
     })
     .await

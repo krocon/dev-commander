@@ -296,6 +296,7 @@ permissions = [
   "allow-debug-save-launch-configs",
   "allow-test-discover-workspace",
   "allow-test-plan-live-affected",
+  "allow-test-list-runners",
   "allow-http-parse-document",
   "allow-http-execute-request",
   "allow-http-import-curl",
