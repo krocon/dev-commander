@@ -1,4 +1,4 @@
-import { BatchTextEdit, EditorPosition, IndentStyle, LanguageId } from './editor-backend.api';
+import { BatchTextEdit, EditorPosition, IndentStyle, LanguageId } from './editor-backend.models';
 
 export interface StatementCompletionEdit {
   readonly edits: readonly BatchTextEdit[];

@@ -5,7 +5,7 @@ import {
   EditorDerivedEvent,
   EditorViewId,
   ViewportFrame,
-} from '../editor-backend.api';
+} from '../editor-backend.models';
 import { isUnsupportedBinaryPath } from '../preview-images';
 import { SuperEditorHost } from './editor-host.token';
 

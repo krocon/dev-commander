@@ -2,22 +2,31 @@
   <dc-editor-tab-bar />
 
   <!-- Guardrail, Read-Only & Collaboration Banners (Prompts 035 & 044) -->
-  <dc-editor-banners
-    [largeFileMode]="isImageActiveBuffer() ? false : largeFileMode()"
-    [largeFileTier]="isImageActiveBuffer() ? null : largeFileProfile().tier"
-    [largeFileMessage]="isImageActiveBuffer() ? null : (largeFileProfile().bannerMessage ?? null)"
-    [lineCount]="primaryFrame()?.totalLines ?? 0"
-    [readOnlyHint]="isImageActiveBuffer() ? null : readOnlyHint()"
-    [followingUser]="followingUser()"
-    [followPaused]="followPaused()"
-    (reenableFeatures)="reenableLargeFileFeatures()"
-    (unlockRequested)="toggleReadOnly()"
-    (resumeFollow)="onResumeFollow()"
-  />
+  @if ((!isImageActiveBuffer() && (largeFileMode() || readOnlyHint())) || followingUser()) {
+    @defer (
+      when (!isImageActiveBuffer() && (largeFileMode() || readOnlyHint())) || followingUser()
+    ) {
+      <dc-editor-banners
+        [largeFileMode]="isImageActiveBuffer() ? false : largeFileMode()"
+        [largeFileTier]="isImageActiveBuffer() ? null : largeFileProfile().tier"
+        [largeFileMessage]="
+          isImageActiveBuffer() ? null : (largeFileProfile().bannerMessage ?? null)
+        "
+        [lineCount]="primaryFrame()?.totalLines ?? 0"
+        [readOnlyHint]="isImageActiveBuffer() ? null : readOnlyHint()"
+        [followingUser]="followingUser()"
+        [followPaused]="followPaused()"
+        (reenableFeatures)="reenableLargeFileFeatures()"
+        (unlockRequested)="toggleReadOnly()"
+        (resumeFollow)="onResumeFollow()"
+      />
+    }
+  }
 
   <!-- Inline Find & Replace Bar -->
   @if (findOpen() && !isImageActiveBuffer()) {
     <dc-editor-find-bar
+      #findBar
       [query]="searchQuery()"
       [replaceText]="replaceText()"
       [replaceOpen]="replaceOpen()"
@@ -36,7 +45,14 @@
 
   <!-- Sticky Scroll Scope Header Bar (Prompt 022) -->
   @if (!isImageActiveBuffer() && stickyScrollEnabled() && activeStickyLines().length > 0) {
-    <dc-editor-sticky-bar [lines]="activeStickyLines()" (lineSelected)="goToPosition($event, 1)" />
+    @defer (
+      when !isImageActiveBuffer() && stickyScrollEnabled() && activeStickyLines().length > 0
+    ) {
+      <dc-editor-sticky-bar
+        [lines]="activeStickyLines()"
+        (lineSelected)="goToPosition($event, 1)"
+      />
+    }
   }
 
   <!-- Main Editor Area (Single, Split, or SVG Split-Preview) -->
@@ -53,12 +69,14 @@
       </div>
     } @else if (isSvgActiveBuffer() && svgViewMode() === 'preview') {
       <div class="se-pane se-pane-primary">
-        <dc-editor-svg-preview
-          [source]="activeBufferFullText()"
-          [fileName]="activeBuffer()?.title ?? 'graphic.svg'"
-          [embedded]="true"
-          (sourceChange)="replaceActiveBufferContent($event)"
-        />
+        @defer (when isSvgActiveBuffer()) {
+          <dc-editor-svg-preview
+            [source]="activeBufferFullText()"
+            [fileName]="activeBuffer()?.title ?? 'graphic.svg'"
+            [embedded]="true"
+            (sourceChange)="replaceActiveBufferContent($event)"
+          />
+        }
       </div>
     } @else if (isSvgActiveBuffer() && svgViewMode() === 'split') {
       <dc-split-pane
@@ -70,12 +88,14 @@
           <dc-editor-primary-pane />
         </div>
         <div dcSplitSecond class="se-pane se-pane-secondary">
-          <dc-editor-svg-preview
-            [source]="activeBufferFullText()"
-            [fileName]="activeBuffer()?.title ?? 'graphic.svg'"
-            [embedded]="true"
-            (sourceChange)="replaceActiveBufferContent($event)"
-          />
+          @defer (when isSvgActiveBuffer()) {
+            <dc-editor-svg-preview
+              [source]="activeBufferFullText()"
+              [fileName]="activeBuffer()?.title ?? 'graphic.svg'"
+              [embedded]="true"
+              (sourceChange)="replaceActiveBufferContent($event)"
+            />
+          }
         </div>
       </dc-split-pane>
     } @else if (isMarkdownActiveBuffer() && markdownViewMode() === 'preview') {
@@ -132,7 +152,7 @@
           class="se-pane se-pane-secondary"
           [class.se-pane-dimmed]="dimInactivePane() && activePane() === 'primary'"
         >
-          <dc-editor-secondary-pane />
+          <dc-editor-secondary-pane #secondaryPane />
         </div>
       </dc-split-pane>
     } @else {
@@ -175,74 +195,84 @@
       />
     }
 
-    <dc-editor-floating-overlays
-      [signatureHelp]="signatureHelp()"
-      [hoverCard]="hoverCard()"
-      [codeActionsOpen]="codeActionsOpen()"
-      [codeActions]="activeCodeActions()"
-      [inlineRenameOpen]="inlineRenameOpen()"
-      [inlineRenameDraft]="inlineRenameDraft()"
-      [anchorLeft]="imeLeftPx()"
-      [anchorTop]="imeTopPx()"
-      [hoverAnchorLeft]="hoverAnchorLeftPx()"
-      [hoverAnchorTop]="hoverAnchorTopPx()"
-      [lineHeightPx]="lineHeightPx()"
-      [containerWidth]="viewportWidthPx()"
-      [containerHeight]="viewportHeightPx()"
-      (signatureClosed)="signatureHelp.set(null)"
-      (hoverClosed)="hoverCard.set(null)"
-      (peekRequested)="openPeekDefinition()"
-      (renameRequested)="openInlineRename()"
-      (codeActionSelected)="applyCodeAction($event)"
-      (codeActionsClosed)="closeCodeActions()"
-      (renameDraftChange)="inlineRenameDraft.set($event)"
-      (renameCommitted)="commitInlineRename()"
-      (renameCanceled)="cancelInlineRename()"
-    />
-
-    @if (activeColorPicker(); as colorReq) {
-      <dc-editor-color-picker
-        [request]="colorReq"
+    @if (signatureHelp() || hoverCard() || codeActionsOpen() || inlineRenameOpen()) {
+      <dc-editor-floating-overlays
+        [signatureHelp]="signatureHelp()"
+        [hoverCard]="hoverCard()"
+        [codeActionsOpen]="codeActionsOpen()"
+        [codeActions]="activeCodeActions()"
+        [inlineRenameOpen]="inlineRenameOpen()"
+        [inlineRenameDraft]="inlineRenameDraft()"
         [anchorLeft]="imeLeftPx()"
         [anchorTop]="imeTopPx()"
+        [hoverAnchorLeft]="hoverAnchorLeftPx()"
+        [hoverAnchorTop]="hoverAnchorTopPx()"
         [lineHeightPx]="lineHeightPx()"
         [containerWidth]="viewportWidthPx()"
         [containerHeight]="viewportHeightPx()"
-        (applied)="applyColorPicker($event)"
-        (closed)="closeColorPicker()"
+        (signatureClosed)="signatureHelp.set(null)"
+        (hoverClosed)="hoverCard.set(null)"
+        (peekRequested)="openPeekDefinition()"
+        (renameRequested)="openInlineRename()"
+        (codeActionSelected)="applyCodeAction($event)"
+        (codeActionsClosed)="closeCodeActions()"
+        (renameDraftChange)="inlineRenameDraft.set($event)"
+        (renameCommitted)="commitInlineRename()"
+        (renameCanceled)="cancelInlineRename()"
       />
+    }
+
+    @if (activeColorPicker(); as colorReq) {
+      @defer (when activeColorPicker() !== null) {
+        <dc-editor-color-picker
+          [request]="colorReq"
+          [anchorLeft]="imeLeftPx()"
+          [anchorTop]="imeTopPx()"
+          [lineHeightPx]="lineHeightPx()"
+          [containerWidth]="viewportWidthPx()"
+          [containerHeight]="viewportHeightPx()"
+          (applied)="applyColorPicker($event)"
+          (closed)="closeColorPicker()"
+        />
+      }
     }
 
     @if (clipboardHistoryOpen()) {
-      <dc-editor-clipboard-popup
-        [entries]="clipboard.history()"
-        [anchorLeft]="imeLeftPx()"
-        [anchorTop]="imeTopPx()"
-        [lineHeightPx]="lineHeightPx()"
-        [containerWidth]="viewportWidthPx()"
-        [containerHeight]="viewportHeightPx()"
-        (selected)="pasteFromHistory($event)"
-        (closed)="closeClipboardHistory()"
-      />
+      @defer (when clipboardHistoryOpen()) {
+        <dc-editor-clipboard-popup
+          [entries]="clipboard.history()"
+          [anchorLeft]="imeLeftPx()"
+          [anchorTop]="imeTopPx()"
+          [lineHeightPx]="lineHeightPx()"
+          [containerWidth]="viewportWidthPx()"
+          [containerHeight]="viewportHeightPx()"
+          (selected)="pasteFromHistory($event)"
+          (closed)="closeClipboardHistory()"
+        />
+      }
     }
 
     @if (fileTypePickerBuffer(); as targetBuf) {
-      <dc-editor-file-type-picker
-        [targetTitle]="targetBuf.title"
-        [currentLanguage]="targetBuf.language"
-        [hasOverride]="hasFileTypeOverride(targetBuf.id)"
-        (languageSelected)="applyFileTypeOverride(targetBuf.id, $event)"
-        (reverted)="revertFileTypeOverride(targetBuf.id)"
-        (closed)="closeFileTypePicker()"
-      />
+      @defer (when fileTypePickerBuffer() !== null) {
+        <dc-editor-file-type-picker
+          [targetTitle]="targetBuf.title"
+          [currentLanguage]="targetBuf.language"
+          [hasOverride]="hasFileTypeOverride(targetBuf.id)"
+          (languageSelected)="applyFileTypeOverride(targetBuf.id, $event)"
+          (reverted)="revertFileTypeOverride(targetBuf.id)"
+          (closed)="closeFileTypePicker()"
+        />
+      }
     }
 
     @if (encodingPickerOpen()) {
-      <dc-editor-encoding-picker
-        [currentEncoding]="primaryFrame()?.encoding ?? 'utf8'"
-        (encodingSelected)="applyEncodingChange($event)"
-        (closed)="closeEncodingPicker()"
-      />
+      @defer (when encodingPickerOpen()) {
+        <dc-editor-encoding-picker
+          [currentEncoding]="primaryFrame()?.encoding ?? 'utf8'"
+          (encodingSelected)="applyEncodingChange($event)"
+          (closed)="closeEncodingPicker()"
+        />
+      }
     }
   </div>
 
@@ -272,17 +302,19 @@
     </div>
   }
 
-  <dc-editor-accessibility-help-dialog
-    [open]="accessibilityHelpOpen()"
-    [screenReaderOptimized]="effectiveScreenReaderMode()"
-    [tabFocusMode]="tabFocusMode()"
-    [tabSize]="activeTabSize()"
-    [vimEnabled]="vimEnabled()"
-    [vimModeLabel]="vimModeBadgeLabel()"
-    (closed)="closeAccessibilityHelp()"
-    (toggleScreenReaderMode)="screenReaderModeToggleRequested.emit()"
-    (toggleTabFocusMode)="toggleTabFocusMode()"
-  />
+  @if (accessibilityHelpOpen()) {
+    <dc-editor-accessibility-help-dialog
+      [open]="accessibilityHelpOpen()"
+      [screenReaderOptimized]="effectiveScreenReaderMode()"
+      [tabFocusMode]="tabFocusMode()"
+      [tabSize]="activeTabSize()"
+      [vimEnabled]="vimEnabled()"
+      [vimModeLabel]="vimModeBadgeLabel()"
+      (closed)="closeAccessibilityHelp()"
+      (toggleScreenReaderMode)="screenReaderModeToggleRequested.emit()"
+      (toggleTabFocusMode)="toggleTabFocusMode()"
+    />
+  }
 
   <!-- Clickable Status Strip (hidden when host IDE provides a unified status bar) -->
   @if (showStatusBar()) {

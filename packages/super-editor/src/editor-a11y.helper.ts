@@ -1,4 +1,4 @@
-import { EditorPosition, TextSafetyFinding, ViewportFrame } from './editor-backend.api';
+import { EditorPosition, TextSafetyFinding, ViewportFrame } from './editor-backend.models';
 import { codePointToUtf16Index, sliceCodePoints } from './editor-hit-test';
 import {
   EditorBreakpoint,

@@ -9,12 +9,12 @@ import {
   signal,
 } from '@angular/core';
 import { ModalDialogComponent } from '@dev-commander/ui-kit';
+import { buildLocalFrameworkPreview } from './workspace-packages.in-memory';
 import {
   FrameworkGeneratorKind,
   GeneratedFile,
   GeneratorFrameworkFamily,
   WorkspacePackagesService,
-  buildLocalFrameworkPreview,
 } from './workspace-packages.service';
 
 export interface GeneratorArtifactOption {

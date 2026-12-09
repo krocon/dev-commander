@@ -1,5 +1,4 @@
 import {
-  BrowserLspBackendFake,
   CustomLspServerSpec,
   CustomLspServersSnapshot,
   InstalledLanguagePackResult,
@@ -56,6 +55,7 @@ import {
   PythonEnvDiscoveryResult,
   RustRunnableTarget,
 } from '@dev-commander/ide-workbench/tokens';
+import { createLazyBackendProxy } from '@dev-commander/ui-kit';
 import { createIpcChannel, invokeCommand, isDesktopRuntime } from '../ipc';
 
 export class TauriLspBackend implements LspBackendApi {
@@ -591,5 +591,13 @@ export class TauriLspBackend implements LspBackendApi {
  */
 
 export function createLspBackend(): LspBackendApi {
-  return isDesktopRuntime() ? new TauriLspBackend() : new BrowserLspBackendFake();
+  return isDesktopRuntime()
+    ? new TauriLspBackend()
+    : createLazyBackendProxy<LspBackendApi>(
+        () =>
+          import('@dev-commander/ide-workbench/lsp-in-memory').then(
+            (m) => new m.BrowserLspBackendFake(),
+          ),
+        { isDesktopLive: false },
+      );
 }

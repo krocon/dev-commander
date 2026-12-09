@@ -9,7 +9,14 @@
     "build": "tsc -p tsconfig.json --noEmit"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./token": "./src/editor-backend.token.ts",
+    "./in-memory": "./src/in-memory/in-memory-editor.backend.ts",
+    "./default-intelligence": "./src/editor-intelligence.default.ts",
+    "./core": "./src/core.ts",
+    "./structured": "./src/structured-editor.component.ts",
+    "./jsdoc": "./src/jsdoc.helper.ts",
+    "./completion-helpers": "./src/completion-helpers.ts"
   },
   "dependencies": {
     "@dev-commander/ui-kit": "workspace:*"
@@ -20,5 +27,6 @@
     "@guiexpert/angular-table": "22.1.121",
     "@guiexpert/table": "1.1.121",
     "tslib": "^2.3.0"
-  }
+  },
+  "sideEffects": false
 }

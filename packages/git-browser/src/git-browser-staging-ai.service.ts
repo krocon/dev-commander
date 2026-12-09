@@ -3,6 +3,7 @@ import {
   DIFF_BACKEND_API,
   DiffInlineReviewComment,
   FileCompareSaveEvent,
+  InMemoryDiffBackend,
 } from '@dev-commander/file-compare';
 import { GIT_BACKEND_API, GitHunkPatchRequest, WorkingTreeFile } from './git-backend.api';
 import { WorkingPreviewMode, formatGitAiError } from './git-browser.renderers';
@@ -11,7 +12,8 @@ import type { GitBrowserHost } from './git-browser.renderers';
 @Injectable()
 export class GitBrowserStagingAiService {
   private readonly backend = inject(GIT_BACKEND_API);
-  private readonly diffBackend = inject(DIFF_BACKEND_API);
+  private readonly diffBackend =
+    inject(DIFF_BACKEND_API, { optional: true }) ?? new InMemoryDiffBackend();
   private gb!: GitBrowserHost;
 
   attach(host: GitBrowserHost): void {

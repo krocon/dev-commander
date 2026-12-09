@@ -10,7 +10,8 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./styles/themes.css": "./styles/themes.css"
+    "./styles/themes.css": "./styles/themes.css",
+    "./command-palette": "./src/components/command-palette.component.ts"
   },
   "peerDependencies": {
     "@angular/common": "^22.0.0",
@@ -25,5 +26,6 @@
     "@guiexpert/angular-table": "22.1.121",
     "@guiexpert/table": "1.1.121",
     "tslib": "^2.3.0"
-  }
+  },
+  "sideEffects": false
 }

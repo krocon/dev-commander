@@ -1,5 +1,5 @@
 import { Injectable, input } from '@angular/core';
-import { EditorPosition, EditorViewId, ViewportFrame } from '../editor-backend.api';
+import { EditorPosition, EditorViewId, ViewportFrame } from '../editor-backend.models';
 import { ClipboardHistoryEntry } from '../editor-clipboard.service';
 import { compareEditorPos, findWordBoundsAt, isPositionInsideSelection } from '../editor-hit-test';
 import { isPositionInRange } from '../snippet-session.helper';

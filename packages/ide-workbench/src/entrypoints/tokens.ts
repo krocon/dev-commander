@@ -1,3 +1,4 @@
+export * from '../runtime/lazy-service-registry';
 export * from '../project-explorer/project-explorer.models';
 export * from '../project-explorer/project-explorer.service';
 export * from '../search/search-replace.service';
@@ -29,7 +30,7 @@ export * from '../services-panel/services-panel.service';
 export * from '../tab-actions/tab-actions.models';
 export * from '../local-history/local-history.models';
 export * from '../security/security.models';
-export * from '../security/security-center.service';
+export type { SecurityCenterService } from '../security/security-center.service';
 export * from '../analysis/analysis.models';
 export * from '../analysis/code-analysis.service';
 export * from '../ai-agent/ai-agent.models';
@@ -48,3 +49,4 @@ export * from '../architecture/architecture.models';
 export * from '../architecture/architecture-graph.service';
 export * from '../collab/collab.models';
 export * from '../collab/collab.service';
+export * from '../project-explorer/project-explorer.in-memory';

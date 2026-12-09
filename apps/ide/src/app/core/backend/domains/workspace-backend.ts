@@ -2,8 +2,6 @@ import type { WorkspaceSearchOptions as RustWorkspaceSearchOptions } from '@dev-
 import {
   BookmarkEntry,
   BrowserWorkspaceBackendFake,
-  BrowserWorkspacePackagesApiFake,
-  BrowserWorkspaceSearchFake,
   DeleteResult,
   DirectoryMark,
   FileContextSnippet,
@@ -26,6 +24,7 @@ import {
   WorkspaceSearchStats,
   WorkspaceState,
 } from '@dev-commander/ide-workbench/tokens';
+import { createLazyBackendProxy } from '@dev-commander/ui-kit';
 import { createIpcChannel, invokeCommand, isDesktopRuntime } from '../ipc';
 import { normalizeSlashes } from './backend-helpers';
 
@@ -442,11 +441,25 @@ export function createWorkspaceBackend(): WorkspaceBackendApi {
 }
 
 export function createWorkspaceSearchBackend(): WorkspaceSearchApi {
-  return isDesktopRuntime() ? new TauriWorkspaceSearchBackend() : new BrowserWorkspaceSearchFake();
+  return isDesktopRuntime()
+    ? new TauriWorkspaceSearchBackend()
+    : createLazyBackendProxy<WorkspaceSearchApi>(
+        () =>
+          import('@dev-commander/ide-workbench/search-in-memory').then(
+            (m) => new m.BrowserWorkspaceSearchFake(),
+          ),
+        { isBrowserFake: true },
+      );
 }
 
 export function createWorkspacePackagesBackend(): WorkspacePackagesApi {
   return isDesktopRuntime()
     ? new TauriWorkspacePackagesBackend()
-    : new BrowserWorkspacePackagesApiFake();
+    : createLazyBackendProxy<WorkspacePackagesApi>(
+        () =>
+          import('@dev-commander/ide-workbench/frameworks-in-memory').then(
+            (m) => new m.BrowserWorkspacePackagesApiFake(),
+          ),
+        { isBrowserFake: true },
+      );
 }

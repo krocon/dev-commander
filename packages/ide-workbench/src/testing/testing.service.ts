@@ -1,4 +1,5 @@
-import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import {
   CoverageReport,
   CoverageSummaryRow,
@@ -19,75 +20,7 @@ import {
   TestStatus,
   TestStatusFilter,
 } from './testing.models';
-
-export type TestRunStreamEvent =
-  | {
-      readonly kind: 'runStarted';
-      readonly runId: string;
-      readonly framework: TestFramework;
-      readonly totalPlanned?: number | null;
-    }
-  | {
-      readonly kind: 'testStarted';
-      readonly runId: string;
-      readonly testId: string;
-      readonly fullName: string;
-      readonly filePath?: string | null;
-      readonly line?: number | null;
-    }
-  | {
-      readonly kind: 'testFinished';
-      readonly runId: string;
-      readonly testId: string;
-      readonly fullName: string;
-      readonly filePath?: string | null;
-      readonly line?: number | null;
-      readonly status: TestStatus;
-      readonly durationMs: number;
-      readonly failure?: TestCaseResult['failure'];
-      readonly stdout?: string | null;
-      readonly stderr?: string | null;
-    }
-  | {
-      readonly kind: 'output';
-      readonly runId: string;
-      readonly stream: 'stdout' | 'stderr';
-      readonly line: string;
-    }
-  | {
-      readonly kind: 'coverageReady';
-      readonly runId: string;
-      readonly report: CoverageReport;
-    }
-  | {
-      readonly kind: 'runFinished' | 'runCancelled';
-      readonly runId: string;
-      readonly summary: TestRunSummary;
-    };
-
-export interface TestBackendApi {
-  readonly isBrowserFake?: boolean;
-  discoverTests(workspaceRoot?: string): Promise<TestDiscoveryResult>;
-  runTests(
-    request: TestRunRequest,
-    onEvent?: (event: TestRunStreamEvent) => void,
-  ): Promise<TestRunExecutionResult>;
-  cancelRun(runId: string): Promise<boolean>;
-  loadCoverage(workspaceRoot?: string): Promise<CoverageReport>;
-  planAffectedTests(
-    changedFiles: readonly string[],
-    workspaceRoot?: string,
-    discoveredTests?: readonly TestNode[],
-  ): Promise<LiveTestingPlan>;
-  startLiveWatch?(
-    workspaceRoot: string,
-    onPlan: (plan: LiveTestingPlan) => void,
-    debounceMs?: number,
-  ): Promise<boolean>;
-  stopLiveWatch?(): Promise<void>;
-}
-
-export const TEST_BACKEND_API = new InjectionToken<TestBackendApi>('DC_TEST_BACKEND_API');
+import { TestRunStreamEvent, TestBackendApi, TEST_BACKEND_API } from './testing.models';
 
 export interface FlattenedTestTreeRow {
   readonly node: TestNode;
@@ -1093,6 +1026,13 @@ function createInitialDemoHistory(): readonly TestHistoryRecord[] {
 
 @Injectable({ providedIn: 'root' })
 export class TestRunnerService {
+  constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('testRunner', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
+  }
   private readonly injectedApi = inject(TEST_BACKEND_API, { optional: true });
   private readonly fallbackApi = new BrowserTestBackendFake();
   private readonly api: TestBackendApi = this.injectedApi ?? this.fallbackApi;

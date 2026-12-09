@@ -1,3 +1,4 @@
+import { InjectionToken } from '@angular/core';
 import type { ThemeMode } from '@dev-commander/ui-kit';
 
 export type ExtensionPermission =
@@ -314,3 +315,40 @@ export interface LocalFolderInstallPreview {
   readonly issues: readonly ExtensionValidationIssue[];
   readonly valid: boolean;
 }
+
+export interface ExtensionsBackendApi {
+  listExtensions(
+    profileId?: string,
+    workspaceRoot?: string | null,
+  ): Promise<readonly InstalledExtension[]>;
+  setExtensionEnabled(
+    extensionId: string,
+    enabled: boolean,
+    profileId?: string,
+  ): Promise<readonly InstalledExtension[]>;
+  reloadExtensions(profileId?: string): Promise<readonly InstalledExtension[]>;
+  previewLocalFolderInstall(folderPath: string): Promise<LocalFolderInstallPreview>;
+  installFromFolder(folderPath: string, profileId?: string): Promise<InstalledExtension>;
+  uninstallExtension(
+    extensionId: string,
+    profileId?: string,
+  ): Promise<readonly InstalledExtension[]>;
+  previewMigrationFromFolder(sourceDir: string): Promise<readonly MigrationPreviewItem[]>;
+  runMigrationFromFolder(
+    sourceDir: string,
+    selectedIds: readonly string[],
+  ): Promise<MigrationImportReport>;
+  previewMigrationFromText(
+    kind: MigrationPasteKind,
+    content: string,
+    sourceLabel?: string,
+  ): Promise<MigrationImportReport>;
+  applyMigrationReport(
+    report: MigrationImportReport,
+    profileId?: string,
+  ): Promise<InstalledExtension>;
+}
+
+export const EXTENSIONS_BACKEND_API = new InjectionToken<ExtensionsBackendApi>(
+  'DC_EXTENSIONS_BACKEND_API',
+);

@@ -4,8 +4,8 @@ import {
   provideAppInitializer,
   provideBrowserGlobalErrorListeners,
 } from '@angular/core';
-import { DIFF_BACKEND_API } from '@dev-commander/file-compare/backend';
-import { GIT_BACKEND_API } from '@dev-commander/git-browser/backend';
+import { DIFF_BACKEND_API } from '@dev-commander/file-compare/token';
+import { GIT_BACKEND_API } from '@dev-commander/git-browser/token';
 import {
   AGENT_SESSIONS_BACKEND_API,
   AI_AGENT_BACKEND_API,
@@ -35,8 +35,11 @@ import {
   WORKSPACE_PACKAGES_API,
   WORKSPACE_SEARCH_API,
 } from '@dev-commander/ide-workbench/tokens';
-import { SHELL_BACKEND_API } from '@dev-commander/shell-console/backend';
-import { EDITOR_BACKEND_API, EDITOR_INTELLIGENCE_PROVIDER } from '@dev-commander/super-editor';
+import { SHELL_BACKEND_API } from '@dev-commander/shell-console/token';
+import { EDITOR_INTELLIGENCE_PROVIDER } from '@dev-commander/super-editor/core';
+import { EDITOR_BACKEND_API } from '@dev-commander/super-editor/token';
+import { createEditorBackend } from '@dev-commander/tauri-adapters/editor';
+import { isDesktopRuntime } from '@dev-commander/tauri-adapters/ipc';
 import {
   APPEARANCE_PERSISTENCE,
   AppearancePersistenceAdapter,
@@ -44,38 +47,27 @@ import {
   KeymapPersistenceAdapter,
   LAYOUT_PERSISTENCE,
   LayoutPersistenceAdapter,
+  createLazyBackendProxy,
 } from '@dev-commander/ui-kit';
-import { IdeBackendApi } from './core/backend/ide-backend.api';
-import { LspEditorIntelligenceProvider } from './core/backend/lsp-intelligence.provider';
+import { createLspBackend } from './core/backend/domains/lsp-backend';
 import {
-  createAgentSessionsBackend,
-  createAiAgentBackend,
-  createAiBackend,
-  createArchitectureBackend,
-  createCodeAnalysisBackend,
-  createCollabBackend,
-  createDatabaseBackend,
-  createDebugBackend,
-  createDiffBackend,
-  createDockerBackend,
-  createEditorBackend,
-  createExtensionsBackend,
-  createGitBackend,
-  createHttpClientBackend,
-  createLspBackend,
-  createMarketplaceBackend,
-  createProductivityBackend,
-  createProfilerBackend,
-  createRemoteK8sBackend,
-  createSecurityCenterBackend,
-  createShellBackend,
-  createTestBackend,
-  createWebStudioBackend,
-  createWorkbenchServicesBackend,
   createWorkspaceBackend,
   createWorkspacePackagesBackend,
   createWorkspaceSearchBackend,
-} from './core/backend/tauri-domain-backends';
+} from './core/backend/domains/workspace-backend';
+import { IdeBackendApi } from './core/backend/ide-backend.api';
+import { LspEditorIntelligenceProvider } from './core/backend/lsp-intelligence.provider';
+
+function lazyDesktopBackend<T extends object>(loader: () => Promise<T | null>): T | null {
+  return isDesktopRuntime() ? createLazyBackendProxy<T>(() => loader().then((b) => b as T)) : null;
+}
+
+function lazyBackend<T extends object>(
+  loader: () => Promise<T>,
+  staticProps?: Partial<Record<keyof T, unknown>>,
+): T {
+  return createLazyBackendProxy<T>(loader, staticProps);
+}
 
 export const appConfig: ApplicationConfig = {
   providers: [
@@ -159,30 +151,222 @@ export const appConfig: ApplicationConfig = {
     { provide: WORKSPACE_BACKEND_API, useFactory: createWorkspaceBackend },
     { provide: EDITOR_BACKEND_API, useFactory: createEditorBackend },
     { provide: EDITOR_INTELLIGENCE_PROVIDER, useClass: LspEditorIntelligenceProvider },
-    { provide: GIT_BACKEND_API, useFactory: createGitBackend },
-    { provide: SHELL_BACKEND_API, useFactory: createShellBackend },
-    { provide: DIFF_BACKEND_API, useFactory: createDiffBackend },
+    {
+      provide: GIT_BACKEND_API,
+      useFactory: () =>
+        lazyBackend(
+          () => import('@dev-commander/tauri-adapters/git').then((m) => m.createGitBackend()),
+          { isDesktopLive: isDesktopRuntime() },
+        ),
+    },
+    {
+      provide: SHELL_BACKEND_API,
+      useFactory: () =>
+        lazyBackend(() =>
+          import('@dev-commander/tauri-adapters/shell').then((m) => m.createShellBackend()),
+        ),
+    },
+    {
+      provide: DIFF_BACKEND_API,
+      useFactory: () =>
+        lazyBackend(
+          () => import('@dev-commander/tauri-adapters/diff').then((m) => m.createDiffBackend()),
+          { isDesktopLive: isDesktopRuntime() },
+        ),
+    },
     { provide: WORKSPACE_SEARCH_API, useFactory: createWorkspaceSearchBackend },
     { provide: WORKSPACE_PACKAGES_API, useFactory: createWorkspacePackagesBackend },
-    { provide: DOCKER_BACKEND_API, useFactory: createDockerBackend },
+    {
+      provide: DOCKER_BACKEND_API,
+      useFactory: () =>
+        lazyBackend(
+          () =>
+            import('./core/backend/domains/docker-backend').then((m) => m.createDockerBackend()),
+          { isBrowserFake: !isDesktopRuntime() },
+        ),
+    },
     { provide: LSP_BACKEND_API, useFactory: createLspBackend },
-    { provide: DATABASE_BACKEND_API, useFactory: createDatabaseBackend },
-    { provide: AI_BACKEND_API, useFactory: createAiBackend },
-    { provide: AI_AGENT_BACKEND_API, useFactory: createAiAgentBackend },
-    { provide: AGENT_SESSIONS_BACKEND_API, useFactory: createAgentSessionsBackend },
-    { provide: DEBUG_BACKEND_API, useFactory: createDebugBackend },
-    { provide: TEST_BACKEND_API, useFactory: createTestBackend },
-    { provide: HTTP_CLIENT_BACKEND_API, useFactory: createHttpClientBackend },
-    { provide: EXTENSIONS_BACKEND_API, useFactory: createExtensionsBackend },
-    { provide: SECURITY_CENTER_BACKEND_API, useFactory: createSecurityCenterBackend },
-    { provide: CODE_ANALYSIS_BACKEND_API, useFactory: createCodeAnalysisBackend },
-    { provide: ARCHITECTURE_BACKEND_API, useFactory: createArchitectureBackend },
-    { provide: PRODUCTIVITY_BACKEND_API, useFactory: createProductivityBackend },
-    { provide: WORKBENCH_SERVICES_BACKEND_API, useFactory: createWorkbenchServicesBackend },
-    { provide: WEB_STUDIO_BACKEND_API, useFactory: createWebStudioBackend },
-    { provide: PROFILER_BACKEND_API, useFactory: createProfilerBackend },
-    { provide: MARKETPLACE_BACKEND_API, useFactory: createMarketplaceBackend },
-    { provide: REMOTE_K8S_BACKEND_API, useFactory: createRemoteK8sBackend },
-    { provide: COLLAB_BACKEND_API, useFactory: createCollabBackend },
+    {
+      provide: DATABASE_BACKEND_API,
+      useFactory: () =>
+        lazyBackend(
+          () =>
+            import('./core/backend/domains/database-backend').then((m) =>
+              m.createDatabaseBackend(),
+            ),
+          { isBrowserFake: !isDesktopRuntime() },
+        ),
+    },
+    {
+      provide: AI_BACKEND_API,
+      useFactory: () =>
+        lazyBackend(
+          () => import('./core/backend/domains/ai-backend').then((m) => m.createAiBackend()),
+          isDesktopRuntime()
+            ? undefined
+            : {
+                saveProviders: undefined,
+                startMcpServer: undefined,
+                stopMcpServer: undefined,
+                listMcpStatuses: undefined,
+                listMcpTools: undefined,
+                callMcpTool: undefined,
+                listMcpResources: undefined,
+                readMcpResource: undefined,
+                listMcpPrompts: undefined,
+                getMcpPrompt: undefined,
+                subscribeMcpClientEvents: undefined,
+                respondMcpElicitation: undefined,
+                startMcpOAuth: undefined,
+                logoutMcpOAuth: undefined,
+                discoverProjectMcpServers: undefined,
+                approveProjectMcpServer: undefined,
+                scanExternalMcpImports: undefined,
+                importExternalMcpServers: undefined,
+                startIdeMcpServer: undefined,
+                stopIdeMcpServer: undefined,
+                setIdeMcpServerWriteTools: undefined,
+                subscribeIdeMcpServerEvents: undefined,
+                getIdeMcpServerCallLog: undefined,
+                respondIdeMcpApproval: undefined,
+              },
+        ),
+    },
+    {
+      provide: AI_AGENT_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/ai-agent-backend').then((m) => m.createAiAgentBackend()),
+        ),
+    },
+    {
+      provide: AGENT_SESSIONS_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/ai-agent-backend').then((m) =>
+            m.createAgentSessionsBackend(),
+          ),
+        ),
+    },
+    {
+      provide: DEBUG_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/debug-backend').then((m) => m.createDebugBackend()),
+        ),
+    },
+    {
+      provide: TEST_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/test-backend').then((m) => m.createTestBackend()),
+        ),
+    },
+    {
+      provide: HTTP_CLIENT_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/http-client-backend').then((m) =>
+            m.createHttpClientBackend(),
+          ),
+        ),
+    },
+    {
+      provide: EXTENSIONS_BACKEND_API,
+      useFactory: () =>
+        lazyBackend(() =>
+          import('./core/backend/domains/extensions-backend').then((m) =>
+            m.createExtensionsBackend(),
+          ),
+        ),
+    },
+    {
+      provide: SECURITY_CENTER_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/security-backend').then((m) =>
+            m.createSecurityCenterBackend(),
+          ),
+        ),
+    },
+    {
+      provide: CODE_ANALYSIS_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/analysis-arch-backend').then((m) =>
+            m.createCodeAnalysisBackend(),
+          ),
+        ),
+    },
+    {
+      provide: ARCHITECTURE_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/analysis-arch-backend').then((m) =>
+            m.createArchitectureBackend(),
+          ),
+        ),
+    },
+    {
+      provide: PRODUCTIVITY_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/productivity-services-backend').then((m) =>
+            m.createProductivityBackend(),
+          ),
+        ),
+    },
+    {
+      provide: WORKBENCH_SERVICES_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/productivity-services-backend').then((m) =>
+            m.createWorkbenchServicesBackend(),
+          ),
+        ),
+    },
+    {
+      provide: WEB_STUDIO_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/web-profiler-backend').then((m) =>
+            m.createWebStudioBackend(),
+          ),
+        ),
+    },
+    {
+      provide: PROFILER_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/web-profiler-backend').then((m) =>
+            m.createProfilerBackend(),
+          ),
+        ),
+    },
+    {
+      provide: MARKETPLACE_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/marketplace-backend').then((m) =>
+            m.createMarketplaceBackend(),
+          ),
+        ),
+    },
+    {
+      provide: REMOTE_K8S_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/remote-k8s-backend').then((m) =>
+            m.createRemoteK8sBackend(),
+          ),
+        ),
+    },
+    {
+      provide: COLLAB_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/collab-backend').then((m) => m.createCollabBackend()),
+        ),
+    },
   ],
 };

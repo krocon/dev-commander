@@ -2,14 +2,14 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { DESKTOP_RUNTIME } from '@dev-commander/ui-kit';
 import { ProfilerPanelComponent } from './profiler-panel.component';
+import { ProfilerService } from './profiler.service';
 import {
   BackendCpuProfileReport,
   PROFILER_BACKEND_API,
   ProfilerBackendApi,
-  ProfilerService,
-} from './profiler.service';
-import { EMPTY_DAP_CAPABILITIES } from '../debug/debug.models';
-import { DEBUG_BACKEND_API, DebugBackendApi, DebugService } from '../debug/debug.service';
+} from './profiler.models';
+import { DEBUG_BACKEND_API, DebugBackendApi, EMPTY_DAP_CAPABILITIES } from '../debug/debug.models';
+import { DebugService } from '../debug/debug.service';
 
 function createSampleCpuReport(): BackendCpuProfileReport {
   return {

@@ -1,4 +1,5 @@
-import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import {
   CodeSnippetLanguage,
   HttpAssertionResult,
@@ -18,28 +19,7 @@ import {
   HttpResponseData,
   HttpTimingBreakdown,
 } from './http-client.models';
-
-export interface HttpClientBackendApi {
-  readonly isBrowserFake?: boolean;
-  parseDocument(content: string): Promise<HttpDocument>;
-  listEnvironments(baseDir?: string | null): Promise<readonly HttpEnvironment[]>;
-  executeRequest(
-    draft: HttpRequestDraft,
-    options?: Partial<HttpExecutionOptions>,
-  ): Promise<HttpResponseData>;
-  importCurl(curlCommand: string): Promise<HttpRequestDraft>;
-  generateSnippet(
-    draft: HttpRequestDraft,
-    language: CodeSnippetLanguage,
-    environment?: string | null,
-  ): Promise<string>;
-  listHistory(): Promise<readonly HttpHistoryEntry[]>;
-  clearHistory(): Promise<void>;
-}
-
-export const HTTP_CLIENT_BACKEND_API = new InjectionToken<HttpClientBackendApi>(
-  'DC_HTTP_CLIENT_BACKEND_API',
-);
+import { HttpClientBackendApi, HTTP_CLIENT_BACKEND_API } from './http-client.models';
 
 export type HttpPresetId = 'login' | 'projects' | 'graphql';
 
@@ -1797,6 +1777,13 @@ export class BrowserHttpClientFake implements HttpClientBackendApi {
 
 @Injectable({ providedIn: 'root' })
 export class HttpClientService {
+  constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('httpClient', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
+  }
   private readonly injectedApi = inject(HTTP_CLIENT_BACKEND_API, { optional: true });
   private readonly api: HttpClientBackendApi = this.injectedApi ?? new BrowserHttpClientFake();
 

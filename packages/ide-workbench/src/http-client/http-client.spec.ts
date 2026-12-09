@@ -3,7 +3,6 @@ import { HttpCompareResponsesEvent } from './http-client.models';
 import { HttpClientPanelComponent } from './http-client-panel.component';
 import {
   BrowserHttpClientFake,
-  HTTP_CLIENT_BACKEND_API,
   HttpClientService,
   createPresetDraft,
   evaluateHttpAssertions,
@@ -11,6 +10,7 @@ import {
   parseCurlCommand,
   parseHttpFile,
 } from './http-client.service';
+import { HTTP_CLIENT_BACKEND_API } from './http-client.models';
 
 describe('HTTP / REST & GraphQL Client (Prompt 027)', () => {
   it('parses WebStorm/VS .http documents with file vars, directives, GraphQL, and exact lines', () => {

@@ -4,7 +4,7 @@ import {
   BufferSummary,
   LargeFileProfile,
   evaluateLargeFileProfileClient,
-} from '../editor-backend.api';
+} from '../editor-backend.models';
 import { charColToVisualColMeasured } from '../editor-font-metrics';
 import { analyzeHtmlTagTree, renderMarkdownGfm } from '../structured-modes';
 import { measureMonospaceCharWidth } from '../editor-hit-test';

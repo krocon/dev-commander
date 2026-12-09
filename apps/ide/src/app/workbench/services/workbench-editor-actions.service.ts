@@ -21,7 +21,7 @@ import {
   extractBinaryErrorMessage,
   isUnsupportedBinaryError,
   isUnsupportedBinaryPath,
-} from '@dev-commander/super-editor';
+} from '@dev-commander/super-editor/core';
 import { BackendCopyReferenceOption } from '../../core/backend/ide-backend.api';
 import { Injectable } from '@angular/core';
 import { WorkbenchHost } from './workbench-host.token';

@@ -1,4 +1,4 @@
-import { EditorPosition, LanguageId } from './editor-backend.api';
+import { EditorPosition, LanguageId } from './editor-backend.models';
 import type { EditorCodeActionItem, EditorCompletionItem } from './editor-intelligence.models';
 
 export interface JsDocTarget {

@@ -1,38 +1,22 @@
 import { DestroyRef, ElementRef, Injectable, inject, signal } from '@angular/core';
 import type { CompareViewMode } from '@dev-commander/file-compare';
-import { GIT_BACKEND_API } from '@dev-commander/git-browser/backend';
+import { GIT_BACKEND_API } from '@dev-commander/git-browser/token';
 import type { QuickNavMode } from '@dev-commander/ide-workbench/search';
 import {
-  AgentSessionsService,
   AiAgentPanelTab,
-  AiAgentService,
-  AiAssistantService,
   AnalysisPanelTab,
-  ArchitectureGraphService,
-  CodeAnalysisService,
-  CollabService,
   CopyReferenceOption,
-  DebugService,
-  HttpClientService,
   LocalHistoryDialogMode,
   LocalHistorySelectionRange,
   LspService,
-  MarketplaceService,
   PowerToolsTab,
-  ProductivityService,
-  ProfilerService,
   ProjectExplorerService,
-  RemoteWorkspaceService,
   SearchReplaceService,
-  SecurityCenterService,
   SecurityPanelTab,
   ServicesPanelTab,
   SettingsPageId,
   SettingsStoreService,
-  TestRunnerService,
   WORKSPACE_BACKEND_API,
-  WebStudioService,
-  WorkbenchServicesStore,
   WorkspaceFileEntry,
   WorkspacePackagesService,
 } from '@dev-commander/ide-workbench/tokens';
@@ -46,8 +30,8 @@ import {
   InlineEditMentionOption,
   ViewportFrame,
   VimStatusDto,
-} from '@dev-commander/super-editor';
-import type { SuperEditorComponent } from '@dev-commander/super-editor';
+} from '@dev-commander/super-editor/core';
+import type { SuperEditorComponent } from '@dev-commander/super-editor/core';
 import {
   ActionCatalogService,
   CommandHistoryService,
@@ -76,6 +60,7 @@ import { WorkbenchNavigationService } from './services/workbench-navigation.serv
 import { WorkbenchGitService } from './services/workbench-git.service';
 import { WorkbenchRunDebugService } from './services/workbench-run-debug.service';
 import { WorkbenchToolsService } from './services/workbench-tools.service';
+import { LazyWorkbenchServices } from './services/lazy-workbench-services';
 import { WorkbenchAiService } from './services/workbench-ai.service';
 import {
   BOTTOM_OVERFLOW_TOOLS,
@@ -105,6 +90,7 @@ export {
   toRelativeRepoPath,
 } from './services/workbench-helpers';
 export const WORKBENCH_DOMAIN_SERVICES = [
+  LazyWorkbenchServices,
   WorkbenchComputedService,
   WorkbenchProjectService,
   WorkbenchProjectFilesService,
@@ -120,6 +106,7 @@ export const WORKBENCH_DOMAIN_SERVICES = [
 @Injectable()
 export class IdeWorkbenchController {
   readonly runtime = new WorkbenchRuntimeState();
+  readonly lazyServices = inject(LazyWorkbenchServices);
   readonly computed = inject(WorkbenchComputedService);
   readonly project = inject(WorkbenchProjectService);
   readonly projFiles = inject(WorkbenchProjectFilesService);
@@ -137,26 +124,26 @@ export class IdeWorkbenchController {
   readonly actionCatalog = inject(ActionCatalogService);
   readonly keyboardDispatcher = inject(KeyboardDispatcherService);
   readonly settingsStore = inject(SettingsStoreService);
-  readonly httpClientService = inject(HttpClientService);
+  readonly httpClientService = this.lazyServices.httpClientService;
   readonly searchService = inject(SearchReplaceService);
   readonly lspService = inject(LspService);
   readonly explorerService = inject(ProjectExplorerService);
   readonly packagesService = inject(WorkspacePackagesService);
-  readonly debugService = inject(DebugService);
-  readonly testRunnerService = inject(TestRunnerService);
-  readonly productivityService = inject(ProductivityService);
-  readonly servicesStore = inject(WorkbenchServicesStore);
-  readonly securityService = inject(SecurityCenterService);
-  readonly codeAnalysisService = inject(CodeAnalysisService);
-  readonly aiAgentService = inject(AiAgentService);
-  readonly agentSessionsService = inject(AgentSessionsService);
-  readonly aiAssistantService = inject(AiAssistantService);
-  readonly webStudioService = inject(WebStudioService);
-  readonly profilerService = inject(ProfilerService);
-  readonly marketplaceService = inject(MarketplaceService);
-  readonly remoteService = inject(RemoteWorkspaceService);
-  readonly architectureService = inject(ArchitectureGraphService);
-  readonly collabService = inject(CollabService);
+  readonly debugService = this.lazyServices.debugService;
+  readonly testRunnerService = this.lazyServices.testRunnerService;
+  readonly productivityService = this.lazyServices.productivityService;
+  readonly servicesStore = this.lazyServices.servicesStore;
+  readonly securityService = this.lazyServices.securityService;
+  readonly codeAnalysisService = this.lazyServices.codeAnalysisService;
+  readonly aiAgentService = this.lazyServices.aiAgentService;
+  readonly agentSessionsService = this.lazyServices.agentSessionsService;
+  readonly aiAssistantService = this.lazyServices.aiAssistantService;
+  readonly webStudioService = this.lazyServices.webStudioService;
+  readonly profilerService = this.lazyServices.profilerService;
+  readonly marketplaceService = this.lazyServices.marketplaceService;
+  readonly remoteService = this.lazyServices.remoteService;
+  readonly architectureService = this.lazyServices.architectureService;
+  readonly collabService = this.lazyServices.collabService;
   readonly commandHistory = inject(CommandHistoryService);
   readonly gitBackend = inject(GIT_BACKEND_API);
   readonly workspaceBackend = inject(WORKSPACE_BACKEND_API, { optional: true });

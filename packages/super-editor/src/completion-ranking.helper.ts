@@ -1,4 +1,4 @@
-import { LanguageId } from './editor-backend.api';
+import { LanguageId } from './editor-backend.models';
 import { EditorCompletionItem } from './editor-intelligence.models';
 
 export type CompletionCaseSensitivity = 'firstLetter' | 'all' | 'none';

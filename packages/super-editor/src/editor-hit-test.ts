@@ -1,4 +1,4 @@
-import { Caret, EditorPosition, LanguageId } from './editor-backend.api';
+import { Caret, EditorPosition, LanguageId } from './editor-backend.models';
 import {
   FontMetricMeasurer,
   charColToVisualColMeasured,

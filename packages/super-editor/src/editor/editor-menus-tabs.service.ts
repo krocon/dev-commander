@@ -1,7 +1,6 @@
 import { ContextMenuItem } from '@dev-commander/ui-kit';
-import { BufferSummary, EditorViewId } from '../editor-backend.api';
+import { BufferSummary, EditorViewId } from '../editor-backend.models';
 import { buildEditorContextMenu, buildTabContextMenu } from '../editor-context-menus.helper';
-import { buildJsDocInsertionAtLine, isJsDocLanguage } from '../jsdoc.helper';
 import { EditorTabActionKind } from '../editor-intelligence.models';
 import { tabScopeColorToken } from '../editor-render.helper';
 import { Injectable } from '@angular/core';
@@ -270,6 +269,7 @@ export class EditorMenusTabsService {
       return false;
     }
     const text = await this.se.backend.getBufferText(id);
+    const { buildJsDocInsertionAtLine } = await import('../jsdoc.helper');
     const insertion = buildJsDocInsertionAtLine(text, frame.language, frame.caret.line);
     if (!insertion) {
       return false;
@@ -301,7 +301,10 @@ export class EditorMenusTabsService {
       openInlineRename: () => this.se.intellisenseSvc.openInlineRename(),
       toggleCodeActions: () => void this.se.intellisenseSvc.toggleCodeActions(),
       createJsDocComment:
-        frame && isJsDocLanguage(frame.language)
+        frame &&
+        (frame.language === 'typeScript' ||
+          frame.language === 'javaScript' ||
+          frame.language === 'java')
           ? () => void this.createJsDocAtCaret('primary')
           : undefined,
       cutSelection: () => void this.se.pointerSvc.cutSelection(),

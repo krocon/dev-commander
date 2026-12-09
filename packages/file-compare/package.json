@@ -10,7 +10,8 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./backend": "./src/diff-backend.api.ts"
+    "./backend": "./src/diff-backend.api.ts",
+    "./token": "./src/diff-backend.token.ts"
   },
   "dependencies": {
     "@dev-commander/super-editor": "workspace:*",
@@ -22,5 +23,6 @@
     "@guiexpert/angular-table": "22.1.121",
     "@guiexpert/table": "1.1.121",
     "tslib": "^2.3.0"
-  }
+  },
+  "sideEffects": false
 }

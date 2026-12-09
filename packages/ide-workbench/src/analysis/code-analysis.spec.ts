@@ -2,11 +2,8 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { DESKTOP_RUNTIME } from '@dev-commander/ui-kit';
 import { CodeAnalysisPanelComponent } from './code-analysis-panel.component';
-import {
-  CODE_ANALYSIS_BACKEND_API,
-  CodeAnalysisBackendApi,
-  CodeAnalysisService,
-} from './code-analysis.service';
+import { CodeAnalysisService } from './code-analysis.service';
+import { CODE_ANALYSIS_BACKEND_API, CodeAnalysisBackendApi } from './analysis.models';
 
 function createFakeAnalysisBackend(): {
   backend: CodeAnalysisBackendApi;

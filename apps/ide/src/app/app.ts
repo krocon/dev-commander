@@ -18,7 +18,7 @@ import {
   EditorTabActionEvent,
   SuperEditorComponent,
   ViewportFrame,
-} from '@dev-commander/super-editor';
+} from '@dev-commander/super-editor/core';
 import { BreadcrumbSegment, DcIconComponent } from '@dev-commander/ui-kit';
 import {
   EditorWorkspacePanelKind,
@@ -55,7 +55,7 @@ export type { EditorWorkspacePanelKind };
   providers: [IdeWorkbenchController, ...WORKBENCH_DOMAIN_SERVICES],
   encapsulation: ViewEncapsulation.None,
   templateUrl: './app.html',
-  styleUrl: './app.css',
+  styleUrls: ['./app.css', './app-docks-modals.css'],
   host: {
     '(window:keydown.f6)': 'cycleWorkbenchFocus($event)',
     '(window:keydown)': 'onWorkbenchKeydown($event)',

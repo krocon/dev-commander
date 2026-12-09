@@ -1,3 +1,4 @@
+import { InjectionToken } from '@angular/core';
 import { DcIconName, DcIconTone } from '@dev-commander/ui-kit';
 
 export interface SnippetLine {
@@ -236,3 +237,68 @@ export interface ProductivityNavigationTarget {
 }
 
 export type PowerToolsTab = 'scratches' | 'ssr' | 'todos' | 'hierarchy' | 'timeline' | 'macros';
+
+export interface SafeDeleteCheckResult {
+  readonly targetPath: string;
+  readonly canSafelyDelete: boolean;
+  readonly usages: readonly {
+    readonly filePath: string;
+    readonly relPath: string;
+    readonly line: number;
+    readonly column: number;
+    readonly lineText: string;
+    readonly referenceKind: string;
+  }[];
+}
+
+export interface ProductivityBackendApi {
+  listScratches(): Promise<readonly ScratchFileEntry[]>;
+  createScratch(
+    language: ScratchLanguage,
+    name?: string,
+    initialContent?: string,
+  ): Promise<ScratchFileEntry>;
+  readScratch(name: string): Promise<string>;
+  saveScratch(name: string, content: string): Promise<ScratchFileEntry>;
+  deleteScratch(name: string): Promise<void>;
+  scanTodos(workspaceRoot: string, tags?: readonly string[]): Promise<readonly TodoItem[]>;
+  workspaceStructuralSearch(
+    workspaceRoot: string,
+    pattern: string,
+    replacement?: string,
+  ): Promise<readonly SsrMatchEntry[]>;
+  resolveEditorConfig(filePath: string): Promise<Readonly<Record<string, unknown>>>;
+  previewSafeMove(
+    workspaceRoot: string,
+    oldPath: string,
+    newPath: string,
+  ): Promise<SafeMovePreview>;
+  applySafeMove(workspaceRoot: string, oldPath: string, newPath: string): Promise<SafeMovePreview>;
+  checkSafeDelete(workspaceRoot: string, targetPath: string): Promise<SafeDeleteCheckResult>;
+  listLocalHistory(filePath: string): Promise<readonly TimelineEntry[]>;
+  putLocalHistoryLabel?(filePath: string, label: string, content: string): Promise<void>;
+}
+
+export interface ProductivitySsrFileApplyPayload {
+  readonly filePath: string;
+  readonly line: number;
+  readonly matchedText: string;
+  readonly replacementText: string;
+  readonly updatedContent?: string;
+}
+
+export type ProductivitySsrFileWriter = (
+  payload: ProductivitySsrFileApplyPayload,
+) => Promise<boolean> | boolean;
+
+export type ProductivityHttpScratchRunner = (
+  content: string,
+) => Promise<{ readonly status: 'ok' | 'error'; readonly output: string }>;
+
+export const PRODUCTIVITY_BACKEND_API = new InjectionToken<ProductivityBackendApi | null>(
+  'DC_PRODUCTIVITY_BACKEND_API',
+  {
+    providedIn: 'root',
+    factory: () => null,
+  },
+);

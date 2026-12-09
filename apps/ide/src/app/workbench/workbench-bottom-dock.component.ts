@@ -13,7 +13,7 @@ import { WebStudioPanelComponent } from '@dev-commander/ide-workbench/web-studio
 import { ShellConsoleComponent } from '@dev-commander/shell-console';
 import { DcIconComponent, TooltipDirective } from '@dev-commander/ui-kit';
 import { IdeWorkbenchController } from './ide-workbench.controller';
-import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
+import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
 
 @Component({
   selector: 'dc-workbench-bottom-dock',
@@ -176,6 +176,7 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
           @defer (when activeTool() === 'compare') {
             @if (wb.hasCustomCompare()) {
               <dc-file-compare
+                #compareHost
                 [mode]="wb.effectiveCompareMode()"
                 (modeChange)="wb.compareModeOverride.set($event)"
                 [leftLabel]="wb.compareLeftLabel()"
@@ -200,6 +201,7 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
               />
             } @else if (wb.isDesktop) {
               <dc-file-compare
+                #compareHost
                 [mode]="wb.effectiveCompareMode()"
                 (modeChange)="wb.compareModeOverride.set($event)"
                 [leftLabel]="'Left File'"
@@ -216,6 +218,7 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
               />
             } @else {
               <dc-file-compare
+                #compareHost
                 [mode]="wb.effectiveCompareMode()"
                 (modeChange)="wb.compareModeOverride.set($event)"
                 [leftDir]="wb.activeProjectRoot()"
@@ -333,7 +336,7 @@ export class WorkbenchBottomDockComponent {
   readonly activeTool = computed(() => this.wb.layoutService.bottomDock().activeToolId);
   private readonly shellHost = viewChild<ShellConsoleHandle>('shellHost');
   private readonly gitHost = viewChild<GitBrowserHandle>('gitHost');
-  private readonly compareHost = viewChild(FileCompareComponent);
+  private readonly compareHost = viewChild<FileCompareHandle>('compareHost');
 
   constructor() {
     effect(() => {

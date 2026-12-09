@@ -1,5 +1,5 @@
 import { Injectable, signal } from '@angular/core';
-import { EditorPosition, EditorViewId, ViewportFrame } from '../editor-backend.api';
+import { EditorPosition, EditorViewId, ViewportFrame } from '../editor-backend.models';
 import { compareEditorPos } from '../editor-hit-test';
 import { EditorInlineCompletionRequest } from '../editor-intelligence.models';
 import {
@@ -8,7 +8,7 @@ import {
   extractPrefixAndSuffixAtPosition,
   sliceInlineCandidatesOnTypedText,
 } from '../inline-completion.helper';
-import {
+import type {
   InlineEditApplyEvent,
   InlineEditMentionChip,
   InlineEditSubmitEvent,

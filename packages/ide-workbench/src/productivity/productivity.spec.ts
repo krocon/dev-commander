@@ -2,12 +2,8 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { DESKTOP_RUNTIME } from '@dev-commander/ui-kit';
 import { PowerToolsPanelComponent } from './power-tools-panel.component';
-import {
-  MAX_RECENT_LOCATIONS,
-  PRODUCTIVITY_BACKEND_API,
-  ProductivityBackendApi,
-  ProductivityService,
-} from './productivity.service';
+import { MAX_RECENT_LOCATIONS, ProductivityService } from './productivity.service';
+import { PRODUCTIVITY_BACKEND_API, ProductivityBackendApi } from './productivity.models';
 import { RecentLocationsComponent, tokenizeSnippetLine } from './recent-locations.component';
 import { SwitcherModalComponent } from './switcher-modal.component';
 

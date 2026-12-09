@@ -1,4 +1,4 @@
-import { EditorPosition } from './editor-backend.api';
+import { EditorPosition } from './editor-backend.models';
 
 /**
  * Version-anchored Next-Edit proposal rendered inside `<dc-super-editor>`.

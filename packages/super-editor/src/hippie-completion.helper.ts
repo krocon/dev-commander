@@ -1,4 +1,4 @@
-import { EditorPosition } from './editor-backend.api';
+import { EditorPosition } from './editor-backend.models';
 
 export interface HippieCandidate {
   readonly word: string;

@@ -121,15 +121,19 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           <dc-icon name="terminal" [size]="11" />
           <span>{{ wb.lspService.statusBarSummary().label }}</span>
         </button>
-        <dc-lsp-status-popover
-          [open]="wb.lspStatusPopoverOpen()"
-          [restrictedMode]="wb.securityService.restrictedMode()"
-          [activeFilePath]="wb.activeFileDisplayPath()"
-          (closed)="wb.lspStatusPopoverOpen.set(false)"
-          (showLogsRequested)="wb.onLspPopoverShowLogs($event)"
-          (trustFolderRequested)="wb.onLspPopoverTrustFolder()"
-          (openSettingsRequested)="wb.onLspPopoverOpenSettings($event)"
-        />
+        @if (wb.lspStatusPopoverOpen()) {
+          @defer (when wb.lspStatusPopoverOpen()) {
+            <dc-lsp-status-popover
+              [open]="wb.lspStatusPopoverOpen()"
+              [restrictedMode]="wb.securityService.restrictedMode()"
+              [activeFilePath]="wb.activeFileDisplayPath()"
+              (closed)="wb.lspStatusPopoverOpen.set(false)"
+              (showLogsRequested)="wb.onLspPopoverShowLogs($event)"
+              (trustFolderRequested)="wb.onLspPopoverTrustFolder()"
+              (openSettingsRequested)="wb.onLspPopoverOpenSettings($event)"
+            />
+          }
+        }
         <button
           id="dc-mcp-status-pill"
           type="button"
@@ -146,11 +150,15 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           <dc-icon name="server" [size]="11" />
           <span>{{ wb.mcpStatusBarLabel() }}</span>
         </button>
-        <dc-mcp-status-popover
-          [open]="wb.mcpStatusPopoverOpen()"
-          [restrictedMode]="wb.securityService.restrictedMode()"
-          (closed)="wb.mcpStatusPopoverOpen.set(false)"
-        />
+        @if (wb.mcpStatusPopoverOpen()) {
+          @defer (when wb.mcpStatusPopoverOpen()) {
+            <dc-mcp-status-popover
+              [open]="wb.mcpStatusPopoverOpen()"
+              [restrictedMode]="wb.securityService.restrictedMode()"
+              (closed)="wb.mcpStatusPopoverOpen.set(false)"
+            />
+          }
+        }
         <button
           id="dc-inline-completion-pill"
           type="button"

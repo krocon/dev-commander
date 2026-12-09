@@ -18,6 +18,7 @@ export * from './components/breadcrumbs.component';
 export * from './components/data-grid.component';
 export * from './components/split-pane.component';
 export * from './components/menu-bar.component';
-export * from './components/command-palette.component';
+export * from './components/command-history.service';
 export * from './directives/tooltip.directive';
 export * from './runtime/desktop-runtime';
+export * from './runtime/lazy-backend';

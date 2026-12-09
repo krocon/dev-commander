@@ -1,5 +1,5 @@
 import { ContextMenuItem } from '@dev-commander/ui-kit';
-import { BufferSummary } from './editor-backend.api';
+import { BufferSummary } from './editor-backend.models';
 import { EditorTabActionKind } from './editor-intelligence.models';
 import { IGNORE_FILE_TARGETS } from './editor-render.helper';
 

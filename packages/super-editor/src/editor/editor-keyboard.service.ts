@@ -5,7 +5,7 @@ import {
   MoveGranularity,
   VimHostAction,
   VimKeyInput,
-} from '../editor-backend.api';
+} from '../editor-backend.models';
 import { expandPostfixClient, findMatchingBracketInLines } from '../editor-hit-test';
 import { buildEmmetCompletionItems } from '../emmet-completion.helper';
 import { editActiveTabstopMirrored, isPositionInRange } from '../snippet-session.helper';

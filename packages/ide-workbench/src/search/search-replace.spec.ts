@@ -2,8 +2,8 @@ import { TestBed } from '@angular/core/testing';
 import { BookmarksPanelComponent } from './bookmarks-panel.component';
 import { FindInFilesComponent } from './find-in-files.component';
 import { QuickNavComponent, parseLineColumnInput } from './quick-nav.component';
+import { BrowserWorkspaceSearchFake } from './search-replace.in-memory';
 import {
-  BrowserWorkspaceSearchFake,
   SearchReplaceService,
   WORKSPACE_SEARCH_API,
   parseFileMasks,

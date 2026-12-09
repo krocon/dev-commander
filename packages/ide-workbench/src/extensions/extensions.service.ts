@@ -1,6 +1,7 @@
-import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import type { ThemeMode } from '@dev-commander/ui-kit';
 import {
+  EXTENSIONS_BACKEND_API,
   ExtensionContributes,
   ExtensionDetailTab,
   ExtensionFilterTab,
@@ -8,6 +9,7 @@ import {
   ExtensionManifest,
   ExtensionPermission,
   ExtensionValidationIssue,
+  ExtensionsBackendApi,
   ImportedKeybinding,
   ImportedLaunchConfig,
   ImportedSnippet,
@@ -24,42 +26,7 @@ import {
   ThemeContribution,
 } from './extensions.models';
 
-export interface ExtensionsBackendApi {
-  listExtensions(
-    profileId?: string,
-    workspaceRoot?: string | null,
-  ): Promise<readonly InstalledExtension[]>;
-  setExtensionEnabled(
-    extensionId: string,
-    enabled: boolean,
-    profileId?: string,
-  ): Promise<readonly InstalledExtension[]>;
-  reloadExtensions(profileId?: string): Promise<readonly InstalledExtension[]>;
-  previewLocalFolderInstall(folderPath: string): Promise<LocalFolderInstallPreview>;
-  installFromFolder(folderPath: string, profileId?: string): Promise<InstalledExtension>;
-  uninstallExtension(
-    extensionId: string,
-    profileId?: string,
-  ): Promise<readonly InstalledExtension[]>;
-  previewMigrationFromFolder(sourceDir: string): Promise<readonly MigrationPreviewItem[]>;
-  runMigrationFromFolder(
-    sourceDir: string,
-    selectedIds: readonly string[],
-  ): Promise<MigrationImportReport>;
-  previewMigrationFromText(
-    kind: MigrationPasteKind,
-    content: string,
-    sourceLabel?: string,
-  ): Promise<MigrationImportReport>;
-  applyMigrationReport(
-    report: MigrationImportReport,
-    profileId?: string,
-  ): Promise<InstalledExtension>;
-}
-
-export const EXTENSIONS_BACKEND_API = new InjectionToken<ExtensionsBackendApi>(
-  'DC_EXTENSIONS_BACKEND_API',
-);
+export type { ExtensionsBackendApi };
 
 export const DEFAULT_EXTENSION_PROFILES: readonly string[] = [
   'default',

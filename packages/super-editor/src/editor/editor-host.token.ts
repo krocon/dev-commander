@@ -1,6 +1,16 @@
-import { InjectionToken } from '@angular/core';
-import { BufferSummary } from '../editor-backend.api';
+import { ElementRef, InjectionToken, Signal } from '@angular/core';
+import type { BufferSummary } from '../editor-backend.models';
+import type { InlineEditMentionChip } from '../editor-inline-edit-zone.component';
 import type { SuperEditorComponent } from '../super-editor.component';
+
+export interface EditorSecondaryPaneHandle {
+  readonly secondaryImeInput: Signal<ElementRef<HTMLTextAreaElement> | undefined>;
+  readonly secondaryViewport: Signal<ElementRef<HTMLElement> | undefined>;
+}
+
+export interface EditorInlineEditZoneHandle {
+  addResolvedMention(chip: InlineEditMentionChip): void;
+}
 
 export type SuperEditorHost = SuperEditorComponent;
 export const SUPER_EDITOR_HOST = new InjectionToken<SuperEditorHost>('SUPER_EDITOR_HOST');

@@ -1,3 +1,4 @@
+import { InjectionToken } from '@angular/core';
 export type AnalysisPanelTab = 'metrics' | 'clones' | 'dead-code' | 'indexer';
 
 export type MetricsHotspotFilter = 'all' | 'complex' | 'large' | 'lowMaintainability';
@@ -152,3 +153,88 @@ export interface AnalysisLocationEvent {
   readonly line: number;
   readonly column?: number;
 }
+
+export interface BackendIndexProgressEvent {
+  readonly phase: string;
+  readonly processedFiles: number;
+  readonly totalFiles: number;
+  readonly currentPath?: string | null;
+}
+
+export interface BackendIndexStats {
+  readonly indexedFiles: number;
+  readonly skippedFiles: number;
+  readonly removedFiles: number;
+  readonly totalSymbols: number;
+  readonly totalImports: number;
+  readonly totalCssVariables: number;
+  readonly elapsedMs: number;
+  readonly dbSizeBytes: number;
+}
+
+export interface BackendSymbolQueryHit {
+  readonly relPath: string;
+  readonly name: string;
+  readonly kind: string;
+  readonly container?: string | null;
+  readonly signature: string;
+  readonly line: number;
+  readonly column: number;
+  readonly exported: boolean;
+  readonly score: number;
+}
+
+export interface BackendFullTextQueryHit {
+  readonly relPath: string;
+  readonly language: string;
+  readonly line: number;
+  readonly snippet: string;
+  readonly score: number;
+}
+
+export interface CodeAnalysisBackendApi {
+  startBackgroundIndex(
+    workspaceRoot: string,
+    onProgress: (event: BackendIndexProgressEvent) => void,
+  ): Promise<string>;
+  cancelBackgroundIndex(workspaceRoot: string): Promise<boolean>;
+  getIndexStats(workspaceRoot: string): Promise<BackendIndexStats>;
+  reindexWorkspace(workspaceRoot: string): Promise<BackendIndexStats>;
+  invalidateCaches(workspaceRoot: string): Promise<BackendIndexStats>;
+  searchSymbols(
+    workspaceRoot: string,
+    query: string,
+    limit: number,
+  ): Promise<readonly BackendSymbolQueryHit[]>;
+  searchFulltext(
+    workspaceRoot: string,
+    query: string,
+    limit: number,
+  ): Promise<readonly BackendFullTextQueryHit[]>;
+  getWorkspaceMetrics(workspaceRoot: string): Promise<readonly CodeMetricRow[]>;
+  getCodeClones(workspaceRoot: string, minTokens?: number): Promise<readonly CloneGroupRow[]>;
+  getDeadCode(workspaceRoot: string): Promise<readonly DeadCodeRow[]>;
+  // Semantic Index, Embeddings & Hybrid Retrieval (Prompt 016)
+  getSemanticIndexStatus?(workspaceRoot: string): Promise<SemanticIndexStatus>;
+  loadEmbeddingConfig?(): Promise<EmbeddingConfig>;
+  saveEmbeddingConfig?(config: EmbeddingConfig): Promise<EmbeddingConfig>;
+  rebuildSemanticIndex?(
+    workspaceRoot: string,
+    onProgress: (event: BackendIndexProgressEvent) => void,
+  ): Promise<SemanticIndexStatus>;
+  hybridSearch?(
+    workspaceRoot: string,
+    query: string,
+    limit?: number,
+    pathPrefix?: string | null,
+    contextFiles?: readonly string[],
+  ): Promise<HybridSearchResult>;
+}
+
+export const CODE_ANALYSIS_BACKEND_API = new InjectionToken<CodeAnalysisBackendApi | null>(
+  'DC_CODE_ANALYSIS_BACKEND_API',
+  {
+    providedIn: 'root',
+    factory: () => null,
+  },
+);

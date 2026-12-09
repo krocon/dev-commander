@@ -34,6 +34,7 @@ import {
 
 describe('Prompt 047: Workbench Usability, Islands Declutter, Themes & Honest UI', () => {
   beforeEach(() => {
+    localStorage.clear();
     if (typeof globalThis.ResizeObserver === 'undefined') {
       class ResizeObserverStub {
         observe(): void {

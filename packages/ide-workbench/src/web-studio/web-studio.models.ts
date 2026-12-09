@@ -1,3 +1,4 @@
+import { InjectionToken } from '@angular/core';
 export type WebStudioTab = 'preview' | 'components' | 'devtools' | 'apiExplorer';
 
 export type DevToolsSubTab = 'console' | 'network' | 'domCss';
@@ -174,3 +175,61 @@ export interface WebStudioHttpRequestEvent {
   readonly httpFileText: string;
   readonly sourceLabel: string;
 }
+
+export interface PreviewServerHandle {
+  readonly id: string;
+  readonly url: string;
+  readonly port: number;
+  readonly rootDir: string;
+  readonly liveReload: boolean;
+}
+
+export interface CdpTargetDescriptor {
+  readonly id: string;
+  readonly title: string;
+  readonly targetType: string;
+  readonly url: string;
+  readonly webSocketDebuggerUrl: string;
+}
+
+export interface BackendDevToolsSnapshot {
+  readonly consoleRows: readonly DevToolsConsoleRow[];
+  readonly networkRows: readonly DevToolsNetworkRow[];
+  readonly domNodes: readonly DevToolsDomNode[];
+}
+
+export interface BackendCdpEvalResult {
+  readonly valuePreview: string;
+  readonly valueType: string;
+  readonly isException: boolean;
+  readonly exceptionText?: string | null;
+}
+
+export interface WebStudioBackendApi {
+  startPreviewServer(
+    rootDir: string,
+    port?: number,
+    injectLiveReload?: boolean,
+  ): Promise<PreviewServerHandle>;
+  stopPreviewServer(serverId: string): Promise<boolean>;
+  listPreviewServers(): Promise<readonly PreviewServerHandle[]>;
+  discoverCdpTargets(port: number): Promise<readonly CdpTargetDescriptor[]>;
+  connectCdp(
+    wsUrl: string,
+    onUpdate: (snapshot: BackendDevToolsSnapshot) => void,
+  ): Promise<BackendDevToolsSnapshot>;
+  disconnectCdp(): Promise<boolean>;
+  evaluateCdp(expression: string): Promise<BackendCdpEvalResult>;
+  getDom(depth?: number): Promise<BackendDevToolsSnapshot>;
+  inspectNode(nodeId: number): Promise<BackendDevToolsSnapshot>;
+  reloadCdp(ignoreCache?: boolean): Promise<void>;
+  parseApiSpec(spec: string, isGraphql: boolean): Promise<readonly ApiExplorerEndpoint[]>;
+}
+
+export const WEB_STUDIO_BACKEND_API = new InjectionToken<WebStudioBackendApi | null>(
+  'DC_WEB_STUDIO_BACKEND_API',
+  {
+    providedIn: 'root',
+    factory: () => null,
+  },
+);

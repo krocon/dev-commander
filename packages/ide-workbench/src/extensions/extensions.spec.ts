@@ -3,7 +3,6 @@ import { InstalledExtension, MigrationImportReport } from './extensions.models';
 import { ExtensionsPanelComponent } from './extensions-panel.component';
 import {
   BrowserExtensionsFake,
-  EXTENSIONS_BACKEND_API,
   ExtensionsService,
   SAMPLE_MIGRATION_INPUTS,
   convertVscodeKeybindingsJson,
@@ -11,6 +10,7 @@ import {
   convertVscodeThemeJson,
   convertWebstormLiveTemplatesXml,
 } from './extensions.service';
+import { EXTENSIONS_BACKEND_API } from './extensions.models';
 
 describe('Extensions & Plugins Manager + VS Code / WebStorm Importer (Prompt 032)', () => {
   it('converts VS Code theme JSON, JSONC snippets, keybindings, and WebStorm XML live templates', () => {

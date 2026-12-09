@@ -20,7 +20,7 @@ import {
   InlineEditMentionChip,
   InlineEditMentionOption,
   LanguageId,
-} from '@dev-commander/super-editor';
+} from '@dev-commander/super-editor/core';
 import { ActionCatalogService } from '@dev-commander/ui-kit';
 import { ShellProfile } from '../../core/backend/ide-backend.api';
 import { Injectable } from '@angular/core';
@@ -100,14 +100,18 @@ export class WorkbenchAiService {
   onInlineAiAccepted(ev: InlineAiAcceptEvent): void {
     this.wb.inlineAiOpen.set(false);
     const editor = this.wb.editorRef();
-    const applyPromise = editor?.applyInlineReplacement
-      ? editor.applyInlineReplacement(ev.originalCode, ev.acceptedCode)
-      : editor?.insertTextAtCaret(ev.acceptedCode);
-    void applyPromise?.then((applied) => {
-      if (applied) {
-        void editor?.getActiveBufferText().then((text) => this.wb.activeBufferText.set(text));
-      }
-    });
+    if (editor) {
+      void (async () => {
+        await editor.ready;
+        const applied = editor.applyInlineReplacement
+          ? await editor.applyInlineReplacement(ev.originalCode, ev.acceptedCode)
+          : await editor.insertTextAtCaret(ev.acceptedCode);
+        if (applied) {
+          const text = await editor.getActiveBufferText();
+          this.wb.activeBufferText.set(text);
+        }
+      })();
+    }
     this.wb.lastRunMessage.set(`Applied AI change to ${ev.filePath}`);
     this.wb.toastService.show(`Applied AI change to ${ev.filePath}`, { severity: 'success' });
   }

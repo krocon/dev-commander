@@ -1,4 +1,5 @@
-import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import {
   ApiExplorerEndpoint,
@@ -13,64 +14,14 @@ import {
   PreviewTarget,
   WebStudioHttpRequestEvent,
 } from './web-studio.models';
-
-export interface PreviewServerHandle {
-  readonly id: string;
-  readonly url: string;
-  readonly port: number;
-  readonly rootDir: string;
-  readonly liveReload: boolean;
-}
-
-export interface CdpTargetDescriptor {
-  readonly id: string;
-  readonly title: string;
-  readonly targetType: string;
-  readonly url: string;
-  readonly webSocketDebuggerUrl: string;
-}
-
-export interface BackendDevToolsSnapshot {
-  readonly consoleRows: readonly DevToolsConsoleRow[];
-  readonly networkRows: readonly DevToolsNetworkRow[];
-  readonly domNodes: readonly DevToolsDomNode[];
-}
-
-export interface BackendCdpEvalResult {
-  readonly valuePreview: string;
-  readonly valueType: string;
-  readonly isException: boolean;
-  readonly exceptionText?: string | null;
-}
-
-export interface WebStudioBackendApi {
-  startPreviewServer(
-    rootDir: string,
-    port?: number,
-    injectLiveReload?: boolean,
-  ): Promise<PreviewServerHandle>;
-  stopPreviewServer(serverId: string): Promise<boolean>;
-  listPreviewServers(): Promise<readonly PreviewServerHandle[]>;
-  discoverCdpTargets(port: number): Promise<readonly CdpTargetDescriptor[]>;
-  connectCdp(
-    wsUrl: string,
-    onUpdate: (snapshot: BackendDevToolsSnapshot) => void,
-  ): Promise<BackendDevToolsSnapshot>;
-  disconnectCdp(): Promise<boolean>;
-  evaluateCdp(expression: string): Promise<BackendCdpEvalResult>;
-  getDom(depth?: number): Promise<BackendDevToolsSnapshot>;
-  inspectNode(nodeId: number): Promise<BackendDevToolsSnapshot>;
-  reloadCdp(ignoreCache?: boolean): Promise<void>;
-  parseApiSpec(spec: string, isGraphql: boolean): Promise<readonly ApiExplorerEndpoint[]>;
-}
-
-export const WEB_STUDIO_BACKEND_API = new InjectionToken<WebStudioBackendApi | null>(
-  'DC_WEB_STUDIO_BACKEND_API',
-  {
-    providedIn: 'root',
-    factory: () => null,
-  },
-);
+import {
+  PreviewServerHandle,
+  CdpTargetDescriptor,
+  BackendDevToolsSnapshot,
+  BackendCdpEvalResult,
+  WebStudioBackendApi,
+  WEB_STUDIO_BACKEND_API,
+} from './web-studio.models';
 
 export const WEB_STUDIO_DEVICE_PRESETS: readonly DevicePreset[] = [
   { id: 'iphone', name: 'iPhone 390x844', width: 390, height: 844, category: 'mobile', dpr: 3 },
@@ -649,6 +600,14 @@ function formatConsoleTime(): string {
 
 @Injectable({ providedIn: 'root' })
 export class WebStudioService {
+  constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('webStudio', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
+  }
+
   private readonly backend = inject(WEB_STUDIO_BACKEND_API, { optional: true });
   private readonly runtime = inject(DesktopRuntimeService);
   private seq = 300;

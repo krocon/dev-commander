@@ -23,11 +23,11 @@ import {
   CompletionCaseSensitivity,
 } from './completion-ranking.helper';
 import { ActiveHippieSession } from './hippie-completion.helper';
+import { EDITOR_BACKEND_API } from './editor-backend.token';
 import {
   BracketColorSpan,
   BufferSummary,
   CreateBufferOptions,
-  EDITOR_BACKEND_API,
   ELEVATED_FILE_MAX_LINES,
   EditorPosition,
   EditorViewId,
@@ -38,7 +38,7 @@ import {
   SpellIssue,
   ViewportFrame,
   VimStatusDto,
-} from './editor-backend.api';
+} from './editor-backend.models';
 import {
   ScreenReaderTextareaState,
   buildScreenReaderTextareaState,
@@ -47,10 +47,8 @@ import {
 import { EditorAccessibilityHelpDialogComponent } from './editor-accessibility-help-dialog.component';
 import { EditorFontMetricsCache } from './editor-font-metrics';
 import { EditorClipboardService } from './editor-clipboard.service';
-import {
-  ActiveColorPickerRequest,
-  EditorColorPickerComponent,
-} from './editor-color-picker.component';
+import { EditorColorPickerComponent } from './editor-color-picker.component';
+import type { ActiveColorPickerRequest } from './editor-color-picker.component';
 import {
   EDITOR_INTELLIGENCE_PROVIDER,
   EditorBlameAnnotation,
@@ -73,28 +71,30 @@ import {
   EditorTabActionEvent,
   EditorWorkspaceEditPayload,
 } from './editor-intelligence.models';
+import { EditorClipboardPopupComponent } from './editor-deferred-overlays.component';
 import {
-  EditorClipboardPopupComponent,
   EditorCompletionPopupComponent,
   EditorFloatingOverlaysComponent,
   EditorSnippetChoicesPopupComponent,
 } from './editor-overlays.component';
 import { ActiveSnippetSession } from './snippet-session.helper';
+import { EditorFindBarComponent } from './editor-find-bar.component';
 import {
   EditorBannersComponent,
   EditorEncodingPickerComponent,
   EditorFileTypePickerComponent,
-  EditorFindBarComponent,
   EditorStickyBarComponent,
 } from './editor-pickers.component';
-import { EditorImageMetrics, EditorImageViewerComponent } from './editor-image-viewer.component';
-import {
+import { EditorImageViewerComponent } from './editor-image-viewer.component';
+import type { EditorImageMetrics } from './editor-image-viewer.component';
+import type {
   InlineEditMentionChip,
   InlineEditMentionOption,
 } from './editor-inline-edit-zone.component';
 import { InlineEditAnchor, InlineEditHunk } from './inline-edit.helper';
 import { EditorNextEditProposal } from './next-edit.helper';
-import { EditorSvgPreviewComponent, SvgPreviewMode } from './editor-svg-preview.component';
+import { EditorSvgPreviewComponent } from './editor-svg-preview.component';
+import type { SvgPreviewMode } from './editor-svg-preview.component';
 import { FoldRange, LineNumberMode } from './ide-features';
 import { ImageAssetLoader, PreviewImageLoader } from './preview-images';
 import { DcSafeHtmlDirective } from './safe-html.directive';
@@ -102,6 +102,7 @@ import { registerSuperEditorEffects } from './editor/editor-effects.helper';
 import {
   ClosedTabRecord,
   MarkdownPreviewMode,
+  EditorSecondaryPaneHandle,
   SUPER_EDITOR_HOST,
 } from './editor/editor-host.token';
 import { EditorPrimaryPaneComponent } from './editor/editor-primary-pane.component';
@@ -195,7 +196,7 @@ export class SuperEditorComponent {
   readonly imeInputSvc = inject(EditorImeInputService);
   readonly viewportSyncSvc = inject(EditorViewportSyncService);
   private readonly primaryPaneRef = viewChild(EditorPrimaryPaneComponent);
-  private readonly secondaryPaneRef = viewChild(EditorSecondaryPaneComponent);
+  private readonly secondaryPaneRef = viewChild<EditorSecondaryPaneHandle>('secondaryPane');
 
   imeInput = () => this.primaryPaneRef()?.imeInput();
   secondaryImeInput = () => this.secondaryPaneRef()?.secondaryImeInput();
@@ -336,7 +337,9 @@ export class SuperEditorComponent {
     readonly line: number;
     readonly selection: string;
   }>();
-  readonly findBar = viewChild(EditorFindBarComponent);
+  readonly findBar = viewChild<{ hasFocus(): boolean; focusInput(query?: string): void }>(
+    'findBar',
+  );
   resolveReady: () => void = () => undefined;
   readonly ready = new Promise<void>((resolve) => {
     this.resolveReady = resolve;

@@ -1,8 +1,11 @@
-import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { DesktopRuntimeService } from '@dev-commander/ui-kit';
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
 import {
   BackupGenerationItem,
   BuildTargetRow,
+  DependencyAuditBackendResult,
+  DiscoveredEnvProfileBackend,
   EnvVarRow,
   HotExitMode,
   LogEntryItem,
@@ -11,64 +14,21 @@ import {
   MultiRootFolderItem,
   ProcessSnapshotRow,
   RecoveryBufferItem,
+  SECURITY_CENTER_BACKEND_API,
   SecretAlertItem,
+  SecurityCenterBackendApi,
   SecuritySeverity,
   SettingsScope,
   TrustDecisionState,
   VulnerabilityRow,
   WorkspaceCapability,
 } from './security.models';
-
-export interface DependencyAuditBackendResult {
-  readonly vulnerabilities: readonly VulnerabilityRow[];
-  readonly notes: readonly string[];
-  readonly offline: boolean;
-  readonly toolsExecuted: readonly string[];
-}
-
-export interface DiscoveredEnvProfileBackend {
-  readonly name: string;
-  readonly sourceFile: string;
-  readonly entries: readonly EnvVarRow[];
-}
-
-export interface SecurityCenterBackendApi {
-  loadTrust(): Promise<{ readonly trustedFolders: readonly string[] }>;
-  trustFolder(folderPath: string): Promise<{ readonly trustedFolders: readonly string[] }>;
-  revokeTrust(folderPath: string): Promise<{ readonly trustedFolders: readonly string[] }>;
-  scanWorkspaceSecrets(workspaceRoot: string): Promise<readonly SecretAlertItem[]>;
-  scanSecretsText(filePath: string, text: string): Promise<readonly SecretAlertItem[]>;
-  runDependencyAudit(workspaceRoot: string): Promise<DependencyAuditBackendResult>;
-  listProcesses(): Promise<readonly ProcessSnapshotRow[]>;
-  listLogs(opts?: {
-    readonly level?: LogLevel;
-    readonly subsystem?: string;
-    readonly text?: string;
-    readonly limit?: number;
-  }): Promise<readonly LogEntryItem[]>;
-  listRecoveryBuffers(workspaceRoot: string): Promise<readonly RecoveryBufferItem[]>;
-  discardRecovery(workspaceRoot: string, bufferId?: string): Promise<number>;
-  listBackups(workspaceRoot: string): Promise<readonly BackupGenerationItem[]>;
-  createBackup(
-    workspaceRoot: string,
-    label: string,
-    maxGenerations?: number,
-  ): Promise<BackupGenerationItem>;
-  restoreBackup(workspaceRoot: string, backupId: string): Promise<BackupGenerationItem>;
-  discoverEnvFiles(workspaceRoot: string): Promise<readonly DiscoveredEnvProfileBackend[]>;
-  discoverBuildSystems(workspaceRoot: string): Promise<readonly BuildTargetRow[]>;
-  exportDiagnosticsBundle(
-    outputPath: string,
-  ): Promise<{ readonly outputPath: string; readonly includedFiles: readonly string[] }>;
-}
-
-export const SECURITY_CENTER_BACKEND_API = new InjectionToken<SecurityCenterBackendApi | null>(
-  'DC_SECURITY_CENTER_BACKEND_API',
-  {
-    providedIn: 'root',
-    factory: () => null,
-  },
-);
+export { SECURITY_CENTER_BACKEND_API } from './security.models';
+export type {
+  DependencyAuditBackendResult,
+  DiscoveredEnvProfileBackend,
+  SecurityCenterBackendApi,
+} from './security.models';
 
 const RESTRICTED_BLOCKED_CAPABILITIES: readonly WorkspaceCapability[] = [
   'tasks',
@@ -551,6 +511,13 @@ const INITIAL_BUILD_TARGETS: readonly BuildTargetRow[] = [
 
 @Injectable({ providedIn: 'root' })
 export class SecurityCenterService {
+  constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('securityCenter', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
+  }
   private readonly runtime = inject(DesktopRuntimeService);
   private readonly backend = inject(SECURITY_CENTER_BACKEND_API, { optional: true });
   private seq = 500;

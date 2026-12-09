@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { DIFF_BACKEND_API } from '@dev-commander/file-compare';
+import { DIFF_BACKEND_API, InMemoryDiffBackend } from '@dev-commander/file-compare';
 import { ChangedFileEntry, CommitFilter, GIT_BACKEND_API, ResetMode } from './git-backend.api';
 import type { GitBrowserHost } from './git-browser.renderers';
 import { VcsOperationItem } from './git-browser.renderers';
@@ -8,7 +8,8 @@ import type { GitHistoryRestoreEvent } from './git-file-history-tab.component';
 @Injectable()
 export class GitBrowserOpsService {
   private readonly backend = inject(GIT_BACKEND_API);
-  private readonly diffBackend = inject(DIFF_BACKEND_API);
+  private readonly diffBackend =
+    inject(DIFF_BACKEND_API, { optional: true }) ?? new InMemoryDiffBackend();
   private gb!: GitBrowserHost;
   private repoLoadSeq = 0;
   private logLoadSeq = 0;

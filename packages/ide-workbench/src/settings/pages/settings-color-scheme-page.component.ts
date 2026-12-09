@@ -1,3 +1,4 @@
+import { COLOR_SCHEME_CATEGORIES, COLOR_SCHEME_TOKENS } from '../settings-catalog.models';
 import {
   Component,
   ElementRef,
@@ -11,8 +12,6 @@ import {
 } from '@angular/core';
 import { ThemeService } from '@dev-commander/ui-kit';
 import {
-  COLOR_SCHEME_CATEGORIES,
-  COLOR_SCHEME_TOKENS,
   ColorSchemeCategoryId,
   ColorTokenDescriptor,
   ColorTokenStyleOverride,

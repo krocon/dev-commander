@@ -1,14 +1,16 @@
+import {
+  SETTINGS_TREE,
+  COLOR_SCHEME_TOKENS,
+  filterSettingsTree,
+  findSettingsTreeNode,
+} from './settings-catalog.models';
 import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { DcIconComponent, ModalDialogComponent, ThemeService } from '@dev-commander/ui-kit';
 import {
-  COLOR_SCHEME_TOKENS,
   ColorSchemeCategoryId,
   ColorTokenStyleOverride,
   IdeSettingsDocument,
-  SETTINGS_TREE,
   SettingsPageId,
-  filterSettingsTree,
-  findSettingsTreeNode,
 } from './settings.models';
 import { SettingsStoreService } from './settings-store.service';
 import { SettingsAppearancePageComponent } from './pages/settings-appearance-page.component';

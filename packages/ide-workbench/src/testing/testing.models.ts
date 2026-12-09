@@ -1,3 +1,4 @@
+import { InjectionToken } from '@angular/core';
 export type TestFramework = 'vitest' | 'jest' | 'playwright' | 'node' | 'cargo' | 'nextest';
 
 export type TestNodeKind = 'workspace' | 'package' | 'file' | 'suite' | 'test';
@@ -245,3 +246,72 @@ export interface TestRunExecutionResult {
   readonly coverage?: CoverageReport | null;
   readonly outputLines: readonly string[];
 }
+
+export type TestRunStreamEvent =
+  | {
+      readonly kind: 'runStarted';
+      readonly runId: string;
+      readonly framework: TestFramework;
+      readonly totalPlanned?: number | null;
+    }
+  | {
+      readonly kind: 'testStarted';
+      readonly runId: string;
+      readonly testId: string;
+      readonly fullName: string;
+      readonly filePath?: string | null;
+      readonly line?: number | null;
+    }
+  | {
+      readonly kind: 'testFinished';
+      readonly runId: string;
+      readonly testId: string;
+      readonly fullName: string;
+      readonly filePath?: string | null;
+      readonly line?: number | null;
+      readonly status: TestStatus;
+      readonly durationMs: number;
+      readonly failure?: TestCaseResult['failure'];
+      readonly stdout?: string | null;
+      readonly stderr?: string | null;
+    }
+  | {
+      readonly kind: 'output';
+      readonly runId: string;
+      readonly stream: 'stdout' | 'stderr';
+      readonly line: string;
+    }
+  | {
+      readonly kind: 'coverageReady';
+      readonly runId: string;
+      readonly report: CoverageReport;
+    }
+  | {
+      readonly kind: 'runFinished' | 'runCancelled';
+      readonly runId: string;
+      readonly summary: TestRunSummary;
+    };
+
+export interface TestBackendApi {
+  readonly isBrowserFake?: boolean;
+  discoverTests(workspaceRoot?: string): Promise<TestDiscoveryResult>;
+  runTests(
+    request: TestRunRequest,
+    onEvent?: (event: TestRunStreamEvent) => void,
+  ): Promise<TestRunExecutionResult>;
+  cancelRun(runId: string): Promise<boolean>;
+  loadCoverage(workspaceRoot?: string): Promise<CoverageReport>;
+  planAffectedTests(
+    changedFiles: readonly string[],
+    workspaceRoot?: string,
+    discoveredTests?: readonly TestNode[],
+  ): Promise<LiveTestingPlan>;
+  startLiveWatch?(
+    workspaceRoot: string,
+    onPlan: (plan: LiveTestingPlan) => void,
+    debounceMs?: number,
+  ): Promise<boolean>;
+  stopLiveWatch?(): Promise<void>;
+}
+
+export const TEST_BACKEND_API = new InjectionToken<TestBackendApi>('DC_TEST_BACKEND_API');

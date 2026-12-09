@@ -1,4 +1,5 @@
-import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
 import {
   IdeProfileItem,
   LayoutPresetItem,
@@ -9,26 +10,11 @@ import {
   WorkspaceTaskGroup,
   WorkspaceTaskItem,
 } from './services-panel.models';
-
-export interface BackendProfileStoreState {
-  readonly activeProfileId: string;
-  readonly activeLayoutId: string;
-  readonly profiles: readonly IdeProfileItem[];
-  readonly layouts: readonly LayoutPresetItem[];
-}
-
-export interface WorkbenchServicesBackendApi {
-  loadTasks(workspaceRoot: string): Promise<readonly WorkspaceTaskItem[]>;
-  detectListeningPorts(): Promise<readonly ListeningPortItem[]>;
-  loadProfiles(): Promise<BackendProfileStoreState>;
-  saveProfiles(state: BackendProfileStoreState): Promise<BackendProfileStoreState>;
-}
-
-export const WORKBENCH_SERVICES_BACKEND_API =
-  new InjectionToken<WorkbenchServicesBackendApi | null>('DC_WORKBENCH_SERVICES_BACKEND_API', {
-    providedIn: 'root',
-    factory: () => null,
-  });
+import {
+  BackendProfileStoreState,
+  WorkbenchServicesBackendApi,
+  WORKBENCH_SERVICES_BACKEND_API,
+} from './services-panel.models';
 
 const INITIAL_TASKS: readonly WorkspaceTaskItem[] = [
   {
@@ -325,6 +311,13 @@ function timestampTag(): string {
 
 @Injectable({ providedIn: 'root' })
 export class WorkbenchServicesStore {
+  constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('servicesStore', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
+  }
   private readonly backend = inject(WORKBENCH_SERVICES_BACKEND_API, { optional: true });
   private idSeq = 200;
   private pidSeq = 42000;

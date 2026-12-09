@@ -1,13 +1,6 @@
 import { findSmartImportInsertLine } from '../completion-ranking.helper';
-import { collectHippieCandidatesClient } from '../hippie-completion.helper';
 import { detectPathCompletionContext } from '../path-completion.helper';
-import {
-  analyzeExpectedTypeClient,
-  applySmartTypeMatching,
-  enrichExpectedTypeFromSignatureHelp,
-} from '../smart-completion.helper';
-import { completeCurrentStatementClient } from '../statement-complete.helper';
-import { BatchTextEdit, EditorPosition, LanguageId, ViewportFrame } from '../editor-backend.api';
+import { BatchTextEdit, EditorPosition, LanguageId, ViewportFrame } from '../editor-backend.models';
 import {
   EditorCompletionItem,
   EditorCompletionRequestOptions,
@@ -187,7 +180,12 @@ export class EditorCompletionService {
           frame.caret,
           frame.indentStyle,
         )
-      : completeCurrentStatementClient(text, frame.language, frame.caret, frame.indentStyle);
+      : (await import('../statement-complete.helper')).completeCurrentStatementClient(
+          text,
+          frame.language,
+          frame.caret,
+          frame.indentStyle,
+        );
     if (!edit || !edit.changed || edit.edits.length === 0) {
       return false;
     }
@@ -269,7 +267,12 @@ export class EditorCompletionService {
 
     const result = this.se.intelligence.provideHippieCandidates
       ? await this.se.intelligence.provideHippieCandidates(activeText, frame.caret, otherBuffers)
-      : collectHippieCandidatesClient(activeText, frame.caret, otherBuffers, 64);
+      : (await import('../hippie-completion.helper')).collectHippieCandidatesClient(
+          activeText,
+          frame.caret,
+          otherBuffers,
+          64,
+        );
 
     if (!result || result.candidates.length === 0) {
       this.se.aiInlineSvc.resetHippieSession();
@@ -389,9 +392,10 @@ export class EditorCompletionService {
       }
 
       if (smartMode && !isPathCompletion) {
+        const smartMod = await import('../smart-completion.helper');
         let hint = this.se.intelligence.analyzeExpectedType
           ? await this.se.intelligence.analyzeExpectedType(text, frame.language, frame.caret)
-          : analyzeExpectedTypeClient(text, frame.language, frame.caret);
+          : smartMod.analyzeExpectedTypeClient(text, frame.language, frame.caret);
         if (hint && hint.contextKind === 'callArgument' && !hint.typeName) {
           const sig = await this.se.intelligence.provideSignatureHelp(
             text,
@@ -399,7 +403,7 @@ export class EditorCompletionService {
             frame.caret,
             filePath,
           );
-          hint = enrichExpectedTypeFromSignatureHelp(hint, sig);
+          hint = smartMod.enrichExpectedTypeFromSignatureHelp(hint, sig);
         }
         if (hint) {
           expectedTypeName =
@@ -411,7 +415,7 @@ export class EditorCompletionService {
               : hint.isNumericContext
                 ? 'number'
                 : null);
-          const filteredSmart = applySmartTypeMatching(
+          const filteredSmart = smartMod.applySmartTypeMatching(
             rawItems,
             hint,
             true,

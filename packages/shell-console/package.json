@@ -11,6 +11,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./backend": "./src/shell-backend.api.ts",
+    "./token": "./src/shell-backend.token.ts",
     "./ai-agent": "./src/shell-ai-agent.ts"
   },
   "dependencies": {
@@ -24,5 +25,6 @@
     "@angular/common": "^22.0.0",
     "@angular/core": "^22.0.0",
     "tslib": "^2.3.0"
-  }
+  },
+  "sideEffects": false
 }

@@ -1,4 +1,4 @@
-import { Component, ElementRef, inject, viewChild } from '@angular/core';
+import { Component, ElementRef, ViewEncapsulation, inject, viewChild } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import { EditorImageViewerComponent } from '../editor-image-viewer.component';
 import { SUPER_EDITOR_HOST } from './editor-host.token';
@@ -7,11 +7,8 @@ import { SUPER_EDITOR_HOST } from './editor-host.token';
   selector: 'dc-editor-secondary-pane',
   imports: [DcIconComponent, EditorImageViewerComponent],
   host: { style: 'display: contents' },
-  styleUrls: [
-    './editor-pane-core.css',
-    './editor-pane-decorations.css',
-    './editor-secondary-pane.component.css',
-  ],
+  encapsulation: ViewEncapsulation.None,
+  styleUrl: './editor-secondary-pane.component.css',
   template: `
     <div class="se-split-header">
       <span

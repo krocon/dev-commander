@@ -1,3 +1,4 @@
+import { BrowserAiBackendFake } from '@dev-commander/ide-workbench/ai-in-memory';
 import {
   AiBackendApi,
   ChatSearchHit,
@@ -15,7 +16,6 @@ import {
   AiStreamChunk,
   ApiProviderConfig,
   DiscoveredModelsResult,
-  BrowserAiBackendFake,
   ClaudeLoginMode,
   CliAgentProfile,
   CliAuthStatus,

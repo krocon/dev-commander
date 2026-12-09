@@ -1,3 +1,4 @@
+import { InjectionToken } from '@angular/core';
 import type { DcIconName } from '@dev-commander/ui-kit';
 
 export type MarketplaceTabId = 'discover' | 'installed' | 'updates' | 'recommended' | 'devHost';
@@ -101,3 +102,29 @@ export interface MarketplaceInstallResult {
   readonly version: string | null;
   readonly message: string;
 }
+
+export interface MarketplaceBackendApi {
+  searchLive(
+    query: string,
+    category: MarketplaceCategory,
+    sortBy: MarketplaceSortKind,
+  ): Promise<readonly MarketplaceListingItem[]>;
+  listInstalledLocks(): Promise<readonly InstalledExtLock[]>;
+  installVsix(
+    packageId: string,
+    version: string | undefined,
+    expectedSha256: string | undefined,
+    workspaceTrusted: boolean,
+  ): Promise<InstalledExtLock>;
+  pinPackage(packageId: string, pinned: boolean): Promise<InstalledExtLock>;
+  uninstallPackage(packageId: string): Promise<void>;
+  runSampleWasmSandbox(workspaceRoot: string, extensionId?: string): Promise<SandboxDemoResult>;
+  runWasmSecurityProbe(
+    workspaceRoot: string,
+    attackKind: SandboxSecurityAttackKind,
+  ): Promise<SandboxDemoResult>;
+}
+
+export const MARKETPLACE_BACKEND_API = new InjectionToken<MarketplaceBackendApi | null>(
+  'DC_MARKETPLACE_BACKEND_API',
+);

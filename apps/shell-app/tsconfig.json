@@ -2,11 +2,54 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "paths": {
-      "@dev-commander/ui-kit": ["../../packages/ui-kit/src/index.ts"],
-      "@dev-commander/shell-console": ["../../packages/shell-console/src/index.ts"],
-      "@dev-commander/shell-console/backend": ["../../packages/shell-console/src/shell-backend.api.ts"],
-      "@dev-commander/shell-console/ai-agent": ["../../packages/shell-console/src/shell-ai-agent.ts"],
-      "@dev-commander/tauri-adapters/*": ["../../packages/tauri-adapters/src/*.ts"]
+      "@dev-commander/ui-kit": [
+        "../../packages/ui-kit/src/index.ts"
+      ],
+      "@dev-commander/shell-console": [
+        "../../packages/shell-console/src/index.ts"
+      ],
+      "@dev-commander/shell-console/backend": [
+        "../../packages/shell-console/src/shell-backend.api.ts"
+      ],
+      "@dev-commander/shell-console/ai-agent": [
+        "../../packages/shell-console/src/shell-ai-agent.ts"
+      ],
+      "@dev-commander/tauri-adapters/*": [
+        "../../packages/tauri-adapters/src/*.ts"
+      ],
+      "@dev-commander/super-editor/token": [
+        "../../packages/super-editor/src/editor-backend.token.ts"
+      ],
+      "@dev-commander/super-editor/in-memory": [
+        "../../packages/super-editor/src/in-memory/in-memory-editor.backend.ts"
+      ],
+      "@dev-commander/super-editor/default-intelligence": [
+        "../../packages/super-editor/src/editor-intelligence.default.ts"
+      ],
+      "@dev-commander/file-compare/token": [
+        "../../packages/file-compare/src/diff-backend.token.ts"
+      ],
+      "@dev-commander/git-browser/token": [
+        "../../packages/git-browser/src/git-backend.token.ts"
+      ],
+      "@dev-commander/shell-console/token": [
+        "../../packages/shell-console/src/shell-backend.token.ts"
+      ],
+      "@dev-commander/super-editor/core": [
+        "../../packages/super-editor/src/core.ts"
+      ],
+      "@dev-commander/ui-kit/command-palette": [
+        "../../packages/ui-kit/src/components/command-palette.component.ts"
+      ],
+      "@dev-commander/super-editor/jsdoc": [
+        "../../packages/super-editor/src/jsdoc.helper.ts"
+      ],
+      "@dev-commander/super-editor/completion-helpers": [
+        "../../packages/super-editor/src/completion-helpers.ts"
+      ],
+      "@dev-commander/super-editor/structured": [
+        "../../packages/super-editor/src/structured-editor.component.ts"
+      ]
     }
   },
   "files": [],

@@ -1,3 +1,4 @@
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import {
@@ -747,6 +748,11 @@ export class AiAgentService {
   });
 
   constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('aiAgent', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
     if (this.backend) {
       void this.refreshProviderReadiness();
       void this.refreshSandboxStatus();

@@ -1,4 +1,4 @@
-import { Caret, EditorPosition } from './editor-backend.api';
+import { Caret, EditorPosition } from './editor-backend.models';
 import { FontMetricMeasurer } from './editor-font-metrics';
 import {
   charColToVisualCol,

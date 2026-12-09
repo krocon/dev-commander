@@ -1,4 +1,4 @@
-import { LanguageId } from './editor-backend.api';
+import { LanguageId } from './editor-backend.models';
 
 export type AstNodeKind =
   | 'document'

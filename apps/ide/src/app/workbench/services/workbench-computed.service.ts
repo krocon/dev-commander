@@ -23,7 +23,7 @@ import {
   formatImageByteSize,
   imageFormatLabel,
   isRasterImagePath,
-} from '@dev-commander/super-editor';
+} from '@dev-commander/super-editor/core';
 import { BreadcrumbSegment, DcIconName, PaletteExtraItem } from '@dev-commander/ui-kit';
 import { BottomToolDescriptor, LeftToolDescriptor } from '../workbench.handles';
 import { WorkbenchHost } from './workbench-host.token';

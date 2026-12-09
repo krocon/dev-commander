@@ -7,11 +7,11 @@ import {
   LineEnding,
   ViewportFrame,
   detectLanguageFromPath,
-} from '../editor-backend.api';
+} from '../editor-backend.models';
 import { EditorGitFileStatus } from '../editor-intelligence.models';
-import { EncodingSelectionEvent } from '../editor-pickers.component';
+import type { EncodingSelectionEvent } from '../editor-pickers.component';
 import { READ_ONLY_ALLOWED_OPS } from '../editor-render.helper';
-import { EditorImageMetrics } from '../editor-image-viewer.component';
+import type { EditorImageMetrics } from '../editor-image-viewer.component';
 import { isRasterImagePath } from '../preview-images';
 import { SuperEditorHost } from './editor-host.token';
 

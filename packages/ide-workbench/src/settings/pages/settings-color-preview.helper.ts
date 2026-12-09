@@ -1,8 +1,5 @@
-import {
-  COLOR_SCHEME_TOKENS,
-  ColorTokenStyleOverride,
-  resolveColorTokenStyle,
-} from '../settings.models';
+import { COLOR_SCHEME_TOKENS } from '../settings-catalog.models';
+import { ColorTokenStyleOverride, resolveColorTokenStyle } from '../settings.models';
 
 function rgbChannelsToHex(r: number, g: number, b: number): string {
   const clampByte = (v: number): number => Math.max(0, Math.min(255, Math.round(v)));

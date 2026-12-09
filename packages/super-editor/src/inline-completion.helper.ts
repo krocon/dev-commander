@@ -1,4 +1,4 @@
-import { EditorPosition } from './editor-backend.api';
+import { EditorPosition } from './editor-backend.models';
 import { EditorInlineCompletion } from './editor-intelligence.models';
 
 export interface SplitGhostText {

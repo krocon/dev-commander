@@ -1,4 +1,4 @@
-import { BatchTextEdit, EditorPosition, IndentStyle } from './editor-backend.api';
+import { BatchTextEdit, EditorPosition, IndentStyle } from './editor-backend.models';
 
 export interface SnippetContextInput {
   readonly baseIndent: string;

@@ -12,7 +12,7 @@ import {
   TextSafetyFinding,
   TokenKind,
   ViewportFrame,
-} from './editor-backend.api';
+} from './editor-backend.models';
 import { FontMetricMeasurer } from './editor-font-metrics';
 import {
   BracketColorInfo,

@@ -1,12 +1,5 @@
-import {
-  DOCUMENT,
-  Injectable,
-  InjectionToken,
-  computed,
-  effect,
-  inject,
-  signal,
-} from '@angular/core';
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
+import { DOCUMENT, Injectable, computed, effect, inject, signal } from '@angular/core';
 import { LspCallHierarchyResult, LspPosition, LspTypeHierarchyResult } from '../lsp/lsp.models';
 import { LspService, fileUriToPath, formatDiagnosticRelativePath } from '../lsp/lsp.service';
 import {
@@ -40,71 +33,14 @@ import {
   ViewModeState,
 } from './productivity.models';
 import { scanTextTodos } from './todo-scanner.helper';
-
-export interface SafeDeleteCheckResult {
-  readonly targetPath: string;
-  readonly canSafelyDelete: boolean;
-  readonly usages: readonly {
-    readonly filePath: string;
-    readonly relPath: string;
-    readonly line: number;
-    readonly column: number;
-    readonly lineText: string;
-    readonly referenceKind: string;
-  }[];
-}
-
-export interface ProductivityBackendApi {
-  listScratches(): Promise<readonly ScratchFileEntry[]>;
-  createScratch(
-    language: ScratchLanguage,
-    name?: string,
-    initialContent?: string,
-  ): Promise<ScratchFileEntry>;
-  readScratch(name: string): Promise<string>;
-  saveScratch(name: string, content: string): Promise<ScratchFileEntry>;
-  deleteScratch(name: string): Promise<void>;
-  scanTodos(workspaceRoot: string, tags?: readonly string[]): Promise<readonly TodoItem[]>;
-  workspaceStructuralSearch(
-    workspaceRoot: string,
-    pattern: string,
-    replacement?: string,
-  ): Promise<readonly SsrMatchEntry[]>;
-  resolveEditorConfig(filePath: string): Promise<Readonly<Record<string, unknown>>>;
-  previewSafeMove(
-    workspaceRoot: string,
-    oldPath: string,
-    newPath: string,
-  ): Promise<SafeMovePreview>;
-  applySafeMove(workspaceRoot: string, oldPath: string, newPath: string): Promise<SafeMovePreview>;
-  checkSafeDelete(workspaceRoot: string, targetPath: string): Promise<SafeDeleteCheckResult>;
-  listLocalHistory(filePath: string): Promise<readonly TimelineEntry[]>;
-  putLocalHistoryLabel?(filePath: string, label: string, content: string): Promise<void>;
-}
-
-export interface ProductivitySsrFileApplyPayload {
-  readonly filePath: string;
-  readonly line: number;
-  readonly matchedText: string;
-  readonly replacementText: string;
-  readonly updatedContent?: string;
-}
-
-export type ProductivitySsrFileWriter = (
-  payload: ProductivitySsrFileApplyPayload,
-) => Promise<boolean> | boolean;
-
-export type ProductivityHttpScratchRunner = (
-  content: string,
-) => Promise<{ readonly status: 'ok' | 'error'; readonly output: string }>;
-
-export const PRODUCTIVITY_BACKEND_API = new InjectionToken<ProductivityBackendApi | null>(
-  'DC_PRODUCTIVITY_BACKEND_API',
-  {
-    providedIn: 'root',
-    factory: () => null,
-  },
-);
+import {
+  SafeDeleteCheckResult,
+  ProductivityBackendApi,
+  ProductivitySsrFileApplyPayload,
+  ProductivitySsrFileWriter,
+  ProductivityHttpScratchRunner,
+  PRODUCTIVITY_BACKEND_API,
+} from './productivity.models';
 
 export const MAX_RECENT_LOCATIONS = 40;
 
@@ -1167,6 +1103,11 @@ export class ProductivityService {
   readonly actionsOnSave = signal<ActionsOnSaveConfig>(DEFAULT_ACTIONS_ON_SAVE);
 
   constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('productivity', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
     if (!this.backend) {
       this.structuralSearch(this.ssrSearchPattern(), this.ssrReplaceTemplate());
     }

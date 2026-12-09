@@ -3,7 +3,7 @@ import {
   isRasterImagePath,
   isUnsupportedBinaryError,
   isUnsupportedBinaryPath,
-} from '@dev-commander/super-editor';
+} from '@dev-commander/super-editor/core';
 import { IgnoreFileKindDto } from '../../core/backend/ide-backend.api';
 import { Injectable } from '@angular/core';
 import { WorkbenchHost } from './workbench-host.token';

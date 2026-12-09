@@ -1,6 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { SecurityCenterService } from '@dev-commander/ide-workbench/tokens';
 import { IdeBackendApi } from '../core/backend/ide-backend.api';
+import { LazyWorkbenchServices } from './services/lazy-workbench-services';
 
 /**
  * Decides when the "Do you trust this folder?" dialog must be shown.
@@ -12,7 +12,8 @@ import { IdeBackendApi } from '../core/backend/ide-backend.api';
 @Injectable({ providedIn: 'root' })
 export class WorkspaceTrustPromptService {
   private readonly backend = inject(IdeBackendApi);
-  private readonly security = inject(SecurityCenterService);
+  private readonly lazyServices = inject(LazyWorkbenchServices);
+  private readonly security = this.lazyServices.securityService;
 
   /** Folder the dialog is currently asking about, or `null` when it is closed. */
   readonly pendingRoot = signal<string | null>(null);
@@ -41,6 +42,7 @@ export class WorkspaceTrustPromptService {
     if (gen !== this.generation || state !== 'undecided') {
       return;
     }
+    await this.lazyServices.loadSecurityCenter();
     this.askedThisSession.add(folder);
     this.pendingRoot.set(folder);
   }

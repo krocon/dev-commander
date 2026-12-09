@@ -1,5 +1,5 @@
 import { Injectable, computed, signal } from '@angular/core';
-import { LanguageId } from './editor-backend.api';
+import { LanguageId } from './editor-backend.models';
 import {
   BUILTIN_LIVE_TEMPLATES,
   EditorCompletionItem,

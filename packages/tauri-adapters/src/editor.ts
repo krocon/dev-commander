@@ -14,7 +14,6 @@ import {
   EncodingKind,
   FoldRange,
   ImageAssetData,
-  InMemoryEditorBackend,
   IndentStyle,
   LanguageId,
   LineEnding,
@@ -31,6 +30,7 @@ import {
   VimKeyInput,
   VimKeyResponse,
 } from '@dev-commander/super-editor';
+import { createLazyBackendProxy } from '@dev-commander/ui-kit';
 import { invokeCommand, isDesktopRuntime } from './ipc';
 
 interface FrameWindowPayload {
@@ -707,5 +707,13 @@ export class TauriEditorBackend implements EditorBackendApi {
 }
 
 export function createEditorBackend(): EditorBackendApi {
-  return isDesktopRuntime() ? new TauriEditorBackend() : new InMemoryEditorBackend();
+  return isDesktopRuntime()
+    ? new TauriEditorBackend()
+    : createLazyBackendProxy<EditorBackendApi>(
+        () =>
+          import('@dev-commander/super-editor/in-memory').then(
+            (m) => new m.InMemoryEditorBackend(),
+          ),
+        { readPreviewImage: undefined },
+      );
 }

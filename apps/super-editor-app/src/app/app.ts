@@ -1,14 +1,14 @@
 import { Component, DestroyRef, computed, effect, inject, signal, viewChild } from '@angular/core';
+import { StructuredEditorComponent } from '@dev-commander/super-editor/structured';
+import type { StructuredMode } from '@dev-commander/super-editor';
 import {
-  CreateBufferOptions,
-  StructuredEditorComponent,
-  StructuredMode,
+  type CreateBufferOptions,
   SuperEditorComponent,
   binaryFileCategoryLabel,
   extractBinaryErrorMessage,
   isUnsupportedBinaryError,
   isUnsupportedBinaryPath,
-} from '@dev-commander/super-editor';
+} from '@dev-commander/super-editor/core';
 import { StandaloneDesktopBridge } from '@dev-commander/tauri-adapters/standalone';
 import { MarkdownViewMode, ThemeService } from '@dev-commander/ui-kit';
 
@@ -154,12 +154,16 @@ const DEFAULT_STRUCTURED_SAMPLE = JSON.stringify(
             (markdownViewModeChange)="onMarkdownViewModeChange($event)"
           />
         } @else {
-          <dc-structured-editor
-            [(mode)]="structuredMode"
-            [(content)]="structuredContent"
-            [fileName]="structuredFileName()"
-            [darkMode]="isDarkMode()"
-          />
+          @defer (when surface() === 'structured') {
+            <dc-structured-editor
+              [(mode)]="structuredMode"
+              [(content)]="structuredContent"
+              [fileName]="structuredFileName()"
+              [darkMode]="isDarkMode()"
+            />
+          } @placeholder {
+            <div class="loading-shell" role="status">Loading structured editor...</div>
+          }
         }
       </main>
     </div>

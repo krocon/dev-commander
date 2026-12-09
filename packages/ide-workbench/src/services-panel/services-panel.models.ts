@@ -1,3 +1,4 @@
+import { InjectionToken } from '@angular/core';
 export type TaskExecutionStatus = 'stopped' | 'running' | 'failed' | 'completed';
 
 export type WorkspaceTaskGroup = 'dev' | 'build' | 'test' | 'service' | 'other';
@@ -85,3 +86,23 @@ export interface PushNotificationInput {
 }
 
 export type ServicesPanelTab = 'tasks' | 'ports' | 'profiles' | 'notifications';
+
+export interface BackendProfileStoreState {
+  readonly activeProfileId: string;
+  readonly activeLayoutId: string;
+  readonly profiles: readonly IdeProfileItem[];
+  readonly layouts: readonly LayoutPresetItem[];
+}
+
+export interface WorkbenchServicesBackendApi {
+  loadTasks(workspaceRoot: string): Promise<readonly WorkspaceTaskItem[]>;
+  detectListeningPorts(): Promise<readonly ListeningPortItem[]>;
+  loadProfiles(): Promise<BackendProfileStoreState>;
+  saveProfiles(state: BackendProfileStoreState): Promise<BackendProfileStoreState>;
+}
+
+export const WORKBENCH_SERVICES_BACKEND_API =
+  new InjectionToken<WorkbenchServicesBackendApi | null>('DC_WORKBENCH_SERVICES_BACKEND_API', {
+    providedIn: 'root',
+    factory: () => null,
+  });

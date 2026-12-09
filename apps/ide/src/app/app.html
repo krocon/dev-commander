@@ -40,7 +40,13 @@
 
         <main class="editor-stage">
           <section class="island editor-island" aria-label="Super-Editor">
-            <dc-workbench-editor-panel-tab />
+            @if (wb.activeEditorWorkspacePanel() !== null) {
+              <div class="editor-panel-tab-shell">
+                @defer (when wb.activeEditorWorkspacePanel() !== null) {
+                  <dc-workbench-editor-panel-tab />
+                }
+              </div>
+            }
 
             @if (wb.showWelcomeScreen()) {
               <div class="welcome-screen" aria-label="Welcome to Dev Commander">
@@ -315,7 +321,9 @@
             (dblclick)="wb.layoutService.resizeSideDock('right', 300)"
             (keydown)="wb.onDockSashKeydown($event, 'right')"
           ></div>
-          <dc-workbench-right-dock />
+          @defer (when wb.layoutService.rightDock().open) {
+            <dc-workbench-right-dock />
+          }
         }
       </div>
 

@@ -1,12 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { TestExplorerComponent } from './test-explorer.component';
 import { TestDiffRequestEvent, TestLocationEvent } from './testing.models';
-import {
-  BrowserTestBackendFake,
-  TEST_BACKEND_API,
-  TestRunnerService,
-  computeFlakyEntries,
-} from './testing.service';
+import { BrowserTestBackendFake, TestRunnerService, computeFlakyEntries } from './testing.service';
+import { TEST_BACKEND_API } from './testing.models';
 
 describe('Test Explorer, Live Unit Testing & Code Coverage Frontend (Prompt 026)', () => {
   it('discovers Vitest + Cargo tests, filters by status, tracks flaky tests, and supports Live Unit Testing', async () => {

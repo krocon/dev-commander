@@ -1,4 +1,5 @@
-import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import {
   ArchCouplingRow,
   ArchCycleRow,
@@ -12,94 +13,17 @@ import {
   ArchSidebarTab,
   ArchViolationRow,
 } from './architecture.models';
-
-export interface BackendArchNode {
-  readonly id: string;
-  readonly label: string;
-  readonly kind: string;
-  readonly group: string;
-  readonly filePath?: string | null;
-  readonly line?: number | null;
-  readonly layer: number;
-  readonly fanIn: number;
-  readonly fanOut: number;
-  readonly instability: number;
-  readonly x: number;
-  readonly y: number;
-  readonly metadata?: Readonly<Record<string, string>>;
-}
-
-export interface BackendArchEdge {
-  readonly id: string;
-  readonly source: string;
-  readonly target: string;
-  readonly kind: string;
-  readonly label?: string | null;
-  readonly sourceFile?: string | null;
-  readonly line?: number | null;
-  readonly inCycle: boolean;
-  readonly isViolation: boolean;
-}
-
-export interface BackendCycleGroup {
-  readonly id: string;
-  readonly nodes: readonly string[];
-  readonly path: readonly string[];
-  readonly length: number;
-}
-
-export interface BackendBoundaryViolation {
-  readonly ruleId: string;
-  readonly ruleName: string;
-  readonly severity: string;
-  readonly source: string;
-  readonly target: string;
-  readonly sourceFile?: string | null;
-  readonly line?: number | null;
-  readonly message: string;
-}
-
-export interface BackendArchGraphReport {
-  readonly level: string;
-  readonly workspaceRoot: string;
-  readonly nodes: readonly BackendArchNode[];
-  readonly edges: readonly BackendArchEdge[];
-  readonly cycles: readonly BackendCycleGroup[];
-  readonly violations: readonly BackendBoundaryViolation[];
-}
-
-export interface BackendArchImpactReport {
-  readonly targetNodeId: string;
-  readonly directDependents: readonly string[];
-  readonly transitiveDependents: readonly string[];
-  readonly affectedPackages: readonly string[];
-  readonly affectedTests: readonly string[];
-  readonly impactScore: number;
-}
-
-export interface BackendArchRulesCheckResult {
-  readonly rules: readonly unknown[];
-  readonly violations: readonly BackendBoundaryViolation[];
-}
-
-export interface ArchitectureBackendApi {
-  extractGraph(workspaceRoot: string, level: ArchLevel): Promise<BackendArchGraphReport>;
-  computeImpact(
-    workspaceRoot: string,
-    level: ArchLevel,
-    nodeId: string,
-  ): Promise<BackendArchImpactReport>;
-  checkRules(workspaceRoot: string, level: ArchLevel): Promise<BackendArchRulesCheckResult>;
-  exportGraph(report: BackendArchGraphReport, format: 'mermaid' | 'svg'): Promise<string>;
-}
-
-export const ARCHITECTURE_BACKEND_API = new InjectionToken<ArchitectureBackendApi | null>(
-  'DC_ARCHITECTURE_BACKEND_API',
-  {
-    providedIn: 'root',
-    factory: () => null,
-  },
-);
+import {
+  BackendArchNode,
+  BackendArchEdge,
+  BackendCycleGroup,
+  BackendBoundaryViolation,
+  BackendArchGraphReport,
+  BackendArchImpactReport,
+  BackendArchRulesCheckResult,
+  ArchitectureBackendApi,
+  ARCHITECTURE_BACKEND_API,
+} from './architecture.models';
 
 const EMPTY_LEVEL_SEED: LevelSeedData = {
   nodes: [],
@@ -761,6 +685,14 @@ function escapeXml(raw: string): string {
 
 @Injectable({ providedIn: 'root' })
 export class ArchitectureGraphService {
+  constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('architecture', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
+  }
+
   private readonly backend = inject(ARCHITECTURE_BACKEND_API, { optional: true });
   private readonly liveLevelSeeds = signal<Partial<Record<ArchLevel, LevelSeedData>>>({});
   private readonly liveLevelCycles = signal<Partial<Record<ArchLevel, readonly ArchCycleRow[]>>>(

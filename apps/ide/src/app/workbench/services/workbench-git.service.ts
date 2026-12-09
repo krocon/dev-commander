@@ -15,7 +15,7 @@ import {
   EditorBlameAnnotation,
   EditorGitHunk,
   isRasterImagePath,
-} from '@dev-commander/super-editor';
+} from '@dev-commander/super-editor/core';
 import { ActionCatalogService } from '@dev-commander/ui-kit';
 import { GitBrowserHandle, GitBrowserTabKind } from '../workbench.handles';
 import { Injectable } from '@angular/core';
@@ -315,7 +315,7 @@ export class WorkbenchGitService {
     } else {
       const editor = this.wb.editorRef();
       if (editor) {
-        const openBuffers = await editor.getOpenBuffersSnapshot();
+        const openBuffers = editor.buffers();
         const matchBuf = openBuffers.find((b) => b.path === node.path || b.title === node.name);
         if (matchBuf) {
           leftText = await editor.getBufferText(matchBuf.id);

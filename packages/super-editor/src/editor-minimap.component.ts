@@ -10,7 +10,8 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { HighlightSpan, LanguageId, TokenKind, highlightLineInMemory } from './editor-backend.api';
+import type { HighlightSpan, LanguageId, TokenKind } from './editor-backend.models';
+import { highlightLineInMemory } from './in-memory/in-memory-syntax.helper';
 import { ScrollbarStripe } from './ide-features';
 
 export type MinimapTokenKind = TokenKind | 'todo' | 'accent';

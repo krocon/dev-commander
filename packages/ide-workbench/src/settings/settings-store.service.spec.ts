@@ -8,13 +8,8 @@ import {
   KeyboardDispatcherService,
   ThemeService,
 } from '@dev-commander/ui-kit';
-import {
-  IdeSettingsDocument,
-  SETTINGS_TREE,
-  createDefaultIdeSettings,
-  filterSettingsTree,
-  findSettingsTreeNode,
-} from './settings.models';
+import { SETTINGS_TREE, filterSettingsTree, findSettingsTreeNode } from './settings-catalog.models';
+import { IdeSettingsDocument, createDefaultIdeSettings } from './settings.models';
 import {
   SETTINGS_PERSISTENCE,
   SettingsPersistenceAdapter,

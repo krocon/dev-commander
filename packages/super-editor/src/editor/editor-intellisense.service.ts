@@ -5,8 +5,8 @@ import {
   FrameColorSwatch,
   LanguageId,
   ViewportFrame,
-} from '../editor-backend.api';
-import { ActiveColorPickerRequest } from '../editor-color-picker.component';
+} from '../editor-backend.models';
+import type { ActiveColorPickerRequest } from '../editor-color-picker.component';
 import { compareEditorPos, findWordBoundsAt } from '../editor-hit-test';
 import {
   EditorCodeActionItem,

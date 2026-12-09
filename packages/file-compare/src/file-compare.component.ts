@@ -15,12 +15,14 @@ import {
   DEFAULT_DIFF_OPTIONS,
   DIFF_BACKEND_API,
   DiffAlgorithm,
+  DiffBackendApi,
   DiffHunk,
   DiffOptions,
   DirDiffEntry,
   DirDiffFilter,
   FileComparePair,
   FullDiffResult,
+  InMemoryDiffBackend,
   MergeChunk,
   MergeResult,
   WhitespaceMode,
@@ -108,7 +110,8 @@ export type { CompareViewMode, DiffInlineReviewComment, FileCompareSaveEvent };
   `,
 })
 export class FileCompareComponent {
-  private readonly backend = inject(DIFF_BACKEND_API);
+  private readonly backend: DiffBackendApi =
+    inject(DIFF_BACKEND_API, { optional: true }) ?? new InMemoryDiffBackend();
   private readonly diffViewRef = viewChild(FileCompareDiffViewComponent);
 
   readonly mode = model<CompareViewMode>('sideBySide');

@@ -1,8 +1,8 @@
 import { TestBed } from '@angular/core/testing';
+import { CommandPaletteComponent } from '@dev-commander/ui-kit/command-palette';
 import {
   ActionCatalogService,
   CommandHistoryService,
-  CommandPaletteComponent,
   ContextMenuComponent,
   ContextMenuItem,
   ContextMenuService,

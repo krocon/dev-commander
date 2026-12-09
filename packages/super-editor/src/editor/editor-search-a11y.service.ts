@@ -1,4 +1,4 @@
-import { EditorViewId, SearchMatch, SearchOptions, ViewportFrame } from '../editor-backend.api';
+import { EditorViewId, SearchMatch, SearchOptions, ViewportFrame } from '../editor-backend.models';
 import {
   ScreenReaderTextareaState,
   buildAccessibleDiffAnnouncement,

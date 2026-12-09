@@ -1,3 +1,4 @@
+import { InjectionToken } from '@angular/core';
 export type HttpMethod =
   'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS' | 'GRAPHQL';
 
@@ -175,3 +176,25 @@ export interface HttpCompareResponsesEvent {
   readonly leftLabel: string;
   readonly rightLabel: string;
 }
+
+export interface HttpClientBackendApi {
+  readonly isBrowserFake?: boolean;
+  parseDocument(content: string): Promise<HttpDocument>;
+  listEnvironments(baseDir?: string | null): Promise<readonly HttpEnvironment[]>;
+  executeRequest(
+    draft: HttpRequestDraft,
+    options?: Partial<HttpExecutionOptions>,
+  ): Promise<HttpResponseData>;
+  importCurl(curlCommand: string): Promise<HttpRequestDraft>;
+  generateSnippet(
+    draft: HttpRequestDraft,
+    language: CodeSnippetLanguage,
+    environment?: string | null,
+  ): Promise<string>;
+  listHistory(): Promise<readonly HttpHistoryEntry[]>;
+  clearHistory(): Promise<void>;
+}
+
+export const HTTP_CLIENT_BACKEND_API = new InjectionToken<HttpClientBackendApi>(
+  'DC_HTTP_CLIENT_BACKEND_API',
+);

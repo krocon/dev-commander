@@ -1,6 +1,6 @@
 import { InjectionToken } from '@angular/core';
 import { LspDocumentSymbol } from '@dev-commander/ide-workbench/tokens';
-import { LanguageId, StructureSymbol, SymbolKind } from '@dev-commander/super-editor';
+import { LanguageId, StructureSymbol, SymbolKind } from '@dev-commander/super-editor/core';
 import { IgnoreFileKindDto } from '../../core/backend/ide-backend.api';
 import { BottomToolDescriptor, LeftToolDescriptor } from '../workbench.handles';
 

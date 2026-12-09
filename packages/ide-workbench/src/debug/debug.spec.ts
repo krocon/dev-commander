@@ -13,13 +13,12 @@ import {
 } from './debug.models';
 import {
   BrowserDebugBackendFake,
-  DEBUG_BACKEND_API,
   DEFAULT_DEBUG_PROGRAM,
-  DebugBackendApi,
   DebugService,
   interpolateLogpointMessage,
   matchesHitConditionExpression,
 } from './debug.service';
+import { DEBUG_BACKEND_API, DebugBackendApi } from './debug.models';
 
 describe('Integrated Debugger DAP Frontend (Prompt 025)', () => {
   it('evaluates hit-count conditions, logpoint interpolation, and breakpoint kinds', () => {

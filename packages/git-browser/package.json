@@ -10,7 +10,8 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./backend": "./src/git-backend.api.ts"
+    "./backend": "./src/git-backend.api.ts",
+    "./token": "./src/git-backend.token.ts"
   },
   "dependencies": {
     "@dev-commander/file-compare": "workspace:*",
@@ -22,5 +23,6 @@
     "@guiexpert/angular-table": "22.1.121",
     "@guiexpert/table": "1.1.121",
     "tslib": "^2.3.0"
-  }
+  },
+  "sideEffects": false
 }

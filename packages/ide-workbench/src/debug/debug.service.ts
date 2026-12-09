@@ -1,4 +1,5 @@
-import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import {
   BreakpointGroup,
@@ -33,89 +34,12 @@ import {
   ZeroConfigLaunchRequest,
   resolveBreakpointKind,
 } from './debug.models';
-
-export interface StartDebugSessionOptions {
-  readonly activeFile?: string | null;
-  readonly exceptionFilters?: readonly string[];
-}
-
-export interface DebugSessionTreeNode {
-  readonly snapshot: DebugSessionSnapshot;
-  readonly depth: number;
-}
-
-export interface DebugBackendApi {
-  readonly isBrowserFake?: boolean;
-  detectAdapters(workspaceRoot?: string): Promise<readonly DetectedDebugAdapter[]>;
-  listAdapterRegistry?(workspaceRoot?: string): Promise<readonly DebugAdapterRegistryStatus[]>;
-  installAdapter?(
-    adapterId: string,
-    confirmed: boolean,
-    workspaceRoot?: string,
-    onProgress?: (progress: DebugAdapterInstallProgress) => void,
-  ): Promise<DebugAdapterInstallResult>;
-  uninstallAdapter?(adapterId: string, workspaceRoot?: string): Promise<boolean>;
-  loadLaunchConfigs(workspaceRoot?: string): Promise<WorkspaceLaunchConfigs>;
-  startSession(
-    config: LaunchConfiguration,
-    breakpoints: readonly BreakpointSpec[],
-    workspaceRoot?: string,
-    onEvent?: (event: DebugEvent) => void,
-    options?: StartDebugSessionOptions,
-  ): Promise<DebugSessionSnapshot>;
-  listSessions?(): Promise<readonly DebugSessionSnapshot[]>;
-  getSessionSnapshot?(sessionId: string, threadId?: number): Promise<DebugSessionSnapshot>;
-  setExceptionBreakpoints?(sessionId: string, filters: readonly string[]): Promise<void>;
-  buildZeroConfigLaunch?(request: ZeroConfigLaunchRequest): Promise<LaunchConfiguration>;
-  controlSession(
-    sessionId: string,
-    action: DebugControlAction,
-    threadId?: number,
-  ): Promise<DebugSessionSnapshot>;
-  syncBreakpoints(
-    sessionId: string | null,
-    filePath: string,
-    breakpoints: readonly BreakpointSpec[],
-  ): Promise<readonly BreakpointSpec[]>;
-  getScopes(sessionId: string, frameId: number): Promise<readonly DebugScope[]>;
-  getVariables(sessionId: string, variablesReference: number): Promise<readonly DebugVariable[]>;
-  setVariable(
-    sessionId: string,
-    variablesReference: number,
-    name: string,
-    value: string,
-  ): Promise<DebugVariable>;
-  evaluate(
-    sessionId: string,
-    expression: string,
-    frameId?: number,
-    context?: DebugEvaluateContext,
-  ): Promise<WatchEvaluationResult>;
-  getInlineValues(
-    sessionId: string,
-    filePath: string,
-    activeLine: number,
-  ): Promise<readonly InlineDebugValue[]>;
-  drainConsoleEntries?(sessionId: string): Promise<readonly DebugConsoleEntry[]>;
-  disassemble?(
-    sessionId: string,
-    memoryReference: string,
-    instructionCount?: number,
-  ): Promise<readonly Record<string, unknown>[]>;
-  readMemory?(
-    sessionId: string,
-    memoryReference: string,
-    count?: number,
-  ): Promise<Record<string, unknown>>;
-  writeMemory?(
-    sessionId: string,
-    memoryReference: string,
-    bytes: readonly number[],
-  ): Promise<number>;
-  loadedSources?(sessionId: string): Promise<readonly Record<string, unknown>[]>;
-}
-
-export const DEBUG_BACKEND_API = new InjectionToken<DebugBackendApi>('DC_DEBUG_BACKEND_API');
+import {
+  StartDebugSessionOptions,
+  DebugSessionTreeNode,
+  DebugBackendApi,
+  DEBUG_BACKEND_API,
+} from './debug.models';
 
 export interface DebugScopeView {
   readonly scope: DebugScope;
@@ -1535,6 +1459,13 @@ const DEFAULT_BREAKPOINTS: readonly BreakpointSpec[] = [
 
 @Injectable({ providedIn: 'root' })
 export class DebugService {
+  constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('debug', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
+  }
   private readonly injectedApi = inject(DEBUG_BACKEND_API, { optional: true });
   private readonly runtime = inject(DesktopRuntimeService);
   private readonly fallbackApi = new BrowserDebugBackendFake();

@@ -1,7 +1,7 @@
 import { signal } from '@angular/core';
 import { InlineEditTurn } from '@dev-commander/ide-workbench/tokens';
-import { StructureSymbol } from '@dev-commander/super-editor';
-import type { SuperEditorComponent } from '@dev-commander/super-editor';
+import { StructureSymbol } from '@dev-commander/super-editor/core';
+import type { SuperEditorComponent } from '@dev-commander/super-editor/core';
 import { GitBrowserHandle, ShellConsoleHandle } from '../workbench.handles';
 
 export class WorkbenchRuntimeState {

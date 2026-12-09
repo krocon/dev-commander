@@ -1,4 +1,5 @@
-import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import {
   InstalledExtLock,
@@ -13,32 +14,7 @@ import {
   SandboxHostLogEntry,
   SandboxSecurityAttackKind,
 } from './marketplace.models';
-
-export interface MarketplaceBackendApi {
-  searchLive(
-    query: string,
-    category: MarketplaceCategory,
-    sortBy: MarketplaceSortKind,
-  ): Promise<readonly MarketplaceListingItem[]>;
-  listInstalledLocks(): Promise<readonly InstalledExtLock[]>;
-  installVsix(
-    packageId: string,
-    version: string | undefined,
-    expectedSha256: string | undefined,
-    workspaceTrusted: boolean,
-  ): Promise<InstalledExtLock>;
-  pinPackage(packageId: string, pinned: boolean): Promise<InstalledExtLock>;
-  uninstallPackage(packageId: string): Promise<void>;
-  runSampleWasmSandbox(workspaceRoot: string, extensionId?: string): Promise<SandboxDemoResult>;
-  runWasmSecurityProbe(
-    workspaceRoot: string,
-    attackKind: SandboxSecurityAttackKind,
-  ): Promise<SandboxDemoResult>;
-}
-
-export const MARKETPLACE_BACKEND_API = new InjectionToken<MarketplaceBackendApi | null>(
-  'DC_MARKETPLACE_BACKEND_API',
-);
+import { MarketplaceBackendApi, MARKETPLACE_BACKEND_API } from './marketplace.models';
 
 export const MARKETPLACE_CATEGORIES: readonly MarketplaceCategory[] = [
   'All',
@@ -457,6 +433,14 @@ const RECOMMENDED_IDS: readonly string[] = [
 
 @Injectable({ providedIn: 'root' })
 export class MarketplaceService {
+  constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('marketplace', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
+  }
+
   private readonly runtime = inject(DesktopRuntimeService);
   private readonly backend = inject(MARKETPLACE_BACKEND_API, { optional: true });
   private workspaceRootPath = '.';

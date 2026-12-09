@@ -17,7 +17,7 @@ import {
 import {
   AppearanceSettings,
   BuildDeploymentSettings,
-  COLOR_SCHEME_TOKENS,
+  COLOR_SCHEME_TOKEN_CSS_VARS,
   CodeCompletionSettings,
   ColorSchemeOverrideDocument,
   ColorTokenStyleOverride,
@@ -1198,7 +1198,7 @@ export class SettingsStoreService {
     root.style.setProperty('--ed-caret-blink-ms', `${doc.editorAppearance.caretBlinkMs}ms`);
 
     const overrides = doc.colorSchemeOverrides.tokenOverrides;
-    for (const token of COLOR_SCHEME_TOKENS) {
+    for (const token of COLOR_SCHEME_TOKEN_CSS_VARS) {
       if (!token.cssVar) {
         continue;
       }

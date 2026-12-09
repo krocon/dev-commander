@@ -1,4 +1,5 @@
-import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import {
   DevContainerItem,
@@ -19,102 +20,11 @@ import {
   SshTunnelItem,
   WorkspaceTransportMode,
 } from './remote.models';
-
-export interface RemoteK8sBackendApi {
-  listSshHosts(): Promise<readonly SshHostItem[]>;
-  listSftpDir(hostAlias: string, path: string): Promise<readonly SftpRemoteEntry[]>;
-  buildSshCommand(host: SshHostItem, tunnels: readonly SshTunnelItem[]): Promise<readonly string[]>;
-  startSshTunnel(host: SshHostItem, tunnel: SshTunnelItem): Promise<SshTunnelItem>;
-  stopSshTunnel(tunnelId: string): Promise<boolean>;
-  listSshTunnels(): Promise<readonly SshTunnelItem[]>;
-  discoverDevContainers(workspaceRoot: string): Promise<readonly DevContainerItem[]>;
-  startDevContainer(
-    workspaceRoot: string,
-    item: DevContainerItem,
-    workspaceTrusted: boolean,
-    onLog: (line: string) => void,
-  ): Promise<{ readonly started: boolean; readonly containerId: string | null }>;
-  generateDevContainerTemplate(kind: DevContainerTemplateKind): Promise<string>;
-  loadKubeConfig(): Promise<{
-    readonly currentContext: string | null;
-    readonly contexts: readonly KubeContextOption[];
-  }>;
-  listNamespaces(context: string | null): Promise<readonly string[]>;
-  listWorkloadsAndPods(
-    context: string | null,
-    namespace: string,
-  ): Promise<readonly K8sWorkloadRow[]>;
-  listSecretsMasked(context: string | null, namespace: string): Promise<readonly K8sSecretRow[]>;
-  listHelmReleases(context: string | null, namespace: string): Promise<readonly HelmReleaseRow[]>;
-  scaleWorkload(
-    context: string | null,
-    workload: K8sWorkloadRow,
-    replicas: number,
-    isProduction: boolean,
-    confirmedProd: boolean,
-  ): Promise<{
-    readonly applied: boolean;
-    readonly requiresProdConfirmation: boolean;
-    readonly message: string;
-  }>;
-  restartWorkload(
-    context: string | null,
-    workload: K8sWorkloadRow,
-    isProduction: boolean,
-    confirmedProd: boolean,
-  ): Promise<{
-    readonly applied: boolean;
-    readonly requiresProdConfirmation: boolean;
-    readonly message: string;
-  }>;
-  buildPodExecCommand(context: string | null, workload: K8sWorkloadRow): Promise<readonly string[]>;
-  startPodLogsStream(
-    streamId: string,
-    context: string | null,
-    workload: K8sWorkloadRow,
-    previous: boolean,
-    onLine: (line: string) => void,
-  ): Promise<string>;
-  stopPodLogsStream(streamId: string): Promise<boolean>;
-  startPortForward(entry: K8sPortForwardEntry): Promise<K8sPortForwardEntry>;
-  stopPortForward(id: string): Promise<boolean>;
-  dryRunYamlDiff(
-    originalYaml: string,
-    modifiedYaml: string,
-  ): Promise<{
-    readonly hasChanges: boolean;
-    readonly addedLines: number;
-    readonly removedLines: number;
-    readonly unifiedDiff: string;
-  }>;
-  applyYaml(
-    context: string | null,
-    namespace: string,
-    yaml: string,
-    dryRun: boolean,
-    isProduction: boolean,
-    confirmedProd: boolean,
-  ): Promise<{
-    readonly applied: boolean;
-    readonly requiresProdConfirmation: boolean;
-    readonly message: string;
-  }>;
-  getResourceYaml?(
-    context: string | null,
-    namespace: string,
-    kind: string,
-    name: string,
-  ): Promise<string>;
-}
-
-export interface RemoteWorkspaceFileDelegate {
-  readFile(path: string): Promise<string | null>;
-  writeFile(path: string, content: string): Promise<void>;
-}
-
-export const REMOTE_K8S_BACKEND_API = new InjectionToken<RemoteK8sBackendApi | null>(
-  'DC_REMOTE_K8S_BACKEND_API',
-);
+import {
+  RemoteK8sBackendApi,
+  RemoteWorkspaceFileDelegate,
+  REMOTE_K8S_BACKEND_API,
+} from './remote.models';
 
 const INITIAL_SSH_HOSTS: readonly SshHostItem[] = [
   {
@@ -446,6 +356,14 @@ const INITIAL_HELM_RELEASES: readonly HelmReleaseRow[] = [
 
 @Injectable({ providedIn: 'root' })
 export class RemoteWorkspaceService {
+  constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('remote', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
+  }
+
   private readonly backend = inject(REMOTE_K8S_BACKEND_API, { optional: true });
   private readonly runtime = inject(DesktopRuntimeService);
   private workspaceRootPath = '.';

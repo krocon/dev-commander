@@ -1,4 +1,5 @@
-import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { createLazyBackendProxy } from '@dev-commander/ui-kit';
 
 export type SearchScope =
   | { readonly kind: 'project' }
@@ -155,7 +156,7 @@ export const WORKSPACE_SEARCH_API = new InjectionToken<WorkspaceSearchApi>(
   'DC_WORKSPACE_SEARCH_API',
 );
 
-const DEFAULT_ROOT = '/workspace/dev-commander';
+export const DEFAULT_ROOT = '/workspace/dev-commander';
 const MAX_HISTORY_ENTRIES = 100;
 const MAX_RECENT_FILES = 50;
 
@@ -166,12 +167,12 @@ export function parseFileMasks(raw: string): readonly string[] {
     .filter((part) => part.length > 0);
 }
 
-function normalizePath(path: string): string {
+export function searchNormalizePath(path: string): string {
   return path.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
 }
 
-function baseNameOf(path: string): string {
-  const clean = normalizePath(path);
+export function searchBaseNameOf(path: string): string {
+  const clean = searchNormalizePath(path);
   const idx = clean.lastIndexOf('/');
   return idx >= 0 ? clean.slice(idx + 1) : clean;
 }
@@ -209,13 +210,13 @@ function globToRegExp(glob: string): RegExp {
   return new RegExp(pattern, 'i');
 }
 
-function matchesFileMasks(relPath: string, masks: readonly string[]): boolean {
+export function matchesFileMasks(relPath: string, masks: readonly string[]): boolean {
   const tokens = masks.flatMap((m) => parseFileMasks(m));
   if (tokens.length === 0) {
     return true;
   }
   const cleanRel = relPath.replace(/\\/g, '/');
-  const fileName = baseNameOf(cleanRel);
+  const fileName = searchBaseNameOf(cleanRel);
   const includes: { readonly regex: RegExp; readonly fullPath: boolean }[] = [];
   const excludes: { readonly regex: RegExp; readonly fullPath: boolean }[] = [];
 
@@ -247,7 +248,7 @@ function matchesFileMasks(relPath: string, masks: readonly string[]): boolean {
   return includes.some(testEntry);
 }
 
-function buildSearchRegExp(options: WorkspaceSearchOptions): RegExp {
+export function buildSearchRegExp(options: WorkspaceSearchOptions): RegExp {
   if (!options.query) {
     throw new Error('Search query must not be empty');
   }
@@ -257,7 +258,7 @@ function buildSearchRegExp(options: WorkspaceSearchOptions): RegExp {
   return new RegExp(source, flags);
 }
 
-function fuzzyMatchScore(query: string, primary: string, secondary: string): number {
+export function fuzzyMatchScore(query: string, primary: string, secondary: string): number {
   const q = query.trim().toLowerCase();
   if (!q) {
     return 1;
@@ -286,7 +287,7 @@ function fuzzyMatchScore(query: string, primary: string, secondary: string): num
   return qi === q.length ? score : 0;
 }
 
-function normalizeMnemonic(mnemonic: string | null): string | undefined {
+export function normalizeMnemonic(mnemonic: string | null): string | undefined {
   if (mnemonic === null) {
     return undefined;
   }
@@ -300,7 +301,7 @@ function normalizeMnemonic(mnemonic: string | null): string | undefined {
   return trimmed;
 }
 
-function sortBookmarks(entries: readonly BookmarkEntry[]): BookmarkEntry[] {
+export function sortBookmarks(entries: readonly BookmarkEntry[]): BookmarkEntry[] {
   return [...entries].sort((a, b) => {
     if (a.mnemonic && b.mnemonic) {
       return a.mnemonic.localeCompare(b.mnemonic);
@@ -312,511 +313,14 @@ function sortBookmarks(entries: readonly BookmarkEntry[]): BookmarkEntry[] {
   });
 }
 
-/**
- * In-memory browser fallback backend so `pnpm start` and Vitest tests run without Tauri.
- */
-export class BrowserWorkspaceSearchFake implements WorkspaceSearchApi {
-  readonly isBrowserFake = true;
-  private readonly files = new Map<string, string>();
-  private readonly symbols: WorkspaceSymbolEntry[] = [];
-  private bookmarks: BookmarkEntry[] = [];
-  private bookmarkSeq = 1;
-  private snapshotSeq = 1;
-
-  constructor(private readonly rootPath = DEFAULT_ROOT) {
-    const seedFiles: readonly [string, string][] = [
-      [
-        'apps/ide/src/app/app.ts',
-        [
-          "import { Component, signal } from '@angular/core';",
-          '',
-          '@Component({ selector: "dc-root" })',
-          'export class App {',
-          '  readonly title = signal("Dev Commander");',
-          '  openFindInFiles(): void {',
-          '    this.title.set("Find in Files");',
-          '  }',
-          '}',
-        ].join('\n'),
-      ],
-      [
-        'packages/ide-workbench/src/search/search-replace.service.ts',
-        [
-          "import { Injectable, signal } from '@angular/core';",
-          '',
-          '@Injectable({ providedIn: "root" })',
-          'export class SearchReplaceService {',
-          '  readonly query = signal("");',
-          '  searchWorkspace(): void {}',
-          '}',
-        ].join('\n'),
-      ],
-      [
-        'packages/ide-workbench/src/search/search-replace.spec.ts',
-        [
-          "import { SearchReplaceService } from './search-replace.service';",
-          '',
-          'describe("SearchReplaceService", () => {',
-          '  it("searches workspace query", () => {});',
-          '});',
-        ].join('\n'),
-      ],
-      [
-        'crates/dc-core/src/search.rs',
-        [
-          'pub struct WorkspaceSearchOptions {',
-          '    pub query: String,',
-          '}',
-          '',
-          'pub fn search_workspace() -> usize {',
-          '    0',
-          '}',
-        ].join('\n'),
-      ],
-      [
-        'crates/dc-core/src/bookmarks.rs',
-        [
-          'pub struct BookmarkStore {',
-          '    pub file_name: String,',
-          '}',
-          '',
-          'pub fn toggle_bookmark() -> bool {',
-          '    true',
-          '}',
-        ].join('\n'),
-      ],
-    ];
-
-    for (const [rel, content] of seedFiles) {
-      this.files.set(`${this.rootPath}/${rel}`, content);
-    }
-
-    this.symbols.push(
-      {
-        id: 'sym-app',
-        name: 'App',
-        kind: 'component',
-        filePath: `${this.rootPath}/apps/ide/src/app/app.ts`,
-        relPath: 'apps/ide/src/app/app.ts',
-        line: 4,
-        column: 14,
-      },
-      {
-        id: 'sym-open-find',
-        name: 'openFindInFiles',
-        kind: 'method',
-        filePath: `${this.rootPath}/apps/ide/src/app/app.ts`,
-        relPath: 'apps/ide/src/app/app.ts',
-        line: 6,
-        column: 3,
-        containerName: 'App',
-      },
-      {
-        id: 'sym-search-svc',
-        name: 'SearchReplaceService',
-        kind: 'class',
-        filePath: `${this.rootPath}/packages/ide-workbench/src/search/search-replace.service.ts`,
-        relPath: 'packages/ide-workbench/src/search/search-replace.service.ts',
-        line: 4,
-        column: 14,
-      },
-      {
-        id: 'sym-search-rs',
-        name: 'search_workspace',
-        kind: 'function',
-        filePath: `${this.rootPath}/crates/dc-core/src/search.rs`,
-        relPath: 'crates/dc-core/src/search.rs',
-        line: 5,
-        column: 8,
-      },
-      {
-        id: 'sym-bookmark-store',
-        name: 'BookmarkStore',
-        kind: 'struct',
-        filePath: `${this.rootPath}/crates/dc-core/src/bookmarks.rs`,
-        relPath: 'crates/dc-core/src/bookmarks.rs',
-        line: 1,
-        column: 12,
-      },
-    );
-
-    const now = Date.now();
-    this.bookmarks = [
-      {
-        id: 'bm-seed-1',
-        filePath: `${this.rootPath}/apps/ide/src/app/app.ts`,
-        line: 4,
-        mnemonic: '1',
-        description: 'IDE root component',
-        createdAtMs: now - 120_000,
-      },
-      {
-        id: 'bm-seed-2',
-        filePath: `${this.rootPath}/crates/dc-core/src/search.rs`,
-        line: 5,
-        mnemonic: 'S',
-        description: 'Workspace search entrypoint',
-        createdAtMs: now - 60_000,
-      },
-      {
-        id: 'bm-seed-3',
-        filePath: `${this.rootPath}/crates/dc-core/src/bookmarks.rs`,
-        line: 5,
-        description: 'Bookmark toggle logic',
-        createdAtMs: now - 30_000,
-      },
-    ];
-  }
-
-  setFileContent(relOrAbsPath: string, content: string): void {
-    const abs = relOrAbsPath.startsWith('/')
-      ? normalizePath(relOrAbsPath)
-      : `${this.rootPath}/${relOrAbsPath.replace(/^\/+/, '')}`;
-    this.files.set(abs, content);
-  }
-
-  getFileContent(relOrAbsPath: string): string | undefined {
-    const abs = relOrAbsPath.startsWith('/')
-      ? normalizePath(relOrAbsPath)
-      : `${this.rootPath}/${relOrAbsPath.replace(/^\/+/, '')}`;
-    return this.files.get(abs);
-  }
-
-  async searchWorkspace(
-    rootPath: string,
-    options: WorkspaceSearchOptions,
-    onHit?: (hit: WorkspaceSearchHit) => void,
-    abortSignal?: AbortSignal,
-  ): Promise<WorkspaceSearchStats> {
-    const cleanRoot = normalizePath(rootPath || this.rootPath);
-    const regex = buildSearchRegExp(options);
-    const maxResults = options.maxResults > 0 ? options.maxResults : 2_000;
-
-    let totalHits = 0;
-    let filesSearched = 0;
-    let filesWithHits = 0;
-    let truncated = false;
-    let cancelled = false;
-
-    for (const [filePath, content] of this.scopedFiles(cleanRoot, options.scope)) {
-      if (abortSignal?.aborted) {
-        cancelled = true;
-        break;
-      }
-      const relPath = this.toRelPath(cleanRoot, filePath);
-      if (!matchesFileMasks(relPath, options.fileMasks)) {
-        continue;
-      }
-      filesSearched++;
-      let fileMatched = false;
-      const lines = content.split('\n');
-      for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-        if (abortSignal?.aborted) {
-          cancelled = true;
-          break;
-        }
-        const line = lines[lineIdx].replace(/\r$/, '');
-        regex.lastIndex = 0;
-        let match: RegExpExecArray | null = regex.exec(line);
-        while (match !== null) {
-          if (totalHits >= maxResults) {
-            truncated = true;
-            break;
-          }
-          const matchedText = match[0];
-          const startCol = match.index + 1;
-          const endCol = startCol + matchedText.length;
-          if (!fileMatched) {
-            fileMatched = true;
-            filesWithHits++;
-          }
-          totalHits++;
-          onHit?.({
-            filePath,
-            relPath,
-            lineNumber: lineIdx + 1,
-            column: startCol,
-            endColumn: endCol,
-            lineText: line,
-            matchedText,
-          });
-          if (matchedText.length === 0) {
-            regex.lastIndex++;
-          }
-          match = regex.exec(line);
-        }
-        if (truncated || cancelled) {
-          break;
-        }
-      }
-      if (truncated || cancelled) {
-        break;
-      }
-    }
-
-    return { totalHits, filesSearched, filesWithHits, truncated, cancelled };
-  }
-
-  async previewReplaceInFiles(
-    rootPath: string,
-    options: WorkspaceSearchOptions,
-    replacement: string,
-  ): Promise<readonly ReplacePreviewItem[]> {
-    const cleanRoot = normalizePath(rootPath || this.rootPath);
-    const regex = buildSearchRegExp(options);
-    const items: ReplacePreviewItem[] = [];
-
-    for (const [filePath, content] of this.scopedFiles(cleanRoot, options.scope)) {
-      const relPath = this.toRelPath(cleanRoot, filePath);
-      if (!matchesFileMasks(relPath, options.fileMasks)) {
-        continue;
-      }
-      const preview = this.buildPreviewItem(
-        filePath,
-        relPath,
-        content,
-        regex,
-        replacement,
-        options.regex,
-      );
-      if (preview) {
-        items.push(preview);
-      }
-    }
-    return items;
-  }
-
-  async replaceInFiles(
-    rootPath: string,
-    options: WorkspaceSearchOptions,
-    replacement: string,
-    selectedFiles?: readonly string[],
-  ): Promise<ReplaceSummary> {
-    const cleanRoot = normalizePath(rootPath || this.rootPath);
-    const regex = buildSearchRegExp(options);
-    const selectedSet = selectedFiles ? new Set(selectedFiles.map((f) => normalizePath(f))) : null;
-
-    let filesModified = 0;
-    let totalReplacements = 0;
-    let skippedFiles = 0;
-    const historySnapshotIds: string[] = [];
-    const items: ReplacePreviewItem[] = [];
-
-    for (const [filePath, content] of this.scopedFiles(cleanRoot, options.scope)) {
-      const relPath = this.toRelPath(cleanRoot, filePath);
-      if (!matchesFileMasks(relPath, options.fileMasks)) {
-        continue;
-      }
-      const preview = this.buildPreviewItem(
-        filePath,
-        relPath,
-        content,
-        regex,
-        replacement,
-        options.regex,
-      );
-      if (!preview) {
-        continue;
-      }
-      if (selectedSet && !selectedSet.has(normalizePath(filePath)) && !selectedSet.has(relPath)) {
-        skippedFiles++;
-        continue;
-      }
-
-      const replaced = options.regex
-        ? content.replace(regex, replacement)
-        : content.replace(regex, () => replacement);
-      if (replaced !== content) {
-        this.files.set(filePath, replaced);
-        filesModified++;
-        totalReplacements += preview.matchCount;
-        historySnapshotIds.push(`snap-batch-${this.snapshotSeq++}`);
-        items.push(preview);
-      }
-    }
-
-    return {
-      filesModified,
-      totalReplacements,
-      skippedFiles,
-      cancelled: false,
-      historySnapshotIds,
-      items,
-    };
-  }
-
-  async listWorkspaceFiles(
-    rootPath: string,
-    query: string,
-    limit = 200,
-  ): Promise<readonly WorkspaceFileEntry[]> {
-    const cleanRoot = normalizePath(rootPath || this.rootPath);
-    const entries: WorkspaceFileEntry[] = [];
-    for (const filePath of this.files.keys()) {
-      const relPath = this.toRelPath(cleanRoot, filePath);
-      const fileName = baseNameOf(filePath);
-      const score = fuzzyMatchScore(query, fileName, relPath);
-      if (score > 0) {
-        entries.push({ filePath, relPath, fileName, score });
-      }
-    }
-    entries.sort(
-      (a, b) =>
-        b.score - a.score ||
-        a.relPath.length - b.relPath.length ||
-        a.relPath.localeCompare(b.relPath),
-    );
-    return entries.slice(0, Math.max(1, limit));
-  }
-
-  async listWorkspaceSymbols(
-    _rootPath: string,
-    query: string,
-    limit = 100,
-  ): Promise<readonly WorkspaceSymbolEntry[]> {
-    const ranked = this.symbols
-      .map((sym) => ({
-        sym,
-        score: fuzzyMatchScore(query, sym.name, `${sym.containerName ?? ''} ${sym.relPath}`),
-      }))
-      .filter((item) => item.score > 0)
-      .sort((a, b) => b.score - a.score || a.sym.name.localeCompare(b.sym.name));
-    return ranked.slice(0, Math.max(1, limit)).map((item) => item.sym);
-  }
-
-  async readFileContext(
-    filePath: string,
-    lineNumber: number,
-    radius = 3,
-  ): Promise<FileContextSnippet | null> {
-    const content = this.files.get(normalizePath(filePath));
-    if (content === undefined) {
-      return null;
-    }
-    const allLines = content.split('\n');
-    const startLine = Math.max(1, lineNumber - radius);
-    const endLine = Math.min(allLines.length, lineNumber + radius);
-    const lines: { readonly lineNumber: number; readonly text: string }[] = [];
-    for (let ln = startLine; ln <= endLine; ln++) {
-      lines.push({ lineNumber: ln, text: (allLines[ln - 1] ?? '').replace(/\r$/, '') });
-    }
-    return { filePath, startLine, lines };
-  }
-
-  async listBookmarks(): Promise<readonly BookmarkEntry[]> {
-    return sortBookmarks(this.bookmarks);
-  }
-
-  async toggleBookmark(
-    filePath: string,
-    line: number,
-    description = '',
-  ): Promise<BookmarkEntry | null> {
-    const clean = normalizePath(filePath);
-    const existingIdx = this.bookmarks.findIndex((b) => b.filePath === clean && b.line === line);
-    if (existingIdx >= 0) {
-      this.bookmarks = this.bookmarks.filter((_, idx) => idx !== existingIdx);
-      return null;
-    }
-    const created: BookmarkEntry = {
-      id: `bm-fake-${this.bookmarkSeq++}`,
-      filePath: clean,
-      line,
-      description: description.trim(),
-      createdAtMs: Date.now(),
-    };
-    this.bookmarks = sortBookmarks([...this.bookmarks, created]);
-    return created;
-  }
-
-  async setBookmarkMnemonic(bookmarkId: string, mnemonic: string | null): Promise<BookmarkEntry> {
-    const normalized = normalizeMnemonic(mnemonic);
-    const target = this.bookmarks.find((b) => b.id === bookmarkId);
-    if (!target) {
-      throw new Error(`Bookmark not found: ${bookmarkId}`);
-    }
-    let updated: BookmarkEntry = target;
-    this.bookmarks = sortBookmarks(
-      this.bookmarks.map((b) => {
-        if (b.id === bookmarkId) {
-          updated = { ...b, mnemonic: normalized };
-          return updated;
-        }
-        if (normalized && b.mnemonic === normalized) {
-          return { ...b, mnemonic: undefined };
-        }
-        return b;
-      }),
-    );
-    return updated;
-  }
-
-  async removeBookmark(bookmarkId: string): Promise<boolean> {
-    const before = this.bookmarks.length;
-    this.bookmarks = this.bookmarks.filter((b) => b.id !== bookmarkId);
-    return this.bookmarks.length < before;
-  }
-
-  private scopedFiles(cleanRoot: string, scope: SearchScope): [string, string][] {
-    const entries = [...this.files.entries()].sort(([a], [b]) => a.localeCompare(b));
-    if (scope.kind === 'project') {
-      return entries;
-    }
-    if (scope.kind === 'directory') {
-      const target = scope.value.startsWith('/')
-        ? normalizePath(scope.value)
-        : normalizePath(`${cleanRoot}/${scope.value}`);
-      return entries.filter(([path]) => path === target || path.startsWith(`${target}/`));
-    }
-    const openSet = new Set(
-      scope.value.map((f) =>
-        f.startsWith('/') ? normalizePath(f) : normalizePath(`${cleanRoot}/${f}`),
-      ),
-    );
-    return entries.filter(([path]) => openSet.has(path));
-  }
-
-  private toRelPath(cleanRoot: string, filePath: string): string {
-    const prefix = `${cleanRoot}/`;
-    return filePath.startsWith(prefix) ? filePath.slice(prefix.length) : filePath;
-  }
-
-  private buildPreviewItem(
-    filePath: string,
-    relPath: string,
-    content: string,
-    regex: RegExp,
-    replacement: string,
-    useRegex: boolean,
-  ): ReplacePreviewItem | null {
-    let matchCount = 0;
-    let sampleBefore = '';
-    let sampleAfter = '';
-    for (const rawLine of content.split('\n')) {
-      const line = rawLine.replace(/\r$/, '');
-      regex.lastIndex = 0;
-      const matches = line.match(regex);
-      if (matches && matches.length > 0) {
-        if (matchCount === 0) {
-          sampleBefore = line;
-          sampleAfter = useRegex
-            ? line.replace(regex, replacement)
-            : line.replace(regex, () => replacement);
-        }
-        matchCount += matches.length;
-      }
-    }
-    if (matchCount === 0) {
-      return null;
-    }
-    return { filePath, relPath, matchCount, sampleBefore, sampleAfter };
-  }
-}
-
 @Injectable({ providedIn: 'root' })
 export class SearchReplaceService {
+  private readonly destroyRef = inject(DestroyRef);
   private readonly injectedApi = inject(WORKSPACE_SEARCH_API, { optional: true });
-  private readonly fallbackApi = new BrowserWorkspaceSearchFake();
+  private readonly fallbackApi = createLazyBackendProxy<WorkspaceSearchApi>(
+    () => import('./search-replace.in-memory').then((m) => new m.BrowserWorkspaceSearchFake()),
+    { isBrowserFake: true },
+  );
 
   private get api(): WorkspaceSearchApi {
     return this.injectedApi ?? this.fallbackApi;
@@ -1163,14 +667,14 @@ export class SearchReplaceService {
   }
 
   recordRecentFile(filePath: string, relPath?: string): void {
-    const clean = normalizePath(filePath);
-    const rootPrefix = `${normalizePath(this.workspaceRoot())}/`;
+    const clean = searchNormalizePath(filePath);
+    const rootPrefix = `${searchNormalizePath(this.workspaceRoot())}/`;
     const resolvedRel =
       relPath ?? (clean.startsWith(rootPrefix) ? clean.slice(rootPrefix.length) : clean);
     const entry: RecentFileEntry = {
       filePath: clean,
       relPath: resolvedRel,
-      fileName: baseNameOf(clean),
+      fileName: searchBaseNameOf(clean),
       lastOpenedMs: Date.now(),
     };
     this.recentFilesSignal.update((existing) =>
@@ -1181,9 +685,18 @@ export class SearchReplaceService {
   // --- Bookmarks ---
 
   async loadBookmarks(): Promise<readonly BookmarkEntry[]> {
-    const list = await this.api.listBookmarks();
-    this.bookmarksSignal.set(list);
-    return list;
+    if (this.destroyRef.destroyed) {
+      return [];
+    }
+    try {
+      const list = await this.api.listBookmarks();
+      if (!this.destroyRef.destroyed) {
+        this.bookmarksSignal.set(list);
+      }
+      return list;
+    } catch {
+      return [];
+    }
   }
 
   async toggleBookmark(

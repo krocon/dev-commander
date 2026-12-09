@@ -1,12 +1,16 @@
 import { Injectable, input } from '@angular/core';
 import { detectPathCompletionContext } from '../path-completion.helper';
-import { EditorPosition, EditorViewId, ViewportFrame, VimHostAction } from '../editor-backend.api';
+import {
+  EditorPosition,
+  EditorViewId,
+  ViewportFrame,
+  VimHostAction,
+} from '../editor-backend.models';
 import {
   buildScreenReaderTextareaState,
   extractTextareaInputDelta,
   textareaSelectionToEditorRange,
 } from '../editor-a11y.helper';
-import { computeJsDocEnterAction, isJsDocLanguage } from '../jsdoc.helper';
 import { sliceInlineCandidatesOnTypedText } from '../inline-completion.helper';
 import { editActiveTabstopMirrored } from '../snippet-session.helper';
 import { SuperEditorHost } from './editor-host.token';
@@ -92,14 +96,19 @@ export class EditorImeInputService {
 
     const curLineText = frame.lines.find((l) => l.lineNumber === frame.caret.line)?.text ?? '';
     const mightBeJsDoc = curLineText.includes('/**') || curLineText.trimStart().startsWith('*');
+    const isJsDocLang =
+      frame.language === 'typeScript' ||
+      frame.language === 'javaScript' ||
+      frame.language === 'java';
     if (
       singleCollapsed &&
       mightBeJsDoc &&
       !this.se.render.fullTextSyncDisabledByProfile() &&
       !this.se.largeFileMode() &&
-      isJsDocLanguage(frame.language)
+      isJsDocLang
     ) {
       const fullText = await this.se.backend.getBufferText(id);
+      const { computeJsDocEnterAction } = await import('../jsdoc.helper');
       const jsDocEdit = computeJsDocEnterAction(
         fullText,
         frame.caret.line,
@@ -639,7 +648,10 @@ export class EditorImeInputService {
         text === ':' ||
         text === '<' ||
         text === '/' ||
-        (text === '@' && isJsDocLanguage(frame.language));
+        (text === '@' &&
+          (frame.language === 'typeScript' ||
+            frame.language === 'javaScript' ||
+            frame.language === 'java'));
       const isIdentifierChar = lastChar.length === 1 && /^[\p{L}\p{N}_$]$/u.test(lastChar);
 
       if (isTriggerChar) {

@@ -17,8 +17,12 @@ import {
   ContextMenuService,
   DcFileIconComponent,
   DcIconComponent,
-  ModalDialogComponent,
 } from '@dev-commander/ui-kit';
+import {
+  type ExplorerPendingDeleteState,
+  type ExplorerPendingMoveState,
+  ProjectExplorerOverlaysComponent,
+} from './project-explorer-overlays.component';
 import {
   DirectoryMark,
   FlatTreeRow,
@@ -63,23 +67,12 @@ interface InlinePromptState {
   readonly value: string;
 }
 
-interface PendingDeleteState {
-  readonly path: string;
-  readonly name: string;
-  readonly isDir: boolean;
-  readonly permanent: boolean;
-}
-
-interface PendingMoveState {
-  readonly sourcePath: string;
-  readonly sourceName: string;
-  readonly targetDirPath: string;
-  readonly targetDirName: string;
-}
+type PendingDeleteState = ExplorerPendingDeleteState;
+type PendingMoveState = ExplorerPendingMoveState;
 
 @Component({
   selector: 'dc-project-explorer',
-  imports: [DcIconComponent, DcFileIconComponent, ModalDialogComponent],
+  imports: [DcIconComponent, DcFileIconComponent, ProjectExplorerOverlaysComponent],
   host: {
     class: 'dc-project-explorer-host',
   },
@@ -286,155 +279,31 @@ interface PendingMoveState {
         }
       </div>
 
-      @if (historyOpen()) {
-        <aside class="dc-history-drawer" aria-label="Local History">
-          <header class="dc-history-header">
-            <div class="dc-history-title-wrap">
-              <span class="dc-history-title">Local History</span>
-              <span class="dc-history-path" [title]="historyTargetPath() ?? ''">
-                {{ historyTargetName() }}
-              </span>
-            </div>
-            <button
-              type="button"
-              class="dc-icon-btn"
-              aria-label="Close Local History"
-              title="Close"
-              (click)="explorer.closeLocalHistory()"
-            >
-              <dc-icon name="close" [size]="13" />
-            </button>
-          </header>
-
-          @if (historySnapshots().length === 0) {
-            <div class="dc-history-empty">No local history snapshots recorded for this file.</div>
-          } @else {
-            <div class="dc-history-list" role="listbox" aria-label="History snapshots">
-              @for (snap of historySnapshots(); track snap.id) {
-                <button
-                  type="button"
-                  role="option"
-                  class="dc-history-item"
-                  [class.selected]="selectedSnapshotId() === snap.id"
-                  [attr.aria-selected]="selectedSnapshotId() === snap.id"
-                  (click)="explorer.selectHistorySnapshot(snap.id)"
-                >
-                  <span class="dc-history-item-top">
-                    <span class="dc-history-action">{{ snap.action }}</span>
-                    <span class="dc-history-time">{{ formatTimestamp(snap.timestampMs) }}</span>
-                  </span>
-                  <span class="dc-history-item-meta">
-                    <span>{{ snap.label ?? snap.sha256.slice(0, 8) }}</span>
-                    <span>{{ snap.byteLen }} B</span>
-                  </span>
-                </button>
-              }
-            </div>
-
-            @if (historyPreviewContent() !== null) {
-              <pre class="dc-history-preview">{{ historyPreviewContent() }}</pre>
-            }
-
-            <footer class="dc-history-footer">
-              <button
-                type="button"
-                class="dc-prompt-btn dc-prompt-confirm"
-                [disabled]="!selectedSnapshotId()"
-                (click)="restoreSelectedSnapshot()"
-              >
-                Restore Selected Snapshot
-              </button>
-            </footer>
-          }
-        </aside>
-      }
-
       @if (statusMessage(); as status) {
         <footer class="dc-explorer-status" aria-live="polite">{{ status }}</footer>
       }
 
-      <dc-modal-dialog
-        [open]="pendingMove() !== null"
-        title="Move File or Folder?"
-        width="440px"
-        [lightDismiss]="false"
-        (closed)="cancelPendingMove()"
-      >
-        @if (pendingMove(); as moveReq) {
-          <div class="dc-delete-confirm-body">
-            <p class="dc-delete-confirm-text">
-              Move <strong>{{ moveReq.sourceName }}</strong> into
-              <strong>{{ moveReq.targetDirName }}</strong>?
-            </p>
-            <div class="dc-delete-confirm-path">
-              {{ moveReq.sourcePath }} -> {{ moveReq.targetDirPath }}/{{ moveReq.sourceName }}
-            </div>
-          </div>
+      @if (historyOpen() || pendingMove() !== null || pendingDelete() !== null) {
+        @defer (when historyOpen() || pendingMove() !== null || pendingDelete() !== null) {
+          <dc-project-explorer-overlays
+            [historyOpen]="historyOpen()"
+            [historyTargetPath]="historyTargetPath()"
+            [historyTargetName]="historyTargetName()"
+            [historySnapshots]="historySnapshots()"
+            [selectedSnapshotId]="selectedSnapshotId()"
+            [historyPreviewContent]="historyPreviewContent()"
+            [pendingMove]="pendingMove()"
+            [pendingDelete]="pendingDelete()"
+            (closeHistory)="explorer.closeLocalHistory()"
+            (selectSnapshot)="explorer.selectHistorySnapshot($event)"
+            (restoreSnapshot)="restoreSelectedSnapshot()"
+            (cancelMove)="cancelPendingMove()"
+            (confirmMove)="confirmPendingMove()"
+            (cancelDelete)="cancelDeleteConfirmation()"
+            (confirmDelete)="confirmPendingDelete($event)"
+          />
         }
-        <div dcModalFooter class="dc-delete-confirm-actions">
-          <button type="button" class="dc-prompt-btn" (click)="cancelPendingMove()">Cancel</button>
-          <button
-            type="button"
-            class="dc-prompt-btn dc-prompt-confirm"
-            (click)="confirmPendingMove()"
-          >
-            Move
-          </button>
-        </div>
-      </dc-modal-dialog>
-
-      <dc-modal-dialog
-        [open]="pendingDelete() !== null"
-        [title]="pendingDelete()?.permanent ? 'Delete Permanently?' : 'Delete Item?'"
-        width="440px"
-        [lightDismiss]="false"
-        (closed)="cancelDeleteConfirmation()"
-      >
-        @if (pendingDelete(); as target) {
-          <div class="dc-delete-confirm-body">
-            <p class="dc-delete-confirm-text">
-              @if (target.permanent) {
-                Permanently delete
-                <strong>{{ target.name }}</strong>
-                {{ target.isDir ? 'and all files inside this folder' : '' }}? This action cannot be
-                undone.
-              } @else {
-                Move <strong>{{ target.name }}</strong> {{ target.isDir ? '(folder)' : '' }} to the
-                workspace trash?
-              }
-            </p>
-            <div class="dc-delete-confirm-path">{{ target.path }}</div>
-          </div>
-        }
-        @if (pendingDelete(); as target) {
-          <div dcModalFooter class="dc-delete-confirm-actions">
-            <button
-              #deleteCancelBtn
-              type="button"
-              class="dc-prompt-btn"
-              (click)="cancelDeleteConfirmation()"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              class="dc-prompt-btn dc-prompt-confirm"
-              (click)="confirmPendingDelete(false)"
-            >
-              Move to Trash
-            </button>
-            @if (target.permanent) {
-              <button
-                type="button"
-                class="dc-prompt-btn dc-prompt-danger"
-                (click)="confirmPendingDelete(true)"
-              >
-                Delete Permanently
-              </button>
-            }
-          </div>
-        }
-      </dc-modal-dialog>
+      }
     </section>
   `,
   styles: `
@@ -841,123 +710,6 @@ interface PendingMoveState {
       flex-shrink: 0;
     }
 
-    .dc-history-drawer {
-      display: flex;
-      flex-direction: column;
-      max-height: 45%;
-      margin: 6px;
-      border-radius: var(--dc-radius-md);
-      background: var(--dc-bg-surface);
-      box-shadow: var(--dc-shadow);
-      overflow: hidden;
-      flex-shrink: 0;
-    }
-
-    .dc-history-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 6px 10px;
-      background: var(--dc-bg-surface-alt);
-    }
-
-    .dc-history-title-wrap {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-    }
-
-    .dc-history-title {
-      font-weight: 600;
-      font-size: 12px;
-      flex-shrink: 0;
-    }
-
-    .dc-history-path {
-      font-family: var(--dc-font-mono);
-      font-size: 11px;
-      color: var(--dc-text-muted);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .dc-history-empty {
-      padding: 12px;
-      font-size: 12px;
-      color: var(--dc-text-muted);
-    }
-
-    .dc-history-list {
-      display: flex;
-      flex-direction: column;
-      max-height: 120px;
-      overflow: auto;
-      border-bottom: 1px solid var(--dc-border-subtle);
-    }
-
-    .dc-history-item {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      padding: 5px 8px;
-      border: none;
-      border-bottom: 1px solid var(--dc-border-subtle);
-      background: transparent;
-      color: var(--dc-text);
-      text-align: left;
-      cursor: pointer;
-    }
-
-    .dc-history-item:hover {
-      background: var(--dc-bg-hover);
-    }
-
-    .dc-history-item.selected {
-      background: var(--dc-bg-selected);
-    }
-
-    .dc-history-item-top,
-    .dc-history-item-meta {
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 11px;
-    }
-
-    .dc-history-action {
-      font-weight: 600;
-      text-transform: uppercase;
-      color: var(--dc-accent);
-    }
-
-    .dc-history-time,
-    .dc-history-item-meta {
-      color: var(--dc-text-muted);
-      font-family: var(--dc-font-mono);
-    }
-
-    .dc-history-preview {
-      margin: 0;
-      padding: 6px 8px;
-      max-height: 96px;
-      overflow: auto;
-      background: var(--ed-bg);
-      color: var(--ed-text);
-      font-family: var(--dc-font-mono);
-      font-size: 11px;
-      border-bottom: 1px solid var(--dc-border-subtle);
-    }
-
-    .dc-history-footer {
-      display: flex;
-      justify-content: flex-end;
-      padding: 6px 8px;
-      background: var(--dc-bg-surface-alt);
-    }
-
     .dc-explorer-status {
       padding: 3px 8px;
       font-size: 11px;
@@ -968,43 +720,6 @@ interface PendingMoveState {
       overflow: hidden;
       text-overflow: ellipsis;
       flex-shrink: 0;
-    }
-
-    .dc-delete-confirm-body {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .dc-delete-confirm-text {
-      margin: 0;
-      font-size: 13px;
-      line-height: 1.45;
-      color: var(--dc-text);
-    }
-
-    .dc-delete-confirm-path {
-      padding: 6px 8px;
-      border-radius: var(--dc-radius-sm);
-      border: 1px solid var(--dc-border-subtle);
-      background: var(--dc-bg-surface-alt);
-      color: var(--dc-text-muted);
-      font-family: var(--dc-font-mono);
-      font-size: 11px;
-      word-break: break-all;
-    }
-
-    .dc-delete-confirm-actions {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 8px;
-    }
-
-    .dc-prompt-danger {
-      background: var(--dc-danger);
-      border-color: var(--dc-danger);
-      color: var(--dc-accent-fg);
     }
   `,
 })
@@ -2018,7 +1733,6 @@ export class ProjectExplorerComponent implements OnInit {
   }
 
   readonly pendingDelete = signal<PendingDeleteState | null>(null);
-  private readonly deleteCancelBtn = viewChild<ElementRef<HTMLButtonElement>>('deleteCancelBtn');
 
   requestDeleteConfirmation(row: FlatTreeRow, permanent: boolean): void {
     this.pendingDelete.set({
@@ -2027,7 +1741,6 @@ export class ProjectExplorerComponent implements OnInit {
       isDir: row.node.isDir,
       permanent,
     });
-    queueMicrotask(() => this.deleteCancelBtn()?.nativeElement.focus());
   }
 
   cancelDeleteConfirmation(): void {

@@ -1,3 +1,5 @@
+import { InjectionToken } from '@angular/core';
+
 export type HotExitMode = 'onExit' | 'onExitAndWindowClose' | 'off';
 
 export interface RecoveryBufferItem {
@@ -146,3 +148,54 @@ export interface DiagnosticsExportEvent {
   readonly filename: string;
   readonly sanitizedJson: string;
 }
+
+export interface DependencyAuditBackendResult {
+  readonly vulnerabilities: readonly VulnerabilityRow[];
+  readonly notes: readonly string[];
+  readonly offline: boolean;
+  readonly toolsExecuted: readonly string[];
+}
+
+export interface DiscoveredEnvProfileBackend {
+  readonly name: string;
+  readonly sourceFile: string;
+  readonly entries: readonly EnvVarRow[];
+}
+
+export interface SecurityCenterBackendApi {
+  loadTrust(): Promise<{ readonly trustedFolders: readonly string[] }>;
+  trustFolder(folderPath: string): Promise<{ readonly trustedFolders: readonly string[] }>;
+  revokeTrust(folderPath: string): Promise<{ readonly trustedFolders: readonly string[] }>;
+  scanWorkspaceSecrets(workspaceRoot: string): Promise<readonly SecretAlertItem[]>;
+  scanSecretsText(filePath: string, text: string): Promise<readonly SecretAlertItem[]>;
+  runDependencyAudit(workspaceRoot: string): Promise<DependencyAuditBackendResult>;
+  listProcesses(): Promise<readonly ProcessSnapshotRow[]>;
+  listLogs(opts?: {
+    readonly level?: LogLevel;
+    readonly subsystem?: string;
+    readonly text?: string;
+    readonly limit?: number;
+  }): Promise<readonly LogEntryItem[]>;
+  listRecoveryBuffers(workspaceRoot: string): Promise<readonly RecoveryBufferItem[]>;
+  discardRecovery(workspaceRoot: string, bufferId?: string): Promise<number>;
+  listBackups(workspaceRoot: string): Promise<readonly BackupGenerationItem[]>;
+  createBackup(
+    workspaceRoot: string,
+    label: string,
+    maxGenerations?: number,
+  ): Promise<BackupGenerationItem>;
+  restoreBackup(workspaceRoot: string, backupId: string): Promise<BackupGenerationItem>;
+  discoverEnvFiles(workspaceRoot: string): Promise<readonly DiscoveredEnvProfileBackend[]>;
+  discoverBuildSystems(workspaceRoot: string): Promise<readonly BuildTargetRow[]>;
+  exportDiagnosticsBundle(
+    outputPath: string,
+  ): Promise<{ readonly outputPath: string; readonly includedFiles: readonly string[] }>;
+}
+
+export const SECURITY_CENTER_BACKEND_API = new InjectionToken<SecurityCenterBackendApi | null>(
+  'DC_SECURITY_CENTER_BACKEND_API',
+  {
+    providedIn: 'root',
+    factory: () => null,
+  },
+);

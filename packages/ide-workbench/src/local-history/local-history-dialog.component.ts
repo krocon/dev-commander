@@ -23,7 +23,7 @@ import {
   WORKSPACE_BACKEND_API,
   WorkspaceBackendApi,
 } from '../project-explorer/project-explorer.models';
-import { BrowserWorkspaceBackendFake } from '../project-explorer/project-explorer.service';
+import { BrowserWorkspaceBackendFake } from '../project-explorer/project-explorer.in-memory';
 import {
   LocalHistoryDialogMode,
   LocalHistoryLabelCreatedEvent,

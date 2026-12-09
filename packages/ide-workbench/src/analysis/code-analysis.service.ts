@@ -1,4 +1,5 @@
-import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import {
   CloneComparePayload,
   CloneGroupRow,
@@ -13,91 +14,14 @@ import {
   MoveSymbolPreviewItem,
   SemanticIndexStatus,
 } from './analysis.models';
-
-export interface BackendIndexProgressEvent {
-  readonly phase: string;
-  readonly processedFiles: number;
-  readonly totalFiles: number;
-  readonly currentPath?: string | null;
-}
-
-export interface BackendIndexStats {
-  readonly indexedFiles: number;
-  readonly skippedFiles: number;
-  readonly removedFiles: number;
-  readonly totalSymbols: number;
-  readonly totalImports: number;
-  readonly totalCssVariables: number;
-  readonly elapsedMs: number;
-  readonly dbSizeBytes: number;
-}
-
-export interface BackendSymbolQueryHit {
-  readonly relPath: string;
-  readonly name: string;
-  readonly kind: string;
-  readonly container?: string | null;
-  readonly signature: string;
-  readonly line: number;
-  readonly column: number;
-  readonly exported: boolean;
-  readonly score: number;
-}
-
-export interface BackendFullTextQueryHit {
-  readonly relPath: string;
-  readonly language: string;
-  readonly line: number;
-  readonly snippet: string;
-  readonly score: number;
-}
-
-export interface CodeAnalysisBackendApi {
-  startBackgroundIndex(
-    workspaceRoot: string,
-    onProgress: (event: BackendIndexProgressEvent) => void,
-  ): Promise<string>;
-  cancelBackgroundIndex(workspaceRoot: string): Promise<boolean>;
-  getIndexStats(workspaceRoot: string): Promise<BackendIndexStats>;
-  reindexWorkspace(workspaceRoot: string): Promise<BackendIndexStats>;
-  invalidateCaches(workspaceRoot: string): Promise<BackendIndexStats>;
-  searchSymbols(
-    workspaceRoot: string,
-    query: string,
-    limit: number,
-  ): Promise<readonly BackendSymbolQueryHit[]>;
-  searchFulltext(
-    workspaceRoot: string,
-    query: string,
-    limit: number,
-  ): Promise<readonly BackendFullTextQueryHit[]>;
-  getWorkspaceMetrics(workspaceRoot: string): Promise<readonly CodeMetricRow[]>;
-  getCodeClones(workspaceRoot: string, minTokens?: number): Promise<readonly CloneGroupRow[]>;
-  getDeadCode(workspaceRoot: string): Promise<readonly DeadCodeRow[]>;
-  // Semantic Index, Embeddings & Hybrid Retrieval (Prompt 016)
-  getSemanticIndexStatus?(workspaceRoot: string): Promise<SemanticIndexStatus>;
-  loadEmbeddingConfig?(): Promise<EmbeddingConfig>;
-  saveEmbeddingConfig?(config: EmbeddingConfig): Promise<EmbeddingConfig>;
-  rebuildSemanticIndex?(
-    workspaceRoot: string,
-    onProgress: (event: BackendIndexProgressEvent) => void,
-  ): Promise<SemanticIndexStatus>;
-  hybridSearch?(
-    workspaceRoot: string,
-    query: string,
-    limit?: number,
-    pathPrefix?: string | null,
-    contextFiles?: readonly string[],
-  ): Promise<HybridSearchResult>;
-}
-
-export const CODE_ANALYSIS_BACKEND_API = new InjectionToken<CodeAnalysisBackendApi | null>(
-  'DC_CODE_ANALYSIS_BACKEND_API',
-  {
-    providedIn: 'root',
-    factory: () => null,
-  },
-);
+import {
+  BackendIndexProgressEvent,
+  BackendIndexStats,
+  BackendSymbolQueryHit,
+  BackendFullTextQueryHit,
+  CodeAnalysisBackendApi,
+  CODE_ANALYSIS_BACKEND_API,
+} from './analysis.models';
 
 const EMPTY_DESKTOP_INDEX_STATUS: IndexStatusSummary = {
   indexedFiles: 0,
@@ -373,6 +297,14 @@ function isHotspotMetric(row: CodeMetricRow): boolean {
 
 @Injectable({ providedIn: 'root' })
 export class CodeAnalysisService {
+  constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('codeAnalysis', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
+  }
+
   private readonly backend = inject(CODE_ANALYSIS_BACKEND_API, { optional: true });
   private seq = 300;
 

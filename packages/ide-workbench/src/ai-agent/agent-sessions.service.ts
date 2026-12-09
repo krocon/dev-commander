@@ -1,3 +1,4 @@
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { DesktopRuntimeService, ToastService } from '@dev-commander/ui-kit';
 import { WorkbenchServicesStore } from '../services-panel/services-panel.service';
@@ -47,6 +48,14 @@ function defaultOsNotificationDispatcher(title: string, body: string): void {
 
 @Injectable({ providedIn: 'root' })
 export class AgentSessionsService {
+  constructor() {
+    try {
+      inject(WorkbenchServiceRegistry).register('agentSessions', this);
+    } catch {
+      // Instantiated outside Angular DI (e.g. direct unit test).
+    }
+  }
+
   private readonly backend = inject(AGENT_SESSIONS_BACKEND_API, { optional: true });
   private readonly desktopRuntime = inject(DesktopRuntimeService);
   private readonly servicesStore = inject(WorkbenchServicesStore);

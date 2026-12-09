@@ -1,10 +1,11 @@
-import { Component, ElementRef, inject, viewChild } from '@angular/core';
+import { Component, ElementRef, ViewEncapsulation, inject, viewChild } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import { EditorInlineEditZoneComponent } from '../editor-inline-edit-zone.component';
 import { EditorMinimapComponent } from '../editor-minimap.component';
 import { EditorNextEditBannerComponent } from '../editor-next-edit-banner.component';
-import { EditorHunkPeekComponent, EditorPeekZoneComponent } from '../editor-overlays.component';
-import { SUPER_EDITOR_HOST } from './editor-host.token';
+import { EditorHunkPeekComponent } from '../editor-deferred-overlays.component';
+import { EditorPeekZoneComponent } from '../editor-overlays.component';
+import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.token';
 
 @Component({
   selector: 'dc-editor-primary-pane',
@@ -17,6 +18,7 @@ import { SUPER_EDITOR_HOST } from './editor-host.token';
     EditorPeekZoneComponent,
   ],
   host: { style: 'display: contents' },
+  encapsulation: ViewEncapsulation.None,
   styleUrls: ['./editor-pane-core.css', './editor-pane-decorations.css'],
   template: `
     <div class="se-pane-body">
@@ -412,12 +414,14 @@ import { SUPER_EDITOR_HOST } from './editor-host.token';
               se.activeHunkPeek()?.startLine === line.lineNumber && se.activeHunkPeek();
               as peekHunk
             ) {
-              <dc-editor-hunk-peek
-                [hunk]="peekHunk"
-                (stageHunk)="se.stageGitHunk.emit($event)"
-                (revertHunk)="se.revertGitHunk.emit($event)"
-                (closed)="se.closeHunkPeek()"
-              />
+              @defer (when se.activeHunkPeek() !== null) {
+                <dc-editor-hunk-peek
+                  [hunk]="peekHunk"
+                  (stageHunk)="se.stageGitHunk.emit($event)"
+                  (revertHunk)="se.revertGitHunk.emit($event)"
+                  (closed)="se.closeHunkPeek()"
+                />
+              }
             }
 
             @if (se.peekLocations().length > 0 && se.peekAnchorLine() === line.lineNumber) {
@@ -515,15 +519,17 @@ import { SUPER_EDITOR_HOST } from './editor-host.token';
       </div>
 
       @if (se.minimapVisible()) {
-        <dc-editor-minimap
-          [lines]="se.minimapSampleLines()"
-          [language]="se.primaryFrame()?.language ?? 'plainText'"
-          [totalLines]="se.primaryFrame()?.totalLines ?? 1"
-          [firstLine]="se.primaryFirstLine()"
-          [visibleRows]="se.effectiveVisibleRows()"
-          [stripes]="se.overviewStripes()"
-          (scrollToLine)="se.scrollPrimaryToLine($event)"
-        />
+        @defer (when se.minimapVisible()) {
+          <dc-editor-minimap
+            [lines]="se.minimapSampleLines()"
+            [language]="se.primaryFrame()?.language ?? 'plainText'"
+            [totalLines]="se.primaryFrame()?.totalLines ?? 1"
+            [firstLine]="se.primaryFirstLine()"
+            [visibleRows]="se.effectiveVisibleRows()"
+            [stripes]="se.overviewStripes()"
+            (scrollToLine)="se.scrollPrimaryToLine($event)"
+          />
+        }
       }
     </div>
   `,
@@ -532,5 +538,5 @@ export class EditorPrimaryPaneComponent {
   readonly se = inject(SUPER_EDITOR_HOST);
   readonly imeInput = viewChild<ElementRef<HTMLTextAreaElement>>('imeInput');
   readonly primaryViewport = viewChild<ElementRef<HTMLElement>>('primaryViewport');
-  readonly inlineEditZoneRef = viewChild<EditorInlineEditZoneComponent>('inlineEditZone');
+  readonly inlineEditZoneRef = viewChild<EditorInlineEditZoneHandle>('inlineEditZone');
 }

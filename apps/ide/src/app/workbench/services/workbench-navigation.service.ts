@@ -9,7 +9,7 @@ import {
   WorkspaceFileEntry,
   WorkspaceSearchHit,
 } from '@dev-commander/ide-workbench/tokens';
-import { StructureSymbol } from '@dev-commander/super-editor';
+import { StructureSymbol } from '@dev-commander/super-editor/core';
 import { ActionCatalogService, ContextMenuItem, DcIconName } from '@dev-commander/ui-kit';
 import { EditorWorkspacePanelKind, LeftToolDescriptor } from '../workbench.handles';
 import { Injectable } from '@angular/core';
@@ -595,6 +595,7 @@ export class WorkbenchNavigationService {
   }
 
   openPanelInEditorTab(panel: EditorWorkspacePanelKind): void {
+    this.wb.lazyServices.ensureForTool(panel);
     this.wb.activeEditorWorkspacePanel.set(panel);
   }
 
@@ -623,6 +624,7 @@ export class WorkbenchNavigationService {
   }
 
   selectLeftTool(tool: string): void {
+    this.wb.lazyServices.ensureForTool(tool);
     this.wb.layoutService.toggleLeftTool(tool);
   }
 
@@ -631,10 +633,12 @@ export class WorkbenchNavigationService {
   }
 
   toggleLeftSecondary(tool: string): void {
+    this.wb.lazyServices.ensureForTool(tool);
     this.wb.layoutService.setSideSecondaryTool('left', tool);
   }
 
   selectRightTool(tool: string): void {
+    this.wb.lazyServices.ensureForTool(tool);
     this.wb.layoutService.toggleSideDock('right', tool);
   }
 
@@ -643,10 +647,12 @@ export class WorkbenchNavigationService {
   }
 
   selectBottomTool(tool: string): void {
+    this.wb.lazyServices.ensureForTool(tool);
     this.wb.layoutService.toggleBottomDock(tool);
   }
 
   activateBottomTool(tool: string): void {
+    this.wb.lazyServices.ensureForTool(tool);
     this.wb.layoutService.activateBottomTool(tool);
   }
 
@@ -660,14 +666,17 @@ export class WorkbenchNavigationService {
   }
 
   ensureLeftTool(tool: string): void {
+    this.wb.lazyServices.ensureForTool(tool);
     this.wb.layoutService.activateLeftTool(tool);
   }
 
   ensureRightTool(tool: string): void {
+    this.wb.lazyServices.ensureForTool(tool);
     this.wb.layoutService.activateSideTool('right', tool);
   }
 
   ensureBottomTool(tool: string): void {
+    this.wb.lazyServices.ensureForTool(tool);
     if (
       !this.wb.layoutService.bottomDock().open ||
       this.wb.layoutService.bottomDock().activeToolId !== tool

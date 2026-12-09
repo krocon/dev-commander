@@ -1,5 +1,5 @@
 import { effect, untracked } from '@angular/core';
-import { VimStatusDto } from '../editor-backend.api';
+import { VimStatusDto } from '../editor-backend.models';
 import { buildCompletionAnnouncement, buildLineContextAnnouncement } from '../editor-a11y.helper';
 import { SuperEditorHost } from './editor-host.token';
 

@@ -18,7 +18,7 @@ import {
   isRasterImagePath,
   isUnsupportedBinaryError,
   isUnsupportedBinaryPath,
-} from '@dev-commander/super-editor';
+} from '@dev-commander/super-editor/core';
 import { ActionCatalogService, BreadcrumbSegment, MarkdownViewMode } from '@dev-commander/ui-kit';
 import { Injectable } from '@angular/core';
 import { WorkbenchHost } from './workbench-host.token';

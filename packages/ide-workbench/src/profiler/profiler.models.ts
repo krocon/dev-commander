@@ -1,3 +1,4 @@
+import { InjectionToken } from '@angular/core';
 export type ProfilerPanelTab = 'flamegraph' | 'hotspotsHeap' | 'advancedDebug' | 'ideSelfProfiler';
 
 export type AdvancedDebugSubTab = 'attach' | 'disassembly' | 'memory';
@@ -129,3 +130,110 @@ export interface ProfilerLocationEvent {
   readonly column?: number;
   readonly label?: string;
 }
+
+export interface BackendFlameNode {
+  readonly id: number;
+  readonly name: string;
+  readonly filePath?: string | null;
+  readonly line?: number | null;
+  readonly category: string;
+  readonly selfUs: number;
+  readonly totalUs: number;
+  readonly sampleCount: number;
+  readonly depth: number;
+  readonly startRatio: number;
+  readonly widthRatio: number;
+  readonly children: readonly BackendFlameNode[];
+}
+
+export interface BackendCpuProfileReport {
+  readonly sourceKind: string;
+  readonly title: string;
+  readonly totalUs: number;
+  readonly totalSamples: number;
+  readonly maxDepth: number;
+  readonly frameCount: number;
+  readonly root: BackendFlameNode;
+}
+
+export interface BackendDiffFlameNode {
+  readonly name: string;
+  readonly filePath?: string | null;
+  readonly beforeUs: number;
+  readonly afterUs: number;
+  readonly deltaUs: number;
+  readonly deltaPct: number;
+  readonly beforePct?: number;
+  readonly afterPct?: number;
+}
+
+export interface BackendHeapSnapshotReport {
+  readonly title: string;
+  readonly totalNodes: number;
+  readonly totalShallowBytes: number;
+  readonly totalRetainedBytes: number;
+  readonly constructors: readonly {
+    readonly constructorName: string;
+    readonly shallowBytes: number;
+    readonly retainedBytes: number;
+    readonly objectCount: number;
+  }[];
+}
+
+export interface BackendNativeProfilerTool {
+  readonly id: string;
+  readonly name: string;
+  readonly command: string;
+  readonly available: boolean;
+  readonly resolvedPath?: string | null;
+  readonly description: string;
+}
+
+export interface BackendIdeSelfProfileReport {
+  readonly totalColdStartMs: number;
+  readonly startupPhases: readonly {
+    readonly phase: string;
+    readonly startMs: number;
+    readonly durationMs: number;
+    readonly budgetMs: number;
+    readonly withinBudget: boolean;
+  }[];
+  readonly overallIpcP50Ms: number;
+  readonly overallIpcP95Ms: number;
+  readonly overallIpcP99Ms: number;
+  readonly editorFrameBudget: {
+    readonly avgFrameMs: number;
+    readonly p95FrameMs: number;
+    readonly budgetMs: number;
+  };
+}
+
+export interface ProfilerBackendApi {
+  loadCpuProfileFile(filePath: string): Promise<BackendCpuProfileReport>;
+  compareCpuProfileFiles(
+    beforePath: string,
+    afterPath: string,
+    normalized: boolean,
+  ): Promise<readonly BackendDiffFlameNode[]>;
+  loadHeapSnapshotFile(filePath: string): Promise<BackendHeapSnapshotReport>;
+  compareHeapSnapshotFiles(
+    beforePath: string,
+    afterPath: string,
+  ): Promise<readonly HeapDeltaEntry[]>;
+  captureV8CpuProfile(wsUrl: string, durationMs?: number): Promise<BackendCpuProfileReport>;
+  captureV8HeapSnapshot(wsUrl: string): Promise<BackendHeapSnapshotReport>;
+  detectNativeProfilers(): Promise<readonly BackendNativeProfilerTool[]>;
+  listAttachableProcesses(): Promise<readonly AttachProcessItem[]>;
+  getIdeSelfProfile(): Promise<BackendIdeSelfProfileReport>;
+  recordEditorFrame(frameMs: number): Promise<void>;
+  resetIdeSelfProfile(): Promise<BackendIdeSelfProfileReport>;
+  pickFile?(title: string, extensions: readonly string[]): Promise<string | null>;
+}
+
+export const PROFILER_BACKEND_API = new InjectionToken<ProfilerBackendApi | null>(
+  'DC_PROFILER_BACKEND_API',
+  {
+    providedIn: 'root',
+    factory: () => null,
+  },
+);

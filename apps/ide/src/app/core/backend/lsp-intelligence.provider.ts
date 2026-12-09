@@ -1,8 +1,7 @@
 import { Injectable, effect, inject, signal } from '@angular/core';
-import { AiAssistantService } from '@dev-commander/ide-workbench/ai-service';
-import { CODE_ANALYSIS_BACKEND_API } from '@dev-commander/ide-workbench/analysis-service';
-import { DebugService } from '@dev-commander/ide-workbench/debug-service';
+import { CODE_ANALYSIS_BACKEND_API } from '@dev-commander/ide-workbench/tokens';
 import { SettingsStoreService } from '@dev-commander/ide-workbench/settings-store';
+import { LazyWorkbenchServices } from '../../workbench/services/lazy-workbench-services';
 import {
   LspCompletionContext,
   LspCompletionItem,
@@ -49,17 +48,10 @@ import {
   LanguageId,
   LiveTemplateRegistryService,
   StatementCompletionEdit,
-  analyzeExpectedTypeClient,
-  applySmartTypeMatching,
   buildEmmetCompletionItems,
-  buildJsDocTagCompletions,
-  buildPostfixCompletionItems,
-  collectHippieCandidatesClient,
-  completeCurrentStatementClient,
   detectPathCompletionContext,
-  enrichExpectedTypeFromSignatureHelp,
   mapPathDtoToCompletionItem,
-} from '@dev-commander/super-editor';
+} from '@dev-commander/super-editor/core';
 
 function inferCompletionContext(
   lineBefore: string,
@@ -229,8 +221,9 @@ export function hashTextContentFnv1a(text: string): string {
 @Injectable({ providedIn: 'root' })
 export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider {
   private readonly lsp = inject(LspService);
-  private readonly debugService = inject(DebugService, { optional: true });
-  private readonly aiService = inject(AiAssistantService, { optional: true });
+  private readonly lazyServices = inject(LazyWorkbenchServices, { optional: true });
+  private readonly debugService = this.lazyServices?.debugService ?? null;
+  private readonly aiService = this.lazyServices?.aiAssistantService ?? null;
   private readonly codeAnalysisBackend = inject(CODE_ANALYSIS_BACKEND_API, { optional: true });
   private readonly settingsStore = inject(SettingsStoreService, { optional: true });
   private readonly liveTemplates = inject(LiveTemplateRegistryService);
@@ -340,6 +333,8 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         return fromRust;
       }
     }
+    const { analyzeExpectedTypeClient } =
+      await import('@dev-commander/super-editor/completion-helpers');
     return analyzeExpectedTypeClient(text, language, pos);
   }
 
@@ -355,6 +350,8 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         return fromRust;
       }
     }
+    const { completeCurrentStatementClient } =
+      await import('@dev-commander/super-editor/completion-helpers');
     return completeCurrentStatementClient(text, language, pos, indentStyle);
   }
 
@@ -369,6 +366,8 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         return fromRust;
       }
     }
+    const { collectHippieCandidatesClient } =
+      await import('@dev-commander/super-editor/completion-helpers');
     return collectHippieCandidatesClient(text, pos, otherBuffers, 64);
   }
 
@@ -398,9 +397,12 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
   ): Promise<EditorCompletionListResult> {
     const reqSeq = ++this.completionRequestSeq;
 
-    const jsDocTags = buildJsDocTagCompletions(text, language, pos);
-    if (jsDocTags.length > 0) {
-      return { isIncomplete: false, items: jsDocTags };
+    if (text.includes('/**')) {
+      const { buildJsDocTagCompletions } = await import('@dev-commander/super-editor/jsdoc');
+      const jsDocTags = buildJsDocTagCompletions(text, language, pos);
+      if (jsDocTags.length > 0) {
+        return { isIncomplete: false, items: jsDocTags };
+      }
     }
 
     const pathCtx = detectPathCompletionContext(text, language, pos);
@@ -416,7 +418,11 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
 
     const lineScalars = Array.from(text.split('\n')[pos.line - 1] ?? '');
     const lineBefore = lineScalars.slice(0, Math.max(0, pos.column - 1)).join('');
-    const postfix = prefix.includes('.') ? buildPostfixCompletionItems(lineBefore, language) : [];
+    const postfix = prefix.includes('.')
+      ? (
+          await import('@dev-commander/super-editor/completion-helpers')
+        ).buildPostfixCompletionItems(lineBefore, language)
+      : [];
     const emmet = buildEmmetCompletionItems(text, language, pos);
     const wordPrefix = (/([A-Za-z0-9_$]*)$/.exec(prefix)?.[1] ?? '').trim();
     const liveTemplateItems =
@@ -512,10 +518,14 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         if (reqSeq !== this.completionRequestSeq) {
           return { isIncomplete: false, items: [] };
         }
+        const { enrichExpectedTypeFromSignatureHelp } =
+          await import('@dev-commander/super-editor/completion-helpers');
         hint = enrichExpectedTypeFromSignatureHelp(hint, sig);
       }
       if (hint) {
         expectedTypeHint = hint;
+        const { applySmartTypeMatching } =
+          await import('@dev-commander/super-editor/completion-helpers');
         const smartResult = applySmartTypeMatching(
           combined,
           hint,

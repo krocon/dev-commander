@@ -2,12 +2,12 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { DESKTOP_RUNTIME } from '@dev-commander/ui-kit';
 import { ServicesPanelComponent } from './services-panel.component';
+import { WorkbenchServicesStore } from './services-panel.service';
 import {
   BackendProfileStoreState,
   WORKBENCH_SERVICES_BACKEND_API,
   WorkbenchServicesBackendApi,
-  WorkbenchServicesStore,
-} from './services-panel.service';
+} from './services-panel.models';
 
 function createFakeServicesBackend(): {
   backend: WorkbenchServicesBackendApi;

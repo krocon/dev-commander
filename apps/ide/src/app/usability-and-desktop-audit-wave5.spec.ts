@@ -137,9 +137,9 @@ import {
   StructuredEditorComponent,
   SuperEditorComponent,
 } from '@dev-commander/super-editor';
+import { CommandPaletteComponent } from '@dev-commander/ui-kit/command-palette';
 import {
   ActionCatalogService,
-  CommandPaletteComponent,
   ContextMenuComponent,
   ContextMenuService,
   DataGridComponent,

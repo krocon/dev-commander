@@ -2,11 +2,8 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { DESKTOP_RUNTIME } from '@dev-commander/ui-kit';
 import { WebStudioPanelComponent } from './web-studio-panel.component';
-import {
-  WEB_STUDIO_BACKEND_API,
-  WebStudioBackendApi,
-  WebStudioService,
-} from './web-studio.service';
+import { WebStudioService } from './web-studio.service';
+import { WEB_STUDIO_BACKEND_API, WebStudioBackendApi } from './web-studio.models';
 
 function createFakeWebStudioBackend(): {
   backend: WebStudioBackendApi;
