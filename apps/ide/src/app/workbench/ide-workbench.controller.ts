@@ -1667,7 +1667,7 @@ export class IdeWorkbenchController {
     effect(() => {
       const bufferPath = this.activeEditorBuffer()?.path ?? '';
       const text = this.activeBufferText();
-      if (!bufferPath) {
+      if (!bufferPath || (this.backend.isDesktop && !text)) {
         return;
       }
       const normRoot = this.activeProjectRoot().replace(/\\/g, '/').replace(/\/+$/, '');
@@ -4468,14 +4468,38 @@ export class IdeWorkbenchController {
     this.lastRunMessage.set(`AI CLI launched: ${req.profile.label} (${req.program})`);
   }
 
+  private async resolveActiveBufferTextOnDemand(): Promise<string> {
+    const cached = this.activeBufferText();
+    if (cached) {
+      return cached;
+    }
+    const editor = this.editorRef();
+    if (!editor || typeof editor.getActiveBufferText !== 'function') {
+      return '';
+    }
+    try {
+      return await editor.getActiveBufferText();
+    } catch {
+      return '';
+    }
+  }
+
   onAiApplyDiff(req: AiCodeApplyRequest): void {
-    this.openCustomDiff({
-      leftLabel: `${this.activeFileDisplayName()} (Current)`,
-      rightLabel: `${this.activeFileDisplayName()} (AI Proposal)`,
-      leftContent: this.activeBufferText(),
-      rightContent: req.code,
-    });
-    this.toastService.show(`Reviewing AI diff (${req.language})`, { severity: 'info' });
+    const cached = this.activeBufferText();
+    const openDiff = (leftContent: string): void => {
+      this.openCustomDiff({
+        leftLabel: `${this.activeFileDisplayName()} (Current)`,
+        rightLabel: `${this.activeFileDisplayName()} (AI Proposal)`,
+        leftContent,
+        rightContent: req.code,
+      });
+      this.toastService.show(`Reviewing AI diff (${req.language})`, { severity: 'info' });
+    };
+    if (!cached && this.backend.isDesktop) {
+      void this.resolveActiveBufferTextOnDemand().then(openDiff);
+      return;
+    }
+    openDiff(cached);
   }
 
   onAiInsertCodeAtCaret(code: string): void {
@@ -4850,11 +4874,14 @@ export class IdeWorkbenchController {
           : `// ${node.path}\n// Open this file or run in desktop mode to compare disk contents.\n`;
       }
     }
+    const rightContent =
+      this.activeBufferText() ||
+      (this.backend.isDesktop ? await this.resolveActiveBufferTextOnDemand() : '');
     this.openCustomDiff({
       leftLabel: node.name,
       rightLabel: this.activeFileDisplayName(),
       leftContent: leftText,
-      rightContent: this.activeBufferText(),
+      rightContent,
       leftPath: node.path,
       rightPath: this.activeFileDisplayPath(),
     });
@@ -5814,9 +5841,22 @@ export class IdeWorkbenchController {
   }
 
   openCreateGistModal(fileName: string, content: string): void {
-    this.gistTargetFileName.set(fileName || this.activeFileDisplayName());
-    this.gistTargetContent.set(content || this.activeBufferText());
+    const targetName = fileName || this.activeFileDisplayName();
+    const initialContent = content || this.activeBufferText();
+    this.gistTargetFileName.set(targetName);
+    this.gistTargetContent.set(initialContent);
     this.createGistDialogOpen.set(true);
+    if (!initialContent && this.backend.isDesktop) {
+      void this.resolveActiveBufferTextOnDemand().then((live) => {
+        if (
+          this.createGistDialogOpen() &&
+          this.gistTargetFileName() === targetName &&
+          !this.gistTargetContent()
+        ) {
+          this.gistTargetContent.set(live);
+        }
+      });
+    }
   }
 
   openHistoryLabelModal(path: string): void {
@@ -6901,13 +6941,41 @@ export class IdeWorkbenchController {
 
   readonly activeEditorSelectionOrLine = computed<string>(() => {
     const frame = this.activeEditorFrame();
-    const fullText = this.activeBufferText();
-    if (!frame || !fullText) {
+    if (!frame) {
       return '';
     }
-    const lines = fullText.split('\n');
-    const caretLine = lines[Math.max(0, frame.caret.line - 1)] ?? '';
-    return caretLine;
+    const fullText = this.activeBufferText();
+    if (fullText) {
+      const lines = fullText.split('\n');
+      const caretLine = lines[Math.max(0, frame.caret.line - 1)] ?? '';
+      return caretLine;
+    }
+    const primary = frame.carets[0];
+    if (
+      primary &&
+      (primary.anchor.line !== primary.head.line || primary.anchor.column !== primary.head.column)
+    ) {
+      const forward =
+        primary.anchor.line < primary.head.line ||
+        (primary.anchor.line === primary.head.line && primary.anchor.column <= primary.head.column);
+      const start = forward ? primary.anchor : primary.head;
+      const end = forward ? primary.head : primary.anchor;
+      const selected: string[] = [];
+      for (const fl of frame.lines) {
+        if (fl.lineNumber < start.line || fl.lineNumber > end.line) continue;
+        const sCol =
+          fl.lineNumber === start.line ? Math.max(0, start.column - 1 - frame.firstCol) : 0;
+        const eCol =
+          fl.lineNumber === end.line
+            ? Math.max(sCol, end.column - 1 - frame.firstCol)
+            : fl.text.length;
+        selected.push(fl.text.slice(sCol, eCol));
+      }
+      if (selected.length > 0) {
+        return selected.join('\n');
+      }
+    }
+    return frame.lines.find((l) => l.lineNumber === frame.caret.line)?.text ?? '';
   });
 
   readonly activeEditorFirstDiagnosticText = computed<string | null>(() => {

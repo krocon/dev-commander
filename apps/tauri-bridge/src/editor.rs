@@ -47,7 +47,8 @@ pub struct EditorDerivedHub {
     senders: Mutex<HashMap<String, broadcast::Sender<EditorDerivedEvent>>>,
     windows: Mutex<HashMap<String, (usize, usize, usize, usize)>>,
     generations: Mutex<HashMap<String, Arc<AtomicU64>>>,
-    active_relays: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    active_relays: Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
+    next_subscription_id: AtomicU64,
     active_relay_count: Arc<AtomicUsize>,
 }
 
@@ -63,18 +64,23 @@ impl EditorDerivedHub {
         tx.subscribe()
     }
 
-    pub fn spawn_relay<F>(&self, pane_key: &str, buffer_id: &str, mut send_fn: F)
+    pub fn spawn_relay<F>(&self, pane_key: &str, buffer_id: &str, mut send_fn: F) -> u64
     where
         F: FnMut(EditorDerivedEvent) -> bool + Send + 'static,
     {
         let mut rx = self.subscribe(buffer_id);
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+        let sub_id = self
+            .next_subscription_id
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
         {
             let mut relays = self
                 .active_relays
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(prev_cancel) = relays.insert(pane_key.to_owned(), cancel_tx) {
+            if let Some((_, prev_cancel)) = relays.insert(pane_key.to_owned(), (sub_id, cancel_tx))
+            {
                 let _ = prev_cancel.send(());
             }
         }
@@ -98,14 +104,24 @@ impl EditorDerivedHub {
                 }
             }
         });
+        sub_id
     }
 
-    pub fn unsubscribe_pane(&self, pane_key: &str) {
-        if let Ok(mut relays) = self.active_relays.lock()
-            && let Some(cancel_tx) = relays.remove(pane_key)
-        {
-            let _ = cancel_tx.send(());
+    pub fn unsubscribe_pane(&self, pane_key: &str, expected_subscription_id: Option<u64>) -> bool {
+        if let Ok(mut relays) = self.active_relays.lock() {
+            if let Some(expected) = expected_subscription_id
+                && relays
+                    .get(pane_key)
+                    .is_some_and(|(active_id, _)| *active_id != expected)
+            {
+                return false;
+            }
+            if let Some((_, cancel_tx)) = relays.remove(pane_key) {
+                let _ = cancel_tx.send(());
+                return true;
+            }
         }
+        false
     }
 
     #[cfg(test)]
@@ -543,7 +559,7 @@ pub async fn editor_subscribe_derived(
     window: Option<FrameWindowArgs>,
     channel: Channel<EditorDerivedEvent>,
     state: State<'_, StandaloneBridgeState>,
-) -> DcResult<()> {
+) -> DcResult<u64> {
     if state.editors.get(&buffer_id).is_none() {
         return Err(DcError::new(
             DcErrorCode::NotFound,
@@ -556,7 +572,7 @@ pub async fn editor_subscribe_derived(
         .unwrap_or("primary")
         .to_owned();
     record_window(&state.derived_hub, &buffer_id, window.as_ref());
-    state
+    let subscription_id = state
         .derived_hub
         .spawn_relay(&pane_key, &buffer_id, move |event| {
             channel.send(event).is_ok()
@@ -567,16 +583,19 @@ pub async fn editor_subscribe_derived(
         buffer_id,
         true,
     );
-    Ok(())
+    Ok(subscription_id)
 }
 
 #[tauri::command]
 pub async fn editor_unsubscribe_derived(
     view_id: Option<String>,
+    subscription_id: Option<u64>,
     state: State<'_, StandaloneBridgeState>,
 ) -> DcResult<()> {
     let pane_key = view_id.as_deref().unwrap_or("primary");
-    state.derived_hub.unsubscribe_pane(pane_key);
+    let _ = state
+        .derived_hub
+        .unsubscribe_pane(pane_key, subscription_id);
     Ok(())
 }
 
@@ -1643,16 +1662,52 @@ mod tests {
     #[tokio::test]
     async fn standalone_derived_hub_20x_resubscribe_and_unsubscribe_leaves_zero_leaked_tasks() {
         let hub = EditorDerivedHub::default();
+        let mut last_sub = 0_u64;
         for i in 0..20_usize {
             let buf_id = format!("buf-{i}");
-            hub.spawn_relay("primary", &buf_id, |_| true);
+            last_sub = hub.spawn_relay("primary", &buf_id, |_| true);
             tokio::task::yield_now().await;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(hub.active_relay_count(), 1);
 
-        hub.unsubscribe_pane("primary");
+        assert!(hub.unsubscribe_pane("primary", Some(last_sub)));
         tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(hub.active_relay_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn standalone_derived_hub_stale_unsubscribe_from_tab_a_does_not_cancel_tab_b() {
+        let hub = EditorDerivedHub::default();
+        let received_b = Arc::new(AtomicUsize::new(0));
+        let recv_b_clone = Arc::clone(&received_b);
+
+        let sub_a = hub.spawn_relay("primary", "buf-a", |_| true);
+        let sub_b = hub.spawn_relay("primary", "buf-b", move |_| {
+            recv_b_clone.fetch_add(1, Ordering::AcqRel);
+            true
+        });
+        assert_ne!(sub_a, sub_b);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(hub.active_relay_count(), 1);
+
+        assert!(!hub.unsubscribe_pane("primary", Some(sub_a)));
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(hub.active_relay_count(), 1);
+
+        hub.send(
+            "buf-b",
+            EditorDerivedEvent::MinimapUpdated {
+                buffer_id: "buf-b".to_owned(),
+                document_revision: 1,
+                lines: vec!["line 1".to_owned()],
+            },
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(received_b.load(Ordering::Acquire), 1);
+
+        assert!(hub.unsubscribe_pane("primary", Some(sub_b)));
+        tokio::time::sleep(Duration::from_millis(15)).await;
         assert_eq!(hub.active_relay_count(), 0);
     }
 }

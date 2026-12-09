@@ -637,7 +637,7 @@ export class TauriEditorBackend implements EditorBackendApi {
     const effectiveWindow = window
       ? { ...window, viewId: 'primary' as const }
       : this.getWindow(bufferId, 'primary');
-    await invokeCommand<void>('editor_subscribe_derived', {
+    const subscriptionId = await invokeCommand<number>('editor_subscribe_derived', {
       bufferId,
       window: effectiveWindow,
       channel,
@@ -647,6 +647,7 @@ export class TauriEditorBackend implements EditorBackendApi {
       closed = true;
       void invokeCommand<void>('editor_unsubscribe_derived', {
         viewId: effectiveWindow.viewId,
+        subscriptionId,
       }).catch(() => undefined);
     };
   }

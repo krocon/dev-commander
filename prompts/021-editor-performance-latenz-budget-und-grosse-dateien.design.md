@@ -146,11 +146,6 @@ pub enum EditorDerivedEvent {
         first_line: usize,
         spans: Vec<Vec<FrameSpan>>,
     },
-    DiagnosticsUpdated {
-        buffer_id: String,
-        document_revision: u64,
-        count: usize,
-    },
 }
 ```
 

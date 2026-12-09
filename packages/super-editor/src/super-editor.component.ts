@@ -255,7 +255,7 @@ const IS_MAC =
     '[attr.data-screen-reader]': 'screenReaderMode()',
     '[attr.data-tag-tree]': 'tagTreeHighlighting()',
     '[class.se-ligatures]': 'fontLigatures()',
-    '[class.se-word-wrap]': 'wordWrap()',
+    '[class.se-word-wrap]': 'effectiveWordWrap()',
     '[class.se-unfocused]': '!editorFocused()',
     '[class.se-dim-inactive]': 'dimInactivePane() && !editorFocused()',
     '[class.se-readonly]': 'readOnly()',
@@ -686,7 +686,7 @@ const IS_MAC =
 
                     <div
                       class="se-code-line"
-                      [class.se-code-wrapped]="wordWrap()"
+                      [class.se-code-wrapped]="effectiveWordWrap()"
                       [attr.data-line]="line.lineNumber"
                       (pointerdown)="onCodeLinePointerDown($event, line, 'primary')"
                     >
@@ -1160,7 +1160,7 @@ const IS_MAC =
                           </div>
                           <div
                             class="se-code-line"
-                            [class.se-code-wrapped]="wordWrap()"
+                            [class.se-code-wrapped]="effectiveWordWrap()"
                             [attr.data-line]="line.lineNumber"
                             (pointerdown)="onCodeLinePointerDown($event, line, 'secondary')"
                           >
@@ -6588,7 +6588,19 @@ export class SuperEditorComponent {
     const frame = this.primaryFrame();
     if (!frame) return;
     const reqSeq = ++this.completionQuerySeq;
-    const text = await this.ensureIntelligenceText(true);
+    // For automatic typing popups when LSP/viewport context is available, derive line-aligned
+    // text from the current ViewportFrame instead of issuing a full-document `editor_get_text` IPC.
+    const canUseViewportContext =
+      options?.triggerKind === 1 &&
+      !options?.smartMode &&
+      !this.activeBufferFullText() &&
+      Boolean(this.intelligence.provideCompletionList) &&
+      frame.firstCol === 0 &&
+      (frame.foldedLineStarts?.length ?? 0) === 0 &&
+      frame.lines.length > 0;
+    const text = canUseViewportContext
+      ? '\n'.repeat(Math.max(0, frame.firstLine - 1)) + frame.lines.map((l) => l.text).join('\n')
+      : await this.ensureIntelligenceText(true);
     const curLine = text.split('\n')[frame.caret.line - 1] ?? '';
     const before = curLine.slice(0, frame.caret.column - 1);
     const prefixMatch = /([@A-Za-z0-9_$.]*)$/.exec(before);

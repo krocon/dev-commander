@@ -299,6 +299,7 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const derivedFixture = RUST_IPC_CONTRACT_FIXTURES.editor
       .derivedEvent satisfies EditorDerivedEvent;
 
+    let unsubPayload: Record<string, unknown> | undefined;
     mockTauri((cmd, args, emitChannel) => {
       if (cmd === 'editor_list_buffers') return [summary];
       if (cmd === 'editor_get_frame') return frameFixture;
@@ -307,9 +308,12 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
         if (ch && typeof ch.id === 'number') {
           emitChannel(ch.id, derivedFixture);
         }
+        return 42;
+      }
+      if (cmd === 'editor_unsubscribe_derived') {
+        unsubPayload = args;
         return null;
       }
-      if (cmd === 'editor_unsubscribe_derived') return null;
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
@@ -331,6 +335,7 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(received).toHaveLength(1);
     expect((received[0] as EditorDerivedEvent).kind).toBe('minimapUpdated');
     unsub();
+    expect(unsubPayload).toEqual({ viewId: 'primary', subscriptionId: 42 });
   });
 
   it('3. TauriDiffBackend deserializes real Rust FullDiffResult and MergeResult', async () => {
