@@ -208,7 +208,12 @@ where
     match target {
         RemoteTargetSpec::DirectStdio { server_binary, .. } => {
             on_progress("detect", "Resolving local dc-server binary...".to_string());
-            let bin = resolve_local_dc_server_binary(server_binary.as_deref())?;
+            let bin_override = server_binary.clone();
+            let bin = tokio::task::spawn_blocking(move || {
+                resolve_local_dc_server_binary(bin_override.as_deref())
+            })
+            .await
+            .map_err(|err| DcError::new(DcErrorCode::Internal, err.to_string()))??;
             let bin_clone = bin.clone();
             let sha256 = tokio::task::spawn_blocking(move || compute_sha256_file(&bin_clone))
                 .await
@@ -298,8 +303,13 @@ where
             let probe_lines: Vec<&str> = probe_out.lines().map(str::trim).collect();
             let mut upgraded_from: Option<String> = None;
 
-            let local_bin_res =
-                resolve_local_server_binary_for_platform(config_dir, &platform, None);
+            let cfg_clone = config_dir.to_path_buf();
+            let plat_clone = platform.clone();
+            let local_bin_res = tokio::task::spawn_blocking(move || {
+                resolve_local_server_binary_for_platform(&cfg_clone, &plat_clone, None)
+            })
+            .await
+            .map_err(|err| DcError::new(DcErrorCode::Internal, err.to_string()))?;
             if !force_upgrade && probe_lines.first().copied() == Some("PRESENT") {
                 let remote_ver = probe_lines
                     .get(1)

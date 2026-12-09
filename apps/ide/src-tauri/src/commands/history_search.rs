@@ -110,9 +110,7 @@ pub async fn workspace_replace_in_files(
     selected_files: Option<Vec<String>>,
 ) -> DcResult<ReplaceSummary> {
     if let Some(conn) = crate::backend_connection::current_remote_connection() {
-        if let Some(uri) = conn.active_remote_trust_uri() {
-            require_trusted_workspace(std::path::Path::new(&uri))?;
-        }
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
         return crate::remote_routing::remote_call_conn(
             &conn,
             "search.replace",

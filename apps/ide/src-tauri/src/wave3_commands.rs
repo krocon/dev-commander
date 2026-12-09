@@ -298,7 +298,7 @@ pub async fn security_trust_folder(
         .await
         .map_err(join_err)??;
     if let Some(conn) = crate::backend_connection::current_remote_connection() {
-        conn.sync_remote_trust(&folder_path, true).await;
+        conn.sync_remote_trust(&folder_path).await;
     }
     Ok(updated)
 }
@@ -311,7 +311,7 @@ pub async fn security_revoke_trust(folder_path: String) -> DcResult<WorkspaceTru
         .await
         .map_err(join_err)??;
     if let Some(conn) = crate::backend_connection::current_remote_connection() {
-        conn.sync_remote_trust(&folder_path, false).await;
+        conn.sync_remote_trust(&folder_path).await;
     }
     Ok(updated)
 }

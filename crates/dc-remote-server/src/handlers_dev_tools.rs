@@ -7,7 +7,7 @@ use dc_debug::{detect_debug_adapters_with_adapters_dir, load_workspace_launch_co
 use dc_git::{CommitFilter, GitRepo};
 use dc_lsp::{
     CustomLspServerSpec, LocationQueryKind, LspCompletionContext, LspPosition, LspServerKind,
-    detect_language_servers_for_trust, path_to_file_uri,
+    detect_language_servers_for_trust, file_uri_to_path, path_to_file_uri,
 };
 use dc_shell::{ShellSignal, SpawnShellRequest, detect_profiles};
 use dc_test::{
@@ -377,10 +377,14 @@ async fn handle_lsp_list_statuses(state: &Arc<RemoteServerState>) -> DcResult<Va
     Ok(statuses)
 }
 
-fn spawn_lsp_event_relay(
-    state: &Arc<RemoteServerState>,
-    mut rx: broadcast::Receiver<dc_lsp::LspEvent>,
-) {
+fn ensure_lsp_event_relay(state: &Arc<RemoteServerState>) {
+    if state
+        .lsp_relay_started
+        .swap(true, std::sync::atomic::Ordering::AcqRel)
+    {
+        return;
+    }
+    let mut rx = state.lsp.subscribe();
     let st = Arc::clone(state);
     tokio::spawn(async move {
         loop {
@@ -404,7 +408,7 @@ async fn handle_lsp_start_server(state: &Arc<RemoteServerState>, params: Value) 
             .map_err(|err| DcError::new(DcErrorCode::InvalidInput, err.to_string()))?;
     let root = state.workspace_root();
     let status = state.lsp.start_server_with_trust(&root, kind, true).await?;
-    spawn_lsp_event_relay(state, state.lsp.subscribe());
+    ensure_lsp_event_relay(state);
     serde_json::to_value(status).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
 }
 
@@ -420,8 +424,7 @@ async fn handle_lsp_start_custom_server(
         .lsp
         .start_custom_server_with_trust(&spec, &root, true)
         .await?;
-    let rx = state.lsp.subscribe();
-    spawn_lsp_event_relay(state, rx);
+    ensure_lsp_event_relay(state);
     serde_json::to_value(status).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
 }
 
@@ -433,18 +436,49 @@ async fn handle_lsp_stop_server(state: &Arc<RemoteServerState>, params: Value) -
     Ok(json!({ "ok": true }))
 }
 
+async fn resolve_confined_uri(
+    state: &Arc<RemoteServerState>,
+    raw_uri_or_path: String,
+    is_uri: bool,
+) -> DcResult<String> {
+    let st = Arc::clone(state);
+    tokio::task::spawn_blocking(move || -> DcResult<String> {
+        let raw_path = if is_uri {
+            let decoded = file_uri_to_path(&raw_uri_or_path).ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::PermissionDenied,
+                    format!("Unsupported or invalid LSP document URI: {raw_uri_or_path}"),
+                )
+            })?;
+            decoded.to_string_lossy().into_owned()
+        } else {
+            raw_uri_or_path
+        };
+        let confined = st.resolve_confined(&raw_path)?;
+        Ok(path_to_file_uri(&confined))
+    })
+    .await
+    .map_err(join_err)?
+}
+
 async fn handle_lsp_diagnostics(state: &Arc<RemoteServerState>, params: Value) -> DcResult<Value> {
-    let uri = params
+    let uri = if let Some(raw_uri) = params
         .get("uri")
         .and_then(Value::as_str)
-        .map(String::from)
-        .or_else(|| {
-            params
-                .get("path")
-                .and_then(Value::as_str)
-                .and_then(|p| state.resolve_confined(p).ok())
-                .map(|p| path_to_file_uri(&p))
-        });
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(resolve_confined_uri(state, raw_uri.to_string(), true).await?)
+    } else if let Some(raw_path) = params
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(resolve_confined_uri(state, raw_path.to_string(), false).await?)
+    } else {
+        None
+    };
     let diags = match uri {
         Some(ref u) => state.lsp.diagnostics_for_uri(u),
         None => state.lsp.all_diagnostics(),
@@ -452,22 +486,24 @@ async fn handle_lsp_diagnostics(state: &Arc<RemoteServerState>, params: Value) -
     serde_json::to_value(diags).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
 }
 
-fn resolve_uri_from_params(state: &RemoteServerState, params: &Value) -> DcResult<String> {
+async fn resolve_uri_from_params(
+    state: &Arc<RemoteServerState>,
+    params: &Value,
+) -> DcResult<String> {
     if let Some(uri) = params
         .get("uri")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return Ok(uri.to_string());
+        return resolve_confined_uri(state, uri.to_string(), true).await;
     }
     let path = required_str(params, "path")?;
-    let resolved = state.resolve_confined(&path)?;
-    Ok(path_to_file_uri(&resolved))
+    resolve_confined_uri(state, path, false).await
 }
 
 async fn handle_lsp_hover(state: &Arc<RemoteServerState>, params: Value) -> DcResult<Value> {
-    let uri = resolve_uri_from_params(state, &params)?;
+    let uri = resolve_uri_from_params(state, &params).await?;
     let pos: LspPosition =
         serde_json::from_value(params.get("position").cloned().unwrap_or(Value::Null))
             .map_err(|err| DcError::new(DcErrorCode::InvalidInput, err.to_string()))?;
@@ -477,7 +513,7 @@ async fn handle_lsp_hover(state: &Arc<RemoteServerState>, params: Value) -> DcRe
 }
 
 async fn handle_lsp_completion(state: &Arc<RemoteServerState>, params: Value) -> DcResult<Value> {
-    let uri = resolve_uri_from_params(state, &params)?;
+    let uri = resolve_uri_from_params(state, &params).await?;
     let pos: LspPosition =
         serde_json::from_value(params.get("position").cloned().unwrap_or(Value::Null))
             .map_err(|err| DcError::new(DcErrorCode::InvalidInput, err.to_string()))?;
@@ -494,7 +530,7 @@ async fn handle_lsp_locations(
     params: Value,
     kind: LocationQueryKind,
 ) -> DcResult<Value> {
-    let uri = resolve_uri_from_params(state, &params)?;
+    let uri = resolve_uri_from_params(state, &params).await?;
     let pos: LspPosition =
         serde_json::from_value(params.get("position").cloned().unwrap_or(Value::Null))
             .map_err(|err| DcError::new(DcErrorCode::InvalidInput, err.to_string()))?;
@@ -507,14 +543,14 @@ async fn handle_lsp_document_symbols(
     state: &Arc<RemoteServerState>,
     params: Value,
 ) -> DcResult<Value> {
-    let uri = resolve_uri_from_params(state, &params)?;
+    let uri = resolve_uri_from_params(state, &params).await?;
     state.lsp.ensure_document_synced(&uri, None);
     let syms = state.lsp.document_symbols(&uri, None).await?;
     serde_json::to_value(syms).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
 }
 
 async fn handle_lsp_format(state: &Arc<RemoteServerState>, params: Value) -> DcResult<Value> {
-    let uri = resolve_uri_from_params(state, &params)?;
+    let uri = resolve_uri_from_params(state, &params).await?;
     let tab_size = params.get("tabSize").and_then(Value::as_u64).unwrap_or(2) as u32;
     let insert_spaces = params
         .get("insertSpaces")

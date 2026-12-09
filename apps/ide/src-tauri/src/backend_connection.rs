@@ -254,27 +254,6 @@ impl BackendConnectionManager {
         self.active_session().map(|s| s.trust_uri())
     }
 
-    /// Returns the active trust target path (`remote://...` when remote, else local workspace root).
-    pub fn effective_trust_target(&self, local_workspace: Option<PathBuf>) -> Option<PathBuf> {
-        if let Some(uri) = self.active_remote_trust_uri() {
-            return Some(PathBuf::from(uri));
-        }
-        local_workspace
-    }
-
-    /// Resolves caller-supplied `explicit_root` for Workspace Trust checks.
-    ///
-    /// When local, preserves caller path verbatim. When connected remotely, non-`remote://`
-    /// host paths (which belong to the confined remote filesystem) defer to the active
-    /// `remote://...` trust URI so Remote Workspace Trust is enforced consistently.
-    pub fn effective_explicit_trust_target(&self, explicit_root: Option<&str>) -> Option<PathBuf> {
-        let trimmed = explicit_root.map(str::trim).filter(|s| !s.is_empty())?;
-        if self.is_remote() && !dc_core::is_remote_trust_uri(trimmed) {
-            return None;
-        }
-        Some(PathBuf::from(trimmed))
-    }
-
     #[cfg(test)]
     pub fn active_label(&self) -> Option<String> {
         self.active_session().map(|s| s.label())
@@ -444,9 +423,16 @@ impl BackendConnectionManager {
         } else {
             match &target {
                 RemoteTargetSpec::DirectStdio { server_binary, .. } => {
-                    resolve_local_dc_server_binary(server_binary.as_deref())?
-                        .to_string_lossy()
-                        .into_owned()
+                    let bin_override = server_binary.clone();
+                    tokio::task::spawn_blocking(move || {
+                        resolve_local_dc_server_binary(bin_override.as_deref())
+                    })
+                    .await
+                    .map_err(|err| {
+                        DcError::new(DcErrorCode::Internal, format!("task join error: {err}"))
+                    })??
+                    .to_string_lossy()
+                    .into_owned()
                 }
                 RemoteTargetSpec::Ssh {
                     remote_server_path, ..
@@ -780,23 +766,26 @@ impl BackendConnectionManager {
         status
     }
 
-    /// Propagates trust updates (e.g. `security_revoke_trust`) to an active remote `dc-server`.
-    pub async fn sync_remote_trust(&self, target_uri: &str, trusted: bool) {
+    /// Recomputes effective Workspace Trust for the active remote workspace from the authoritative
+    /// trust store (respecting parent inheritance & explicit restrictions) and propagates it to `dc-server`.
+    pub async fn sync_remote_trust(&self, _changed_uri: &str) {
         let Some(sess) = self.active_session() else {
             return;
         };
         let active_uri = sess.trust_uri();
-        if !dc_core::remote_trust_uri_is_same_or_descendant(&active_uri, target_uri)
-            && !dc_core::remote_trust_uri_is_same_or_descendant(target_uri, &active_uri)
-        {
-            return;
-        }
+        let trust_dir = crate::trust::trust_store_dir();
+        let check_uri = active_uri.clone();
+        let effective_trusted = tokio::task::spawn_blocking(move || {
+            dc_core::require_trusted_workspace_in(&trust_dir, Path::new(&check_uri)).is_ok()
+        })
+        .await
+        .unwrap_or(false);
         if let Ok(mut m) = sess.meta.write() {
-            m.workspace_trusted = trusted;
+            m.workspace_trusted = effective_trusted;
         }
         if let Ok(client) = sess.active_client().await {
             let _ = client
-                .request::<Value>("sys.set_trust", json!({ "trusted": trusted }))
+                .request::<Value>("sys.set_trust", json!({ "trusted": effective_trusted }))
                 .await;
         }
         self.emit_lifecycle(RemoteLifecycleEvent::StateChanged {
@@ -855,10 +844,7 @@ mod tests {
         assert_eq!(mgr.mode(), BackendConnectionMode::Local);
         assert!(!mgr.is_remote());
         assert_eq!(mgr.status_dto().kind, RemoteTargetKind::Local);
-        assert_eq!(
-            mgr.effective_trust_target(Some(PathBuf::from("/local/ws"))),
-            Some(PathBuf::from("/local/ws"))
-        );
+        assert_eq!(mgr.active_remote_trust_uri(), None);
 
         mgr.set_remote_descriptor(
             "remote://ssh/devbox/srv/app".to_string(),
@@ -868,15 +854,10 @@ mod tests {
         assert_eq!(mgr.mode(), BackendConnectionMode::Remote);
         assert!(mgr.is_remote());
         assert_eq!(
-            mgr.effective_trust_target(Some(PathBuf::from("/local/ws"))),
-            Some(PathBuf::from("remote://ssh/devbox/srv/app"))
+            mgr.active_remote_trust_uri().as_deref(),
+            Some("remote://ssh/devbox/srv/app")
         );
         assert_eq!(mgr.active_label().as_deref(), Some("SSH: devbox"));
-        assert_eq!(mgr.effective_explicit_trust_target(Some("/srv/app")), None);
-        assert_eq!(
-            mgr.effective_explicit_trust_target(Some("remote://ssh/devbox/srv/app")),
-            Some(PathBuf::from("remote://ssh/devbox/srv/app"))
-        );
 
         mgr.reset_to_local();
         assert_eq!(mgr.mode(), BackendConnectionMode::Local);

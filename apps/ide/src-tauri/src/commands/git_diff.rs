@@ -27,9 +27,7 @@ pub async fn diff_merge_three_way(
 #[tauri::command]
 pub async fn git_status(repo_path: String) -> DcResult<GitStatusSummary> {
     if let Some(conn) = crate::backend_connection::current_remote_connection() {
-        if let Some(uri) = conn.active_remote_trust_uri() {
-            require_trusted_workspace(std::path::Path::new(&uri))?;
-        }
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
         return crate::remote_routing::remote_call_conn(&conn, "git.status", serde_json::json!({}))
             .await;
     }
@@ -48,9 +46,7 @@ pub async fn git_log_graph(
     filter: Option<CommitFilter>,
 ) -> DcResult<Vec<CommitGraphRow>> {
     if let Some(conn) = crate::backend_connection::current_remote_connection() {
-        if let Some(uri) = conn.active_remote_trust_uri() {
-            require_trusted_workspace(std::path::Path::new(&uri))?;
-        }
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
         return crate::remote_routing::remote_call_conn(
             &conn,
             "git.log_graph",
@@ -70,9 +66,7 @@ pub async fn git_log_graph(
 #[tauri::command]
 pub async fn git_branches(repo_path: String) -> DcResult<Vec<BranchRef>> {
     if let Some(conn) = crate::backend_connection::current_remote_connection() {
-        if let Some(uri) = conn.active_remote_trust_uri() {
-            require_trusted_workspace(std::path::Path::new(&uri))?;
-        }
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
         return crate::remote_routing::remote_call_conn(
             &conn,
             "git.branches",
@@ -179,9 +173,7 @@ pub async fn git_merge_branch(repo_path: String, branch: String) -> DcResult<Mer
 #[tauri::command]
 pub async fn git_stage_file(repo_path: String, file_path: String) -> DcResult<()> {
     if let Some(conn) = crate::backend_connection::current_remote_connection() {
-        if let Some(uri) = conn.active_remote_trust_uri() {
-            require_trusted_workspace(std::path::Path::new(&uri))?;
-        }
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
         let _: serde_json::Value = crate::remote_routing::remote_call_conn(
             &conn,
             "git.stage",
@@ -202,9 +194,7 @@ pub async fn git_stage_file(repo_path: String, file_path: String) -> DcResult<()
 #[tauri::command]
 pub async fn git_unstage_file(repo_path: String, file_path: String) -> DcResult<()> {
     if let Some(conn) = crate::backend_connection::current_remote_connection() {
-        if let Some(uri) = conn.active_remote_trust_uri() {
-            require_trusted_workspace(std::path::Path::new(&uri))?;
-        }
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
         let _: serde_json::Value = crate::remote_routing::remote_call_conn(
             &conn,
             "git.unstage",
@@ -230,9 +220,7 @@ pub async fn git_commit(
     sign: Option<bool>,
 ) -> DcResult<String> {
     if let Some(conn) = crate::backend_connection::current_remote_connection() {
-        if let Some(uri) = conn.active_remote_trust_uri() {
-            require_trusted_workspace(std::path::Path::new(&uri))?;
-        }
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
         return crate::remote_routing::remote_call_conn(
             &conn,
             "git.commit",

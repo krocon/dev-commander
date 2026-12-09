@@ -6,7 +6,7 @@
 
 use crate::commands::{BackendState, app_config_dir};
 use crate::remote_routing::new_session_tunnel_manager;
-use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
+use crate::trust::require_trusted_workspace;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_remote::{
     RemoteBootstrapReport, RemoteConnectRequest, RemoteConnectionStatusDto, RemoteDirEntry,
@@ -91,7 +91,10 @@ pub async fn remote_bootstrap_server(
 ) -> DcResult<RemoteBootstrapReport> {
     let normalized = validate_remote_path(&remote_path)?;
     let trust_uri = target.trust_uri(&normalized)?;
-    require_trusted_workspace(Path::new(&trust_uri))?;
+    let check_uri = trust_uri.clone();
+    tokio::task::spawn_blocking(move || require_trusted_workspace(Path::new(&check_uri)))
+        .await
+        .map_err(join_err)??;
 
     let dir = app_config_dir();
     let conn = state.connection.clone();
@@ -116,7 +119,10 @@ pub async fn remote_connect_workspace(
 ) -> DcResult<RemoteConnectionStatusDto> {
     let normalized = validate_remote_path(&request.remote_path)?;
     let trust_uri = request.target.trust_uri(&normalized)?;
-    require_trusted_workspace(Path::new(&trust_uri))?;
+    let check_uri = trust_uri.clone();
+    tokio::task::spawn_blocking(move || require_trusted_workspace(Path::new(&check_uri)))
+        .await
+        .map_err(join_err)??;
 
     let dir = app_config_dir();
     state
@@ -142,7 +148,9 @@ pub async fn remote_reconnect_workspace(
             "No remote workspace session is active",
         ));
     };
-    require_trusted_workspace(Path::new(&trust_uri))?;
+    tokio::task::spawn_blocking(move || require_trusted_workspace(Path::new(&trust_uri)))
+        .await
+        .map_err(join_err)??;
     let dir = app_config_dir();
     state.connection.reconnect_active_remote(&dir).await
 }
@@ -165,7 +173,9 @@ pub async fn remote_browse_host_dirs(
         validate_remote_path(&raw_path)?
     };
     let trust_uri = target.trust_uri(&check_path)?;
-    require_trusted_workspace(Path::new(&trust_uri))?;
+    tokio::task::spawn_blocking(move || require_trusted_workspace(Path::new(&trust_uri)))
+        .await
+        .map_err(join_err)??;
 
     // Fast path: if already connected to the same target authority, ask dc-server directly!
     if let Some(sess) = state.connection.active_session()
@@ -249,13 +259,16 @@ pub async fn remote_forward_port(
     process_name: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<RemotePortForwardInfo> {
-    require_trusted_workspace_or_active(None, &state)?;
     let Some(sess) = state.connection.active_session() else {
         return Err(DcError::new(
             DcErrorCode::InvalidInput,
             "Connect to a remote workspace before forwarding ports",
         ));
     };
+    let trust_uri = sess.trust_uri();
+    tokio::task::spawn_blocking(move || require_trusted_workspace(Path::new(&trust_uri)))
+        .await
+        .map_err(join_err)??;
     let target = sess.target();
     let pf = sess.port_forwards();
     let proc_label = process_name.unwrap_or_else(|| "manual-forward".to_string());

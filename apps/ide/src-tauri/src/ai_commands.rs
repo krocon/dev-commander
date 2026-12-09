@@ -1112,7 +1112,11 @@ pub async fn ai_agent_run(
     state: State<'_, BackendState>,
 ) -> DcResult<LiveAgentSessionResult> {
     let ws_path = PathBuf::from(&workspace_root);
-    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
+    if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
+    } else {
+        require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
+    }
 
     let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);

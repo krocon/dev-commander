@@ -269,9 +269,8 @@ pub async fn acp_start_session(
     on_event: Channel<AcpEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<AcpSessionInfo> {
-    require_trusted_workspace_or_active(Some(&request.workspace_root), &state)?;
-
     if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         return crate::remote_routing::remote_acp_start_session(
             &state,
             session_id,
@@ -282,6 +281,7 @@ pub async fn acp_start_session(
         )
         .await;
     }
+    require_trusted_workspace_or_active(Some(&request.workspace_root), &state)?;
 
     let sid = session_id.trim().to_string();
     if sid.is_empty() {
@@ -353,13 +353,14 @@ pub async fn acp_send_prompt(
     attachments: Option<Vec<AcpPromptAttachment>>,
     state: State<'_, BackendState>,
 ) -> DcResult<AcpPromptTurnResult> {
-    let session_ws = session_workspace_root(&session_id, &state).await;
-    require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     let list = attachments.unwrap_or_default();
     if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         return crate::remote_routing::remote_acp_send_prompt(&state, &session_id, &prompt, &list)
             .await;
     }
+    let session_ws = session_workspace_root(&session_id, &state).await;
+    require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     state
         .acp_manager
         .send_prompt(&session_id, &prompt, &list)
@@ -434,9 +435,8 @@ pub async fn acp_set_mode(
     mode_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<AcpSessionInfo> {
-    let session_ws = session_workspace_root(&session_id, &state).await;
-    require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         return crate::remote_routing::remote_call(
             &state,
             "acp.set_mode",
@@ -444,6 +444,8 @@ pub async fn acp_set_mode(
         )
         .await;
     }
+    let session_ws = session_workspace_root(&session_id, &state).await;
+    require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     state.acp_manager.set_mode(&session_id, mode_id).await
 }
 
@@ -455,9 +457,8 @@ pub async fn acp_set_config_option(
     is_boolean: Option<bool>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<AcpConfigOption>> {
-    let session_ws = session_workspace_root(&session_id, &state).await;
-    require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         return crate::remote_routing::remote_call(
             &state,
             "acp.set_config_option",
@@ -470,6 +471,8 @@ pub async fn acp_set_config_option(
         )
         .await;
     }
+    let session_ws = session_workspace_root(&session_id, &state).await;
+    require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     state
         .acp_manager
         .set_config_option(&session_id, config_id, value, is_boolean)

@@ -45,7 +45,7 @@ pub async fn dispatch_fs_search(
             state.set_trusted(trusted);
             Ok(Some(json!({ "trusted": state.is_trusted() })))
         }
-        "sys.list_dirs" => Ok(Some(handle_list_dirs(params).await?)),
+        "sys.list_dirs" => Ok(Some(handle_list_dirs(state, params).await?)),
         "sys.shutdown" => {
             state
                 .shutdown_requested
@@ -102,7 +102,8 @@ async fn handle_handshake(state: &Arc<RemoteServerState>, params: Value) -> DcRe
     }))
 }
 
-async fn handle_list_dirs(params: Value) -> DcResult<Value> {
+async fn handle_list_dirs(state: &Arc<RemoteServerState>, params: Value) -> DcResult<Value> {
+    state.require_trusted("sys.list_dirs")?;
     let raw_path = params
         .get("path")
         .and_then(Value::as_str)
@@ -110,6 +111,12 @@ async fn handle_list_dirs(params: Value) -> DcResult<Value> {
         .filter(|s| !s.is_empty())
         .unwrap_or("/")
         .to_string();
+    if raw_path.contains('\0') {
+        return Err(DcError::new(
+            DcErrorCode::InvalidPath,
+            "Directory path must not contain NUL bytes",
+        ));
+    }
 
     let entries = tokio::task::spawn_blocking(move || -> DcResult<Vec<RemoteDirEntry>> {
         let target = if raw_path == "~" {
@@ -117,7 +124,16 @@ async fn handle_list_dirs(params: Value) -> DcResult<Value> {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/"))
         } else {
-            PathBuf::from(&raw_path)
+            let p = PathBuf::from(&raw_path);
+            if p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(DcError::new(
+                    DcErrorCode::PermissionDenied,
+                    "Parent directory traversal ('..') is forbidden in sys.list_dirs",
+                ));
+            }
+            p
         };
         let mut out = Vec::new();
         let rd = std::fs::read_dir(&target).map_err(|err| DcError::from_io(err, &target))?;

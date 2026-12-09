@@ -7,6 +7,7 @@
 
 use crate::commands::BackendState;
 use crate::editor_commands::{BufferSummaryDto, EditorEditRequest, FrameWindowArgs};
+use crate::trust::require_trusted_workspace;
 use dc_acp::{AcpEvent, AcpPromptAttachment, AcpPromptTurnResult, AcpSessionInfo};
 use dc_ai::agent_tools::{AgentToolHost, HostFuture, PreparedStagedEdit};
 use dc_ai::remote_tools::RemoteToolOutput;
@@ -72,6 +73,28 @@ pub(crate) fn lsp_language_id_for(lang: LanguageId, path: Option<&Path>) -> &'st
         LanguageId::Protobuf => "protobuf",
         LanguageId::PlainText => "plaintext",
     }
+}
+
+/// Enforces Workspace Trust for the active remote `remote://...` session inside `spawn_blocking`.
+///
+/// Fails closed if no remote trust URI is present or the remote URI is untrusted.
+pub(crate) async fn require_trusted_remote_conn(
+    conn: &crate::backend_connection::BackendConnectionManager,
+) -> DcResult<()> {
+    let uri = conn.active_remote_trust_uri().ok_or_else(|| {
+        DcError::new(
+            DcErrorCode::PermissionDenied,
+            "Active remote workspace has no valid trust scope",
+        )
+    })?;
+    tokio::task::spawn_blocking(move || require_trusted_workspace(Path::new(&uri)))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+/// Enforces Workspace Trust for the active remote session owned by `BackendState`.
+pub(crate) async fn require_trusted_remote_session(state: &BackendState) -> DcResult<()> {
+    require_trusted_remote_conn(&state.connection).await
 }
 
 /// Issues a typed JSON-RPC request against a specific [`BackendConnectionManager`].

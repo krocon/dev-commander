@@ -352,7 +352,11 @@ async fn handle_agent_tool_execute(
             let path = arguments.get("path").and_then(Value::as_str);
             let diags = match path {
                 Some(p) => {
-                    let resolved = state.resolve_confined(p)?;
+                    let st = Arc::clone(state);
+                    let raw = p.to_string();
+                    let resolved = tokio::task::spawn_blocking(move || st.resolve_confined(&raw))
+                        .await
+                        .map_err(join_err)??;
                     state.lsp.diagnostics_for_uri(&path_to_file_uri(&resolved))
                 }
                 None => state.lsp.all_diagnostics(),
@@ -362,7 +366,10 @@ async fn handle_agent_tool_execute(
         }
         "go_to_definition" | "find_references" => {
             let rel_path = required_str(&arguments, "path")?;
-            let resolved = state.resolve_confined(&rel_path)?;
+            let st = Arc::clone(state);
+            let resolved = tokio::task::spawn_blocking(move || st.resolve_confined(&rel_path))
+                .await
+                .map_err(join_err)??;
             let uri = path_to_file_uri(&resolved);
             let line = arguments
                 .get("line")

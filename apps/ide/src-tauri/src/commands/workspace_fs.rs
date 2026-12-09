@@ -83,7 +83,7 @@ pub async fn create_fs_entry(
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
     if state.connection.is_remote() {
-        require_trusted_workspace_or_active(None, &state)?;
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         let _: serde_json::Value = crate::remote_routing::remote_call(
             &state,
             "fs.create_entry",
@@ -124,7 +124,7 @@ pub async fn rename_fs_entry(
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
     if state.connection.is_remote() {
-        require_trusted_workspace_or_active(None, &state)?;
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         let _: serde_json::Value = crate::remote_routing::remote_call(
             &state,
             "fs.rename_entry",
@@ -189,7 +189,7 @@ pub async fn delete_fs_entry(
     state: State<'_, BackendState>,
 ) -> DcResult<DeleteResult> {
     if state.connection.is_remote() {
-        require_trusted_workspace_or_active(None, &state)?;
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         return crate::remote_routing::remote_call(
             &state,
             "fs.delete_entry",
@@ -454,7 +454,7 @@ pub async fn write_text_file(
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
     if state.connection.is_remote() {
-        require_trusted_workspace_or_active(None, &state)?;
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         let _: serde_json::Value = crate::remote_routing::remote_call(
             &state,
             "fs.write_text_file",

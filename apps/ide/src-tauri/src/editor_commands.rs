@@ -1379,7 +1379,7 @@ pub async fn editor_save_file(
     state: State<'_, BackendState>,
 ) -> DcResult<BufferSummaryDto> {
     if state.connection.is_remote() {
-        crate::trust::require_trusted_workspace_or_active(None, &state)?;
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         return crate::remote_routing::remote_editor_save_file(
             &state,
             &buffer_id,

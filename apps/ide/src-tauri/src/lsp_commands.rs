@@ -138,8 +138,8 @@ pub async fn lsp_start_server(
     kind: LspServerKind,
     state: State<'_, BackendState>,
 ) -> DcResult<LspServerStatus> {
-    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
     if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         return crate::remote_routing::remote_call(
             &state,
             "lsp.start_server",
@@ -147,6 +147,7 @@ pub async fn lsp_start_server(
         )
         .await;
     }
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
     let root_path = PathBuf::from(&workspace_root);
     state
         .lsp

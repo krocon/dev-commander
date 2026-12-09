@@ -26,6 +26,8 @@ mod platform_wave4_commands;
 mod release_commands;
 mod remote_commands;
 mod remote_routing;
+#[cfg(test)]
+mod remote_trust_tests;
 mod session_commands;
 mod sql_docker_commands;
 pub mod test_runner_helpers;

@@ -202,10 +202,11 @@ pub async fn shell_spawn_session(
     let resolved_cwd_str = resolved_cwd
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
-    require_trusted_workspace_or_active(resolved_cwd_str.as_deref(), &state)?;
     if state.connection.is_remote() {
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         return crate::remote_routing::remote_shell_spawn(&state, request, on_chunk).await;
     }
+    require_trusted_workspace_or_active(resolved_cwd_str.as_deref(), &state)?;
     if let Some(cwd_str) = resolved_cwd_str {
         request.cwd = Some(cwd_str);
     }
@@ -255,7 +256,7 @@ pub async fn shell_write_input(
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
     if state.connection.is_remote() {
-        require_trusted_workspace_or_active(None, &state)?;
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         let _: serde_json::Value = crate::remote_routing::remote_call(
             &state,
             "shell.write",
@@ -299,7 +300,7 @@ pub async fn shell_signal(
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
     if state.connection.is_remote() {
-        require_trusted_workspace_or_active(None, &state)?;
+        crate::remote_routing::require_trusted_remote_session(&state).await?;
         let _: serde_json::Value = crate::remote_routing::remote_call(
             &state,
             "shell.signal",
