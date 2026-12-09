@@ -13,6 +13,7 @@ dc-core.workspace = true
 dc-git.workspace = true
 dc-index.workspace = true
 dc-mcp.workspace = true
+dc-test.workspace = true
 futures-util.workspace = true
 regex.workspace = true
 reqwest.workspace = true

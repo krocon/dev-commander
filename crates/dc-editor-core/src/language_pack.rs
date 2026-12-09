@@ -72,75 +72,9 @@ pub struct LanguageGrammarSpec {
     pub sha256: Option<String>,
 }
 
-/// Relative paths to Tree-sitter `.scm` query files in a language pack.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[serde(rename_all = "camelCase")]
-pub struct LanguageQueryPaths {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub highlights: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub folds: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub indents: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub injections: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub outline: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub textobjects: Option<String>,
-}
-
-/// Editor configuration contributed by a language pack (comments, brackets, indentation).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[serde(rename_all = "camelCase")]
-pub struct LanguageEditorConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub line_comment: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub block_comment: Option<[String; 2]>,
-    #[serde(default)]
-    pub brackets: Vec<[String; 2]>,
-    #[serde(default)]
-    pub auto_closing_pairs: Vec<[String; 2]>,
-    #[serde(default = "default_tab_size")]
-    pub tab_size: usize,
-    #[serde(default)]
-    pub use_tabs: bool,
-}
-
-fn default_tab_size() -> usize {
-    4
-}
-
-impl Default for LanguageEditorConfig {
-    fn default() -> Self {
-        Self {
-            line_comment: Some("//".to_owned()),
-            block_comment: Some(["/*".to_owned(), "*/".to_owned()]),
-            brackets: vec![
-                ["{".to_owned(), "}".to_owned()],
-                ["[".to_owned(), "]".to_owned()],
-                ["(".to_owned(), ")".to_owned()],
-            ],
-            auto_closing_pairs: vec![
-                ["{".to_owned(), "}".to_owned()],
-                ["[".to_owned(), "]".to_owned()],
-                ["(".to_owned(), ")".to_owned()],
-                ["\"".to_owned(), "\"".to_owned()],
-            ],
-            tab_size: 4,
-            use_tabs: false,
-        }
-    }
-}
+pub use crate::language_pack_runners::{
+    LanguageEditorConfig, LanguagePackTestRunnerSpec, LanguageQueryPaths,
+};
 
 /// Complete declarative manifest for a Dev Commander language pack.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -160,6 +94,8 @@ pub struct LanguagePackManifest {
     pub editor_config: LanguageEditorConfig,
     #[serde(default)]
     pub lsp_server_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub test_runners: Vec<LanguagePackTestRunnerSpec>,
     #[serde(default = "default_extension_source")]
     pub source: LanguagePackSource,
     #[serde(default = "default_true")]
@@ -644,6 +580,7 @@ fn native_pack_entry(spec: NativePackSpec<'_>) -> (String, RegisteredPackEntry) 
             .iter()
             .map(|s| (*s).to_owned())
             .collect(),
+        test_runners: Vec::new(),
         source: LanguagePackSource::BuiltInNative,
         enabled: true,
     };

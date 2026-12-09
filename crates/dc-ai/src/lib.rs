@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod agent_loop;
 pub mod agent_session;
+pub mod agent_test_args;
 pub mod agent_tools;
 pub mod catalog;
 pub mod chat_store;

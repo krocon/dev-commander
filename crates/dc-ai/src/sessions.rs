@@ -91,6 +91,9 @@ pub struct GateCheckResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub ran_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub test_report: Option<Box<dc_test::StructuredTestRunReport>>,
 }
 
 impl GateCheckResult {
@@ -111,6 +114,7 @@ impl GateCheckResult {
             },
             output_tail: String::new(),
             ran_at_ms: None,
+            test_report: None,
         }
     }
 }

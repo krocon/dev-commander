@@ -983,6 +983,7 @@ dependencies = [
  "dc-git",
  "dc-index",
  "dc-mcp",
+ "dc-test",
  "futures-util",
  "libc",
  "regex",

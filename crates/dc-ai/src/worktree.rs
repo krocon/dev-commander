@@ -534,8 +534,6 @@ pub async fn run_sandboxed_gate(
             let combined = combine_output(&out.stdout, &out.stderr);
             let passed = out.exit_code == 0;
             GateCheckResult {
-                kind,
-                enabled: true,
                 status: if passed {
                     SessionGateStatus::Passed
                 } else {
@@ -549,16 +547,16 @@ pub async fn run_sandboxed_gate(
                 },
                 output_tail: truncate_tail(&combined, MAX_GATE_OUTPUT_CHARS),
                 ran_at_ms: Some(now_ms),
+                ..GateCheckResult::pending(kind, true)
             }
         }
         Err(err) => GateCheckResult {
-            kind,
-            enabled: true,
             status: SessionGateStatus::Failed,
             duration_ms: started.elapsed().as_millis() as u64,
             summary: err.message.clone(),
             output_tail: err.message,
             ran_at_ms: Some(now_ms),
+            ..GateCheckResult::pending(kind, true)
         },
     }
 }

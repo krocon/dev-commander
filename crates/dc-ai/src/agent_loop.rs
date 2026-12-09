@@ -1769,62 +1769,56 @@ where
             call_record.approved = true;
 
             // 2d. Execute approved serial tool!
-            let tool_output: Result<String, String> = if let Some((patches_vec, summary_msg)) =
-                prepared_edit_patches
-            {
-                for patch in patches_vec {
-                    touched_files.insert(patch.file_path.clone());
-                    staged_patches.insert(patch.file_path.clone(), patch);
-                }
-                let cs = build_change_set(&session_title, turns_completed, &staged_patches);
-                emit_ev(AgentEvent::ChangeSetProposed { change_set: cs });
-                Ok(summary_msg)
-            } else {
-                match call_req.name.as_str() {
-                    "run_command" => {
-                        execute_sandboxed_command_v2(ctx.engine, &bg_jobs, &call_req.arguments)
-                            .await
+            let tool_output: Result<String, String> =
+                if let Some((patches_vec, summary_msg)) = prepared_edit_patches {
+                    for patch in patches_vec {
+                        touched_files.insert(patch.file_path.clone());
+                        staged_patches.insert(patch.file_path.clone(), patch);
                     }
-                    "stop_command" => execute_stop_command(&bg_jobs, &call_req.arguments).await,
-                    "run_tests" => {
-                        let filter = call_req.arguments.get("filter").and_then(Value::as_str);
-                        let file_path = call_req
-                            .arguments
-                            .get("file_path")
-                            .or_else(|| call_req.arguments.get("filePath"))
-                            .and_then(Value::as_str);
-                        let framework = call_req.arguments.get("framework").and_then(Value::as_str);
-                        tool_host
-                            .run_tests(
-                                ctx.engine.workspace_root(),
-                                filter,
-                                file_path,
-                                framework,
-                                ctx.cancel,
-                            )
-                            .await
-                            .map(|s| truncate_tool_output(&redact_agent_secrets(&s).0))
-                    }
-                    other => {
-                        if let (Some(mgr), Some((_, server_id, tool_name))) = (
-                            ctx.mcp_manager,
-                            mcp_tool_map.iter().find(|(exposed, _, _)| exposed == other),
-                        ) {
-                            match mgr
-                                .call_tool(server_id, tool_name, call_req.arguments.clone())
+                    let cs = build_change_set(&session_title, turns_completed, &staged_patches);
+                    emit_ev(AgentEvent::ChangeSetProposed { change_set: cs });
+                    Ok(summary_msg)
+                } else {
+                    match call_req.name.as_str() {
+                        "run_command" => {
+                            execute_sandboxed_command_v2(ctx.engine, &bg_jobs, &call_req.arguments)
                                 .await
-                            {
-                                Ok(res) => Ok(truncate_tool_output(
-                                    &redact_agent_secrets(&res.content_text).0,
-                                )),
-                                Err(e) => Err(e.message),
+                        }
+                        "stop_command" => execute_stop_command(&bg_jobs, &call_req.arguments).await,
+                        "run_tests" => {
+                            let parsed = crate::agent_test_args::parse_run_tests_tool_args(
+                                &call_req.arguments,
+                                &touched_files,
+                            );
+                            tool_host
+                                .run_tests(
+                                    ctx.engine.workspace_root(),
+                                    &parsed.as_borrowed(),
+                                    ctx.cancel,
+                                )
+                                .await
+                                .map(|s| truncate_tool_output(&redact_agent_secrets(&s).0))
+                        }
+                        other => {
+                            if let (Some(mgr), Some((_, server_id, tool_name))) = (
+                                ctx.mcp_manager,
+                                mcp_tool_map.iter().find(|(exposed, _, _)| exposed == other),
+                            ) {
+                                match mgr
+                                    .call_tool(server_id, tool_name, call_req.arguments.clone())
+                                    .await
+                                {
+                                    Ok(res) => Ok(truncate_tool_output(
+                                        &redact_agent_secrets(&res.content_text).0,
+                                    )),
+                                    Err(e) => Err(e.message),
+                                }
+                            } else {
+                                Err(format!("Unknown agent tool: {other}"))
                             }
-                        } else {
-                            Err(format!("Unknown agent tool: {other}"))
                         }
                     }
-                }
-            };
+                };
 
             match tool_output {
                 Ok(out) => {

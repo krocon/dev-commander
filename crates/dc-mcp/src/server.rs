@@ -368,15 +368,14 @@ pub fn ide_mcp_tool_catalog() -> Vec<IdeMcpToolSpec> {
         tool_spec(
             "ide_run_tests",
             "Run Workspace Tests",
-            "Executes workspace tests via dc-test and returns structured pass/fail results (requires approval).",
+            "Executes workspace tests via dc-test (Vitest, Jest, Playwright, Node, Cargo, Nextest, pytest, unittest, JUnit 5 Maven/Gradle, Go, .NET, PHPUnit) and returns structured failures (message, Expected/Actual diff, truncated stack trace) (requires approval).",
             "project",
             false,
             json!({
                 "type": "object",
                 "properties": {
-                    "filter": { "type": "string" },
-                    "filePath": { "type": "string" },
-                    "framework": { "type": "string" }
+                    "filter": { "type": "string" }, "filePath": { "type": "string" }, "framework": { "type": "string" },
+                    "affected": { "type": "boolean" }, "changedFiles": { "type": "array", "items": { "type": "string" } }, "failedOnly": { "type": "boolean" }
                 }
             }),
         ),

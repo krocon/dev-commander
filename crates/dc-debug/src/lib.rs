@@ -27,6 +27,7 @@ pub mod models;
 pub mod protocol;
 pub mod registry;
 pub mod session_manager;
+pub mod test_launch;
 pub mod transport;
 
 pub use advanced::{

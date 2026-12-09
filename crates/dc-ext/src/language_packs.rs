@@ -634,6 +634,7 @@ mod tests {
             },
             editor_config: LanguageEditorConfig::default(),
             lsp_server_ids: vec!["gopls".to_owned()],
+            test_runners: Vec::new(),
             source: LanguagePackSource::Extension,
             enabled: true,
         };
@@ -712,6 +713,7 @@ mod tests {
             queries: LanguageQueryPaths::default(),
             editor_config: LanguageEditorConfig::default(),
             lsp_server_ids: Vec::new(),
+            test_runners: Vec::new(),
             source: LanguagePackSource::Extension,
             enabled: true,
         };
@@ -800,6 +802,7 @@ mod tests {
                 use_tabs: true,
             },
             lsp_server_ids: Vec::new(),
+            test_runners: Vec::new(),
             source: LanguagePackSource::Extension,
             enabled: true,
         };

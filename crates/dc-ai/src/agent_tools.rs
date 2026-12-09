@@ -97,9 +97,7 @@ pub trait AgentToolHost: Send + Sync {
     fn run_tests<'a>(
         &'a self,
         _workspace_root: &'a Path,
-        _filter: Option<&'a str>,
-        _file_path: Option<&'a str>,
-        _framework: Option<&'a str>,
+        _args: &crate::agent_test_args::AgentRunTestsArgs<'a>,
         _cancel: &'a CancellationHandle,
     ) -> HostFuture<'a, Result<String, String>> {
         Box::pin(async {
@@ -414,18 +412,7 @@ pub fn builtin_agent_tool_specs_v2(mode: AgentMode, allow_subagents: bool) -> Ve
                         "required": ["path", "line", "column", "new_name"]
                     }),
                 },
-                LlmToolSpec {
-                    name: "run_tests".to_string(),
-                    description: "Runs workspace unit/integration tests via dc-test (Vitest, Jest, Cargo, Node test) and returns structured pass/fail results.".to_string(),
-                    input_schema: json!({
-                        "type": "object",
-                        "properties": {
-                            "filter": { "type": "string", "description": "Optional test name filter" },
-                            "file_path": { "type": "string", "description": "Optional workspace-relative test file path" },
-                            "framework": { "type": "string", "description": "Optional framework hint (vitest, cargo, jest, nodeTest)" }
-                        }
-                    }),
-                },
+                crate::agent_test_args::run_tests_tool_spec(),
                 LlmToolSpec {
                     name: "run_command".to_string(),
                     description: "Executes a command strictly inside the host OS sandbox (writes confined to workspace, network disabled). Set `background: true` for long-running commands and inspect via `get_command_output`.".to_string(),

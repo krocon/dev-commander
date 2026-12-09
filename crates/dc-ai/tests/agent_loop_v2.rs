@@ -1698,12 +1698,10 @@ impl AgentToolHost for FullMockIdeHost {
     fn run_tests<'a>(
         &'a self,
         _workspace_root: &'a Path,
-        filter: Option<&'a str>,
-        _file_path: Option<&'a str>,
-        _framework: Option<&'a str>,
+        args: &dc_ai::agent_test_args::AgentRunTestsArgs<'a>,
         _cancel: &'a CancellationHandle,
     ) -> HostFuture<'a, Result<String, String>> {
-        let f = filter.unwrap_or("all").to_string();
+        let f = args.filter.unwrap_or("all").to_string();
         Box::pin(async move { Ok(format!("dc-test ({f}): 2 passed, 0 failed")) })
     }
 
