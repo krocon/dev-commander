@@ -19,7 +19,24 @@ import { TempFixtureWorkspace, createTempFixtureWorkspace } from './fixture-work
  * 4. Scenario 4 (Real 50 MB single-line file): Opens without hang (0 `editor_get_text`), proves
  *    horizontal viewport virtualization (< 16 KiB per IPC frame), scrolls horizontally, and types
  *    smoothly without hang!
+ *
+ * Measured path: the bare edit path (keystroke -> `editor_apply_edit` -> rendered frame). Auto-popup
+ * completion and inline completion are switched off through the real settings document, see
+ * `BARE_EDIT_PATH_SETTINGS` below.
  */
+
+/**
+ * Auto-popup (60 ms) and inline completion (140 ms) are debounce-driven, so whether they fall into
+ * the 40-keystroke burst depends only on how slow the machine is: never on the Apple M1 Max
+ * reference, 3 and 10 popups in the first two hosted `ubuntu-latest` runs (48634913125 and
+ * 48643741802) with a 200-line DOM p95 of 64 ms vs 123 ms. With them enabled the latency and
+ * IPC-count gates measured the runner, not the editor. Their own "no full-document IPC while
+ * typing" contract is gated deterministically with fake timers in
+ * `apps/ide/src/app/editor-performance-prompt021.spec.ts`.
+ */
+const BARE_EDIT_PATH_SETTINGS = {
+  codeCompletion: { autoPopupEnabled: false, inlineCompletionMode: 'off' },
+} as const;
 
 function generateTsLines(lineCount: number): string {
   const lines: string[] = [
@@ -388,14 +405,22 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
     expect(singleBytes).toBe(50 * 1024 * 1024);
 
     try {
-      app = await launchDesktopApp({ workspaceRoot: fixture.rootDir });
+      // `ide_settings.json` in the isolated config dir is hydrated on startup and wins over any
+      // WebView localStorage left behind by other specs.
+      app = await launchDesktopApp({
+        workspaceRoot: fixture.rootDir,
+        initialConfigFiles: { 'ide_settings.json': JSON.stringify(BARE_EDIT_PATH_SETTINGS) },
+      });
 
-      // Wait until SuperEditor and Project Explorer have mounted and listed our 4 files
+      // Wait until SuperEditor and Project Explorer have mounted and listed our 4 files, and the
+      // seeded settings are live (the statusbar pill reports inline completion as off).
       await app.waitFor(
         `
           const explorer = document.querySelector('dc-project-explorer')?.textContent || '';
+          const inlinePill = document.querySelector('#dc-inline-completion-pill');
           return (
             Boolean(document.querySelector('dc-super-editor') && document.querySelector('#se-primary-viewport')) &&
+            inlinePill?.getAttribute('data-state') === 'off' &&
             explorer.includes('small-200.ts') &&
             explorer.includes('medium-20000.ts') &&
             explorer.includes('large-100mb.log') &&
@@ -492,6 +517,14 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
       const largeDomP95BudgetMs = 48 * latencyGateFactor;
       const smallIpcP95BudgetMs = 24 * latencyGateFactor;
       const largeIpcP95BudgetMs = 38 * latencyGateFactor;
+
+      // Guard for the measurement itself: with BARE_EDIT_PATH_SETTINGS live, no completion request
+      // may land in a typing window. If this fires, the seeded settings no longer apply and the
+      // latency numbers below would again depend on how many popups the runner happens to open.
+      for (const scenario of [small, medium, large, singleLine]) {
+        expect(scenario.typingCmdCounts['lsp_completion'] ?? 0).toBe(0);
+        expect(scenario.typingCmdCounts['ai_inline_completion'] ?? 0).toBe(0);
+      }
 
       // Assertions — Scenario 1 (200-line TS)
       expect(small.tier).toBe('standard');

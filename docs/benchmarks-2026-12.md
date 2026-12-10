@@ -82,6 +82,8 @@ Quelle: `e2e/desktop/editor-performance.spec.ts` (`PROMPT021_DESKTOP_METRICS`, r
 | **100 MB Log-Datei** | **3.059 ms** | `0` | **4 ms / 5 ms / 6 ms** | `2 ms / 3 ms` | `1,0` | **3,4 ms** (~294 FPS) | `5,15 kB` | **81 ms** (Streaming Rope Save) | `extreme` (0 Haenger, Disk-Bytes verifiziert) |
 | **50 MB Einzelzeile** | **1.502 ms** | `0` | **3 ms / 4 ms / 4 ms** | `1 ms / 2 ms` | `1,0` | **1,8 ms** (~555 FPS) | **1,28 kB** (< 16 KiB Limit) | - | `large` (horizontale Viewport-Virtualisierung) |
 
+> **Messbedingung:** Die Werte beschreiben den reinen Edit-Pfad. Auf der M1-Max-Referenz faellt kein Completion-Popup in die 40 Tastendruecke; seit 2026-12-10 schaltet die Spec Auto-Popup und Inline-Completion ueber `ide_settings.json` ausdruecklich ab, damit das auf langsameren Rechnern (CI-Runner) genauso gilt (Begruendung und CI-Gates: `prompts/done/021-editor-performance-latenz-budget-und-grosse-dateien.design.md`, Abschnitt 2).
+
 ---
 
 ## 3. Funktionscheckliste mit konkreten Test-Nachweisen
