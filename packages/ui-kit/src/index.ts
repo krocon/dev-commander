@@ -22,3 +22,7 @@ export * from './components/command-history.service';
 export * from './directives/tooltip.directive';
 export * from './runtime/desktop-runtime';
 export * from './runtime/lazy-backend';
+export * from './i18n/i18n.models';
+export * from './i18n/icu-format';
+export * from './i18n/i18n.service';
+export * from './i18n/translate.pipe';

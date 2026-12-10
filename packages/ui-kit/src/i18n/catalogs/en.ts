@@ -1,0 +1,12 @@
+import { I18nCatalog } from '../i18n.models';
+import { EN_ACTIONS_CATALOG } from './en-actions';
+import { EN_CORE_CATALOG } from './en-core';
+import { EN_SETTINGS_CATALOG } from './en-settings';
+import { EN_WORKBENCH_CATALOG } from './en-workbench';
+
+export const EN_CATALOG: I18nCatalog = {
+  ...EN_CORE_CATALOG,
+  ...EN_ACTIONS_CATALOG,
+  ...EN_WORKBENCH_CATALOG,
+  ...EN_SETTINGS_CATALOG,
+};

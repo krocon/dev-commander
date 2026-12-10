@@ -11,7 +11,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./styles/themes.css": "./styles/themes.css",
-    "./command-palette": "./src/components/command-palette.component.ts"
+    "./command-palette": "./src/components/command-palette.component.ts",
+    "./i18n-en": "./src/i18n/catalogs/en.ts",
+    "./i18n-de": "./src/i18n/catalogs/de.ts"
   },
   "peerDependencies": {
     "@angular/common": "^22.0.0",

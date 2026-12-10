@@ -77,6 +77,12 @@
       "@dev-commander/ui-kit/command-palette": [
         "./packages/ui-kit/src/components/command-palette.component.ts"
       ],
+      "@dev-commander/ui-kit/i18n-en": [
+        "./packages/ui-kit/src/i18n/catalogs/en.ts"
+      ],
+      "@dev-commander/ui-kit/i18n-de": [
+        "./packages/ui-kit/src/i18n/catalogs/de.ts"
+      ],
       "@dev-commander/super-editor/jsdoc": [
         "./packages/super-editor/src/jsdoc.helper.ts"
       ],

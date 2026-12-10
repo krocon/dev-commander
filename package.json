@@ -22,6 +22,7 @@
     "ipc:types:generate": "node scripts/check-ipc-types.mjs --write",
     "ipc:types:check": "node scripts/check-ipc-types.mjs",
     "icons:check": "node scripts/check-icons.mjs",
+    "i18n:check": "node scripts/check-i18n.mjs",
     "version:check": "node scripts/check-version.mjs",
     "notices:check": "node scripts/check-notices.mjs",
     "release:scripts:test": "node --test scripts/release-scripts.test.mjs",
@@ -37,7 +38,7 @@
     "rust:fmt": "cargo fmt --all -- --check",
     "rust:lint": "cargo clippy --workspace --all-targets -- -D warnings",
     "rust:test": "cargo test --workspace --no-fail-fast",
-    "check": "pnpm boundaries:check && pnpm ipc:check && pnpm ipc:types:check && pnpm icons:check && pnpm version:check && pnpm notices:check && pnpm release:scripts:test && pnpm format:check && pnpm lint && pnpm test && pnpm build:all && pnpm rust:fmt && pnpm rust:lint && pnpm rust:test && pnpm perf:gate"
+    "check": "pnpm boundaries:check && pnpm ipc:check && pnpm ipc:types:check && pnpm icons:check && pnpm i18n:check && pnpm version:check && pnpm notices:check && pnpm release:scripts:test && pnpm format:check && pnpm lint && pnpm test && pnpm build:all && pnpm rust:fmt && pnpm rust:lint && pnpm rust:test && pnpm perf:gate"
   },
   "devDependencies": {
     "@angular-eslint/builder": "^22.6.0",

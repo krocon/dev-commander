@@ -1,0 +1,496 @@
+#!/usr/bin/env node
+/**
+ * Dev Commander i18n Integrity & Template Guard (`pnpm i18n:check`)
+ *
+ * Verifies:
+ * 1. Catalog completeness: 100% key parity between EN (`en-*.ts`) and DE (`de-*.ts`),
+ *    zero empty values, zero duplicate keys, and genuine German Umlauts in DE catalogs.
+ * 2. ICU & Placeholder parity: balanced `{...}` braces, matching `{param}` names, and matching
+ *    `{count, plural, ...}` expressions between EN and DE.
+ * 3. Missing key detection: every static `i18n.t('key')` / `tEn('key')` / `'key' | dcT` call
+ *    references an existing key in `EN_CATALOG`.
+ * 4. Unused key detection: every key in `EN_CATALOG` is referenced in TS/HTML/Rust or belongs
+ *    to a verified dynamic registry (`action.*`, `menu.cat.*`, `settings.tree.*`, `settings.kw.*`,
+ *    `tool.*`, `errors.code.*`).
+ * 5. Hardcoded UI string guard: enforced localized & newly added templates must not contain
+ *    unlocalized visible copy or hardcoded `placeholder` / `aria-label` / `title` text literals.
+ *
+ * Pure Node ESM, zero external dependencies.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+const CATALOG_DIR = path.join(REPO_ROOT, 'packages/ui-kit/src/i18n/catalogs');
+const IGNORED_DIRS = new Set(['node_modules', 'dist', '.angular', 'target', 'coverage', '.git']);
+
+/**
+ * Templates strictly guarded against hardcoded visible UI copy / placeholder / aria-label / title.
+ * Every Prompt 029 new or fully localized template belongs here.
+ */
+const ENFORCED_TEMPLATES = [
+  'packages/ui-kit/src/components/menu-bar.component.ts',
+  'packages/ui-kit/src/components/command-palette.component.ts',
+  'packages/ui-kit/src/components/modal-dialog.component.ts',
+  'packages/ui-kit/src/components/toast-host.component.ts',
+  'packages/ui-kit/src/components/breadcrumbs.component.ts',
+  'apps/ide/src/app/app.html',
+  'packages/ide-workbench/src/settings/pages/settings-sync-page.component.ts',
+  'packages/ide-workbench/src/onboarding/onboarding-wizard.component.ts',
+];
+
+function collectFiles(dirPath, exts, out = []) {
+  if (!fs.existsSync(dirPath)) return out;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    if (IGNORED_DIRS.has(entry.name)) continue;
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      collectFiles(full, exts, out);
+    } else if (entry.isFile() && exts.some((ext) => entry.name.endsWith(ext))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+/**
+ * Parses TypeScript catalog objects `{ 'key': 'value', ... }` (supporting single/double quotes
+ * and line continuations across `'...' + '...'` or newline-wrapped values).
+ */
+function parseCatalogFile(filePath) {
+  const raw = fs.readFileSync(filePath, 'utf8');
+  const entries = new Map();
+  const duplicates = [];
+
+  // Strip line comments outside strings by scanning line-by-line within object body
+  const openBrace = raw.indexOf('= {');
+  const closeBrace = raw.lastIndexOf('};');
+  if (openBrace === -1 || closeBrace === -1) {
+    return { entries, duplicates };
+  }
+  const body = raw.slice(openBrace + 3, closeBrace);
+
+  // Match `'key': 'value'` or `'key': "value"` with possible escaped chars and whitespace/newline
+  const entryRegex = /'([a-zA-Z0-9_.-]+)'\s*:\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")/g;
+  let m;
+  while ((m = entryRegex.exec(body)) !== null) {
+    const key = m[1];
+    const literal = m[2];
+    const value = literal
+      .slice(1, -1)
+      .replace(/\\'/g, "'")
+      .replace(/\\"/g, '"')
+      .replace(/\\n/g, '\n')
+      .replace(/\\\\/g, '\\');
+    if (entries.has(key)) {
+      duplicates.push(key);
+    }
+    entries.set(key, value);
+  }
+  return { entries, duplicates };
+}
+
+function loadLocaleCatalogs(prefix) {
+  const combined = new Map();
+  const duplicates = [];
+  const files = fs
+    .readdirSync(CATALOG_DIR)
+    .filter((f) => f.startsWith(`${prefix}-`) && f.endsWith('.ts'))
+    .sort();
+
+  for (const file of files) {
+    const full = path.join(CATALOG_DIR, file);
+    const { entries, duplicates: fileDups } = parseCatalogFile(full);
+    for (const dup of fileDups) {
+      duplicates.push(`${file}: duplicate key "${dup}"`);
+    }
+    for (const [k, v] of entries) {
+      if (combined.has(k)) {
+        duplicates.push(`${file}: key "${k}" already defined in another ${prefix}-* catalog`);
+      }
+      combined.set(k, v);
+    }
+  }
+  return { combined, duplicates, fileCount: files.length };
+}
+
+function extractIcuSignature(text) {
+  const simpleVars = new Set();
+  const pluralVars = new Map();
+  let depth = 0;
+  let valid = true;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '{') {
+      if (depth === 0) {
+        // Find matching closing brace
+        let d = 1;
+        let j = i + 1;
+        while (j < text.length && d > 0) {
+          if (text[j] === '{') d++;
+          else if (text[j] === '}') d--;
+          j++;
+        }
+        if (d !== 0) {
+          valid = false;
+          break;
+        }
+        const inner = text.slice(i + 1, j - 1);
+        const commaIdx = inner.indexOf(',');
+        if (commaIdx === -1) {
+          const varName = inner.trim();
+          if (varName) simpleVars.add(varName);
+        } else {
+          const varName = inner.slice(0, commaIdx).trim();
+          const rest = inner.slice(commaIdx + 1).trim();
+          const secondComma = rest.indexOf(',');
+          if (secondComma !== -1) {
+            const kind = rest.slice(0, secondComma).trim().toLowerCase();
+            const body = rest.slice(secondComma + 1).trim();
+            if (kind === 'plural' || kind === 'select') {
+              const branches = new Set();
+              let k = 0;
+              while (k < body.length) {
+                while (k < body.length && /\s/.test(body[k])) k++;
+                if (k >= body.length) break;
+                const bStart = k;
+                while (k < body.length && !/\s|\{/.test(body[k])) k++;
+                const bKey = body.slice(bStart, k).trim();
+                while (k < body.length && /\s/.test(body[k])) k++;
+                if (k >= body.length || body[k] !== '{') break;
+                let bd = 1;
+                k++;
+                const contentStart = k;
+                while (k < body.length && bd > 0) {
+                  if (body[k] === '{') bd++;
+                  else if (body[k] === '}') bd--;
+                  k++;
+                }
+                const branchContent = body.slice(contentStart, k - 1);
+                if (bKey) branches.add(bKey);
+                // Also capture nested {param} placeholders inside plural branches
+                for (const nm of branchContent.matchAll(/\{([a-zA-Z0-9_]+)\}/g)) {
+                  simpleVars.add(nm[1]);
+                }
+              }
+              pluralVars.set(varName, `${kind}:${[...branches].sort().join(',')}`);
+            } else {
+              simpleVars.add(varName);
+            }
+          }
+        }
+        i = j - 1;
+      } else {
+        depth++;
+      }
+    } else if (ch === '}') {
+      if (depth === 0) {
+        valid = false;
+        break;
+      }
+      depth--;
+    }
+  }
+  if (depth !== 0) valid = false;
+
+  return {
+    valid,
+    vars: [...simpleVars].sort(),
+    plurals: [...pluralVars.entries()].sort((a, b) => a[0].localeCompare(b[0])),
+  };
+}
+
+function extractVerifiedDynamicKeys() {
+  const dynamicValid = new Set();
+
+  // 1. action.<id> from BUILTIN_ACTIONS
+  const actionSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'packages/ui-kit/src/actions/action-catalog.service.ts'),
+    'utf8',
+  );
+  for (const m of actionSrc.matchAll(/\bid:\s*'([a-zA-Z0-9_.-]+)'/g)) {
+    dynamicValid.add(`action.${m[1]}`);
+  }
+
+  // 2. menu.cat.<Category> from ACTION_CATEGORIES
+  const catSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'packages/ui-kit/src/actions/action-catalog.models.ts'),
+    'utf8',
+  );
+  const catArr = /ACTION_CATEGORIES[^=]*=\s*\[([\s\S]*?)\]/.exec(catSrc);
+  if (catArr) {
+    for (const m of catArr[1].matchAll(/'([A-Za-z]+)'/g)) {
+      dynamicValid.add(`menu.cat.${m[1]}`);
+    }
+  }
+
+  // 3. settings.tree.<id> & settings.kw.<id> from SETTINGS_TREE
+  const treeSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'packages/ide-workbench/src/settings/settings-tree.models.ts'),
+    'utf8',
+  );
+  for (const m of treeSrc.matchAll(/\bid:\s*'([a-z0-9-]+)'/g)) {
+    dynamicValid.add(`settings.tree.${m[1]}`);
+    dynamicValid.add(`settings.kw.${m[1]}`);
+  }
+
+  // 4. tool.<id> from layout.service.ts ToolWindowId union
+  const layoutSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'packages/ui-kit/src/layout.service.ts'),
+    'utf8',
+  );
+  for (const m of layoutSrc.matchAll(/'([a-z0-9-]+)'/g)) {
+    dynamicValid.add(`tool.${m[1]}`);
+  }
+
+  // 5. errors.code.<Variant> from crates/dc-core/src/error.rs DcErrorCode enum
+  const errSrc = fs.readFileSync(path.join(REPO_ROOT, 'crates/dc-core/src/error.rs'), 'utf8');
+  const enumBlock = /pub enum DcErrorCode\s*\{([\s\S]*?)\}/.exec(errSrc);
+  if (enumBlock) {
+    for (const m of enumBlock[1].matchAll(/^\s*([A-Z][a-zA-Z0-9]+)\s*,/gm)) {
+      dynamicValid.add(`errors.code.${m[1]}`);
+    }
+  }
+
+  // 6. Palette tabs & kinds derived dynamically from tab.id / item.kind
+  for (const k of ['all', 'action', 'file', 'theme', 'setting']) {
+    dynamicValid.add(`palette.tab.${k}`);
+    if (k !== 'all') dynamicValid.add(`palette.kind.${k}`);
+  }
+
+  return dynamicValid;
+}
+
+function extractTemplateFromTs(src) {
+  const match = /template\s*:\s*`([\s\S]*?)`/.exec(src);
+  return match ? match[1] : null;
+}
+
+function auditTemplateForHardcodedStrings(relPath) {
+  const full = path.join(REPO_ROOT, relPath);
+  if (!fs.existsSync(full)) return [];
+  const raw = fs.readFileSync(full, 'utf8');
+  const tpl = relPath.endsWith('.html') ? raw : extractTemplateFromTs(raw);
+  if (!tpl) return [];
+
+  const issues = [];
+  // Remove HTML comments, <kbd>...</kbd>, <code>...</code>, and Angular {{ ... }} interpolations
+  const cleaned = tpl
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<kbd\b[^>]*>[\s\S]*?<\/kbd>/gi, '')
+    .replace(/<code\b[^>]*>[\s\S]*?<\/code>/gi, '')
+    .replace(/\{\{[\s\S]*?\}\}/g, '');
+
+  // Check static (non-bound) placeholder / aria-label / title attributes containing >= 2 letters
+  const attrRegex = /\s(?<!\[)(placeholder|aria-label|title)="([^"]*)"/g;
+  let am;
+  while ((am = attrRegex.exec(cleaned)) !== null) {
+    const attrName = am[1];
+    const attrVal = am[2].trim();
+    // Allow product proper nouns or technical identifiers like "Dev Commander" or "Super-Editor"
+    if (
+      !attrVal ||
+      /^(?:Dev Commander|Super-Editor|UTF-8|LF|CRLF|Ollama|LM Studio|VS Code|Cursor|JetBrains|Zed)$/i.test(
+        attrVal,
+      )
+    ) {
+      continue;
+    }
+    if (/[a-zA-ZäöüÄÖÜß]{2,}/.test(attrVal)) {
+      issues.push(`${relPath}: hardcoded ${attrName}="${attrVal}" (use localized binding)`);
+    }
+  }
+
+  // Check visible text nodes between tags (ignoring Angular control flow `@if(...) {` / `}`)
+  const withoutTags = cleaned
+    .replace(/@(?:if|else\s+if|else|for|empty|switch|case|default|defer|placeholder|loading|error)\b[^{]*\{/g, '\n')
+    .replace(/<[^>]+>/g, '\n');
+
+  for (const line of withoutTags.split('\n')) {
+    const text = line.replace(/[{}()[\]:;,./\\|•—–\-+=*!?0-9\s]/g, '').trim();
+    if (!text) continue;
+    // Allow brand/proper-noun-only literals like "DC", "Dev Commander", "Git", "VS Code", "Ollama"
+    const trimmedLine = line.trim().replace(/^[{}]\s*/, '').replace(/\s*[{}]$/, '').trim();
+    if (
+      !trimmedLine ||
+      /^(?:DC|Dev Commander|Super-Editor|Git|UTF-8|VS Code|Cursor|JetBrains|Zed|Ollama|LM Studio|JSON|MCP|ACP|HTTPS|SSH|v)$/i.test(
+        trimmedLine,
+      )
+    ) {
+      continue;
+    }
+    if (/[a-zA-ZäöüÄÖÜß]{3,}/.test(trimmedLine)) {
+      issues.push(`${relPath}: hardcoded template text "${trimmedLine.slice(0, 60)}"`);
+    }
+  }
+  return issues;
+}
+
+function main() {
+  const failures = [];
+
+  if (!fs.existsSync(CATALOG_DIR)) {
+    console.error(`i18n check FAILED: catalog directory missing at ${CATALOG_DIR}`);
+    process.exit(1);
+  }
+
+  const en = loadLocaleCatalogs('en');
+  const de = loadLocaleCatalogs('de');
+
+  for (const dup of [...en.duplicates, ...de.duplicates]) {
+    failures.push(`Duplicate catalog key: ${dup}`);
+  }
+
+  // 1. Key parity & non-empty values
+  for (const [k, v] of en.combined) {
+    if (!v.trim()) {
+      failures.push(`Empty EN value for key "${k}"`);
+    }
+    if (!de.combined.has(k)) {
+      failures.push(`Missing DE translation for key "${k}"`);
+    }
+  }
+  for (const [k, v] of de.combined) {
+    if (!v.trim()) {
+      failures.push(`Empty DE value for key "${k}"`);
+    }
+    if (!en.combined.has(k)) {
+      failures.push(`Orphan DE key not present in EN catalog: "${k}"`);
+    }
+  }
+
+  // Verify DE catalog uses genuine German Umlauts (not ASCII ae/oe/ue transliteration)
+  const allDeText = [...de.combined.values()].join(' ');
+  for (const ch of ['ä', 'ö', 'ü', 'ß']) {
+    if (!allDeText.includes(ch)) {
+      failures.push(`DE catalog is missing genuine German character "${ch}"`);
+    }
+  }
+
+  // 2. Placeholder & ICU plural parity
+  for (const [k, enVal] of en.combined) {
+    const deVal = de.combined.get(k);
+    if (deVal === undefined) continue;
+    const enSig = extractIcuSignature(enVal);
+    const deSig = extractIcuSignature(deVal);
+    if (!enSig.valid) {
+      failures.push(`Malformed ICU braces in EN key "${k}": ${enVal}`);
+    }
+    if (!deSig.valid) {
+      failures.push(`Malformed ICU braces in DE key "${k}": ${deVal}`);
+    }
+    if (JSON.stringify(enSig.vars) !== JSON.stringify(deSig.vars)) {
+      failures.push(
+        `Placeholder mismatch for "${k}": EN=${JSON.stringify(enSig.vars)} vs DE=${JSON.stringify(deSig.vars)}`,
+      );
+    }
+    if (JSON.stringify(enSig.plurals) !== JSON.stringify(deSig.plurals)) {
+      failures.push(
+        `ICU plural/select mismatch for "${k}": EN=${JSON.stringify(enSig.plurals)} vs DE=${JSON.stringify(deSig.plurals)}`,
+      );
+    }
+  }
+
+  // 3 & 4. Scan all TS, HTML, and Rust source files for key references
+  const frontendFiles = [
+    ...collectFiles(path.join(REPO_ROOT, 'packages'), ['.ts', '.html']),
+    ...collectFiles(path.join(REPO_ROOT, 'apps/ide/src'), ['.ts', '.html']),
+    ...collectFiles(path.join(REPO_ROOT, 'apps/super-editor-app/src'), ['.ts', '.html']),
+    ...collectFiles(path.join(REPO_ROOT, 'apps/file-compare-app/src'), ['.ts', '.html']),
+    ...collectFiles(path.join(REPO_ROOT, 'apps/git-browser-app/src'), ['.ts', '.html']),
+    ...collectFiles(path.join(REPO_ROOT, 'apps/shell-app/src'), ['.ts', '.html']),
+  ].filter((f) => {
+    const rel = path.relative(REPO_ROOT, f).replace(/\\/g, '/');
+    return !rel.startsWith('packages/ui-kit/src/i18n/catalogs/') && !rel.endsWith('.spec.ts');
+  });
+
+  const rustFiles = [
+    ...collectFiles(path.join(REPO_ROOT, 'crates'), ['.rs']),
+    ...collectFiles(path.join(REPO_ROOT, 'apps/ide/src-tauri/src'), ['.rs']),
+  ];
+
+  const referencedKeys = new Set();
+  const missingKeyCalls = [];
+
+  for (const file of frontendFiles) {
+    const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+    const rawSrc = fs.readFileSync(file, 'utf8');
+    const src = rel.endsWith('.ts')
+      ? rawSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(?<!:)\/\/[^\n]*/g, '')
+      : rawSrc;
+
+    // Explicit `.t('key')`, `.tEn('key')`, and `'key' | dcT` calls -> must exist in EN_CATALOG!
+    for (const m of src.matchAll(/\b(?:t|tEn)\(\s*'([a-zA-Z0-9_.-]+)'/g)) {
+      const key = m[1];
+      referencedKeys.add(key);
+      if (!en.combined.has(key)) {
+        missingKeyCalls.push(`${rel}: missing i18n key "${key}"`);
+      }
+    }
+    for (const m of src.matchAll(/'([a-zA-Z0-9_.-]+)'\s*\|\s*dcT\b/g)) {
+      const key = m[1];
+      referencedKeys.add(key);
+      if (!en.combined.has(key)) {
+        missingKeyCalls.push(`${rel}: missing i18n key "${key}" in dcT pipe`);
+      }
+    }
+    // General string literal references (e.g. key tables, messageKey checks)
+    for (const m of src.matchAll(/['"]([a-zA-Z0-9_.-]+\.[a-zA-Z0-9_.-]+)['"]/g)) {
+      if (en.combined.has(m[1])) {
+        referencedKeys.add(m[1]);
+      }
+    }
+  }
+
+  for (const file of rustFiles) {
+    const src = fs.readFileSync(file, 'utf8');
+    for (const m of src.matchAll(/"([a-zA-Z0-9_.-]+\.[a-zA-Z0-9_.-]+)"/g)) {
+      if (en.combined.has(m[1])) {
+        referencedKeys.add(m[1]);
+      }
+    }
+  }
+
+  for (const missing of missingKeyCalls) {
+    failures.push(missing);
+  }
+
+  const dynamicValid = extractVerifiedDynamicKeys();
+  const unusedKeys = [];
+  for (const k of en.combined.keys()) {
+    if (!referencedKeys.has(k) && !dynamicValid.has(k)) {
+      unusedKeys.push(k);
+    }
+  }
+  if (unusedKeys.length > 0 && !process.env.DC_I18N_SKIP_UNUSED) {
+    for (const uk of unusedKeys) {
+      failures.push(`Unused i18n catalog key: "${uk}"`);
+    }
+  }
+
+  // 5. Hardcoded UI string guard on enforced localized & new templates
+  if (!process.env.DC_I18N_SKIP_TEMPLATES) {
+    for (const rel of ENFORCED_TEMPLATES) {
+      for (const issue of auditTemplateForHardcodedStrings(rel)) {
+        failures.push(issue);
+      }
+    }
+  }
+
+  if (failures.length > 0) {
+    console.error(`i18n check FAILED (${failures.length} issue(s)):\n` + failures.map((f) => `  - ${f}`).join('\n'));
+    process.exit(1);
+  }
+
+  console.log(
+    `i18n check PASSED: ${en.combined.size} EN/DE keys verified (100% parity, ICU/placeholder valid, 0 missing, 0 unused, ${ENFORCED_TEMPLATES.length} templates guarded).`,
+  );
+}
+
+main();

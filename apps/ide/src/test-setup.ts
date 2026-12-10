@@ -1,3 +1,8 @@
+import { registerSyncLocaleCatalog } from '@dev-commander/ui-kit';
+import { EN_CATALOG } from '@dev-commander/ui-kit/i18n-en';
+
+registerSyncLocaleCatalog('en', EN_CATALOG);
+
 /**
  * Global Vitest setup for the IDE unit tests.
  *

@@ -171,6 +171,13 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     shortcuts: {},
   },
   {
+    id: 'file.settingsSync',
+    title: 'Settings Sync...',
+    category: 'File',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
     id: 'file.settings',
     title: 'Settings...',
     category: 'File',
@@ -1503,6 +1510,13 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     id: 'window.resetLayout',
     title: 'Restore Default Layout',
     category: 'Window',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'help.onboarding',
+    title: 'Setup Wizard & Editor Import...',
+    category: 'Help',
     when: 'global',
     shortcuts: {},
   },

@@ -35,6 +35,8 @@ export interface AppearancePreferences {
   iconThemeId: DcIconThemeId;
   showIconsInMenus: boolean;
   toolWindowStripeStyle: DcToolWindowStripeStyle;
+  locale?: 'auto' | 'en' | 'de';
+  onboardingCompleted?: boolean;
 }
 
 export interface AppearancePersistenceAdapter {
@@ -63,6 +65,8 @@ export const DEFAULT_APPEARANCE_PREFERENCES: AppearancePreferences = {
   iconThemeId: 'islands',
   showIconsInMenus: true,
   toolWindowStripeStyle: 'iconsOnly',
+  locale: 'auto',
+  onboardingCompleted: false,
 };
 
 @Injectable({ providedIn: 'root' })
