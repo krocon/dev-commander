@@ -87,7 +87,14 @@ describe('Prompt 026: Real Remote Workspaces UI & Lifecycle', () => {
         { kind: 'devContainer', name: 'Rust Dev', containerId: 'ctr-42' },
         '/workspaces/repo',
       ),
-    ).toBe('remote://devcontainer/ctr-42/workspaces/repo');
+    ).toBe('remote://devcontainer/Rust-Dev/workspaces/repo');
+    // Hoch-A: Trust URI remains identical before and after attaching an ephemeral containerId
+    expect(
+      buildRemoteTrustUriPreview(
+        { kind: 'devContainer', name: 'Rust Dev', containerId: null },
+        '/workspaces/repo',
+      ),
+    ).toBe('remote://devcontainer/Rust-Dev/workspaces/repo');
     expect(buildRemoteTrustUriPreview({ kind: 'wsl', distro: 'Ubuntu-24.04' }, '/home/dev/p')).toBe(
       'remote://wsl/Ubuntu-24.04/home/dev/p',
     );
@@ -437,5 +444,94 @@ describe('Prompt 026: Real Remote Workspaces UI & Lifecycle', () => {
     panelFix.detectChanges();
     expect(panelFix.componentInstance.effectiveWorkspaceTrusted()).toBe(false);
     expect(panelFix.nativeElement.textContent).toContain('Restricted');
+  });
+
+  it('[Mittel-C] preserves all SSH host parameters, defaults forwardAgent to false, and preserves DevContainer localWorkspaceRoot', () => {
+    TestBed.configureTestingModule({
+      imports: [RemoteFolderPickerDialogComponent],
+      providers: [{ provide: REMOTE_K8S_BACKEND_API, useValue: createStubRemoteBackend() }],
+    });
+    const session = TestBed.inject(RemoteSessionService);
+
+    // Default SSH target must NOT force forwardAgent: true
+    const defaultFix = TestBed.createComponent(RemoteFolderPickerDialogComponent);
+    defaultFix.detectChanges();
+    expect(defaultFix.componentInstance.sshForwardAgent()).toBe(false);
+    const defTarget = defaultFix.componentInstance.currentTarget();
+    expect(defTarget.kind).toBe('ssh');
+    if (defTarget.kind === 'ssh') {
+      expect(defTarget.forwardAgent).toBe(false);
+    }
+
+    // All SSH parameters from openFolderPicker / Recent / ~/.ssh/config survive submit verbatim!
+    session.openFolderPicker(
+      {
+        kind: 'ssh',
+        hostAlias: 'prod-eu',
+        hostName: '10.24.0.9',
+        user: 'deploy',
+        port: 2222,
+        identityFile: '/home/me/.ssh/id_prod',
+        proxyJump: 'bastion.corp',
+        forwardAgent: false,
+        sshConfigFile: '/tmp/custom-ssh-config',
+        remoteServerPath: '/opt/dc/dc-server',
+      },
+      '/srv/checkout',
+    );
+    const sshFix = TestBed.createComponent(RemoteFolderPickerDialogComponent);
+    sshFix.componentRef.setInput('open', true);
+    sshFix.detectChanges();
+    const emitted: RemoteConnectWorkspaceRequest[] = [];
+    sshFix.componentInstance.connectRequested.subscribe((req) => emitted.push(req));
+    sshFix.componentInstance.submitConnect();
+
+    expect(emitted.length).toBe(1);
+    expect(emitted[0].remotePath).toBe('/srv/checkout');
+    expect(emitted[0].target).toEqual({
+      kind: 'ssh',
+      hostAlias: 'prod-eu',
+      hostName: '10.24.0.9',
+      user: 'deploy',
+      port: 2222,
+      identityFile: '/home/me/.ssh/id_prod',
+      proxyJump: 'bastion.corp',
+      forwardAgent: false,
+      sshConfigFile: '/tmp/custom-ssh-config',
+      remoteServerPath: '/opt/dc/dc-server',
+    });
+
+    // DevContainer localWorkspaceRoot also survives submit verbatim!
+    session.openFolderPicker(
+      {
+        kind: 'devContainer',
+        name: 'Rust Dev',
+        containerId: null,
+        configPath: '.devcontainer/devcontainer.json',
+        localWorkspaceRoot: '/Users/dev/project',
+        image: 'rust:1-bookworm',
+        remoteUser: 'vscode',
+        remoteServerPath: '/usr/local/bin/dc-server',
+      },
+      '/workspaces/project',
+    );
+    const dcFix = TestBed.createComponent(RemoteFolderPickerDialogComponent);
+    dcFix.componentRef.setInput('open', true);
+    dcFix.detectChanges();
+    const dcEmitted: RemoteConnectWorkspaceRequest[] = [];
+    dcFix.componentInstance.connectRequested.subscribe((req) => dcEmitted.push(req));
+    dcFix.componentInstance.submitConnect();
+
+    expect(dcEmitted.length).toBe(1);
+    expect(dcEmitted[0].target).toEqual({
+      kind: 'devContainer',
+      name: 'Rust Dev',
+      containerId: null,
+      configPath: '.devcontainer/devcontainer.json',
+      localWorkspaceRoot: '/Users/dev/project',
+      image: 'rust:1-bookworm',
+      remoteUser: 'vscode',
+      remoteServerPath: '/usr/local/bin/dc-server',
+    });
   });
 });

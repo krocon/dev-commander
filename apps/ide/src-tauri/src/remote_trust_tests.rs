@@ -199,3 +199,336 @@ fn mittel14_remote_editor_mirror_tracks_edits_in_memory_without_full_text_transf
     mirror.remove_buffer("rbuf-1");
     assert!(!mirror.has_buffer("rbuf-1"));
 }
+
+/// Hoch-A: DevContainer trust authority stays stable (`name`, not ephemeral `container_id`) across
+/// container auto-start, and post-start `workspace_folder` rewrites ALWAYS re-verify Workspace Trust.
+#[tokio::test]
+async fn hoch_a_devcontainer_stable_trust_uri_and_post_start_workspace_folder_recheck() {
+    let trust_dir = TempDir::new().expect("trust_dir");
+    let _guard = TestTrustDirGuard::new(trust_dir.path());
+
+    let mut target = RemoteTargetSpec::DevContainer {
+        name: "Rust Dev".to_string(),
+        container_id: None,
+        config_path: Some(".devcontainer/devcontainer.json".to_string()),
+        local_workspace_root: None,
+        image: Some("rust:1-bookworm".to_string()),
+        remote_user: None,
+        remote_server_path: None,
+    };
+    let initial_uri = target.trust_uri("/").expect("initial uri");
+    assert_eq!(initial_uri, "remote://devcontainer/Rust-Dev");
+    trust_folder(trust_dir.path(), Path::new(&initial_uri)).expect("trust devcontainer root");
+
+    // Simulate Dev Container auto-start attaching an ephemeral Docker container ID.
+    if let RemoteTargetSpec::DevContainer {
+        ref mut container_id,
+        ..
+    } = target
+    {
+        *container_id = Some("8f3c21a9b012".to_string());
+    }
+    let after_start_uri = target.trust_uri("/workspaces/app").expect("post-start uri");
+    assert_eq!(
+        after_start_uri,
+        "remote://devcontainer/Rust-Dev/workspaces/app"
+    );
+    let verified =
+        crate::remote_commands::verify_final_remote_connect_trust(&target, "/workspaces/app")
+            .await
+            .expect("stable DevContainer trust URI must stay trusted after setting container_id");
+    assert_eq!(verified, after_start_uri);
+
+    // If the rewritten `workspace_folder` is explicitly restricted, post-start re-check MUST fail!
+    let restricted_folder = "/workspaces/restricted-sub";
+    let restricted_uri = target.trust_uri(restricted_folder).expect("restricted uri");
+    revoke_trust(trust_dir.path(), Path::new(&restricted_uri)).expect("restrict subfolder");
+
+    let mut remote_path = "/".to_string();
+    crate::remote_commands::apply_devcontainer_post_start_workspace_folder(
+        &mut remote_path,
+        Some(restricted_folder),
+    );
+    assert_eq!(remote_path, restricted_folder);
+
+    let err = crate::remote_commands::verify_final_remote_connect_trust(&target, &remote_path)
+        .await
+        .expect_err("explicitly restricted rewritten workspace_folder MUST be denied");
+    assert_eq!(err.code, DcErrorCode::PermissionDenied);
+}
+
+/// Hoch-B: Interactive Built-in AI Agent commands (`approval`, `plan`, `budget`, `sessions`)
+/// succeed in trusted Remote Workspaces without a local workspace, fail in untrusted Remote
+/// Workspaces, and never unlock unrelated untrusted local paths.
+#[tokio::test]
+async fn hoch_b_interactive_ai_agent_commands_honor_remote_trust_and_isolate_local_paths() {
+    use tauri::Manager;
+
+    let trust_dir = TempDir::new().expect("trust_dir");
+    let _guard = TestTrustDirGuard::new(trust_dir.path());
+    let untrusted_local = TempDir::new().expect("untrusted_local");
+
+    let app = tauri::test::mock_app();
+    let backend = BackendState::default();
+    // Explicitly NO local workspace active!
+    backend.set_active_workspace_root(None);
+    let remote_uri = "remote://ssh/devbox/srv/app";
+    backend.connection.set_remote_descriptor(
+        remote_uri.to_string(),
+        "/srv/app".to_string(),
+        "SSH: devbox".to_string(),
+    );
+    app.manage(backend);
+    let state = app.state::<BackendState>();
+
+    // 1. Untrusted Remote Workspace -> all 6 interactive AI Agent commands MUST return PermissionDenied.
+    assert_eq!(
+        crate::ai_commands::ai_agent_respond_approval(
+            "sess-1".into(),
+            "call-1".into(),
+            true,
+            state.clone(),
+        )
+        .await
+        .expect_err("approval untrusted")
+        .code,
+        DcErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        crate::ai_commands::ai_agent_respond_plan(
+            "sess-1".into(),
+            "approve".into(),
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("plan untrusted")
+        .code,
+        DcErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        crate::ai_commands::ai_agent_respond_budget(
+            "sess-1".into(),
+            true,
+            None,
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("budget untrusted")
+        .code,
+        DcErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        crate::ai_commands::ai_agent_list_sessions("/srv/app".into(), state.clone())
+            .await
+            .expect_err("list_sessions untrusted")
+            .code,
+        DcErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        crate::ai_commands::ai_agent_load_session(
+            "/srv/app".into(),
+            "sess-1".into(),
+            state.clone(),
+        )
+        .await
+        .expect_err("load_session untrusted")
+        .code,
+        DcErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        crate::ai_commands::ai_agent_delete_session(
+            "/srv/app".into(),
+            "sess-1".into(),
+            state.clone(),
+        )
+        .await
+        .expect_err("delete_session untrusted")
+        .code,
+        DcErrorCode::PermissionDenied
+    );
+
+    // 2. Trust the Remote Workspace -> all 6 commands pass trust even with NO local workspace!
+    trust_folder(trust_dir.path(), Path::new(remote_uri)).expect("trust remote uri");
+
+    assert!(
+        !crate::ai_commands::ai_agent_respond_approval(
+            "sess-1".into(),
+            "call-1".into(),
+            true,
+            state.clone(),
+        )
+        .await
+        .expect("approval passes trust")
+    );
+    assert!(
+        !crate::ai_commands::ai_agent_respond_plan(
+            "sess-1".into(),
+            "approve".into(),
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect("plan passes trust")
+    );
+    assert!(
+        !crate::ai_commands::ai_agent_respond_budget(
+            "sess-1".into(),
+            true,
+            None,
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect("budget passes trust")
+    );
+    assert!(
+        crate::ai_commands::ai_agent_list_sessions("/srv/app".into(), state.clone())
+            .await
+            .expect("list_sessions passes trust")
+            .is_empty()
+    );
+    let load_err = crate::ai_commands::ai_agent_load_session(
+        "/srv/app".into(),
+        "nonexistent-session".into(),
+        state.clone(),
+    )
+    .await
+    .expect_err("missing session should be NotFound, not PermissionDenied");
+    assert_ne!(load_err.code, DcErrorCode::PermissionDenied);
+    assert!(
+        !crate::ai_commands::ai_agent_delete_session(
+            "/srv/app".into(),
+            "nonexistent-session".into(),
+            state.clone(),
+        )
+        .await
+        .expect("delete_session passes trust")
+    );
+
+    // 3. Blocker-1 isolation: passing an unrelated untrusted local path MUST still fail closed!
+    let local_err = crate::ai_commands::ai_agent_list_sessions(
+        untrusted_local.path().to_string_lossy().into_owned(),
+        state.clone(),
+    )
+    .await
+    .expect_err("unrelated untrusted local path must still be denied");
+    assert_eq!(local_err.code, DcErrorCode::PermissionDenied);
+}
+
+/// Mittel-A: Invokes all 5 real dangerous `remote_*` Tauri commands via `tauri::test::mock_app()`
+/// in Restricted Mode and asserts every single one returns `DcErrorCode::PermissionDenied`.
+#[tokio::test]
+async fn mittel_a_direct_mock_app_calls_to_all_five_dangerous_remote_commands_fail_closed() {
+    use dc_remote::RemoteConnectRequest;
+    use tauri::Manager;
+
+    let trust_dir = TempDir::new().expect("trust_dir");
+    let _guard = TestTrustDirGuard::new(trust_dir.path());
+
+    let target = RemoteTargetSpec::Ssh {
+        host_alias: "restricted-host".to_string(),
+        host_name: Some("127.0.0.1".to_string()),
+        user: Some("dev".to_string()),
+        port: Some(2222),
+        identity_file: None,
+        proxy_jump: None,
+        forward_agent: false,
+        ssh_config_file: None,
+        remote_server_path: None,
+    };
+    let remote_uri = target.trust_uri("/srv/restricted").expect("uri");
+
+    let app = tauri::test::mock_app();
+    let backend = BackendState::default();
+    backend.connection.set_remote_descriptor(
+        remote_uri,
+        "/srv/restricted".to_string(),
+        "SSH: restricted-host".to_string(),
+    );
+    app.manage(backend);
+    let state = app.state::<BackendState>();
+
+    // 1. remote_bootstrap_server
+    let err_boot = crate::remote_commands::remote_bootstrap_server(
+        target.clone(),
+        "/srv/restricted".to_string(),
+        Some(false),
+        state.clone(),
+    )
+    .await
+    .expect_err("remote_bootstrap_server must fail in Restricted Mode");
+    assert_eq!(err_boot.code, DcErrorCode::PermissionDenied);
+
+    // 2. remote_connect_workspace
+    let err_conn = crate::remote_commands::remote_connect_workspace(
+        RemoteConnectRequest {
+            target: target.clone(),
+            remote_path: "/srv/restricted".to_string(),
+            auto_bootstrap: false,
+            allow_version_upgrade: false,
+            auto_forward_ports: false,
+        },
+        state.clone(),
+    )
+    .await
+    .expect_err("remote_connect_workspace must fail in Restricted Mode");
+    assert_eq!(err_conn.code, DcErrorCode::PermissionDenied);
+
+    // 3. remote_browse_host_dirs
+    let err_browse = crate::remote_commands::remote_browse_host_dirs(
+        target,
+        Some("/srv/restricted".to_string()),
+        state.clone(),
+    )
+    .await
+    .expect_err("remote_browse_host_dirs must fail in Restricted Mode");
+    assert_eq!(err_browse.code, DcErrorCode::PermissionDenied);
+
+    // 4. remote_reconnect_workspace
+    let err_reconn = crate::remote_commands::remote_reconnect_workspace(state.clone())
+        .await
+        .expect_err("remote_reconnect_workspace must fail in Restricted Mode");
+    assert_eq!(err_reconn.code, DcErrorCode::PermissionDenied);
+
+    // 5. remote_forward_port
+    let err_fwd = crate::remote_commands::remote_forward_port(
+        3000,
+        Some(3000),
+        Some("dev-server".to_string()),
+        state.clone(),
+    )
+    .await
+    .expect_err("remote_forward_port must fail in Restricted Mode");
+    assert_eq!(err_fwd.code, DcErrorCode::PermissionDenied);
+}
+
+/// Niedrig-B: `RemoteEditorMirror::seed_from_dirty_snapshot` restores `LanguageId` across reconnect.
+#[test]
+fn niedrig_b_remote_editor_mirror_preserves_language_on_dirty_snapshot_seed() {
+    use crate::remote_editor_mirror::RemoteEditorMirror;
+    use dc_editor_core::LanguageId;
+    use dc_remote::RemoteDirtyBufferSnapshot;
+
+    let mirror = RemoteEditorMirror::new();
+    mirror.seed_from_dirty_snapshot(&RemoteDirtyBufferSnapshot {
+        buffer_id: "rbuf-rust-1".to_string(),
+        path: Some("/srv/app/src/lib.rs".to_string()),
+        content: "pub fn answer() -> u32 { 42 }\n".to_string(),
+        language: "rust".to_string(),
+        caret_line: 1,
+        caret_col: 1,
+        revision: 4,
+    });
+
+    let restored_lang = mirror
+        .store()
+        .with_session("rbuf-rust-1", |s| Ok(s.language()))
+        .expect("mirrored rust buffer");
+    assert_eq!(restored_lang, LanguageId::Rust);
+}
