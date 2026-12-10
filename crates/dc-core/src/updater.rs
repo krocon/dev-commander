@@ -19,10 +19,11 @@ pub const STABLE_UPDATER_ENDPOINT: &str =
 pub const BETA_UPDATER_ENDPOINT: &str =
     "https://github.com/krocon/dev-commander/releases/download/beta/latest.json";
 
-/// Placeholder Minisign public key matching `apps/ide/src-tauri/tauri.conf.json`.
-/// Replace with the owner's public key generated via `tauri signer generate` before
-/// publishing the first signed public release. Private keys are NEVER committed.
-pub const DEFAULT_UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgRUZDREFCODk2NzQ1MjMwMSAoRGV2IENvbW1hbmRlciByZWxlYXNlIHBsYWNlaG9sZGVyIC0gcmVwbGFjZSB3aXRoIG93bmVyIGtleSkKUldRQkkwVm5pYXZONzRCaG5oZnBPS3VENURPd2ZZcDk0S1N1Szg1K3pnN2V3bEpTVHNGdlBxaysK";
+/// Production Minisign public key (key ID `37D6A05F1A2E859B`) generated via
+/// `tauri signer generate`. Must stay identical to `plugins.updater.pubkey` in
+/// `apps/ide/src-tauri/tauri.conf.json` (enforced by `scripts/check-updater-pubkey.mjs`).
+/// Private keys are NEVER committed.
+pub const DEFAULT_UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM3RDZBMDVGMUEyRTg1OUIKUldTYmhTNGFYNkRXTjV2ekhrUVU1QVF1Ti8zYkpMa0E0LzlPN1dCcm4zVjFjelRKZkZqcnRzMksK";
 
 pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024; // 1 MiB
 pub const MAX_UPDATE_ARTIFACT_BYTES: usize = 512 * 1024 * 1024; // 512 MiB

@@ -34,7 +34,7 @@ Every capability is rated honestly against real desktop E2E coverage and platfor
 
 ## Known Limitations (Honest Pre-GA Inventory)
 
-1. **Signing & Updater Keys (Owner CI Provisioning Pending):** `.github/workflows/release.yml` enforces fail-closed macOS Developer-ID signing, Apple notarization, and Tauri Minisign updater signatures on `v*` release tags. Production signing secrets and replacement of the repository placeholder updater public key (`EFCDAB8967452301`) have not yet been provisioned in GitHub Actions Secrets.
+1. **Signing & Updater Keys (Owner CI Provisioning Pending):** `.github/workflows/release.yml` enforces fail-closed macOS Developer-ID signing, Apple notarization, and Tauri Minisign updater signatures on `v*` release tags. The production updater public key (key ID `37D6A05F1A2E859B`) is committed, but the production signing secrets (Apple Developer ID, notarization credentials, and `TAURI_SIGNING_PRIVATE_KEY`) have not yet been provisioned in GitHub Actions Secrets.
 2. **Windows Authenticode & Windows Agent Sandbox:** Windows `.msi`/`-setup.exe` installers remain unsigned until `WINDOWS_CERTIFICATE` secrets are configured (SmartScreen warning expected). On Windows, the agent shell sandbox uses Win32 Job Objects + Restricted Tokens without AppContainer ACLs, so `Auto`/`Allowlist` policies fail-closed to `Ask` (`crates/dc-ai/src/sandbox.rs`).
 3. **Manual Pre-GA Acceptance Gates Open:**
    - A continuous 7-day human dogfooding week ("developing Dev Commander with Dev Commander") has not yet been completed (`docs/dogfooding-log.md`).

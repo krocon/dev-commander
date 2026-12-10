@@ -165,16 +165,50 @@ test('generate-updater-manifest CLI fails closed (exit != 0) when platformCount 
   }
 });
 
-test('check-updater-pubkey CLI fails closed against the repository placeholder key EFCDAB8967452301', () => {
+test('check-updater-pubkey CLI fails closed against a tree carrying the placeholder key EFCDAB8967452301', () => {
+  // Build a minimal fixture tree with the former repository placeholder key ID in both files.
+  const keyBox = Buffer.alloc(42);
+  keyBox[0] = 0x45; // 'E'
+  keyBox[1] = 0x64; // 'd'
+  Buffer.from('0123456789abcdef', 'hex').copy(keyBox, 2); // keyId little-endian -> EFCDAB8967452301
+  Buffer.alloc(32, 0x42).copy(keyBox, 10);
+  const rawMinisign = `untrusted comment: minisign public key EFCDAB8967452301\n${keyBox.toString('base64')}\n`;
+  const placeholderPubkey = Buffer.from(rawMinisign, 'utf8').toString('base64');
+
+  const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-updater-pubkey-'));
+  try {
+    const tauriConfDir = path.join(fixtureRoot, 'apps/ide/src-tauri');
+    const dcCoreSrcDir = path.join(fixtureRoot, 'crates/dc-core/src');
+    fs.mkdirSync(tauriConfDir, { recursive: true });
+    fs.mkdirSync(dcCoreSrcDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tauriConfDir, 'tauri.conf.json'),
+      JSON.stringify({ plugins: { updater: { pubkey: placeholderPubkey } } }),
+    );
+    fs.writeFileSync(
+      path.join(dcCoreSrcDir, 'updater.rs'),
+      `pub const DEFAULT_UPDATER_PUBKEY: &str = "${placeholderPubkey}";\n`,
+    );
+
+    const scriptPath = path.resolve(import.meta.dirname, 'check-updater-pubkey.mjs');
+    const res = spawnSync(process.execPath, [scriptPath, fixtureRoot], { encoding: 'utf8' });
+    assert.notEqual(
+      res.status,
+      0,
+      'check-updater-pubkey.mjs MUST fail closed (exit != 0) when the placeholder key is present',
+    );
+    assert.match(res.stderr, /EFCDAB8967452301|placeholder/i);
+  } finally {
+    fs.rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test('check-updater-pubkey CLI passes against the repository production updater public key', () => {
   const repoRoot = path.resolve(import.meta.dirname, '..');
   const scriptPath = path.resolve(import.meta.dirname, 'check-updater-pubkey.mjs');
   const res = spawnSync(process.execPath, [scriptPath, repoRoot], { encoding: 'utf8' });
-  assert.notEqual(
-    res.status,
-    0,
-    'check-updater-pubkey.mjs MUST fail closed (exit != 0) when the placeholder key is still present',
-  );
-  assert.match(res.stderr, /EFCDAB8967452301|placeholder/i);
+  assert.equal(res.status, 0, `check-updater-pubkey.mjs must pass for the repository key: ${res.stderr}`);
+  assert.match(res.stdout, /Updater public key check PASSED/);
 });
 
 test('validateUpdaterPubkeyPair accepts a genuine non-placeholder Ed25519 Minisign key and rejects mismatches', () => {

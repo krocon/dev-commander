@@ -58,7 +58,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgRUZDREFCODk2NzQ1MjMwMSAoRGV2IENvbW1hbmRlciByZWxlYXNlIHBsYWNlaG9sZGVyIC0gcmVwbGFjZSB3aXRoIG93bmVyIGtleSkKUldRQkkwVm5pYXZONzRCaG5oZnBPS3VENURPd2ZZcDk0S1N1Szg1K3pnN2V3bEpTVHNGdlBxaysK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM3RDZBMDVGMUEyRTg1OUIKUldTYmhTNGFYNkRXTjV2ekhrUVU1QVF1Ti8zYkpMa0E0LzlPN1dCcm4zVjFjelRKZkZqcnRzMksK",
       "endpoints": [
         "https://github.com/krocon/dev-commander/releases/latest/download/latest.json"
       ]
