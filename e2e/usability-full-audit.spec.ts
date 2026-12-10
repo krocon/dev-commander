@@ -818,10 +818,14 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
         .click();
       await expect(page.locator('dc-database-studio')).toBeVisible();
 
-      // Header connection dropdown must never duplicate dialect suffixes like "(SQLite) (SQLite)"
-      const optionTexts = await page
-        .locator('#dc-db-connection-select option')
-        .evaluateAll((opts) => opts.map((o) => (o.textContent ?? '').trim()));
+      // Header connection dropdown must never duplicate dialect suffixes like "(SQLite) (SQLite)".
+      // The connection list loads asynchronously after the studio mounts, and `evaluateAll` does
+      // not wait, so let the options arrive first.
+      const connectionOptions = page.locator('#dc-db-connection-select option');
+      await expect(connectionOptions).not.toHaveCount(0);
+      const optionTexts = await connectionOptions.evaluateAll((opts) =>
+        opts.map((o) => (o.textContent ?? '').trim()),
+      );
       expect(optionTexts.length).toBeGreaterThan(0);
       for (const text of optionTexts) {
         expect(text).not.toMatch(/\((SQLite|PostgreSQL|MySQL)\)\s*\(\1\)/i);

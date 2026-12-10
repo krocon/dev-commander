@@ -385,7 +385,11 @@ async function launchViaTauriDriver(
         } catch (err) {
           let msg;
           if (err instanceof Error) {
-            msg = err.stack || err.message;
+            // WebKit's \`stack\` holds frames only (V8 prefixes it with "Name: message"), so keep
+            // the message explicitly or the failure reason is lost on WebKitGTK runners.
+            const head = (err.name || 'Error') + ': ' + err.message;
+            const stack = typeof err.stack === 'string' ? err.stack : '';
+            msg = stack.includes(head) ? stack : stack ? head + '\\n' + stack : head;
           } else if (typeof err === 'object' && err !== null) {
             try { msg = JSON.stringify(err); } catch { msg = String(err); }
           } else {

@@ -81,6 +81,47 @@ async function switchGitToCommitTab(app: DesktopAppSession): Promise<void> {
 }
 
 /**
+ * Resets the persisted WebView code-completion settings (so prior tests do not leak `off` or
+ * consent state, and no local Ollama model is found on the closed loopback port) and reloads.
+ *
+ * `location.reload()` only schedules the navigation: a plain `waitFor` right after it can still
+ * match the outgoing document, and the next step then runs while the page is being torn down.
+ * A marker on the outgoing `window` makes the wait deterministic - it only resolves once a fresh
+ * document (marker gone) has mounted the workbench again.
+ */
+async function resetInlineCompletionSettingsAndReload(app: DesktopAppSession): Promise<void> {
+  await app.evalAsync(
+    `
+      const key = 'dev-commander.ide-settings.v1';
+      const raw = window.localStorage.getItem(key);
+      const doc = raw ? JSON.parse(raw) : {};
+      doc.codeCompletion = {
+        ...(doc.codeCompletion || {}),
+        inlineCompletionMode: 'localFullLine',
+        localFimBaseUrl: 'http://127.0.0.1:1',
+        cloudCompletionConsent: false,
+        cloudOnboardingDismissed: false,
+      };
+      window.localStorage.setItem(key, JSON.stringify(doc));
+      window.__dcE2eReloadPending = true;
+      // Reload after this eval has reported back, so the driver never loses its own result.
+      setTimeout(() => window.location.reload(), 50);
+    `,
+  );
+  await app.waitFor(
+    `
+      return (
+        window.__dcE2eReloadPending !== true &&
+        !!document.querySelector('#dc-inline-completion-pill') &&
+        !!document.querySelector('dc-project-explorer')
+      );
+    `,
+    {},
+    30_000,
+  );
+}
+
+/**
  * Real Tauri Desktop E2E Suite for Prompt 017:
  * 1. Without a configured AI provider: AI Git buttons are honestly disabled with hint,
  *    and the statusbar Inline-Completion pill honestly displays `AI: No Model` and allows toggling `Off`.
@@ -137,27 +178,7 @@ test.describe('Real Desktop E2E: Prompt 017 Inline-Completion Onboarding & Real 
 
       // Reset persisted WebView settings so the test is hermetic across runs and
       // point localFimBaseUrl at a closed loopback port so host Ollama does not interfere.
-      await app.evalAsync(
-        `
-          const key = 'dev-commander.ide-settings.v1';
-          const raw = window.localStorage.getItem(key);
-          const doc = raw ? JSON.parse(raw) : {};
-          doc.codeCompletion = {
-            ...(doc.codeCompletion || {}),
-            inlineCompletionMode: 'localFullLine',
-            localFimBaseUrl: 'http://127.0.0.1:1',
-            cloudCompletionConsent: false,
-            cloudOnboardingDismissed: false,
-          };
-          window.localStorage.setItem(key, JSON.stringify(doc));
-          window.location.reload();
-        `,
-      );
-      await app.waitFor(
-        `return !!document.querySelector('#dc-inline-completion-pill') && !!document.querySelector('dc-project-explorer');`,
-        {},
-        20_000,
-      );
+      await resetInlineCompletionSettingsAndReload(app);
 
       // 1. Verify statusbar Inline-Completion pill reports honest No Model state and switches to Off
       const initialPill = await app.waitFor<{ text: string; state: string } | false>(
@@ -396,27 +417,7 @@ test.describe('Real Desktop E2E: Prompt 017 Inline-Completion Onboarding & Real 
 
       // Reset persisted WebView settings so prior tests do not leak `off` or consent state,
       // and point localFimBaseUrl at a closed loopback port so no local Ollama model is found.
-      await app.evalAsync(
-        `
-          const key = 'dev-commander.ide-settings.v1';
-          const raw = window.localStorage.getItem(key);
-          const doc = raw ? JSON.parse(raw) : {};
-          doc.codeCompletion = {
-            ...(doc.codeCompletion || {}),
-            inlineCompletionMode: 'localFullLine',
-            localFimBaseUrl: 'http://127.0.0.1:1',
-            cloudCompletionConsent: false,
-            cloudOnboardingDismissed: false,
-          };
-          window.localStorage.setItem(key, JSON.stringify(doc));
-          window.location.reload();
-        `,
-      );
-      await app.waitFor(
-        `return !!document.querySelector('#dc-inline-completion-pill') && !!document.querySelector('dc-project-explorer');`,
-        {},
-        20_000,
-      );
+      await resetInlineCompletionSettingsAndReload(app);
 
       // 1. Verify Cloud Completion is NOT silently enabled; explicit Opt-In card appears inside popover
       await app.waitFor(
