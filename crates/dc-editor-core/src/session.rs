@@ -310,40 +310,14 @@ pub enum EditorDerivedEvent {
         first_line: usize,
         spans: Vec<Vec<FrameSpan>>,
     },
+    /// Full bounded viewport frame pushed directly from Rust (e.g. incoming Live Share CRDT edits).
+    FrameUpdated {
+        buffer_id: String,
+        frame: Box<ViewportFrame>,
+    },
 }
 
-/// Samples up to `max_samples` evenly spaced line prefixes across any `Rope` snapshot in
-/// `O(max_samples)` without holding a session lock.
-pub fn minimap_slice_from_rope(rope: &ropey::Rope, max_samples: usize) -> Vec<String> {
-    let total = rope.len_lines().max(1);
-    let cap = max_samples.clamp(1, 1024);
-    let read_prefix = |idx: usize| -> String {
-        if idx >= rope.len_lines() {
-            return String::new();
-        }
-        let line = rope.line(idx);
-        let mut len = line.len_chars();
-        while len > 0 {
-            let ch = line.char(len - 1);
-            if ch == '\n' || ch == '\r' {
-                len -= 1;
-            } else {
-                break;
-            }
-        }
-        let take = len.min(120);
-        line.slice(0..take).to_string()
-    };
-    if total <= cap {
-        return (0..total).map(read_prefix).collect();
-    }
-    let mut out = Vec::with_capacity(cap);
-    for i in 0..cap {
-        let idx = ((i * (total - 1)) / (cap - 1)).min(total - 1);
-        out.push(read_prefix(idx));
-    }
-    out
-}
+pub use crate::collab_hooks::minimap_slice_from_rope;
 
 /// Computes terminal/monospace display column width of `text` using Unicode grapheme clusters
 /// and tab-stop expansion at `tab_size` columns starting from `start_visual_col`.

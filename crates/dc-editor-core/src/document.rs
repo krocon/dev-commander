@@ -2,6 +2,7 @@
 //!
 //! Derived from `krocon/editlicious` (MIT) (`ed-core/src/document/`).
 
+use crate::collab_hooks::rope_change_record;
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes, atomic_write_with};
 use encoding_rs::{EUC_KR, Encoding, GB18030, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
@@ -343,6 +344,10 @@ pub type EditDelta = (usize, usize, usize);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentChangeRecord {
+    #[serde(default)]
+    pub start_char: usize,
+    #[serde(default)]
+    pub end_char: usize,
     pub start_line: usize,
     pub start_col: usize,
     pub end_line: usize,
@@ -360,49 +365,6 @@ pub struct DocumentChangeRecord {
 pub enum DocumentMutationEvent {
     Incremental { changes: Vec<DocumentChangeRecord> },
     FullReset,
-}
-
-fn rope_change_record(
-    rope: &Rope,
-    start_char: usize,
-    end_char: usize,
-    new_text: String,
-) -> DocumentChangeRecord {
-    let total = rope.len_chars();
-    let s = start_char.min(total);
-    let e = end_char.clamp(s, total);
-
-    let start_line = rope.char_to_line(s);
-    let start_line_char = rope.line_to_char(start_line);
-    let start_col = s.saturating_sub(start_line_char);
-    let start_utf8_col = rope
-        .char_to_byte(s)
-        .saturating_sub(rope.char_to_byte(start_line_char));
-    let start_utf16_col = rope
-        .char_to_utf16_cu(s)
-        .saturating_sub(rope.char_to_utf16_cu(start_line_char));
-
-    let end_line = rope.char_to_line(e);
-    let end_line_char = rope.line_to_char(end_line);
-    let end_col = e.saturating_sub(end_line_char);
-    let end_utf8_col = rope
-        .char_to_byte(e)
-        .saturating_sub(rope.char_to_byte(end_line_char));
-    let end_utf16_col = rope
-        .char_to_utf16_cu(e)
-        .saturating_sub(rope.char_to_utf16_cu(end_line_char));
-
-    DocumentChangeRecord {
-        start_line,
-        start_col,
-        end_line,
-        end_col,
-        start_utf8_col,
-        end_utf8_col,
-        start_utf16_col,
-        end_utf16_col,
-        new_text,
-    }
 }
 
 /// Bounded undo/redo stack with word-boundary and time-window typing coalescing,
@@ -652,18 +614,18 @@ impl UndoStack {
 /// Rope-backed text document with encoding, line ending, dirty tracking, and undo/redo history.
 #[derive(Debug, Clone)]
 pub struct Document {
-    rope: Rope,
+    pub(crate) rope: Rope,
     encoding: EncodingKind,
     line_ending: LineEnding,
     path: Option<PathBuf>,
-    revision: u64,
-    state_id: u64,
-    saved_state_id: u64,
-    next_state_id: u64,
+    pub(crate) revision: u64,
+    pub(crate) state_id: u64,
+    pub(crate) saved_state_id: u64,
+    pub(crate) next_state_id: u64,
     undo: UndoStack,
-    pending_changes: Vec<DocumentMutationEvent>,
+    pub(crate) pending_changes: Vec<DocumentMutationEvent>,
     recent_edits: VecDeque<RecentEditEntry>,
-    cached_sampled_max_line_chars: usize,
+    pub(crate) cached_sampled_max_line_chars: usize,
 }
 
 impl Document {

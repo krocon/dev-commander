@@ -7,6 +7,7 @@
 
 pub mod ast;
 pub mod brackets;
+pub mod collab_hooks;
 pub mod deco;
 pub mod document;
 pub mod expected_type;
@@ -46,6 +47,7 @@ pub use brackets::{
     BracketColorSpan, MatchingBracketPair, compute_bracket_color_spans, compute_linked_tag_edit,
     compute_viewport_brackets_and_match, find_matching_bracket,
 };
+pub use collab_hooks::CollabRopePatch;
 pub use deco::{
     Bias, Decoration, DecorationKind, DecorationOnEdit, DecorationStore, EditMap, FrameDecoration,
 };

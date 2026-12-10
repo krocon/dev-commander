@@ -105,7 +105,11 @@ impl Default for RelayConfig {
 /// The `payload` field carries opaque end-to-end encrypted JSON (`EncryptedFrameEnvelope`).
 /// The relay never decrypts or inspects inner application messages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "relayType", rename_all = "camelCase")]
+#[serde(
+    tag = "relayType",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum RelayWireMessage {
     /// Host registers a new encrypted room under `room_id`.
     RegisterHost {

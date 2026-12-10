@@ -71,54 +71,48 @@ impl CrdtOp {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct RgaNode {
-    id: OpId,
-    ch: char,
-    deleted: bool,
+pub(crate) struct RgaNode {
+    pub(crate) id: OpId,
+    pub(crate) ch: char,
+    pub(crate) deleted: bool,
 }
 
 #[derive(Debug, Clone)]
-struct RgaChunk {
-    chunk_id: u64,
-    nodes: Vec<RgaNode>,
-    visible_count: usize,
+pub(crate) struct RgaChunk {
+    pub(crate) chunk_id: u64,
+    pub(crate) nodes: Vec<RgaNode>,
+    pub(crate) visible_count: usize,
 }
 
 #[derive(Debug, Clone)]
-enum LocalEditBatch {
+pub(crate) enum LocalEditBatch {
     Inserted(Vec<OpId>),
     Deleted(Vec<OpId>),
+    Compound {
+        deleted: Vec<OpId>,
+        inserted: Vec<OpId>,
+    },
 }
 
 /// Replicated Growable Array (RGA) collaborative text buffer for a single replica site.
 #[derive(Debug, Clone)]
 pub struct RgaDocument {
-    site_id: SiteId,
-    clock: u64,
-    chunks: Vec<RgaChunk>,
-    next_chunk_id: u64,
-    /// Maps each stable `chunk_id` to its current slot inside `self.chunks`.
-    chunk_slot: HashMap<u64, usize>,
-    /// Maps each inserted node `OpId` to the stable `chunk_id` holding it (O(1) lookup).
-    node_chunk: HashMap<OpId, u64>,
-    visible_len: usize,
-    total_nodes: usize,
-    /// Set of all inserted node IDs present in `chunks`.
-    known_ids: HashSet<OpId>,
-    /// Set of all applied `Delete` / `Undelete` operation IDs for strict retry idempotency.
-    applied_mutations: HashSet<OpId>,
-    /// Per-target, per-actor signed delete counts (`Delete` = +1, `Undelete` = -1).
-    /// A node is tombstoned iff any actor has a positive balance (`count > 0`).
-    delete_ledger: HashMap<OpId, Vec<(SiteId, i64)>>,
-    /// Causal holdback buffer for inserts whose `after` predecessor has not yet arrived.
-    pending_inserts: HashMap<OpId, Vec<CrdtOp>>,
-    /// Operations authored locally by `self.site_id` for per-site undo.
-    undo_stack: Vec<LocalEditBatch>,
-    /// Locally undone batches eligible for per-site redo.
-    redo_stack: Vec<LocalEditBatch>,
-    /// Applied operation history for bootstrapping late-joining peers (bounded by `max_history_ops`).
-    history: Vec<CrdtOp>,
-    max_history_ops: usize,
+    pub(crate) site_id: SiteId,
+    pub(crate) clock: u64,
+    pub(crate) chunks: Vec<RgaChunk>,
+    pub(crate) next_chunk_id: u64,
+    pub(crate) chunk_slot: HashMap<u64, usize>,
+    pub(crate) node_chunk: HashMap<OpId, u64>,
+    pub(crate) visible_len: usize,
+    pub(crate) total_nodes: usize,
+    pub(crate) known_ids: HashSet<OpId>,
+    pub(crate) applied_mutations: HashSet<OpId>,
+    pub(crate) delete_ledger: HashMap<OpId, Vec<(SiteId, i64)>>,
+    pub(crate) pending_inserts: HashMap<OpId, Vec<CrdtOp>>,
+    pub(crate) undo_stack: Vec<LocalEditBatch>,
+    pub(crate) redo_stack: Vec<LocalEditBatch>,
+    pub(crate) history: Vec<CrdtOp>,
+    pub(crate) max_history_ops: usize,
 }
 
 impl RgaDocument {
@@ -396,6 +390,24 @@ impl RgaDocument {
                     });
                 }
             }
+            LocalEditBatch::Compound { deleted, inserted } => {
+                for &target in inserted {
+                    let op_id = self.next_op_id();
+                    ops.push(CrdtOp::Delete {
+                        op_id,
+                        target,
+                        actor: self.site_id,
+                    });
+                }
+                for &target in deleted {
+                    let op_id = self.next_op_id();
+                    ops.push(CrdtOp::Undelete {
+                        op_id,
+                        target,
+                        actor: self.site_id,
+                    });
+                }
+            }
         }
 
         for op in &ops {
@@ -428,6 +440,24 @@ impl RgaDocument {
                 for &target in ids {
                     let op_id = self.next_op_id();
                     ops.push(CrdtOp::Delete {
+                        op_id,
+                        target,
+                        actor: self.site_id,
+                    });
+                }
+            }
+            LocalEditBatch::Compound { deleted, inserted } => {
+                for &target in deleted {
+                    let op_id = self.next_op_id();
+                    ops.push(CrdtOp::Delete {
+                        op_id,
+                        target,
+                        actor: self.site_id,
+                    });
+                }
+                for &target in inserted {
+                    let op_id = self.next_op_id();
+                    ops.push(CrdtOp::Undelete {
                         op_id,
                         target,
                         actor: self.site_id,
@@ -511,7 +541,7 @@ impl RgaDocument {
         }
     }
 
-    fn next_op_id(&mut self) -> OpId {
+    pub(crate) fn next_op_id(&mut self) -> OpId {
         self.clock += 1;
         OpId {
             clock: self.clock,
@@ -519,7 +549,7 @@ impl RgaDocument {
         }
     }
 
-    fn push_history(&mut self, op: CrdtOp) {
+    pub(crate) fn push_history(&mut self, op: CrdtOp) {
         self.history.push(op);
         if self.history.len() > self.max_history_ops {
             // Compact history into clean minimal insert sequence for late-join bootstrap
@@ -528,7 +558,7 @@ impl RgaDocument {
         }
     }
 
-    fn find_node_location(&self, id: OpId) -> Option<(usize, usize)> {
+    pub(crate) fn find_node_location(&self, id: OpId) -> Option<(usize, usize)> {
         let &chunk_id = self.node_chunk.get(&id)?;
         let &slot = self.chunk_slot.get(&chunk_id)?;
         let chunk = self.chunks.get(slot)?;
@@ -621,7 +651,7 @@ impl RgaDocument {
         }
     }
 
-    fn split_chunk(&mut self, slot: usize) {
+    pub(crate) fn split_chunk(&mut self, slot: usize) {
         let mid = self.chunks[slot].nodes.len() / 2;
         let right_nodes = self.chunks[slot].nodes.split_off(mid);
         let right_visible = right_nodes.iter().filter(|n| !n.deleted).count();
@@ -678,13 +708,13 @@ impl RgaDocument {
         }
     }
 
-    fn is_target_deleted(&self, target: OpId) -> bool {
+    pub(crate) fn is_target_deleted(&self, target: OpId) -> bool {
         self.delete_ledger
             .get(&target)
             .is_some_and(|actors| actors.iter().any(|(_, count)| *count > 0))
     }
 
-    fn predecessor_id_for_visible_pos(&self, visible_pos: usize) -> Option<OpId> {
+    pub(crate) fn predecessor_id_for_visible_pos(&self, visible_pos: usize) -> Option<OpId> {
         if visible_pos == 0 {
             return None;
         }

@@ -2,8 +2,16 @@
 
 pub mod crdt;
 pub mod crypto;
+pub mod delta;
+pub mod guest_engine;
+mod guest_io;
+mod host_dispatch;
+pub mod host_engine;
+mod host_transport;
 pub mod interfaces;
 pub mod network;
+pub mod protocol;
+pub mod security_guard;
 pub mod session;
 pub mod tls;
 
@@ -12,8 +20,24 @@ pub use crypto::{
     COLLAB_CRYPTO_VERSION, CollabCipher, CollabInviteLink, CollabInviteMode,
     EncryptedFrameEnvelope, ROOM_KEY_LEN, RoomKey,
 };
+pub use delta::{CoalescedTextPatch, LocalCharEdit, RgaTextDelta, coalesce_deltas};
+pub use guest_engine::{
+    CollabEncryptedClient, CollabGuestCallbacks, CollabGuestJoinConfig, DefaultGuestCallbacks,
+};
+pub use host_engine::{
+    CollabEncryptedHost, CollabHostCallbacks, CollabHostStartConfig, DefaultHostCallbacks,
+};
 pub use interfaces::{NetworkInterfaceInfo, list_network_interfaces};
 pub use network::{CollabLiveEvent, CollabWireMessage, CollabWsClient, CollabWsServer};
+pub use protocol::{
+    CollabConnectionMode, CollabSearchHitDto, CollabSessionEvent, CollabSharedAgentDiffFile,
+    CollabSharedAgentSession, CollabSharedAgentTranscriptItem, CollabSharedFileInfo,
+    CollabSharedTerminalInfo, CollabWireV2,
+};
+pub use security_guard::{
+    CollabPathGuard, normalize_rel_path, sanitize_agent_diff_files, sanitize_agent_transcript,
+    sanitize_collab_stream_output,
+};
 pub use session::{
     COLLAB_COLOR_TOKENS, CollabChatMessage, CollabParticipant, CollabSecurityPolicy,
     CollabSessionHost, CollabSessionSnapshot, DEFAULT_INVITE_TTL_MS, LoopbackCollabNetwork,
