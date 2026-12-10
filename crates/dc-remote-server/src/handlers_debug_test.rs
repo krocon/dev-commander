@@ -495,16 +495,20 @@ async fn handle_debug_start_session(
         fallback_process_env: true,
     };
     let expanded = expand_launch_configuration(&config, &ctx);
-    let resolved_cwd = expanded
+    let resolved_cwd = if let Some(raw) = expanded
         .cwd
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|raw| {
-            let p = PathBuf::from(raw);
-            if p.is_absolute() { p } else { root.join(p) }
-        })
-        .unwrap_or_else(|| root.clone());
+    {
+        let st = Arc::clone(state);
+        let raw_owned = raw.to_string();
+        tokio::task::spawn_blocking(move || st.resolve_confined(&raw_owned))
+            .await
+            .map_err(join_err)??
+    } else {
+        root.clone()
+    };
 
     let (effective_kind, launch_spec) = if let Some(addr) = parse_debug_server_addr(&expanded) {
         (adapter_kind, AdapterLaunchSpec::TcpAttach { addr })

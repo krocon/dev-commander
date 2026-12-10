@@ -36,6 +36,43 @@ struct MirrorBufferMeta {
     language: String,
 }
 
+fn parse_mirror_language_id(raw: &str) -> LanguageId {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "typescript" | "typescriptreact" | "ts" | "tsx" => LanguageId::TypeScript,
+        "javascript" | "javascriptreact" | "js" | "jsx" => LanguageId::JavaScript,
+        "rust" | "rs" => LanguageId::Rust,
+        "python" | "py" => LanguageId::Python,
+        "java" => LanguageId::Java,
+        "html" => LanguageId::Html,
+        "css" | "scss" | "less" => LanguageId::Css,
+        "json" | "jsonc" => LanguageId::Json,
+        "svelte" => LanguageId::Svelte,
+        "sql" => LanguageId::Sql,
+        "xml" => LanguageId::Xml,
+        "markdown" | "md" => LanguageId::Markdown,
+        "dockerfile" => LanguageId::Dockerfile,
+        "toml" => LanguageId::Toml,
+        "yaml" | "yml" => LanguageId::Yaml,
+        "http" => LanguageId::Http,
+        "go" => LanguageId::Go,
+        "c" => LanguageId::C,
+        "cpp" => LanguageId::Cpp,
+        "csharp" | "cs" => LanguageId::CSharp,
+        "php" => LanguageId::Php,
+        "ruby" | "rb" => LanguageId::Ruby,
+        "kotlin" | "kt" => LanguageId::Kotlin,
+        "swift" => LanguageId::Swift,
+        "bash" | "sh" | "shell" => LanguageId::Bash,
+        "vue" => LanguageId::Vue,
+        "graphql" | "gql" => LanguageId::GraphQl,
+        "lua" => LanguageId::Lua,
+        "zig" => LanguageId::Zig,
+        "hcl" | "terraform" => LanguageId::Hcl,
+        "protobuf" | "proto" => LanguageId::Protobuf,
+        _ => LanguageId::PlainText,
+    }
+}
+
 /// Thread-safe local mirror of remote `dc-server` editor buffers.
 #[derive(Default)]
 pub struct RemoteEditorMirror {
@@ -95,6 +132,7 @@ impl RemoteEditorMirror {
             doc = doc.with_path(PathBuf::from(p));
         }
         let mut session = EditorSession::from_document(doc);
+        session.set_language(parse_mirror_language_id(&snap.language));
         if !snap.content.is_empty() {
             session.insert_text(&snap.content);
         }

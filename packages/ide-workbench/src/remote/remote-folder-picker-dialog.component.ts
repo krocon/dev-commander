@@ -136,6 +136,14 @@ type PickerTargetTab = 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
                     (input)="sshProxyJump.set($any($event.target).value)"
                   />
                 </label>
+                <label class="dc-rfp-checkbox">
+                  <input
+                    type="checkbox"
+                    [checked]="sshForwardAgent()"
+                    (change)="sshForwardAgent.set($any($event.target).checked)"
+                  />
+                  <span>Forward SSH Agent (-A)</span>
+                </label>
               </div>
             }
             @case ('devContainer') {
@@ -446,6 +454,15 @@ type PickerTargetTab = 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
       font-size: 11px;
       color: var(--dc-text-muted);
     }
+    .dc-rfp-checkbox {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--dc-text);
+      grid-column: 1 / -1;
+      cursor: pointer;
+    }
     .dc-rfp-grow {
       flex: 1;
     }
@@ -578,12 +595,24 @@ export class RemoteFolderPickerDialogComponent {
 
   readonly targetTab = signal<PickerTargetTab>('ssh');
   readonly sshHostAlias = signal<string>('');
+  readonly sshHostName = signal<string | null>(null);
   readonly sshUser = signal<string>('');
+  readonly sshPort = signal<number | null>(null);
+  readonly sshIdentityFile = signal<string | null>(null);
   readonly sshProxyJump = signal<string>('');
+  readonly sshForwardAgent = signal<boolean>(false);
+  readonly sshConfigFile = signal<string | null>(null);
+  readonly sshRemoteServerPath = signal<string | null>(null);
   readonly devContainerName = signal<string>('');
   readonly devContainerId = signal<string>('');
   readonly devContainerConfigPath = signal<string | null>(null);
+  readonly devContainerLocalWorkspaceRoot = signal<string | null>(null);
+  readonly devContainerImage = signal<string | null>(null);
+  readonly devContainerRemoteUser = signal<string | null>(null);
+  readonly devContainerRemoteServerPath = signal<string | null>(null);
   readonly wslDistro = signal<string>('');
+  readonly wslUser = signal<string | null>(null);
+  readonly wslRemoteServerPath = signal<string | null>(null);
   readonly directLabel = signal<string>('local-server');
   readonly directServerBinary = signal<string>('');
   readonly remotePath = signal<string>('/');
@@ -602,9 +631,14 @@ export class RemoteFolderPickerDialogComponent {
         return {
           kind: 'ssh',
           hostAlias: this.sshHostAlias().trim() || 'host',
+          hostName: this.sshHostName()?.trim() || null,
           user: this.sshUser().trim() || null,
+          port: this.sshPort(),
+          identityFile: this.sshIdentityFile()?.trim() || null,
           proxyJump: this.sshProxyJump().trim() || null,
-          forwardAgent: true,
+          forwardAgent: this.sshForwardAgent(),
+          sshConfigFile: this.sshConfigFile()?.trim() || null,
+          remoteServerPath: this.sshRemoteServerPath()?.trim() || null,
         };
       case 'devContainer':
         return {
@@ -612,11 +646,17 @@ export class RemoteFolderPickerDialogComponent {
           name: this.devContainerName().trim() || 'devcontainer',
           containerId: this.devContainerId().trim() || null,
           configPath: this.devContainerConfigPath(),
+          localWorkspaceRoot: this.devContainerLocalWorkspaceRoot(),
+          image: this.devContainerImage(),
+          remoteUser: this.devContainerRemoteUser(),
+          remoteServerPath: this.devContainerRemoteServerPath(),
         };
       case 'wsl':
         return {
           kind: 'wsl',
           distro: this.wslDistro().trim() || 'Ubuntu',
+          user: this.wslUser(),
+          remoteServerPath: this.wslRemoteServerPath(),
         };
       case 'directStdio':
         return {
@@ -783,16 +823,28 @@ export class RemoteFolderPickerDialogComponent {
     switch (target.kind) {
       case 'ssh':
         this.sshHostAlias.set(target.hostAlias);
+        this.sshHostName.set(target.hostName ?? null);
         this.sshUser.set(target.user ?? '');
+        this.sshPort.set(target.port ?? null);
+        this.sshIdentityFile.set(target.identityFile ?? null);
         this.sshProxyJump.set(target.proxyJump ?? '');
+        this.sshForwardAgent.set(Boolean(target.forwardAgent));
+        this.sshConfigFile.set(target.sshConfigFile ?? null);
+        this.sshRemoteServerPath.set(target.remoteServerPath ?? null);
         break;
       case 'devContainer':
         this.devContainerName.set(target.name);
         this.devContainerId.set(target.containerId ?? '');
         this.devContainerConfigPath.set(target.configPath ?? null);
+        this.devContainerLocalWorkspaceRoot.set(target.localWorkspaceRoot ?? null);
+        this.devContainerImage.set(target.image ?? null);
+        this.devContainerRemoteUser.set(target.remoteUser ?? null);
+        this.devContainerRemoteServerPath.set(target.remoteServerPath ?? null);
         break;
       case 'wsl':
         this.wslDistro.set(target.distro);
+        this.wslUser.set(target.user ?? null);
+        this.wslRemoteServerPath.set(target.remoteServerPath ?? null);
         break;
       case 'directStdio':
         this.directLabel.set(target.label ?? 'local-server');

@@ -39,6 +39,12 @@ impl RemoteServerConfig {
     }
 }
 
+/// Active multiplexed loopback TCP tunnel entry on `dc-server`.
+pub struct TcpTunnelEntry {
+    pub writer: Arc<tokio::sync::Mutex<tokio::net::tcp::OwnedWriteHalf>>,
+    pub reader_task: tokio::task::JoinHandle<()>,
+}
+
 /// Core runtime state owned by a single headless `dc-server` session.
 pub struct RemoteServerState {
     workspace_root: RwLock<PathBuf>,
@@ -61,7 +67,7 @@ pub struct RemoteServerState {
     pub live_test_watcher: Arc<Mutex<Option<LiveTestWatcher>>>,
     pub agent_engine: Arc<Mutex<Option<AgentSessionEngine>>>,
     pub workspace_state: Arc<Mutex<WorkspaceState>>,
-    pub tcp_tunnels: Arc<tokio::sync::Mutex<HashMap<String, tokio::net::tcp::OwnedWriteHalf>>>,
+    pub tcp_tunnels: Arc<tokio::sync::Mutex<HashMap<String, TcpTunnelEntry>>>,
     out_tx: mpsc::UnboundedSender<WirePayload>,
 }
 
@@ -172,6 +178,19 @@ impl RemoteServerState {
             session_id: session_id.to_string(),
             payload,
         }));
+    }
+
+    /// Aborts all active TCP tunnel reader tasks and shuts down their writers (called on exit).
+    pub async fn close_all_tcp_tunnels(&self) {
+        use tokio::io::AsyncWriteExt;
+        let drained: Vec<TcpTunnelEntry> = {
+            let mut guard = self.tcp_tunnels.lock().await;
+            guard.drain().map(|(_, entry)| entry).collect()
+        };
+        for entry in drained {
+            entry.reader_task.abort();
+            let _ = entry.writer.lock().await.shutdown().await;
+        }
     }
 
     pub fn sync_session_open_to_lsp(&self, session: &mut EditorSession) {

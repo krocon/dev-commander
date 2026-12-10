@@ -23,10 +23,10 @@ use std::net::TcpListener as StdTcpListener;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener as AsyncTcpListener, TcpStream};
 use tokio::process::{Child, Command};
-use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 static NEXT_TCP_TUNNEL_ID: AtomicU64 = AtomicU64::new(1);
@@ -501,47 +501,47 @@ async fn bridge_tcp_stream_over_remote_client(
 ) {
     let _ = stream.set_nodelay(true);
     let tid = format!("tun-{}", NEXT_TCP_TUNNEL_ID.fetch_add(1, Ordering::Relaxed));
-    let mut events_rx = client.subscribe_events();
+    // Register the lossless per-tunnel mpsc channel BEFORE opening the remote tunnel so
+    // immediate server banners / burst responses are never missed or dropped.
+    let mut tunnel_rx = client.register_tcp_tunnel(&tid);
 
     if client
         .request::<Value>("tcp.open", json!({ "tunnelId": tid, "port": remote_port }))
         .await
         .is_err()
     {
+        client.unregister_tcp_tunnel(&tid);
         return;
     }
 
     let (mut local_read, mut local_write) = stream.into_split();
-    let tid_down = tid.clone();
     let down_task = tokio::spawn(async move {
-        loop {
-            match events_rx.recv().await {
-                Ok(ev) if ev.stream == "tcp" && ev.session_id == tid_down => {
-                    match ev.payload.get("kind").and_then(Value::as_str) {
-                        Some("data") => {
-                            if let Some(b64) = ev.payload.get("dataBase64").and_then(Value::as_str)
-                                && let Ok(bytes) = BASE64.decode(b64)
-                                && local_write.write_all(&bytes).await.is_err()
-                            {
-                                break;
-                            }
-                        }
-                        Some("closed") => break,
-                        _ => {}
+        while let Some(ev) = tunnel_rx.recv().await {
+            match ev.payload.get("kind").and_then(Value::as_str) {
+                Some("data") => {
+                    if let Some(b64) = ev.payload.get("dataBase64").and_then(Value::as_str)
+                        && let Ok(bytes) = BASE64.decode(b64)
+                        && local_write.write_all(&bytes).await.is_err()
+                    {
+                        break;
                     }
                 }
-                Ok(_) => continue,
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
+                Some("closed") => break,
+                _ => {}
             }
         }
         let _ = local_write.shutdown().await;
     });
 
     let mut buf = vec![0u8; 32 * 1024];
+    let mut local_eof_clean = false;
     loop {
         match local_read.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
+            Ok(0) => {
+                local_eof_clean = true;
+                break;
+            }
+            Err(_) => break,
             Ok(n) => {
                 let encoded = BASE64.encode(&buf[..n]);
                 if client
@@ -558,10 +558,20 @@ async fn bridge_tcp_stream_over_remote_client(
         }
     }
 
+    if local_eof_clean {
+        // Propagate half-close (SHUT_WR) and allow the remote server to finish streaming its full response.
+        let _ = client
+            .request::<Value>("tcp.eof", json!({ "tunnelId": tid }))
+            .await;
+        let _ = tokio::time::timeout(Duration::from_secs(30), down_task).await;
+    } else {
+        down_task.abort();
+    }
+
     let _ = client
         .request::<Value>("tcp.close", json!({ "tunnelId": tid }))
         .await;
-    down_task.abort();
+    client.unregister_tcp_tunnel(&tid);
 }
 
 #[cfg(test)]

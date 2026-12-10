@@ -120,6 +120,88 @@ pub async fn dispatch_agents(
     }
 }
 
+fn extract_tool_path_arg(arguments: &Value) -> String {
+    arguments
+        .get("file_path")
+        .or_else(|| arguments.get("filePath"))
+        .or_else(|| arguments.get("path"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+/// Resolves `raw_path` strictly inside the workspace (blocking `..` and external symlinks)
+/// AND validates both the raw input and the post-symlink canonical workspace-relative path
+/// against `.dcaiignore` / `.aiignore`.
+fn resolve_confined_not_ignored(
+    state: &RemoteServerState,
+    ws: &Path,
+    ignore_rules: &AiIgnoreRules,
+    raw_path: &str,
+) -> Result<(std::path::PathBuf, String), String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("Tool requires a non-empty file path".to_string());
+    }
+    let raw_rel = trimmed
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string();
+    if ignore_rules.is_ignored(&raw_rel) {
+        return Err("Refusing to access file excluded by .dcaiignore / .aiignore".to_string());
+    }
+    let abs = state.resolve_confined(trimmed).map_err(|e| e.message)?;
+    let root_canon = std::fs::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
+    let rel_canon = abs
+        .strip_prefix(&root_canon)
+        .or_else(|_| abs.strip_prefix(ws))
+        .map_err(|_| "Refusing to access path outside workspace root".to_string())?
+        .to_string_lossy()
+        .replace('\\', "/");
+    if ignore_rules.is_ignored(&rel_canon) {
+        return Err("Refusing to access file excluded by .dcaiignore / .aiignore".to_string());
+    }
+    Ok((abs, rel_canon))
+}
+
+fn rewrite_tool_path_args(mut arguments: Value, canonical_rel: &str) -> Value {
+    if let Some(obj) = arguments.as_object_mut() {
+        if obj.contains_key("file_path") {
+            obj.insert(
+                "file_path".to_string(),
+                Value::String(canonical_rel.to_string()),
+            );
+        }
+        if obj.contains_key("filePath") {
+            obj.insert(
+                "filePath".to_string(),
+                Value::String(canonical_rel.to_string()),
+            );
+        }
+        if obj.contains_key("path")
+            || (!obj.contains_key("file_path") && !obj.contains_key("filePath"))
+        {
+            obj.insert("path".to_string(), Value::String(canonical_rel.to_string()));
+        }
+    }
+    arguments
+}
+
+fn is_uri_ignored(ws: &Path, uri: &str, ignore_rules: &AiIgnoreRules) -> bool {
+    let Some(target) = file_uri_to_path(uri) else {
+        return false;
+    };
+    let root_canon = std::fs::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
+    let target_canon = std::fs::canonicalize(&target).unwrap_or(target);
+    let rel = target_canon
+        .strip_prefix(&root_canon)
+        .or_else(|_| target_canon.strip_prefix(ws))
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    !rel.is_empty() && ignore_rules.is_ignored(&rel)
+}
+
 /// Executes a single built-in Agent-Loop v2 tool on the remote workspace.
 ///
 /// No LLM credentials or HTTP calls ever occur here: only workspace inspection, staged
@@ -147,8 +229,13 @@ async fn handle_agent_tool_execute(
 
     match tool_name.as_str() {
         "read_file" => {
+            let st = Arc::clone(state);
             let res = tokio::task::spawn_blocking(move || {
-                execute_read_file_in_workspace(&ws, &ignore_rules, &staged_patches, &arguments)
+                let raw_path = extract_tool_path_arg(&arguments);
+                let (_, rel_canon) =
+                    resolve_confined_not_ignored(&st, &ws, &ignore_rules, &raw_path)?;
+                let clean_args = rewrite_tool_path_args(arguments, &rel_canon);
+                execute_read_file_in_workspace(&ws, &ignore_rules, &staged_patches, &clean_args)
             })
             .await
             .map_err(join_err)?;
@@ -231,20 +318,26 @@ async fn handle_agent_tool_execute(
         "edit_file" => {
             state.require_trusted("agent_tool.edit_file")?;
             let cfg_dir = state.config_dir.clone();
+            let st = Arc::clone(state);
             let res = tokio::task::spawn_blocking(move || {
+                let raw_path = extract_tool_path_arg(&arguments);
+                let (_, rel_canon) =
+                    resolve_confined_not_ignored(&st, &ws, &ignore_rules, &raw_path)?;
+                let clean_args = rewrite_tool_path_args(arguments, &rel_canon);
                 let engine =
                     AgentSessionEngine::new(ws, cfg_dir, true, AgentApprovalPolicy::default())
                         .map_err(|e| e.message)?;
-                prepare_edit_file(&engine, &staged_patches, &arguments)
+                prepare_edit_file(&engine, &staged_patches, &clean_args)
             })
             .await
             .map_err(join_err)?;
             format_tool_result(res.map(|prep| {
+                let (clean_diff, redactions) = redact_agent_secrets(&prep.diff_preview);
                 json!({
                     "output": prep.summary_msg,
                     "patch": prep.patch,
-                    "diffPreview": prep.diff_preview,
-                    "redactions": 0,
+                    "diffPreview": clean_diff,
+                    "redactions": redactions,
                     "ignoredCount": 0,
                 })
             }))
@@ -252,20 +345,26 @@ async fn handle_agent_tool_execute(
         "write_file" => {
             state.require_trusted("agent_tool.write_file")?;
             let cfg_dir = state.config_dir.clone();
+            let st = Arc::clone(state);
             let res = tokio::task::spawn_blocking(move || {
+                let raw_path = extract_tool_path_arg(&arguments);
+                let (_, rel_canon) =
+                    resolve_confined_not_ignored(&st, &ws, &ignore_rules, &raw_path)?;
+                let clean_args = rewrite_tool_path_args(arguments, &rel_canon);
                 let engine =
                     AgentSessionEngine::new(ws, cfg_dir, true, AgentApprovalPolicy::default())
                         .map_err(|e| e.message)?;
-                prepare_write_file(&engine, &staged_patches, &arguments)
+                prepare_write_file(&engine, &staged_patches, &clean_args)
             })
             .await
             .map_err(join_err)?;
             format_tool_result(res.map(|prep| {
+                let (clean_diff, redactions) = redact_agent_secrets(&prep.diff_preview);
                 json!({
                     "output": prep.summary_msg,
                     "patch": prep.patch,
-                    "diffPreview": prep.diff_preview,
-                    "redactions": 0,
+                    "diffPreview": clean_diff,
+                    "redactions": redactions,
                     "ignoredCount": 0,
                 })
             }))
@@ -335,21 +434,28 @@ async fn handle_agent_tool_execute(
                 .get("staged")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let diff = tokio::task::spawn_blocking(move || -> DcResult<String> {
-                let repo = GitRepo::new(ws);
+            let st = Arc::clone(state);
+            let diff_res = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let repo = GitRepo::new(&ws);
                 match path {
-                    Some(ref p) => repo.diff_file_unified(p, staged),
-                    None => repo.create_patch(None),
+                    Some(ref p) => {
+                        let (_, rel_canon) =
+                            resolve_confined_not_ignored(&st, &ws, &ignore_rules, p)?;
+                        repo.diff_file_unified(&rel_canon, staged)
+                            .map_err(|e| e.message)
+                    }
+                    None => repo.create_patch(None).map_err(|e| e.message),
                 }
             })
             .await
-            .map_err(join_err)??;
-            let (redacted, red_count) = redact_agent_secrets(&diff);
-            Ok(json!({
-                "ok": true,
-                "output": redacted,
-                "redactions": red_count,
-                "ignoredCount": 0,
+            .map_err(join_err)?;
+            format_tool_result(diff_res.map(|diff| {
+                let (redacted, red_count) = redact_agent_secrets(&diff);
+                json!({
+                    "output": redacted,
+                    "redactions": red_count,
+                    "ignoredCount": 0,
+                })
             }))
         }
         "get_diagnostics" => {
@@ -358,23 +464,47 @@ async fn handle_agent_tool_execute(
                 Some(p) => {
                     let st = Arc::clone(state);
                     let raw = p.to_string();
-                    let resolved = tokio::task::spawn_blocking(move || st.resolve_confined(&raw))
-                        .await
-                        .map_err(join_err)??;
-                    state.lsp.diagnostics_for_uri(&path_to_file_uri(&resolved))
+                    let ws_c = ws.clone();
+                    let rules = ignore_rules.clone();
+                    let resolved = tokio::task::spawn_blocking(move || {
+                        resolve_confined_not_ignored(&st, &ws_c, &rules, &raw)
+                    })
+                    .await
+                    .map_err(join_err)?;
+                    let (abs, _) = match resolved {
+                        Ok(pair) => pair,
+                        Err(msg) => return Ok(json!({ "ok": false, "error": msg })),
+                    };
+                    state.lsp.diagnostics_for_uri(&path_to_file_uri(&abs))
                 }
-                None => state.lsp.all_diagnostics(),
+                None => state
+                    .lsp
+                    .all_diagnostics()
+                    .into_iter()
+                    .filter(|d| !is_uri_ignored(&ws, &d.uri, &ignore_rules))
+                    .collect(),
             };
             let text = serde_json::to_string_pretty(&diags).unwrap_or_else(|_| "[]".to_string());
-            Ok(json!({ "ok": true, "output": text, "redactions": 0, "ignoredCount": 0 }))
+            let (redacted, red_count) = redact_agent_secrets(&text);
+            Ok(
+                json!({ "ok": true, "output": redacted, "redactions": red_count, "ignoredCount": 0 }),
+            )
         }
         "go_to_definition" | "find_references" => {
             let rel_path = required_str(&arguments, "path")?;
             let st = Arc::clone(state);
-            let resolved = tokio::task::spawn_blocking(move || st.resolve_confined(&rel_path))
-                .await
-                .map_err(join_err)??;
-            let uri = path_to_file_uri(&resolved);
+            let ws_c = ws.clone();
+            let rules = ignore_rules.clone();
+            let resolved = tokio::task::spawn_blocking(move || {
+                resolve_confined_not_ignored(&st, &ws_c, &rules, &rel_path)
+            })
+            .await
+            .map_err(join_err)?;
+            let (abs, _) = match resolved {
+                Ok(pair) => pair,
+                Err(msg) => return Ok(json!({ "ok": false, "error": msg })),
+            };
+            let uri = path_to_file_uri(&abs);
             let line = arguments
                 .get("line")
                 .and_then(Value::as_u64)
@@ -392,12 +522,18 @@ async fn handle_agent_tool_execute(
                     include_declaration: true,
                 }
             };
-            let locs = state
+            let locs: Vec<_> = state
                 .lsp
                 .merged_locations(&uri, None, kind, LspPosition { line, column: col })
-                .await?;
+                .await?
+                .into_iter()
+                .filter(|loc| !is_uri_ignored(&ws, &loc.uri, &ignore_rules))
+                .collect();
             let text = serde_json::to_string_pretty(&locs).unwrap_or_else(|_| "[]".to_string());
-            Ok(json!({ "ok": true, "output": text, "redactions": 0, "ignoredCount": 0 }))
+            let (redacted, red_count) = redact_agent_secrets(&text);
+            Ok(
+                json!({ "ok": true, "output": redacted, "redactions": red_count, "ignoredCount": 0 }),
+            )
         }
         "rename_symbol" => {
             state.require_trusted("agent_tool.rename_symbol")?;
@@ -426,10 +562,18 @@ async fn handle_agent_tool_execute(
                 .unwrap_or(1)
                 .max(1) as u32;
             let st = Arc::clone(state);
-            let resolved = tokio::task::spawn_blocking(move || st.resolve_confined(&rel_path))
-                .await
-                .map_err(join_err)??;
-            let uri = path_to_file_uri(&resolved);
+            let ws_c = ws.clone();
+            let rules_c = ignore_rules.clone();
+            let resolved = tokio::task::spawn_blocking(move || {
+                resolve_confined_not_ignored(&st, &ws_c, &rules_c, &rel_path)
+            })
+            .await
+            .map_err(join_err)?;
+            let (abs, _) = match resolved {
+                Ok(pair) => pair,
+                Err(msg) => return Ok(json!({ "ok": false, "error": msg })),
+            };
+            let uri = path_to_file_uri(&abs);
             state.lsp.ensure_document_synced(&uri, None);
             let Some(ws_edit) = state
                 .lsp
@@ -443,7 +587,6 @@ async fn handle_agent_tool_execute(
             let st_for_read = Arc::clone(state);
             let edits = tokio::task::spawn_blocking(move || -> DcResult<Vec<Value>> {
                 let root = st_for_read.workspace_root();
-                let root_canon = std::fs::canonicalize(&root).unwrap_or(root);
                 let mut per_file: BTreeMap<String, (String, String)> = BTreeMap::new();
                 for step in effective_ordered_steps(&ws_edit) {
                     if let LspDocumentChangeStep::TextEdits {
@@ -454,12 +597,14 @@ async fn handle_agent_tool_execute(
                         let Some(target) = file_uri_to_path(&edit_uri) else {
                             continue;
                         };
-                        let confined = st_for_read.resolve_confined(&target.to_string_lossy())?;
-                        let rel_key = confined
-                            .strip_prefix(&root_canon)
-                            .unwrap_or(&confined)
-                            .to_string_lossy()
-                            .replace('\\', "/");
+                        let Ok((confined, rel_key)) = resolve_confined_not_ignored(
+                            &st_for_read,
+                            &root,
+                            &ignore_rules,
+                            &target.to_string_lossy(),
+                        ) else {
+                            continue;
+                        };
                         let (orig, cur) = if let Some((o, c)) = per_file.get(&rel_key) {
                             (o.clone(), c.clone())
                         } else {
@@ -491,18 +636,14 @@ async fn handle_agent_tool_execute(
             .await
             .map_err(join_err)??;
             let text = serde_json::to_string_pretty(&edits).unwrap_or_else(|_| "[]".to_string());
+            let (redacted, red_count) = redact_agent_secrets(&text);
             Ok(
-                json!({ "ok": true, "edits": edits, "output": text, "redactions": 0, "ignoredCount": 0 }),
+                json!({ "ok": true, "edits": edits, "output": redacted, "redactions": red_count, "ignoredCount": 0 }),
             )
         }
         "propose_edit" => {
-            let file_path = arguments
-                .get("file_path")
-                .or_else(|| arguments.get("filePath"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            state.require_trusted("agent_tool.propose_edit")?;
+            let file_path = extract_tool_path_arg(&arguments);
             let proposed = arguments
                 .get("proposed_content")
                 .or_else(|| arguments.get("proposedContent"))
@@ -516,23 +657,16 @@ async fn handle_agent_tool_execute(
             }
             let st = Arc::clone(state);
             let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
-                let rel = file_path
-                    .replace('\\', "/")
-                    .trim_start_matches("./")
-                    .to_string();
-                if ignore_rules.is_ignored(&rel) {
-                    return Err(
-                        "Refusing to edit file excluded by .dcaiignore / .aiignore".to_string()
-                    );
-                }
-                let abs = st.resolve_confined(&rel).map_err(|e| e.message)?;
+                let (abs, rel_canon) =
+                    resolve_confined_not_ignored(&st, &ws, &ignore_rules, &file_path)?;
                 let original = if abs.is_file() {
                     std::fs::read_to_string(&abs).unwrap_or_default()
                 } else {
                     String::new()
                 };
-                let patch = AiFilePatch::from_contents(rel, original, proposed);
-                let diff_preview = format_unified_diff_preview(&patch);
+                let patch = AiFilePatch::from_contents(rel_canon, original, proposed);
+                let raw_diff = format_unified_diff_preview(&patch);
+                let (diff_preview, redactions) = redact_agent_secrets(&raw_diff);
                 let msg = format!(
                     "Staged patch for {} (+{} / -{}, {} hunk(s))",
                     patch.file_path,
@@ -544,7 +678,7 @@ async fn handle_agent_tool_execute(
                     "output": msg,
                     "patch": patch,
                     "diffPreview": diff_preview,
-                    "redactions": 0,
+                    "redactions": redactions,
                     "ignoredCount": 0,
                 }))
             })
@@ -718,12 +852,15 @@ async fn handle_acp_respond_permission(
     state: &Arc<RemoteServerState>,
     params: Value,
 ) -> DcResult<Value> {
-    state.require_trusted("acp.respond_permission")?;
     let session_id = required_str(&params, "sessionId")?;
     let request_id = required_str(&params, "requestId")?;
     let decision: AcpPermissionDecision =
         serde_json::from_value(params.get("decision").cloned().unwrap_or(Value::Null))
             .map_err(|err| DcError::new(DcErrorCode::InvalidInput, err.to_string()))?;
+    // Niedrig-C: Always allow cancelling a pending permission prompt even after trust revocation.
+    if !matches!(decision, AcpPermissionDecision::Cancelled) {
+        state.require_trusted("acp.respond_permission")?;
+    }
     let ok = state
         .acp_manager
         .respond_permission(&session_id, &request_id, decision)

@@ -327,8 +327,35 @@ fn validate_direct_stdio_binary_name(bin: &Path) -> DcResult<()> {
     }
 }
 
-/// Validates that a DirectStdio server executable is genuinely `dc-server` (or `dc-server.exe`)
-/// in production builds, blocking arbitrary executable invocation via IPC.
+/// Verifies that `bin` not only carries the `dc-server` filename, but also resolves to either
+/// the locally resolved bundled `dc-server` binary or the same directory as `current_exe`.
+fn validate_direct_stdio_binary_strict(bin: &Path, exe_dir: Option<&Path>) -> DcResult<()> {
+    validate_direct_stdio_binary_name(bin)?;
+    let canon_bin = std::fs::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf());
+    let bin_parent = canon_bin.parent();
+
+    if let Some(dir) = exe_dir {
+        let canon_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if bin_parent == Some(canon_dir.as_path()) {
+            return Ok(());
+        }
+    }
+    if let Ok(resolved) = resolve_local_dc_server_binary(None) {
+        let canon_resolved = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+        if canon_bin == canon_resolved {
+            return Ok(());
+        }
+    }
+
+    Err(DcError::with_path(
+        DcErrorCode::PermissionDenied,
+        "DirectStdio only permits executing the bundled 'dc-server' binary from the IDE executable directory",
+        bin,
+    ))
+}
+
+/// Validates that a DirectStdio server executable is genuinely the bundled `dc-server`
+/// in production builds, blocking arbitrary executable or untrusted-directory invocation via IPC.
 fn validate_direct_stdio_binary(bin: &Path) -> DcResult<()> {
     if cfg!(test)
         || std::env::var_os("DC_REMOTE_ALLOW_CUSTOM_SERVER_BIN")
@@ -338,7 +365,10 @@ fn validate_direct_stdio_binary(bin: &Path) -> DcResult<()> {
     {
         return Ok(());
     }
-    validate_direct_stdio_binary_name(bin)
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    validate_direct_stdio_binary_strict(bin, exe_dir.as_deref())
 }
 
 /// Builds the full `(program, args)` launch command to start `dc-server --stdio` for any target.
@@ -659,10 +689,21 @@ mod tests {
                 .is_err()
         );
 
-        // Niedrig-16: DirectStdio binary name check blocks arbitrary executables
+        // Niedrig-16 & Niedrig-A: DirectStdio binary strict check verifies BOTH basename AND directory
         assert!(validate_direct_stdio_binary_name(Path::new("/usr/local/bin/dc-server")).is_ok());
         assert!(validate_direct_stdio_binary_name(Path::new("C:\\bin\\dc-server.exe")).is_ok());
         assert!(validate_direct_stdio_binary_name(Path::new("/bin/sh")).is_err());
         assert!(validate_direct_stdio_binary_name(Path::new("/usr/bin/python3")).is_err());
+
+        let allowed_dir = tempfile::TempDir::new().expect("allowed_dir");
+        let untrusted_dir = tempfile::TempDir::new().expect("untrusted_dir");
+        let bundled = allowed_dir.path().join("dc-server");
+        let planted = untrusted_dir.path().join("dc-server");
+        std::fs::write(&bundled, b"bin").expect("write bundled");
+        std::fs::write(&planted, b"evil").expect("write planted");
+        assert!(validate_direct_stdio_binary_strict(&bundled, Some(allowed_dir.path())).is_ok());
+        let err_planted = validate_direct_stdio_binary_strict(&planted, Some(allowed_dir.path()))
+            .expect_err("attacker-planted dc-server outside IDE exe dir MUST be denied");
+        assert_eq!(err_planted.code, DcErrorCode::PermissionDenied);
     }
 }

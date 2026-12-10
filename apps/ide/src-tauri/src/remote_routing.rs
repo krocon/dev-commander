@@ -97,6 +97,37 @@ pub(crate) async fn require_trusted_remote_session(state: &BackendState) -> DcRe
     require_trusted_remote_conn(&state.connection).await
 }
 
+/// Enforces Workspace Trust for AI/Agent commands when a Remote Workspace is active:
+/// - If `workspace_root` is `None` or matches the active remote workspace root / trust URI,
+///   verifies the active `remote://...` trust scope inside `spawn_blocking`.
+/// - If `workspace_root` explicitly names a different (local) path, verifies THAT path locally
+///   inside `spawn_blocking` so a trusted remote workspace can NEVER unlock an untrusted local path.
+pub(crate) async fn require_trusted_remote_agent_target(
+    workspace_root: Option<&str>,
+    state: &BackendState,
+) -> DcResult<()> {
+    let explicit = workspace_root.map(str::trim).filter(|s| !s.is_empty());
+    let targets_active_remote = match explicit {
+        None => true,
+        Some(ws) => {
+            state
+                .connection
+                .status_dto()
+                .remote_workspace_root
+                .as_deref()
+                == Some(ws)
+                || state.connection.active_remote_trust_uri().as_deref() == Some(ws)
+        }
+    };
+    if targets_active_remote {
+        return require_trusted_remote_session(state).await;
+    }
+    let local_path = std::path::PathBuf::from(explicit.unwrap_or_default());
+    tokio::task::spawn_blocking(move || require_trusted_workspace(&local_path))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
 /// Issues a typed JSON-RPC request against a specific [`BackendConnectionManager`].
 pub(crate) async fn remote_call_conn<T: DeserializeOwned>(
     conn: &crate::backend_connection::BackendConnectionManager,

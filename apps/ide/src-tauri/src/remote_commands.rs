@@ -194,22 +194,45 @@ pub async fn remote_connect_workspace(
             )
         })?;
         *container_id = Some(cid);
-        if (request.remote_path.trim().is_empty() || request.remote_path.trim() == "/")
-            && let Some(folder) = config
-                .workspace_folder
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        {
-            request.remote_path = folder.to_string();
-        }
+        apply_devcontainer_post_start_workspace_folder(
+            &mut request.remote_path,
+            config.workspace_folder.as_deref(),
+        );
     }
+
+    // Hoch-A: Re-validate and re-check Workspace Trust on the final target + remote_path
+    // after any Dev Container auto-start or workspace_folder rewrite (never bypass explicit restrictions!).
+    verify_final_remote_connect_trust(&request.target, &request.remote_path).await?;
 
     let dir = app_config_dir();
     state
         .connection
         .connect_remote(request, &dir, true, new_session_tunnel_manager())
         .await
+}
+
+pub(crate) fn apply_devcontainer_post_start_workspace_folder(
+    remote_path: &mut String,
+    workspace_folder: Option<&str>,
+) {
+    if (remote_path.trim().is_empty() || remote_path.trim() == "/")
+        && let Some(folder) = workspace_folder.map(str::trim).filter(|s| !s.is_empty())
+    {
+        *remote_path = folder.to_string();
+    }
+}
+
+pub(crate) async fn verify_final_remote_connect_trust(
+    target: &RemoteTargetSpec,
+    remote_path: &str,
+) -> DcResult<String> {
+    let final_normalized = validate_remote_path(remote_path)?;
+    let final_trust_uri = target.trust_uri(&final_normalized)?;
+    let uri_for_check = final_trust_uri.clone();
+    tokio::task::spawn_blocking(move || require_trusted_workspace(Path::new(&uri_for_check)))
+        .await
+        .map_err(join_err)??;
+    Ok(final_trust_uri)
 }
 
 #[tauri::command]

@@ -5,6 +5,7 @@ use tauri::{Emitter, Manager};
 compile_error!("The `desktop-e2e` feature must never be enabled in release builds.");
 
 mod acp_commands;
+mod ai_agent_tool_host;
 mod ai_commands;
 mod backend_connection;
 #[cfg(test)]

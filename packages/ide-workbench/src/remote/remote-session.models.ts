@@ -182,7 +182,10 @@ export function buildRemoteTrustUriPreview(
       break;
     case 'devContainer':
       scheme = 'devcontainer';
-      authority = sanitizeAuthority(target.containerId ?? target.name, 'devcontainer');
+      authority = sanitizeAuthority(
+        target.name?.trim() || target.containerId?.trim() || 'devcontainer',
+        'devcontainer',
+      );
       break;
     case 'wsl':
       scheme = 'wsl';

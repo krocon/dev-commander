@@ -197,12 +197,13 @@ where
         }
     }
 
-    // Orderly cleanup of child ACP/LSP/DAP/Test/PTY processes on exit.
+    // Orderly cleanup of child ACP/LSP/DAP/Test/PTY/TCP tunnel processes & tasks on exit.
     if let Ok(mut guard) = state.live_test_watcher.lock()
         && let Some(prev) = guard.take()
     {
         prev.stop();
     }
+    state.close_all_tcp_tunnels().await;
     state.debug_manager.shutdown_all().await;
     state.acp_manager.stop_all().await;
     let _ = state.lsp.shutdown_all().await;

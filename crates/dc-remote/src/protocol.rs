@@ -143,10 +143,16 @@ impl RemoteTargetSpec {
             Self::DevContainer {
                 container_id, name, ..
             } => {
-                let raw = container_id
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(name.as_str());
+                // Always prefer the stable Dev Container identifier (`name`) over an ephemeral
+                // Docker container ID so Workspace Trust survives container creation/restarts.
+                let raw = if !name.trim().is_empty() {
+                    name.as_str()
+                } else {
+                    container_id
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("devcontainer")
+                };
                 sanitize_authority(raw, "devcontainer")
             }
             Self::Wsl { distro, .. } => sanitize_authority(distro, "wsl"),
@@ -584,6 +590,36 @@ mod tests {
         assert_eq!(dc.display_label(), "Dev Container: Rust Workspace");
         assert_eq!(
             dc.trust_uri("/workspaces/app").expect("dc trust uri"),
+            "remote://devcontainer/Rust-Workspace/workspaces/app"
+        );
+        // Trust URI stays identical before and after attaching an ephemeral Docker containerId.
+        let dc_before_start = RemoteTargetSpec::DevContainer {
+            name: "Rust Workspace".to_string(),
+            container_id: None,
+            config_path: Some(".devcontainer/devcontainer.json".to_string()),
+            local_workspace_root: None,
+            image: Some("rust:1-bookworm".to_string()),
+            remote_user: None,
+            remote_server_path: None,
+        };
+        assert_eq!(
+            dc_before_start
+                .trust_uri("/workspaces/app")
+                .expect("before"),
+            dc.trust_uri("/workspaces/app").expect("after")
+        );
+        // Only fall back to container_id when `name` is empty.
+        let dc_unnamed = RemoteTargetSpec::DevContainer {
+            name: "   ".to_string(),
+            container_id: Some("cid12345".to_string()),
+            config_path: None,
+            local_workspace_root: None,
+            image: None,
+            remote_user: None,
+            remote_server_path: None,
+        };
+        assert_eq!(
+            dc_unnamed.trust_uri("/workspaces/app").expect("unnamed dc"),
             "remote://devcontainer/cid12345/workspaces/app"
         );
 

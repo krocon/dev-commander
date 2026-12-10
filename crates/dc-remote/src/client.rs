@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{Mutex as AsyncMutex, broadcast, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
 
 const READY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -105,6 +105,7 @@ impl Default for RemoteClientOptions {
 }
 
 type PendingMap = HashMap<u64, oneshot::Sender<DcResult<Value>>>;
+type TcpTunnelMap = HashMap<String, mpsc::UnboundedSender<RemoteWireEvent>>;
 
 /// Active multiplexed client session connected to a single `dc-server` process.
 pub struct RemoteWorkspaceClient {
@@ -112,6 +113,7 @@ pub struct RemoteWorkspaceClient {
     stdin: Arc<AsyncMutex<Option<ChildStdin>>>,
     pending: Arc<Mutex<PendingMap>>,
     events_tx: broadcast::Sender<RemoteWireEvent>,
+    tcp_tunnels: Arc<Mutex<TcpTunnelMap>>,
     connected: Arc<AtomicBool>,
     next_id: AtomicU64,
     request_timeout: Duration,
@@ -187,10 +189,12 @@ impl RemoteWorkspaceClient {
         let (ready_tx, ready_rx) = oneshot::channel::<DcResult<ServerReadyInfo>>();
         let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
         let (events_tx, _) = broadcast::channel::<RemoteWireEvent>(512);
+        let tcp_tunnels: Arc<Mutex<TcpTunnelMap>> = Arc::new(Mutex::new(HashMap::new()));
         let connected = Arc::new(AtomicBool::new(true));
 
         let pending_reader = Arc::clone(&pending);
         let events_reader = events_tx.clone();
+        let tcp_tunnels_reader = Arc::clone(&tcp_tunnels);
         let connected_reader = Arc::clone(&connected);
         let stderr_reader = Arc::clone(&stderr_tail);
 
@@ -265,7 +269,22 @@ impl RemoteWorkspaceClient {
                                 }
                             }
                             Ok(Some(WirePayload::Event(ev))) => {
-                                let _ = events_reader.send(ev);
+                                if ev.stream == "tcp" {
+                                    // Route TCP tunnel data directly to its dedicated lossless mpsc channel
+                                    // so high-throughput bursts never suffer broadcast lag/drops or starve
+                                    // LSP/PTY/ACP events on the general broadcast bus.
+                                    let routed = tcp_tunnels_reader
+                                        .lock()
+                                        .ok()
+                                        .and_then(|map| map.get(&ev.session_id).cloned());
+                                    if let Some(tx) = routed {
+                                        let _ = tx.send(ev);
+                                    } else {
+                                        let _ = events_reader.send(ev);
+                                    }
+                                } else {
+                                    let _ = events_reader.send(ev);
+                                }
                             }
                             Ok(Some(WirePayload::Request { .. } | WirePayload::Cancel { .. })) => {}
                         }
@@ -287,6 +306,9 @@ impl RemoteWorkspaceClient {
                         disconnect_reason.clone(),
                     )));
                 }
+            }
+            if let Ok(mut tunnels) = tcp_tunnels_reader.lock() {
+                tunnels.clear();
             }
             let _ = events_reader.send(RemoteWireEvent {
                 stream: "lifecycle".to_string(),
@@ -349,6 +371,7 @@ impl RemoteWorkspaceClient {
             stdin: Arc::new(AsyncMutex::new(Some(stdin))),
             pending,
             events_tx,
+            tcp_tunnels,
             connected,
             next_id: AtomicU64::new(1),
             request_timeout: options.request_timeout,
@@ -414,6 +437,23 @@ impl RemoteWorkspaceClient {
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<RemoteWireEvent> {
         self.events_tx.subscribe()
+    }
+
+    /// Registers a dedicated lossless `mpsc` receiver for incoming `stream == "tcp"` frames
+    /// belonging to `tunnel_id` (eliminates broadcast ring-buffer drops during high-throughput bursts).
+    pub fn register_tcp_tunnel(&self, tunnel_id: &str) -> mpsc::UnboundedReceiver<RemoteWireEvent> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        if let Ok(mut guard) = self.tcp_tunnels.lock() {
+            guard.insert(tunnel_id.to_string(), tx);
+        }
+        rx
+    }
+
+    /// Unregisters a previously registered TCP tunnel demux channel.
+    pub fn unregister_tcp_tunnel(&self, tunnel_id: &str) {
+        if let Ok(mut guard) = self.tcp_tunnels.lock() {
+            guard.remove(tunnel_id);
+        }
     }
 
     pub fn stderr_tail(&self) -> Vec<String> {
@@ -567,6 +607,9 @@ impl RemoteWorkspaceClient {
                 handle.abort();
             }
         }
+        if let Ok(mut tunnels) = self.tcp_tunnels.lock() {
+            tunnels.clear();
+        }
     }
 
     fn mark_disconnected(&self, reason: &str) {
@@ -576,6 +619,9 @@ impl RemoteWorkspaceClient {
                     let _ =
                         waiter.send(Err(DcError::new(DcErrorCode::IoError, reason.to_string())));
                 }
+            }
+            if let Ok(mut tunnels) = self.tcp_tunnels.lock() {
+                tunnels.clear();
             }
             let _ = self.events_tx.send(RemoteWireEvent {
                 stream: "lifecycle".to_string(),
