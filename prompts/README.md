@@ -82,7 +82,7 @@ Schnellster sichtbarer Gewinn: `011` (behebt den Claude-Code-Routing-Bug) und `0
 | 024 | `done/024-modularisierung-god-files-und-bundle-budget.md` | Dateien ueber 1.000 Zeilen zerlegen, Groessenregel im Gate, Initial-Bundle senken | P1 | 010, 021 | L | Erledigt |
 | 025 | `done/025-test-runner-python-java-go-und-agenten-testschleife.md` | pytest, JUnit, `go test`, Coverage, strukturierte Testergebnisse fuer Agenten | P2 | 012, 020 | M-L | Erledigt |
 | 026 | `done/026-remote-development-echte-remote-workspaces.md` | Kopfloser `dc-server` fuer SSH, Dev Container, WSL; Agenten auf dem Zielsystem | P2 | 009, 018, 021 | L | Erledigt |
-| 027 | `027-extension-plattform-wasm-host-und-erweiterungspunkte.md` | Protokolle als Erweiterungspunkte, produktiver WASM-Host mit kleiner API, eigene Registry | P2 | 009, 014, 019, 020 | L | Offen |
+| 027 | `027-extension-plattform-wasm-host-und-erweiterungspunkte.md` | Protokolle als Erweiterungspunkte, produktiver WASM-Host mit kleiner API, eigene Registry | P2 | 009, 014, 019, 020 | L | In Abnahme |
 | 028 | `028-collab-echte-textsynchronisation-und-relay.md` | CRDT-Kopplung in Rust, LAN/Relay, Ende-zu-Ende-Verschluesselung | P2 | 009, 021 | L | Offen |
 | 029 | `029-i18n-deutsch-settings-sync-und-onboarding.md` | Laufzeit-i18n mit Deutsch, Profil-Sync ueber Git/Ordner, Import-Assistent fuer Umsteiger | P2 | 024 | L | Offen |
 | 030 | `030-abnahme-gate-vergleichstest-und-beta-release.md` | Befund-Nachweis B1-B12, Messung gegen VS Code/JetBrains/Zed, Agenten-Szenarien, signiertes Beta-Release | P1 | 009 - 024 | M-L | Offen |

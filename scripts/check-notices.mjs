@@ -30,6 +30,8 @@ const requiredAttributions = [
   'tokio-tungstenite',
   'wasmi',
   'wasmtime',
+  'wit-component',
+  'wit-bindgen',
   'tree-sitter-wasm',
   'lzma-rust2',
   'zip',

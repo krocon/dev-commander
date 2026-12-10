@@ -28,7 +28,8 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | `zip` (`zip-rs`) | MIT | Pure-Rust `.vsix` / `.zip` archive extraction for Open VSX marketplace packages in `crates/dc-ext` |
 | `ts-rs` | MIT | Compile-time Rust-to-TypeScript IPC DTO type generation for verified frontend/backend contracts |
 | `flate2`, `lzma-rust2` & `tar` | MIT / Apache-2.0 | Pure-Rust gzip (`zlib-rs`), XZ (`lzma-rust2`, Apache-2.0), and tar archive extraction for verified debug adapter, language pack, and LSP server installs in `crates/dc-debug`, `crates/dc-editor-core`, and `crates/dc-lsp` |
-| `wasmtime` (`wasmtime-c-api-impl`, via `tree-sitter/wasm`) | Apache-2.0 WITH LLVM-exception | Sandboxed WebAssembly JIT runtime powering dynamic Tree-sitter `.wasm` language pack loading in `crates/dc-editor-core` |
+| `wasmtime` (`wasmtime-c-api-impl`, `component-model`) | Apache-2.0 WITH LLVM-exception | Sandboxed WebAssembly JIT & Component Model (WIT v1) runtime powering Tree-sitter `.wasm` language packs in `crates/dc-editor-core` and productive WASM extensions in `crates/dc-ext` |
+| `wit-component` & `wit-bindgen` (Bytecode Alliance) | Apache-2.0 WITH LLVM-exception | WebAssembly Component Model WIT encoding (`wit-component`) in `crates/dc-ext` / `dc ext build` and Rust guest WIT bindings (`wit-bindgen`) for reference/scaffolded WASM extensions |
 | `tree-sitter-wasm` (`Crysthamus/tree-sitter-wasm@2.0.4`) | MIT | Reproducible SLSA L3 / Cosign prebuilt Tree-sitter `.wasm` grammars and base `.scm` queries bundled in `crates/dc-editor-core/data/language-packs/` |
 | `typescript-language-server` | Apache-2.0 | Live TypeScript/JavaScript Language Server used in desktop E2E verification (`e2e/desktop/`) |
 | `agent-client-protocol` & `agent-client-protocol-schema` | Apache-2.0 | Official Rust SDK and protocol v1 wire schema for the Agent Client Protocol (ACP) host in `crates/dc-acp` |
