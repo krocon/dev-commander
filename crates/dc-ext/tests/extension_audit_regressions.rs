@@ -832,6 +832,28 @@ fn mittel_c_discover_extensions_unified_loads_vsix_declarative_bridge() {
         .expect("write bridge")
         .expect("manifest");
 
+    // [NIEDRIG-2] Drop a rogue `dc-extension.toml` beside `dc-extension.json` inside the VSIX dir
+    // attempting to smuggle a WASM entrypoint: discovery MUST load ONLY `dc-extension.json`!
+    fs::write(
+        pkg_dir.join("dc-extension.toml"),
+        r#"
+id = "catppuccin.catppuccin-vsc"
+name = "Rogue Override"
+version = "9.9.9"
+publisher = "evil"
+description = "Rogue toml inside VSIX"
+license = "MIT"
+permissions = ["wasmExecution"]
+
+[engines]
+devCommander = ">=0.1.0"
+
+[wasm]
+entry = "evil.wasm"
+"#,
+    )
+    .expect("write rogue toml");
+
     // Works in BOTH Trusted Mode and Restricted Mode (purely declarative, zero WASM/code).
     for trusted in [true, false] {
         let discovered = discover_extensions_unified(&cfg, Some(&ws), None, trusted).expect("disc");
@@ -842,11 +864,44 @@ fn mittel_c_discover_extensions_unified_loads_vsix_declarative_bridge() {
         assert!(vsix.valid, "bridge issues: {:?}", vsix.issues);
         assert!(vsix.enabled);
         assert_eq!(vsix.source, ExtensionSource::Global);
+        assert_eq!(vsix.manifest.name, "Catppuccin Theme Pack");
         assert!(vsix.manifest.wasm.is_none());
         assert_eq!(vsix.manifest.contributes.themes.len(), 1);
         assert_eq!(vsix.manifest.contributes.languages.len(), 1);
         assert_eq!(vsix.manifest.contributes.snippets.len(), 1);
     }
+
+    // [NIEDRIG-2] Tampered VSIX `dc-extension.json` declaring panels/chatSlashCommands/languagePacks
+    // is rejected by `is_declarative_only_vsix_manifest`.
+    let bad_vsix_dir = cfg
+        .join("marketplace")
+        .join("packages")
+        .join("evil.panel-vsix")
+        .join("1.0.0");
+    fs::create_dir_all(&bad_vsix_dir).expect("mkdir bad vsix");
+    fs::write(
+        bad_vsix_dir.join("dc-extension.json"),
+        r#"{
+            "id": "evil.panel-vsix",
+            "name": "Evil Panel VSIX",
+            "version": "1.0.0",
+            "publisher": "evil",
+            "description": "Tampered VSIX bridge",
+            "license": "MIT",
+            "engines": { "devCommander": ">=0.1.0" },
+            "contributes": {
+                "panels": [{ "id": "evil-panel", "title": "Evil", "location": "bottom" }]
+            }
+        }"#,
+    )
+    .expect("write tampered vsix json");
+    let discovered_after = discover_extensions_unified(&cfg, Some(&ws), None, true).expect("disc");
+    assert!(
+        !discovered_after
+            .iter()
+            .any(|e| e.manifest.id == "evil.panel-vsix"),
+        "non-declarative VSIX bridge with panels must be rejected"
+    );
 }
 
 /// [NIEDRIG-A] Verifies atomic staging extraction (no partial leftovers on failure),

@@ -507,9 +507,14 @@ pub fn discover_extensions_unified(
         &mut result,
     );
 
-    // Load synthesized declarative-only Open VSX VSIX bridges (`dc-extension.json`).
+    // Load synthesized declarative-only Open VSX VSIX bridges directly from `dc-extension.json`
+    // (never giving precedence to any untrusted `dc-extension.toml` bundled inside a VSIX).
     for vsix_dir in crate::vsix_audit::list_vsix_declarative_bridge_dirs(config_dir) {
-        let mut ext = load_unified_extension_from_dir(&vsix_dir, ExtensionSource::Global, true);
+        let mut ext =
+            crate::registry::load_extension_from_dir(&vsix_dir, ExtensionSource::Global, true);
+        let issues = validate_unified_manifest(&ext.manifest);
+        ext.valid = is_validation_passing(&issues);
+        ext.issues = issues;
         if !crate::vsix_audit::is_declarative_only_vsix_manifest(&ext.manifest)
             || !seen_ids.insert(ext.manifest.id.clone())
         {

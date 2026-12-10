@@ -491,11 +491,15 @@ pub fn is_declarative_only_vsix_manifest(manifest: &ExtensionManifest) -> bool {
         && manifest.allowed_network_hosts.is_empty()
         && manifest.allowed_processes.is_empty()
         && manifest.contributes.commands.is_empty()
+        && manifest.contributes.panels.is_empty()
+        && manifest.contributes.language_packs.is_empty()
         && manifest.contributes.language_servers.is_empty()
         && manifest.contributes.debug_adapters.is_empty()
         && manifest.contributes.mcp_servers.is_empty()
         && manifest.contributes.acp_agents.is_empty()
         && manifest.contributes.test_runners.is_empty()
+        && manifest.contributes.chat_slash_commands.is_empty()
+        && manifest.contributes.chat_context_providers.is_empty()
 }
 
 fn has_code_entrypoint(parsed: &Value) -> bool {

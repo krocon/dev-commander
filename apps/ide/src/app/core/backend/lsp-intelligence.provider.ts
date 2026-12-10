@@ -691,7 +691,14 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
       (this.extensionHost.hasWasmExtensions?.() ?? this.extensionHost.loadedExtensions().length > 0)
         ? await (
             await import('./extension-intelligence.lazy')
-          ).collectExtensionCodeActions(this.extensionHost, text, language, pos, filePath)
+          ).collectExtensionCodeActions(
+            this.extensionHost,
+            text,
+            language,
+            pos,
+            filePath,
+            this.lsp.workspaceRoot() ?? undefined,
+          )
         : [];
     if (!this.lsp.isDesktopLive() || !filePath) {
       return [...extActions, ...base];

@@ -460,11 +460,22 @@ pub fn list_extension_mcp_servers() -> Vec<McpServerConfig> {
 /// Loads configured MCP servers from `<config_dir>/mcp_servers.json` merged with active
 /// extension-contributed MCP servers (deduplicated by `id`).
 pub fn load_mcp_servers(config_dir: &Path) -> DcResult<Vec<McpServerConfig>> {
+    load_mcp_servers_with_trust(config_dir, true)
+}
+
+/// Trust-aware variant of [`load_mcp_servers`]: only merges active extension-contributed MCP
+/// servers (`ext:*`) when `workspace_trusted` is `true` (fail-closed in Restricted Mode).
+pub fn load_mcp_servers_with_trust(
+    config_dir: &Path,
+    workspace_trusted: bool,
+) -> DcResult<Vec<McpServerConfig>> {
     let target = config_dir.join(MCP_SERVERS_FILE_NAME);
     let mut servers: Vec<McpServerConfig> = read_json_optional(&target)?.unwrap_or_default();
-    for ext in list_extension_mcp_servers() {
-        if !servers.iter().any(|s| s.id == ext.id) {
-            servers.push(ext);
+    if workspace_trusted {
+        for ext in list_extension_mcp_servers() {
+            if !servers.iter().any(|s| s.id == ext.id) {
+                servers.push(ext);
+            }
         }
     }
     Ok(servers)

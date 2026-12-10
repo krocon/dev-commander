@@ -69,36 +69,75 @@ export async function collectExtensionHover(
   };
 }
 
-function isSafeCodeActionEditPath(rawPath: string): boolean {
+const PROTECTED_CODE_ACTION_SEGMENTS = new Set([
+  '.dc',
+  '.dev-commander',
+  '.git',
+  '.dcaiignore',
+  '.aiignore',
+]);
+
+function normalizeComparePath(p: string): string {
+  const norm = p.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (norm.startsWith('/private/var/') || norm.startsWith('/private/tmp/')) {
+    return norm.slice('/private'.length);
+  }
+  return norm;
+}
+
+function resolveSafeCodeActionEditPath(
+  rawPath: string,
+  activeFilePath: string,
+  workspaceRoot?: string,
+): string | null {
   for (let i = 0; i < rawPath.length; i += 1) {
     const c = rawPath.charCodeAt(i);
     if (c < 0x20 || c === 0x7f) {
-      return false;
+      return null;
     }
   }
   const trimmed = rawPath.trim();
   if (!trimmed || trimmed.includes('%') || trimmed.includes('://')) {
-    return false;
+    return null;
   }
   const hasWinDrive = /^[A-Za-z]:[\\/]/.test(trimmed);
   if ((hasWinDrive ? trimmed.slice(2) : trimmed).includes(':')) {
-    return false;
+    return null;
   }
-  const segs = trimmed.replace(/\\/g, '/').split('/');
-  for (const seg of segs) {
-    const low = seg.toLowerCase();
-    if (
-      seg === '..' ||
-      low === '.dc' ||
-      low === '.dev-commander' ||
-      low === '.git' ||
-      low === '.dcaiignore' ||
-      low === '.aiignore'
-    ) {
-      return false;
+  const normPath = trimmed.replace(/\\/g, '/');
+  const rawSegs = normPath.split('/').filter((seg) => seg.length > 0 && seg !== '.');
+  for (const seg of rawSegs) {
+    if (seg === '..' || PROTECTED_CODE_ACTION_SEGMENTS.has(seg.toLowerCase())) {
+      return null;
     }
   }
-  return true;
+
+  const isAbsolute = normPath.startsWith('/') || hasWinDrive;
+  const base = (workspaceRoot ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (base) {
+    if (isAbsolute) {
+      const cmpBase = normalizeComparePath(base);
+      const cmpTarget = normalizeComparePath(normPath);
+      if (cmpTarget === cmpBase || !cmpTarget.startsWith(`${cmpBase}/`)) {
+        return null;
+      }
+      const rel = cmpTarget.slice(cmpBase.length + 1);
+      for (const seg of rel.split('/').filter((s) => s.length > 0 && s !== '.')) {
+        if (seg === '..' || PROTECTED_CODE_ACTION_SEGMENTS.has(seg.toLowerCase())) {
+          return null;
+        }
+      }
+      return `${base}/${rel}`;
+    }
+    const cleanRel = rawSegs.join('/');
+    return cleanRel ? `${base}/${cleanRel}` : null;
+  }
+
+  // Without an explicit workspaceRoot, never allow arbitrary absolute targets other than activeFilePath.
+  if (isAbsolute) {
+    return normalizeComparePath(normPath) === normalizeComparePath(activeFilePath) ? trimmed : null;
+  }
+  return rawSegs.join('/') || null;
 }
 
 export async function collectExtensionCodeActions(
@@ -107,6 +146,7 @@ export async function collectExtensionCodeActions(
   language: LanguageId,
   pos: EditorPosition,
   filePath?: string,
+  workspaceRoot?: string,
 ): Promise<readonly EditorCodeActionItem[]> {
   if (!extHost || !filePath || !canInvokeExtensionHost(extHost)) {
     return [];
@@ -125,8 +165,8 @@ export async function collectExtensionCodeActions(
       }[]
     > = {};
     for (const e of act.edits) {
-      const target = (e.filePath || filePath).trim();
-      if (!isSafeCodeActionEditPath(target)) {
+      const target = resolveSafeCodeActionEditPath(e.filePath || filePath, filePath, workspaceRoot);
+      if (!target) {
         continue;
       }
       if (!changes[target]) {

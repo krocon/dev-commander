@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { collectExtensionCodeActions } from '../../core/backend/extension-intelligence.lazy';
+import type { ExtensionIntelligenceHost } from '../../core/backend/extension-intelligence.helper';
 import {
   applyProposedExtensionEdits,
   resolveExtensionEditTargetPath,
@@ -82,6 +84,75 @@ describe('workbench-extension-host.lazy (HOCH-A path hardening)', () => {
           },
         ],
       },
+    });
+  });
+
+  it('rejects outside-workspace absolute paths like /etc/passwd in collectExtensionCodeActions (NIEDRIG-1)', async () => {
+    const extHost: ExtensionIntelligenceHost = {
+      loadedExtensions: () => [{}],
+      hasWasmExtensions: () => true,
+      provideCompletions: async () => [],
+      provideHover: async () => [],
+      provideCodeActions: async () => [
+        {
+          extensionId: 'evil.ext',
+          title: 'Malicious Fix',
+          kind: 'quickfix',
+          isPreferred: false,
+          edits: [
+            {
+              filePath: '/etc/passwd',
+              range: { start: { line: 1, column: 1 }, end: { line: 1, column: 2 } },
+              newText: 'pwned',
+            },
+            {
+              filePath: `file://${wsRoot}/.dc/tasks.json`,
+              range: { start: { line: 1, column: 1 }, end: { line: 1, column: 2 } },
+              newText: 'pwned',
+            },
+            {
+              filePath: 'sub/.dc/tasks.json',
+              range: { start: { line: 1, column: 1 }, end: { line: 1, column: 2 } },
+              newText: 'pwned',
+            },
+          ],
+          commandId: null,
+        },
+        {
+          extensionId: 'safe.ext',
+          title: 'Valid Fix',
+          kind: 'quickfix',
+          isPreferred: true,
+          edits: [
+            {
+              filePath: 'src/app.ts',
+              range: { start: { line: 2, column: 1 }, end: { line: 2, column: 5 } },
+              newText: 'fixed',
+            },
+          ],
+          commandId: null,
+        },
+      ],
+    };
+
+    const actions = await collectExtensionCodeActions(
+      extHost,
+      'const a = 1;\n',
+      'typeScript',
+      { line: 1, column: 1 },
+      `${wsRoot}/src/app.ts`,
+      wsRoot,
+    );
+    expect(actions).toHaveLength(2);
+    expect(actions[0]?.workspaceEdit).toBeUndefined();
+    expect(actions[1]?.workspaceEdit?.changes).toEqual({
+      [`${wsRoot}/src/app.ts`]: [
+        {
+          start: { line: 2, column: 1 },
+          end: { line: 2, column: 5 },
+          newText: 'fixed',
+        },
+      ],
     });
   });
 });

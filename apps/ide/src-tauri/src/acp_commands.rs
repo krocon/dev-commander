@@ -13,10 +13,10 @@ use dc_acp::{
     IdeMcpServerEndpoint, discover_agents_with_trust, fetch_public_registry,
     load_user_registry_settings, save_user_registry_settings,
 };
-use dc_ai::load_mcp_servers;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_editor_core::{Document, EditorSession};
 use dc_lsp::LspOrchestrator;
+use dc_mcp::load_mcp_servers_with_trust;
 use dc_shell::PtyManager;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -309,7 +309,7 @@ pub async fn acp_start_session(
         let trusted = is_workspace_trusted(&ws_for_io);
         let agents = discover_agents_with_trust(&cfg_dir, Some(&ws_for_io), trusted)?;
         let user_settings = load_user_registry_settings(&cfg_dir)?;
-        let mcp_servers = load_mcp_servers(&cfg_dir).unwrap_or_default();
+        let mcp_servers = load_mcp_servers_with_trust(&cfg_dir, trusted).unwrap_or_default();
         Ok::<_, DcError>((agents, user_settings, mcp_servers))
     })
     .await

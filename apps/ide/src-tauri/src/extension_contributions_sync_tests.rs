@@ -527,3 +527,139 @@ fn mittel4_check_local_workspace_trusted_requires_both_active_and_explicit_paths
     ));
     assert!(!check_local_workspace_trusted(None, &state));
 }
+
+/// [MITTEL-1] Extension DAP resolution matches `adapter_type != id` precisely and NEVER falls
+/// back to system `lldb-dap` when a registered extension adapter is unavailable.
+#[test]
+fn mittel1_extension_dap_resolution_matches_adapter_type_and_never_falls_back_to_system_lldb_dap() {
+    let _guard = SYNC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = TempDir::new().expect("tempdir");
+    let ws = tmp.path().join("ws");
+    let fake_path_dir = tmp.path().join("fake-path");
+    fs::create_dir_all(&ws).expect("ws");
+    fs::create_dir_all(&fake_path_dir).expect("fake-path");
+
+    // Provide a real executable fake system `lldb-dap` in PATH AND a real `zig-dap-bin`.
+    let fake_lldb = fake_path_dir.join("lldb-dap");
+    let fake_zig = fake_path_dir.join("zig-dap-bin");
+    fs::write(&fake_lldb, b"#!/bin/sh\n").expect("write lldb-dap");
+    fs::write(&fake_zig, b"#!/bin/sh\n").expect("write zig-dap-bin");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_lldb, fs::Permissions::from_mode(0o755)).expect("chmod lldb");
+        fs::set_permissions(&fake_zig, fs::Permissions::from_mode(0o755)).expect("chmod zig");
+    }
+    let path_os = fake_path_dir.as_os_str();
+
+    dc_debug::sync_extension_debug_adapters(vec![
+        ExtensionDebugAdapterEntry {
+            id: "zig-ext-dap".to_string(),
+            display_name: "Zig Extension DAP".to_string(),
+            adapter_type: "zig-debug".to_string(),
+            languages: vec!["zig".to_string()],
+            command: fake_zig.to_string_lossy().into_owned(),
+            args: vec!["--stdio".to_string()],
+            env: BTreeMap::new(),
+            download_url: None,
+            download_sha256: None,
+            extension_id: "acme.zig-dap".to_string(),
+        },
+        ExtensionDebugAdapterEntry {
+            id: "missing-ext-dap".to_string(),
+            display_name: "Missing Extension DAP".to_string(),
+            adapter_type: "missing-debug".to_string(),
+            languages: vec!["zig".to_string()],
+            command: "definitely-not-installed-dap-xyz-999".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            download_url: None,
+            download_sha256: None,
+            extension_id: "acme.missing-dap".to_string(),
+        },
+    ]);
+
+    // 1. Launch with `type = "zig-debug"` (`adapter_type != id`) MUST select `zig-ext-dap`, NOT system `lldb-dap`!
+    let zig_cfg: LaunchConfiguration = serde_json::from_value(serde_json::json!({
+        "name": "Debug Zig",
+        "type": "zig-debug",
+        "request": "launch",
+        "program": "app"
+    }))
+    .expect("zig cfg");
+    let zig_kind = resolve_launch_adapter_kind(&zig_cfg, true).expect("zig kind");
+    let resolved_zig = resolve_launch_debug_adapter_with_env(
+        &ws,
+        None,
+        &zig_cfg.r#type,
+        zig_kind,
+        true,
+        Some(path_os),
+    )
+    .expect("zig-ext-dap must resolve");
+    assert_eq!(resolved_zig.adapter_id.as_deref(), Some("zig-ext-dap"));
+    assert_eq!(resolved_zig.command, fake_zig);
+
+    // 2. Launch with `type = "missing-debug"` (registered extension whose binary is missing)
+    //    MUST return `None` (`NotFound`) and NEVER fall back to system `lldb-dap`!
+    let missing_cfg: LaunchConfiguration = serde_json::from_value(serde_json::json!({
+        "name": "Debug Missing",
+        "type": "missing-debug",
+        "request": "launch",
+        "program": "app"
+    }))
+    .expect("missing cfg");
+    let missing_kind = resolve_launch_adapter_kind(&missing_cfg, true).expect("missing kind");
+    let resolved_missing = resolve_launch_debug_adapter_with_env(
+        &ws,
+        None,
+        &missing_cfg.r#type,
+        missing_kind,
+        true,
+        Some(path_os),
+    );
+    assert!(
+        resolved_missing.is_none(),
+        "unavailable extension DAP must return None (NotFound), never system lldb-dap, got: {resolved_missing:?}"
+    );
+
+    dc_debug::sync_extension_debug_adapters(Vec::new());
+}
+
+/// [NIEDRIG-3] `dc_mcp::load_mcp_servers_with_trust` excludes cached extension MCP servers (`ext:*`)
+/// in Restricted Mode (`workspace_trusted == false`).
+#[test]
+fn niedrig3_load_mcp_servers_with_trust_excludes_extension_servers_in_restricted_mode() {
+    let _guard = SYNC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg = tmp.path().join("cfg");
+    fs::create_dir_all(&cfg).expect("cfg");
+
+    dc_mcp::sync_extension_mcp_servers(vec![McpServerConfig {
+        id: "ext:acme.test:mcp".to_string(),
+        name: "Acme Ext MCP".to_string(),
+        command: "node".to_string(),
+        args: vec!["server.js".to_string()],
+        enabled: true,
+        expose_ide_context_opt_in: false,
+        transport: McpTransportKind::Stdio,
+        url: None,
+        env: BTreeMap::new(),
+        headers: BTreeMap::new(),
+        auth_kind: McpAuthKind::None,
+        bearer_token_env_var: None,
+        oauth: None,
+        source: McpServerSource::User,
+    }]);
+
+    let trusted_list = dc_mcp::load_mcp_servers_with_trust(&cfg, true).expect("trusted mcp");
+    assert!(trusted_list.iter().any(|s| s.id == "ext:acme.test:mcp"));
+
+    let untrusted_list = dc_mcp::load_mcp_servers_with_trust(&cfg, false).expect("untrusted mcp");
+    assert!(
+        !untrusted_list.iter().any(|s| s.id.starts_with("ext:")),
+        "Restricted Mode must return 0 extension MCP servers"
+    );
+
+    dc_mcp::sync_extension_mcp_servers(Vec::new());
+}

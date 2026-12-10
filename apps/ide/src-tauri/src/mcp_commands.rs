@@ -1588,10 +1588,11 @@ pub async fn mcp_oauth_logout(server_id: String, state: State<'_, BackendState>)
         .and_then(|g| g.clone());
     let sid = server_id.clone();
     let cfg = tokio::task::spawn_blocking(move || -> DcResult<Option<McpServerConfig>> {
-        let mut servers = load_mcp_servers(&dir)?;
+        let trusted = active_ws.as_deref().is_some_and(is_workspace_trusted);
+        let mut servers = dc_mcp::load_mcp_servers_with_trust(&dir, trusted)?;
         if let Some(ws) = active_ws
             && ws.is_dir()
-            && let Ok(proj) = discover_project_mcp_servers(&dir, &ws, is_workspace_trusted(&ws))
+            && let Ok(proj) = discover_project_mcp_servers(&dir, &ws, trusted)
         {
             servers.extend(proj.into_iter().map(|e| e.config));
         }

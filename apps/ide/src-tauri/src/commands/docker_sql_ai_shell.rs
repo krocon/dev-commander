@@ -126,11 +126,15 @@ pub async fn ai_collect_project_rules(workspace_root: String) -> DcResult<Contex
 }
 
 #[tauri::command]
-pub async fn ai_load_mcp_servers() -> DcResult<Vec<McpServerConfig>> {
+pub async fn ai_load_mcp_servers(state: State<'_, BackendState>) -> DcResult<Vec<McpServerConfig>> {
     let dir = app_config_dir();
-    tokio::task::spawn_blocking(move || load_mcp_servers(&dir))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    let active_ws = state.active_workspace_root();
+    tokio::task::spawn_blocking(move || {
+        let trusted = active_ws.as_deref().is_some_and(is_workspace_trusted);
+        dc_mcp::load_mcp_servers_with_trust(&dir, trusted)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]

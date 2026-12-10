@@ -29,8 +29,8 @@ use dc_ai::{
     SessionIntegrationStrategy, SessionIsolationMode, SessionReviewDiff, StartMultiAgentRequest,
     WorktreeDeletionReport, apply_accepted_markers_to_review_diff, apply_session_review_decision,
     compute_session_review_diff, format_inline_review_prompt, integrate_session_branch,
-    load_mcp_servers, prepare_session_worktree, remove_session_worktree, run_agent_loop_v2,
-    run_sandboxed_gate, run_worktree_setup_command,
+    prepare_session_worktree, remove_session_worktree, run_agent_loop_v2, run_sandboxed_gate,
+    run_worktree_setup_command,
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_git::{CreatePullRequestRequest, CreatePullRequestResult, GitRepo, create_pull_request};
@@ -1308,7 +1308,8 @@ async fn spawn_acp_background_task(
                 let trusted = is_workspace_trusted(&ws_for_disc);
                 let agents = discover_agents_with_trust(&cfg_clone, Some(&ws_for_disc), trusted)?;
                 let user_settings = load_user_registry_settings(&cfg_clone)?;
-                let mcp_servers = load_mcp_servers(&cfg_clone).unwrap_or_default();
+                let mcp_servers =
+                    dc_mcp::load_mcp_servers_with_trust(&cfg_clone, trusted).unwrap_or_default();
                 let desc =
                     resolve_agent_descriptor(agents, &agent_id, &user_settings, &remote_cache_ref)?;
                 if !desc.available {

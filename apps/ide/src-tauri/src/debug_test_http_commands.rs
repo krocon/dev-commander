@@ -214,6 +214,11 @@ pub(crate) fn resolve_launch_adapter_kind(
 
 /// Resolves an available [`dc_debug::DetectedDebugAdapter`] for `debug_start_session`, including
 /// extension-contributed DAP adapters ONLY when `trusted` is `true`.
+///
+/// When `trusted == true` and `launch_type` matches a registered extension DAP adapter (by `id`
+/// or `adapter_type`), ONLY that extension's detected adapter (matched by its `ext.id`) is
+/// returned — or `None` (`NotFound`) if its executable is unavailable — never falling back to a
+/// system `lldb-dap` or a different extension.
 pub(crate) fn resolve_launch_debug_adapter_with_env(
     root: &Path,
     adapters_dir: Option<&Path>,
@@ -222,14 +227,30 @@ pub(crate) fn resolve_launch_debug_adapter_with_env(
     trusted: bool,
     path_env: Option<&std::ffi::OsStr>,
 ) -> Option<dc_debug::DetectedDebugAdapter> {
-    let mut detected = detect_debug_adapters_with_adapters_dir(root, adapters_dir);
     if trusted {
-        for ext in dc_debug::list_extension_detected_debug_adapters(path_env) {
-            if !detected.iter().any(|a| a.adapter_id == ext.adapter_id) {
-                detected.push(ext);
-            }
+        let ext_adapters = dc_debug::list_extension_debug_adapters();
+        let matched_ext_id = ext_adapters
+            .iter()
+            .find(|ext| ext.id.eq_ignore_ascii_case(launch_type))
+            .or_else(|| {
+                ext_adapters
+                    .iter()
+                    .find(|ext| ext.adapter_type.eq_ignore_ascii_case(launch_type))
+            })
+            .map(|ext| ext.id.clone());
+        if let Some(ext_id) = matched_ext_id {
+            return dc_debug::list_extension_detected_debug_adapters(path_env)
+                .into_iter()
+                .find(|a| {
+                    a.available
+                        && a.adapter_id
+                            .as_deref()
+                            .is_some_and(|id| id.eq_ignore_ascii_case(&ext_id))
+                });
         }
     }
+
+    let detected = detect_debug_adapters_with_adapters_dir(root, adapters_dir);
     detected
         .iter()
         .find(|a| {

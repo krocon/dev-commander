@@ -25,8 +25,7 @@ use crate::trust::{
 };
 use dc_ai::{
     CliAgentProfile, ContextBundle, McpIdeToolDescriptor, McpServerConfig,
-    collect_project_rule_files, detect_cli_agents, list_exposed_ide_tools, load_mcp_servers,
-    save_mcp_servers,
+    collect_project_rule_files, detect_cli_agents, list_exposed_ide_tools, save_mcp_servers,
 };
 use dc_core::{
     AppInfo, AppearanceSettings, BookmarkEntry, BookmarkStore, DcError, DcErrorCode, DcResult,
