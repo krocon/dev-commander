@@ -3,7 +3,7 @@
 Dev Commander separates **declarative protocol integrations** from **sandboxed extension logic** so extensions remain fast, secure, and cross-platform without running an untrusted Node.js host process.
 
 - **Protocols as first-class extension points**: Language Packs (Tree-sitter WASM grammars + `.scm` queries + LSP servers), Debug Adapters (DAP), Test Runners, MCP Tool Servers, ACP External Agents, Color Themes, Icon Themes, Keymaps, and Snippets are all declared inside one unified manifest (`dc-extension.toml` or `dc-extension.json`).
-- **Executable logic via WebAssembly Component Model (WIT v1)**: Sandboxed `.wasm` components compiled from Rust (or any WIT-capable language) run inside `wasmtime 29` with deterministic fuel limits, epoch wall-clock timeouts, `StoreLimits` linear memory caps, and strict Rust-enforced capability guards.
+- **Executable logic via WebAssembly Component Model (WIT v1)**: Sandboxed `.wasm` components compiled from Rust (or any WIT-capable language) run inside `wasmtime 36` with deterministic fuel limits, epoch wall-clock timeouts, `StoreLimits` linear memory caps, and strict Rust-enforced capability guards.
 - **Honest Open VSX VSIX support**: Open VSX remains available for declarative VSIX assets (themes, icon themes, grammars, snippets, languages); bundled JavaScript/TypeScript runtime code inside a `.vsix` is **never executed** and is clearly flagged in the Marketplace UI and `VsixCompatibilityReport`.
 
 ---

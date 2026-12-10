@@ -384,7 +384,7 @@ impl SqliteEngine {
                 continue;
             }
 
-            let columns: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
+            let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
             let mut rows_cursor = stmt.query([]).map_err(map_sqlite_err)?;
             let mut skipped = 0usize;
             let mut collected = Vec::new();

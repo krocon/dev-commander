@@ -1,4 +1,4 @@
-//! Productive WebAssembly Component Model (WIT v1) runtime powered by `wasmtime 29` (`crates/dc-ext`).
+//! Productive WebAssembly Component Model (WIT v1) runtime powered by `wasmtime 36` (`crates/dc-ext`).
 //!
 //! Executes genuine WebAssembly Component Model `.wasm` binaries targeting
 //! `dev-commander:extension/extension@1.0.0` (`crates/dc-ext/wit/dc-extension-v1.wit`) with:
@@ -552,7 +552,11 @@ fn prepare_store_and_instance(
     );
 
     let mut linker: Linker<ComponentHostState> = Linker::new(engine.engine());
-    dev_commander::extension::host::add_to_linker(&mut linker, |s| s).map_err(|err| {
+    dev_commander::extension::host::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
+        &mut linker,
+        |s| s,
+    )
+    .map_err(|err| {
         DcError::new(
             DcErrorCode::Internal,
             format!("Failed wiring WIT host imports: {err}"),

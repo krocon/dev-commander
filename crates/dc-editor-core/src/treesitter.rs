@@ -443,23 +443,17 @@ impl IncrementalTsState {
 pub fn parse_rope_snapshot_cancellable(
     job: &BackgroundParseJob,
 ) -> Option<(Option<Arc<CompiledLanguagePack>>, Arc<Tree>)> {
-    if job.rope.len_bytes() > MAX_TREESITTER_BYTES {
+    if job.rope.len_bytes() > MAX_TREESITTER_BYTES
+        || job.generation_counter.load(Ordering::Acquire) != job.expected_generation
+    {
         return None;
     }
-    if job.generation_counter.load(Ordering::Acquire) != job.expected_generation {
-        return None;
-    }
-
-    let rope = &job.rope;
-    let old = job.old_tree.as_deref();
-
+    let (rope, old) = (&job.rope, job.old_tree.as_deref());
     if let Some(pack_id) = job.pack_id.as_deref()
         && let Ok(Some((pack, parsed))) = parse_rope_with_wasm_pack(pack_id, rope, old)
     {
-        if job.generation_counter.load(Ordering::Acquire) != job.expected_generation {
-            return None;
-        }
-        return Some((Some(pack), Arc::new(parsed)));
+        return (job.generation_counter.load(Ordering::Acquire) == job.expected_generation)
+            .then(|| (Some(pack), Arc::new(parsed)));
     }
 
     let language = ts_language_for(job.language)?;
@@ -467,8 +461,13 @@ pub fn parse_rope_snapshot_cancellable(
     parser.set_language(&language).ok()?;
     let gen_ref = &job.generation_counter;
     let expected = job.expected_generation;
-    let mut progress =
-        |_state: &tree_sitter::ParseState| gen_ref.load(Ordering::Acquire) != expected;
+    let mut progress = |_state: &tree_sitter::ParseState| {
+        if gen_ref.load(Ordering::Acquire) != expected {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    };
     let options = ParseOptions::new().progress_callback(&mut progress);
     let parsed = parser.parse_with_options(
         &mut |byte_offset, _pos| {

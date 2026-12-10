@@ -1,0 +1,11 @@
+# Cargo Audit configuration for Dev Commander.
+# Real security vulnerabilities and yanked crates are NEVER ignored.
+
+[advisories]
+ignore = [
+  # RUSTSEC-2026-0543: `chrono` is marked unmaintained upstream with no fixed upgrade.
+  # Dev Commander does not depend on or compile `chrono` (`cargo tree --workspace --target all -i chrono`
+  # is empty); it only appears in Cargo.lock as an inactive optional dependency of `serde_with`
+  # (pulled in by `tauri-utils` and `agent-client-protocol-schema`).
+  "RUSTSEC-2026-0543",
+]
