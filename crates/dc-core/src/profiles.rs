@@ -60,15 +60,22 @@ pub struct ProfileStoreState {
     pub project_profiles: BTreeMap<String, String>,
 }
 
-impl Default for ProfileStoreState {
-    fn default() -> Self {
+impl ProfileStoreState {
+    /// Constructs a platform-independent default profile store using an explicit keymap profile.
+    pub fn with_keymap_profile(default_keymap: KeymapProfileId) -> Self {
         Self {
             active_profile_id: "default".to_string(),
             active_layout_id: "default".to_string(),
-            profiles: builtin_ide_profiles(),
+            profiles: builtin_ide_profiles_for(default_keymap),
             layouts: builtin_layout_presets(),
             project_profiles: BTreeMap::new(),
         }
+    }
+}
+
+impl Default for ProfileStoreState {
+    fn default() -> Self {
+        Self::with_keymap_profile(KeymapConfig::default().active_profile)
     }
 }
 
@@ -97,7 +104,11 @@ pub struct SettingsImportPreview {
 
 /// Returns the built-in IDE profiles (`Default`, `Fullstack TypeScript`, `Rust Systems`, `Minimal`).
 pub fn builtin_ide_profiles() -> Vec<IdeProfile> {
-    let default_keymap = KeymapConfig::default().active_profile;
+    builtin_ide_profiles_for(KeymapConfig::default().active_profile)
+}
+
+/// Platform-independent variant of [`builtin_ide_profiles`] using an explicit default keymap.
+pub fn builtin_ide_profiles_for(default_keymap: KeymapProfileId) -> Vec<IdeProfile> {
     vec![
         IdeProfile {
             id: "default".to_string(),

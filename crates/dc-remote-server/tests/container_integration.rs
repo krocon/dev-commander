@@ -649,7 +649,7 @@ async fn devcontainer_bootstrap_trust_and_workspace_roundtrip() {
             &container_name,
             "sh",
             "-c",
-            "cd /workspaces/devproj && git init -b main >/dev/null && git config user.email devc@example.com && git config user.name DevC && git add main.rs && git commit -m 'init devc' >/dev/null",
+            "git config --global --add safe.directory /workspaces/devproj && cd /workspaces/devproj && git init -b main >/dev/null && git config user.email devc@example.com && git config user.name DevC && git add main.rs && git commit -m 'init devc' >/dev/null",
         ]),
         "init git in devcontainer",
     );

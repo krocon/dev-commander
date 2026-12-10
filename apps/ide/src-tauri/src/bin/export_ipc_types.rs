@@ -1523,7 +1523,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         process_name: "node".to_string(),
         url: "http://127.0.0.1:1460".to_string(),
     };
-    let profile_store = dc_core::ProfileStoreState::default();
+    let profile_store = dc_core::ProfileStoreState::with_keymap_profile(keymap.active_profile);
 
     // 23. Web Studio / DevTools
     let dom_node = dc_devtools::DomNodeSnapshot {
