@@ -287,7 +287,8 @@ export class I18nService {
         return this.t(structured.messageKey, structured.params ?? undefined);
       }
       if (structured.code) {
-        const codeKey = `errors.code.${structured.code}`;
+        const pascal = structured.code[0].toUpperCase() + structured.code.slice(1);
+        const codeKey = `errors.code.${pascal}`;
         if (this.hasKey(codeKey)) {
           const prefix = this.t(codeKey);
           return structured.message ? `${prefix}: ${structured.message}` : prefix;

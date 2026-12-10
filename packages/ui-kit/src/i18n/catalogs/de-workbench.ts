@@ -25,52 +25,37 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
   'toolbar.mainAria': 'Haupt-Symbolleiste der IDE',
   'toolbar.searchEverywhere': 'Überall suchen (Doppel-Umschalt)',
   'toolbar.searchShort': 'Suchen',
+  'toolbar.switchProject': 'Projektordner wechseln oder öffnen',
+  'toolbar.noScripts': 'Keine Skripte',
   'toolbar.openProject': 'Projektordner öffnen',
   'toolbar.gitBranch': 'Git-Branch',
   'toolbar.runConfigAria': 'Ausführungskonfiguration',
   'toolbar.runSelected': 'Ausgewählte Konfiguration ausführen',
   'toolbar.debugSelected': 'Ausgewählte Konfiguration debuggen',
-  'toolbar.toggleTheme': 'Helles / Dunkles Theme umschalten',
   'toolbar.settings': 'Einstellungen',
-  'toolbar.onboarding': 'Einrichtungsassistent',
-  'toolbar.settingsSync': 'Einstellungen synchronisieren',
   'toolbar.noProject': 'Kein Projekt',
-  'toolbar.powerSaveActive': 'Energiesparmodus',
-  'toolbar.restrictedMode': 'Eingeschränkter Modus',
 
   // Status Bar
   'statusbar.ariaLabel': 'IDE-Statusleiste',
   'statusbar.lineCol': 'Z. {line}, Sp. {col}',
-  'statusbar.problems': '{count, plural, =0 {0 Probleme} one {# Problem} other {# Probleme}}',
-  'statusbar.encoding': 'UTF-8',
-  'statusbar.spaces': 'Leerzeichen: {count}',
-  'statusbar.tabs': 'Tabs: {count}',
-  'statusbar.readonly': 'Schreibgeschützt',
-  'statusbar.writable': 'Beschreibbar',
-  'statusbar.memory': 'RAM {used}',
   'statusbar.language': 'Sprache: {locale}',
   'statusbar.trustTrusted': 'Vertrauenswürdig',
   'statusbar.trustRestricted': 'Eingeschränkter Modus',
 
   // Workspace Trust Prompt
-  'trust.title': 'Projekt vertrauen und öffnen?',
+  'trust.title': 'Vertrauen Sie den Autoren dieses Ordners?',
   'trust.warning':
     'Vertrauen Sie den Autoren der Dateien in diesem Ordner? Nicht vertrauenswürdige Arbeitsbereiche öffnen im eingeschränkten Modus (keine Skripte, Terminals, LSP-Server oder Git-Ausführung).',
-  'trust.trustButton': 'Projekt vertrauen',
-  'trust.restrictedButton': 'Im eingeschränkten Modus öffnen',
+  'trust.trustButton': 'Ordner vertrauen',
+  'trust.restrictedButton': 'Im eingeschränkten Modus bleiben',
 
-  // Open Panel Headers & Controls (Project Explorer, Git, File Compare, Terminal, Super-Editor)
+  // Open Panel Headers & Controls (Project Explorer, Git, File Compare, Terminal)
   'panel.explorer.title': 'Projekt',
   'panel.explorer.filterPlaceholder': 'Dateien filtern...',
   'panel.explorer.noProject': 'Kein Projektordner geöffnet.',
   'panel.explorer.openFolder': 'Ordner öffnen...',
-  'panel.explorer.itemCount': '{count, plural, =0 {Keine Einträge} one {# Eintrag} other {# Einträge}}',
-  'panel.git.title': 'Git',
-  'panel.git.changes': '{count, plural, =0 {Keine Änderungen} one {# Änderung} other {# Änderungen}}',
-  'panel.git.commitPlaceholder': 'Commit-Nachricht...',
-  'panel.git.commitBtn': 'Commit',
-  'panel.git.refresh': 'Git-Status aktualisieren',
-  'panel.diff.title': 'Dateivergleich',
+  'panel.git.changes':
+    '{count, plural, =0 {Keine Änderungen} one {# Änderung} other {# Änderungen}}',
   'panel.diff.sideBySide': 'Nebeneinander',
   'panel.diff.unified': 'Vereinheitlicht',
   'panel.diff.syncConflictBanner':
@@ -80,14 +65,14 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
   'panel.diff.useMerged': 'Zusammengeführtes Profil speichern',
   'panel.terminal.title': 'Terminal',
   'panel.terminal.newTab': 'Neuer Terminal-Tab',
-  'panel.editor.findPlaceholder': 'In Datei suchen...',
-  'panel.editor.replacePlaceholder': 'Ersetzen durch...',
-  'panel.editor.emptyHint':
-    'Öffnen Sie eine Datei im Projekt-Explorer oder drücken Sie Doppel-Umschalt zum Suchen.',
 
   // Left / Right / Bottom Dock Controls
-  'dock.hidePanel': 'Werkzeugfenster ausblenden',
+  'dock.hidePanel': 'Unteres Werkzeugfenster ausblenden',
   'dock.leftStripeAria': 'Linke Werkzeugfenster',
   'dock.rightStripeAria': 'Rechte Werkzeugfenster',
   'dock.bottomTabsAria': 'Untere Werkzeugfenster',
+
+  // Transient Overlays
+  'overlay.dropTitle': 'Dateien oder Ordner ablegen, um sie in Dev Commander zu öffnen',
+  'overlay.dropSubtitle': 'Dateien öffnen sich im Super-Editor; Ordner im Explorer',
 };

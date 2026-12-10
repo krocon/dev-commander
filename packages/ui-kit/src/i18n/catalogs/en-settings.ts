@@ -17,7 +17,6 @@ export const EN_SETTINGS_CATALOG: I18nCatalog = {
   'settings.forwardAria': 'Forward to next settings page',
   'settings.breadcrumbAria': 'Settings breadcrumb',
   'settings.unsavedChanges': 'Unsaved changes',
-  'settings.resetDefaults': 'Reset Page to Defaults',
 
   // Settings Tree Labels & Bilingual Search Keywords
   'settings.tree.appearance': 'Appearance & Behavior',
@@ -39,8 +38,10 @@ export const EN_SETTINGS_CATALOG: I18nCatalog = {
   'settings.tree.tools': 'Tools',
   'settings.tree.updates-privacy': 'Updates & Privacy',
 
-  'settings.kw.appearance': 'language locale german english theme dark light zoom font accessibility onboarding wizard',
-  'settings.kw.settings-sync': 'sync profile export import git folder backup cloud secrets conflict merge',
+  'settings.kw.appearance':
+    'language locale german english theme dark light zoom font accessibility onboarding wizard',
+  'settings.kw.settings-sync':
+    'sync profile export import git folder backup cloud secrets conflict merge',
   'settings.kw.keymap': 'keymap shortcut keybinding hotkey webstorm vscode',
   'settings.kw.editor-general': 'editor general wrap caret scroll vim spellcheck',
   'settings.kw.editor-code-completion': 'completion autocomplete inline fim ollama',
@@ -108,7 +109,8 @@ export const EN_SETTINGS_CATALOG: I18nCatalog = {
   'settingsSync.exportFileBtn': 'Export Profile to File...',
   'settingsSync.importJsonBtn': 'Import Profile from JSON',
   'settingsSync.importFileBtn': 'Import Profile from File...',
-  'settingsSync.importJsonPlaceholder': 'Paste a Dev Commander profile JSON here to preview or import...',
+  'settingsSync.importJsonPlaceholder':
+    'Paste a Dev Commander profile JSON here to preview or import...',
   'settingsSync.secretAudit':
     '{count, plural, =0 {0 secrets present (verified clean)} one {1 secret field stripped before export} other {# secret fields stripped before export}}',
   'settingsSync.conflictTitle': 'Sync Conflict Detected',
@@ -172,7 +174,8 @@ export const EN_SETTINGS_CATALOG: I18nCatalog = {
     'Editor-specific internal settings without a Dev Commander equivalent are skipped.',
 
   'onboarding.keymap.heading': 'Choose Your Keymap Preset',
-  'onboarding.keymap.subtitle': 'You can customize every single shortcut later in Settings > Keymap.',
+  'onboarding.keymap.subtitle':
+    'You can customize every single shortcut later in Settings > Keymap.',
   'onboarding.keymap.legend': 'Keymap preset',
   'onboarding.keymap.webstormMac': 'WebStorm / IntelliJ (macOS)',
   'onboarding.keymap.webstormWin': 'WebStorm / IntelliJ (Windows / Linux)',

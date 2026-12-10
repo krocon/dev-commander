@@ -9,6 +9,7 @@ export interface PaletteExtraItem {
   readonly title: string;
   readonly detail: string;
   readonly kind: PaletteItemKind;
+  readonly searchAliases?: readonly string[];
   readonly run: () => void;
 }
 

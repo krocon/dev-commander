@@ -53,4 +53,6 @@ export * from '../collab/collab.models';
 export * from '../collab/collab.service';
 export * from '../release/release.models';
 export type { ReleaseTrustService } from '../release/release-trust.service';
+export * from '../sync-onboarding/sync-onboarding.models';
+export type { SyncOnboardingService } from '../sync-onboarding/sync-onboarding.service';
 export * from '../project-explorer/project-explorer.in-memory';

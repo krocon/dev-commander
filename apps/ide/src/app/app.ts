@@ -26,6 +26,7 @@ import {
   WORKBENCH_DOMAIN_SERVICES,
 } from './workbench/ide-workbench.controller';
 import { WorkbenchBottomDockComponent } from './workbench/workbench-bottom-dock.component';
+import { WorkbenchEditorBannersComponent } from './workbench/workbench-editor-banners.component';
 import { WorkbenchEditorPanelTabComponent } from './workbench/workbench-editor-panel-tab.component';
 import { WorkbenchLeftDockComponent } from './workbench/workbench-left-dock.component';
 import { WorkbenchLeftStripeComponent } from './workbench/workbench-left-stripe.component';
@@ -43,6 +44,7 @@ export type { EditorWorkspacePanelKind };
     DcIconComponent,
     SuperEditorComponent,
     WorkbenchBottomDockComponent,
+    WorkbenchEditorBannersComponent,
     WorkbenchEditorPanelTabComponent,
     WorkbenchLeftDockComponent,
     WorkbenchLeftStripeComponent,

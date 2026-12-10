@@ -1,5 +1,5 @@
 import { Component, effect, inject, untracked } from '@angular/core';
-import { DcIconComponent, ModalDialogComponent } from '@dev-commander/ui-kit';
+import { DcIconComponent, I18nService, ModalDialogComponent } from '@dev-commander/ui-kit';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 import { WorkspaceTrustPromptService } from './workspace-trust-prompt.service';
 
@@ -10,7 +10,7 @@ import { WorkspaceTrustPromptService } from './workspace-trust-prompt.service';
   template: `
     <dc-modal-dialog
       [open]="prompt.pendingRoot() !== null"
-      title="Do you trust the authors of this folder?"
+      [title]="i18n.t('trust.title')"
       width="640px"
       [lightDismiss]="false"
       (closed)="prompt.decideLater()"
@@ -18,10 +18,7 @@ import { WorkspaceTrustPromptService } from './workspace-trust-prompt.service';
       <div class="trust-prompt">
         <div class="trust-prompt-lead">
           <dc-icon name="shield-alert" [size]="36" tone="warning" />
-          <p>
-            This folder is open in <strong>Restricted Mode</strong>. Until you trust it, Dev
-            Commander will not run anything from it.
-          </p>
+          <p>{{ i18n.t('trust.warning') }}</p>
         </div>
         <code class="trust-prompt-path">{{ prompt.pendingRoot() }}</code>
         <div class="trust-prompt-columns">
@@ -55,7 +52,7 @@ import { WorkspaceTrustPromptService } from './workspace-trust-prompt.service';
           [disabled]="prompt.busy()"
           (click)="prompt.stayRestricted()"
         >
-          Stay in Restricted Mode
+          {{ i18n.t('trust.restrictedButton') }}
         </button>
         <button
           type="button"
@@ -65,7 +62,7 @@ import { WorkspaceTrustPromptService } from './workspace-trust-prompt.service';
           (click)="prompt.trust()"
         >
           <dc-icon name="shield" [size]="14" />
-          <span>Trust Folder</span>
+          <span>{{ i18n.t('trust.trustButton') }}</span>
         </button>
       </div>
     </dc-modal-dialog>
@@ -180,6 +177,7 @@ import { WorkspaceTrustPromptService } from './workspace-trust-prompt.service';
 })
 export class WorkspaceTrustPromptComponent {
   readonly prompt = inject(WorkspaceTrustPromptService);
+  readonly i18n = inject(I18nService);
   private readonly wb = inject(IdeWorkbenchController);
 
   constructor() {

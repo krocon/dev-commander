@@ -57,7 +57,9 @@
     "./collab": "./src/entrypoints/collab.ts",
     "./collab-service": "./src/entrypoints/collab-service.ts",
     "./release": "./src/entrypoints/release.ts",
-    "./release-service": "./src/entrypoints/release-service.ts"
+    "./release-service": "./src/entrypoints/release-service.ts",
+    "./onboarding": "./src/entrypoints/onboarding.ts",
+    "./sync-onboarding-service": "./src/entrypoints/sync-onboarding-service.ts"
   },
   "dependencies": {
     "@dev-commander/file-compare": "workspace:*",

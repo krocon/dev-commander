@@ -30,6 +30,7 @@ import {
   SETTINGS_PERSISTENCE,
   SettingsPersistenceAdapter,
   SettingsStoreService,
+  SYNC_ONBOARDING_BACKEND_API,
   TEST_BACKEND_API,
   WEB_STUDIO_BACKEND_API,
   WORKBENCH_SERVICES_BACKEND_API,
@@ -45,10 +46,14 @@ import { isDesktopRuntime } from '@dev-commander/tauri-adapters/ipc';
 import {
   APPEARANCE_PERSISTENCE,
   AppearancePersistenceAdapter,
+  I18N_BACKEND_BRIDGE,
+  I18nBackendBridge,
+  I18nService,
   KEYMAP_PERSISTENCE,
   KeymapPersistenceAdapter,
   LAYOUT_PERSISTENCE,
   LayoutPersistenceAdapter,
+  ThemeService,
   createLazyBackendProxy,
 } from '@dev-commander/ui-kit';
 import {
@@ -78,13 +83,40 @@ function lazyBackend<T extends object>(
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
-    provideAppInitializer(() => {
-      // Instantiate and await SettingsStoreService hydration during bootstrap so saved
-      // UI & Editor themes, DOM attributes, keymap overrides, and syntax tokens apply
-      // deterministically on startup without a save/load race.
+    provideAppInitializer(async () => {
+      // Instantiate and await SettingsStoreService hydration + lazy i18n catalog loading
+      // during bootstrap so saved themes, keymaps, and active UI language apply before paint.
       const store = inject(SettingsStoreService);
-      return store.hydrationComplete.catch(() => undefined);
+      const themeService = inject(ThemeService);
+      const i18n = inject(I18nService);
+      await Promise.all([
+        store.hydrationComplete.catch(() => undefined),
+        i18n.init().catch(() => undefined),
+      ]);
+      const savedLocale = themeService.preferences().locale;
+      if (savedLocale && savedLocale !== i18n.localePreference()) {
+        await i18n.hydratePreference(savedLocale).catch(() => undefined);
+      }
     }),
+    {
+      provide: I18N_BACKEND_BRIDGE,
+      useFactory: (): I18nBackendBridge => {
+        const themeService = inject(ThemeService);
+        return {
+          detectOsLocale: async () => {
+            const mod = await import('./core/backend/domains/sync-onboarding-backend');
+            return mod.createI18nBackendBridge().detectOsLocale();
+          },
+          setNativeMenuLocale: async (locale) => {
+            const mod = await import('./core/backend/domains/sync-onboarding-backend');
+            return mod.createI18nBackendBridge().setNativeMenuLocale(locale);
+          },
+          onLocalePreferenceChanged: (pref) => {
+            themeService.setLocale(pref);
+          },
+        };
+      },
+    },
     {
       provide: APPEARANCE_PERSISTENCE,
       useFactory: (): AppearancePersistenceAdapter => {
@@ -400,6 +432,15 @@ export const appConfig: ApplicationConfig = {
         lazyDesktopBackend(() =>
           import('./core/backend/domains/release-backend').then((m) =>
             m.createReleaseTrustBackend(),
+          ),
+        ),
+    },
+    {
+      provide: SYNC_ONBOARDING_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(() =>
+          import('./core/backend/domains/sync-onboarding-backend').then((m) =>
+            m.createSyncOnboardingBackend(),
           ),
         ),
     },

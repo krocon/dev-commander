@@ -4,8 +4,24 @@ import {
   filterSettingsTree,
   findSettingsTreeNode,
 } from './settings-catalog.models';
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
-import { DcIconComponent, ModalDialogComponent, ThemeService } from '@dev-commander/ui-kit';
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
+import {
+  DcIconComponent,
+  I18nService,
+  ModalDialogComponent,
+  ThemeService,
+} from '@dev-commander/ui-kit';
+import { SyncConflictPayloadDto } from '../sync-onboarding/sync-onboarding.models';
+import { SettingsSyncPageComponent } from './pages/settings-sync-page.component';
 import {
   ColorSchemeCategoryId,
   ColorTokenStyleOverride,
@@ -45,6 +61,7 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
     ModalDialogComponent,
     DcIconComponent,
     SettingsAppearancePageComponent,
+    SettingsSyncPageComponent,
     SettingsKeymapPageComponent,
     SettingsEditorGeneralPageComponent,
     SettingsCodeCompletionPageComponent,
@@ -65,21 +82,23 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
   template: `
     <dc-modal-dialog
       [open]="open()"
-      title="Settings"
+      [title]="i18n.t('settings.title')"
       width="min(calc(94vw / var(--dc-ui-zoom, 1)), 960px)"
       [bodyScrollable]="false"
       [lightDismiss]="false"
       (closed)="onCancel()"
     >
       <div class="dc-settings-shell">
-        <aside class="dc-settings-sidebar" aria-label="Settings categories">
+        <aside class="dc-settings-sidebar" [attr.aria-label]="i18n.t('settings.categoriesAria')">
           <div class="dc-sidebar-search">
-            <label class="dc-sr-only" for="dc-settings-search-input">Search settings</label>
+            <label class="dc-sr-only" for="dc-settings-search-input">
+              {{ i18n.t('settings.searchLabel') }}
+            </label>
             <input
               id="dc-settings-search-input"
               type="search"
               class="dc-input dc-search-input"
-              placeholder="Search settings..."
+              [placeholder]="i18n.t('settings.searchPlaceholder')"
               [value]="searchQuery()"
               (input)="onSearchInput($event)"
               (keydown.escape)="onSearchEscape($event)"
@@ -88,22 +107,22 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
               <button
                 type="button"
                 class="dc-btn-subtle dc-btn-compact"
-                aria-label="Clear settings search"
+                [attr.aria-label]="i18n.t('settings.clearSearchAria')"
                 (click)="clearSearch()"
               >
-                Clear
+                {{ i18n.t('common.clear') }}
               </button>
             }
           </div>
 
           @if (searchQuery()) {
             <div class="dc-search-status" aria-live="polite">
-              Matching pages: {{ filteredTree().length }}
+              {{ i18n.t('settings.matchingPages', { count: filteredTree().length }) }}
             </div>
           }
 
           @if (filteredTree().length > 0) {
-            <nav class="dc-tree" role="tree" aria-label="Settings hierarchy">
+            <nav class="dc-tree" role="tree" [attr.aria-label]="i18n.t('settings.hierarchyAria')">
               @for (node of filteredTree(); track node.id) {
                 <div class="dc-tree-branch" role="none">
                   <div class="dc-tree-row" role="none">
@@ -125,6 +144,7 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
                       type="button"
                       role="treeitem"
                       class="dc-tree-item"
+                      [attr.data-settings-page]="node.id"
                       [class.active]="activePage() === node.id"
                       [attr.aria-selected]="activePage() === node.id"
                       [attr.aria-expanded]="
@@ -138,7 +158,7 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
                         node.children?.length && isExpanded(node.id) && toggleNodeExpanded(node.id)
                       "
                     >
-                      {{ node.label }}
+                      {{ i18n.t('settings.tree.' + node.id) }}
                     </button>
                   </div>
 
@@ -149,11 +169,12 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
                           type="button"
                           role="treeitem"
                           class="dc-tree-item dc-tree-child"
+                          [attr.data-settings-page]="child.id"
                           [class.active]="activePage() === child.id"
                           [attr.aria-selected]="activePage() === child.id"
                           (click)="navigateTo(child.id)"
                         >
-                          {{ child.label }}
+                          {{ i18n.t('settings.tree.' + child.id) }}
                         </button>
                       }
                     </div>
@@ -162,18 +183,24 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
               }
             </nav>
           } @else {
-            <div class="dc-empty-tree" role="status">No settings match "{{ searchQuery() }}".</div>
+            <div class="dc-empty-tree" role="status">
+              {{ i18n.t('settings.noMatches', { query: searchQuery() }) }}
+            </div>
           }
         </aside>
 
-        <section class="dc-settings-main" aria-label="Settings page">
+        <section class="dc-settings-main" [attr.aria-label]="i18n.t('settings.pageAria')">
           <header class="dc-settings-header">
             <div class="dc-header-left">
-              <div class="dc-nav-history" role="group" aria-label="Page navigation history">
+              <div
+                class="dc-nav-history"
+                role="group"
+                [attr.aria-label]="i18n.t('settings.historyAria')"
+              >
                 <button
                   type="button"
                   class="dc-btn-subtle dc-btn-compact"
-                  aria-label="Back to previous settings page"
+                  [attr.aria-label]="i18n.t('settings.backAria')"
                   [disabled]="!canGoBack()"
                   (click)="goBack()"
                 >
@@ -182,14 +209,14 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
                 <button
                   type="button"
                   class="dc-btn-subtle dc-btn-compact"
-                  aria-label="Forward to next settings page"
+                  [attr.aria-label]="i18n.t('settings.forwardAria')"
                   [disabled]="!canGoForward()"
                   (click)="goForward()"
                 >
                   <dc-icon name="arrow-right" [size]="13" />
                 </button>
               </div>
-              <nav class="dc-breadcrumb" aria-label="Settings breadcrumb">
+              <nav class="dc-breadcrumb" [attr.aria-label]="i18n.t('settings.breadcrumbAria')">
                 @for (part of activeBreadcrumb(); track $index; let isLast = $last) {
                   <span class="dc-crumb" [class.current]="isLast">{{ part }}</span>
                   @if (!isLast) {
@@ -272,7 +299,19 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
           >
             @switch (activePage()) {
               @case ('appearance') {
-                <dc-settings-appearance-page [searchQuery]="searchQuery()" />
+                <dc-settings-appearance-page
+                  [searchQuery]="searchQuery()"
+                  (openOnboardingRequested)="openOnboardingRequested.emit()"
+                />
+              }
+              @case ('settings-sync') {
+                <dc-settings-sync-page
+                  [workspaceRoot]="workspaceRoot()"
+                  (pickFolderRequested)="syncPickFolderRequested.emit()"
+                  (exportFileRequested)="syncExportFileRequested.emit($event)"
+                  (importFileRequested)="syncImportFileRequested.emit()"
+                  (openConflictDiffRequested)="openSyncConflictDiffRequested.emit($event)"
+                />
               }
               @case ('keymap') {
                 <dc-settings-keymap-page />
@@ -334,19 +373,23 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
 
       <div dcModalFooter class="dc-settings-footer">
         <span class="dc-dirty-pill" [class.dirty]="store.isDirty()">
-          {{ store.isDirty() ? 'Unsaved changes in draft' : 'All settings saved' }}
+          {{ store.isDirty() ? i18n.t('settings.unsavedChanges') : i18n.t('common.save') }}
         </span>
         <div class="dc-footer-buttons">
-          <button type="button" class="dc-btn-subtle" (click)="onCancel()">Cancel</button>
+          <button type="button" class="dc-btn-subtle" (click)="onCancel()">
+            {{ i18n.t('common.cancel') }}
+          </button>
           <button
             type="button"
             class="dc-btn-subtle"
             [disabled]="!store.isDirty()"
             (click)="onApply()"
           >
-            Apply
+            {{ i18n.t('common.apply') }}
           </button>
-          <button type="button" class="dc-btn-primary" (click)="onOk()">OK</button>
+          <button type="button" class="dc-btn-primary" (click)="onOk()">
+            {{ i18n.t('common.ok') }}
+          </button>
         </div>
       </div>
     </dc-modal-dialog>
@@ -576,11 +619,19 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
 export class SettingsDialogComponent {
   readonly open = input<boolean>(false);
   readonly initialPage = input<SettingsPageId>('appearance');
+  readonly workspaceRoot = input<string | null>(null);
   readonly closed = output<void>();
   readonly applied = output<IdeSettingsDocument>();
+  readonly openOnboardingRequested = output<void>();
+  readonly openSyncConflictDiffRequested = output<SyncConflictPayloadDto>();
+  readonly syncPickFolderRequested = output<void>();
+  readonly syncExportFileRequested = output<string | null>();
+  readonly syncImportFileRequested = output<void>();
 
   readonly store = inject(SettingsStoreService);
+  readonly i18n = inject(I18nService);
   private readonly themeService = inject(ThemeService);
+  private readonly syncPageRef = viewChild(SettingsSyncPageComponent);
 
   readonly draft = this.store.draft;
   readonly searchQuery = signal<string>('');
@@ -604,10 +655,25 @@ export class SettingsDialogComponent {
   );
   readonly canGoBack = computed(() => this.historyIndex() > 0);
   readonly canGoForward = computed(() => this.historyIndex() < this.history().length - 1);
-  readonly activeBreadcrumb = computed<readonly string[]>(
-    () => findSettingsTreeNode(this.activePage())?.breadcrumb ?? ['Settings'],
-  );
-  readonly filteredTree = computed(() => filterSettingsTree(this.searchQuery(), SETTINGS_TREE));
+  readonly activeBreadcrumb = computed<readonly string[]>(() => {
+    const id = this.activePage();
+    const localized = this.i18n.t(`settings.tree.${id}`);
+    return [this.i18n.t('settings.title'), localized];
+  });
+  readonly filteredTree = computed(() => {
+    // Reactively re-run when locale switches; match both active language AND English!
+    this.i18n.activeLocale();
+    return filterSettingsTree(this.searchQuery(), SETTINGS_TREE, (node) => [
+      this.i18n.t(`settings.tree.${node.id}`),
+      this.i18n.tEn(`settings.tree.${node.id}`),
+      this.i18n.t(`settings.kw.${node.id}`),
+      this.i18n.tEn(`settings.kw.${node.id}`),
+    ]);
+  });
+
+  setSyncFolderPath(path: string): void {
+    this.syncPageRef()?.setFolderPathFromPicker(path);
+  }
   readonly activePreviewSchemeLabel = computed(() => {
     const cs = this.draft().colorSchemeOverrides;
     if (cs.customSchemes[cs.activeSchemeName]) {
@@ -670,7 +736,7 @@ export class SettingsDialogComponent {
   onSearchInput(event: Event): void {
     const value = (event.target as HTMLInputElement).value;
     this.searchQuery.set(value);
-    const matches = filterSettingsTree(value, SETTINGS_TREE);
+    const matches = this.filteredTree();
     if (value.trim() && matches.length > 0 && !findSettingsTreeNode(this.activePage(), matches)) {
       this.navigateTo(matches[0].id);
     }

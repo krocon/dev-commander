@@ -9,6 +9,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { DcIconComponent } from '../icons/icon.component';
+import { I18nService } from '../i18n/i18n.service';
 
 let modalIdSeq = 0;
 
@@ -38,8 +39,8 @@ let modalIdSeq = 0;
           <button
             type="button"
             class="dc-modal-close"
-            aria-label="Close dialog"
-            title="Close"
+            [attr.aria-label]="i18n.t('modal.close')"
+            [title]="i18n.t('common.close')"
             (click)="requestClose()"
           >
             <dc-icon name="close" [size]="14" />
@@ -162,6 +163,7 @@ let modalIdSeq = 0;
   `,
 })
 export class ModalDialogComponent {
+  readonly i18n = inject(I18nService);
   readonly open = input<boolean>(false);
   readonly title = input.required<string>();
   readonly width = input<string>('540px');

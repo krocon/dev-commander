@@ -13,6 +13,7 @@ import { ActionCatalogService } from '../actions/action-catalog.service';
 import { KeyboardDispatcherService } from '../actions/keyboard-dispatcher.service';
 import { DcIconComponent } from '../icons/icon.component';
 import { DcIconName } from '../icons/icon-registry';
+import { I18nService } from '../i18n/i18n.service';
 import { ThemeService } from '../theme.service';
 import { ModalDialogComponent } from './modal-dialog.component';
 
@@ -55,7 +56,7 @@ interface PaletteRow {
   template: `
     <dc-modal-dialog
       [open]="open()"
-      title="Search Everywhere / Command Palette"
+      [title]="i18n.t('palette.title')"
       width="620px"
       (closed)="close()"
     >
@@ -67,13 +68,17 @@ interface PaletteRow {
             class="dc-palette-input"
             autofocus
             data-autofocus="true"
-            placeholder="Search actions, files, themes, or settings..."
-            aria-label="Search Everywhere"
+            [placeholder]="i18n.t('palette.placeholder')"
+            [attr.aria-label]="i18n.t('palette.searchAria')"
             [value]="query()"
             (input)="onInput($event)"
           />
           <div class="dc-palette-toolbar">
-            <div class="dc-palette-tabs" role="tablist" aria-label="Search scope">
+            <div
+              class="dc-palette-tabs"
+              role="tablist"
+              [attr.aria-label]="i18n.t('palette.scopeAria')"
+            >
               @for (tab of tabs; track tab.id) {
                 <button
                   type="button"
@@ -83,7 +88,7 @@ interface PaletteRow {
                   [attr.aria-selected]="scope() === tab.id"
                   (click)="setScope(tab.id)"
                 >
-                  {{ tab.label }}
+                  {{ i18n.t('palette.tab.' + tab.id) }}
                 </button>
               }
             </div>
@@ -91,17 +96,22 @@ interface PaletteRow {
               <button
                 type="button"
                 class="dc-palette-repeat-btn"
-                [title]="'Repeat last command: ' + last.title"
+                [title]="i18n.t('palette.repeatLastTitle', { title: last.title })"
                 (click)="onRepeatLastClick()"
               >
                 <dc-icon name="clock" [size]="12" tone="accent" />
-                <span>Repeat Last</span>
+                <span>{{ i18n.t('palette.repeatLast') }}</span>
               </button>
             }
           </div>
         </div>
 
-        <ul #resultList class="dc-palette-list" role="listbox" aria-label="Search results">
+        <ul
+          #resultList
+          class="dc-palette-list"
+          role="listbox"
+          [attr.aria-label]="i18n.t('palette.resultsAria')"
+        >
           @for (item of results(); track item.id; let idx = $index) {
             <li role="none" class="dc-palette-row">
               <button
@@ -123,7 +133,7 @@ interface PaletteRow {
                   } @else {
                     <dc-icon [name]="kindIcon(item.kind)" [size]="14" tone="accent" />
                   }
-                  <span class="dc-palette-kind">{{ item.kind }}</span>
+                  <span class="dc-palette-kind">{{ i18n.t('palette.kind.' + item.kind) }}</span>
                   <span class="dc-palette-title">{{ item.title }}</span>
                   <span class="dc-palette-detail">{{ item.detail }}</span>
                 </span>
@@ -138,7 +148,7 @@ interface PaletteRow {
               </button>
             </li>
           } @empty {
-            <li class="dc-palette-empty">No matches for "{{ query() }}"</li>
+            <li class="dc-palette-empty">{{ i18n.t('palette.noMatches', { query: query() }) }}</li>
           }
         </ul>
       </div>
@@ -182,6 +192,7 @@ interface PaletteRow {
 
     .dc-palette-tabs {
       display: flex;
+      flex-wrap: wrap;
       gap: 4px;
     }
 
@@ -289,7 +300,10 @@ interface PaletteRow {
     .dc-palette-title {
       font-weight: 500;
       color: var(--dc-text);
+      overflow: hidden;
+      text-overflow: ellipsis;
       white-space: nowrap;
+      min-inline-size: 0;
     }
 
     .dc-palette-detail {
@@ -323,6 +337,7 @@ export class CommandPaletteComponent {
   private readonly catalog = inject(ActionCatalogService);
   private readonly dispatcher = inject(KeyboardDispatcherService);
   private readonly themeService = inject(ThemeService);
+  readonly i18n = inject(I18nService);
   readonly historyService = inject(CommandHistoryService);
 
   private readonly searchInputRef = viewChild<ElementRef<HTMLInputElement>>('searchInput');
@@ -364,9 +379,15 @@ export class CommandPaletteComponent {
 
     if (activeScope === 'all' || activeScope === 'action') {
       for (const action of this.catalog.actions()) {
+        const localizedTitle = this.i18n.actionTitle(action.id, action.title);
+        const englishTitle = this.i18n.actionTitleEn(action.id, action.title);
+        const localizedCat = this.i18n.categoryLabel(action.category);
+        // Bilingual search: match both active language AND English titles/categories!
         const score = Math.max(
-          fuzzyScore(q, action.title),
-          fuzzyScore(q, `${action.category} ${action.title}`),
+          fuzzyScore(q, localizedTitle),
+          fuzzyScore(q, `${localizedCat} ${localizedTitle}`),
+          fuzzyScore(q, englishTitle),
+          fuzzyScore(q, `${action.category} ${englishTitle}`),
           fuzzyScore(q, action.id),
         );
         if (score > 0) {
@@ -375,8 +396,10 @@ export class CommandPaletteComponent {
           const recencyBoost = trimmedQuery && historyIds.has(id) ? 15 : 0;
           rows.push({
             id,
-            title: action.title,
-            detail: enabled ? action.category : `${action.category} (unavailable)`,
+            title: localizedTitle,
+            detail: enabled
+              ? localizedCat
+              : this.i18n.t('palette.unavailable', { category: localizedCat }),
             kind: 'action',
             shortcut: this.dispatcher.getShortcutForAction(action.id) || undefined,
             disabled: !enabled,
@@ -389,8 +412,10 @@ export class CommandPaletteComponent {
 
     if (activeScope === 'all' || activeScope === 'theme') {
       for (const theme of this.themeService.themes()) {
+        const localizedThemeTitle = this.i18n.t('palette.themePrefix', { name: theme.name });
         const score = Math.max(
           fuzzyScore(q, theme.name),
+          fuzzyScore(q, localizedThemeTitle),
           fuzzyScore(q, `Theme ${theme.name} ${theme.mode}`),
         );
         if (score > 0) {
@@ -398,7 +423,7 @@ export class CommandPaletteComponent {
           const recencyBoost = trimmedQuery && historyIds.has(id) ? 15 : 0;
           rows.push({
             id,
-            title: `Theme: ${theme.name}`,
+            title: localizedThemeTitle,
             detail: `${theme.mode} - ${theme.description}`,
             kind: 'theme',
             score: score + recencyBoost,
@@ -412,7 +437,11 @@ export class CommandPaletteComponent {
       if (activeScope !== 'all' && activeScope !== extra.kind) {
         continue;
       }
-      const score = Math.max(fuzzyScore(q, extra.title), fuzzyScore(q, extra.detail));
+      const aliasScore = (extra.searchAliases ?? []).reduce(
+        (best, alias) => Math.max(best, fuzzyScore(q, alias)),
+        0,
+      );
+      const score = Math.max(fuzzyScore(q, extra.title), fuzzyScore(q, extra.detail), aliasScore);
       if (score > 0) {
         const id = `${extra.kind}:${extra.id}`;
         const recencyBoost = trimmedQuery && historyIds.has(id) ? 15 : 0;

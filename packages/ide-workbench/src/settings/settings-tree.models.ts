@@ -6,6 +6,14 @@ export const SETTINGS_TREE: readonly SettingsTreeNode[] = [
     label: 'Appearance & Behavior',
     breadcrumb: ['Appearance & Behavior', 'Appearance'],
     keywords: [
+      'language',
+      'locale',
+      'german',
+      'deutsch',
+      'english',
+      'sprache',
+      'onboarding',
+      'wizard',
       'theme',
       'islands',
       'dark',
@@ -25,6 +33,25 @@ export const SETTINGS_TREE: readonly SettingsTreeNode[] = [
       'indent guides',
       'tool window bars',
       'accessibility',
+    ],
+  },
+  {
+    id: 'settings-sync',
+    label: 'Settings Sync',
+    breadcrumb: ['Appearance & Behavior', 'Settings Sync'],
+    keywords: [
+      'settings sync',
+      'sync',
+      'profile',
+      'export',
+      'import',
+      'git',
+      'folder',
+      'backup',
+      'cloud',
+      'secrets',
+      'conflict',
+      'synchronisieren',
     ],
   },
   {
@@ -372,6 +399,7 @@ export function findSettingsTreeNode(
 export function filterSettingsTree(
   query: string,
   nodes: readonly SettingsTreeNode[] = SETTINGS_TREE,
+  extraTermsForNode?: (node: SettingsTreeNode) => readonly string[],
 ): SettingsTreeNode[] {
   const needle = query.trim().toLowerCase();
   if (!needle) {
@@ -379,11 +407,15 @@ export function filterSettingsTree(
   }
   const filtered: SettingsTreeNode[] = [];
   for (const node of nodes) {
-    const matchedChildren = node.children?.length ? filterSettingsTree(needle, node.children) : [];
+    const matchedChildren = node.children?.length
+      ? filterSettingsTree(needle, node.children, extraTermsForNode)
+      : [];
+    const extraTerms = extraTermsForNode ? extraTermsForNode(node) : [];
     const selfMatches =
       node.label.toLowerCase().includes(needle) ||
       node.breadcrumb.some((part) => part.toLowerCase().includes(needle)) ||
-      node.keywords.some((kw) => kw.toLowerCase().includes(needle));
+      node.keywords.some((kw) => kw.toLowerCase().includes(needle)) ||
+      extraTerms.some((term) => term.toLowerCase().includes(needle));
     if (selfMatches || matchedChildren.length > 0) {
       filtered.push({
         ...node,

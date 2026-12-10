@@ -279,6 +279,14 @@ export class ThemeService {
     this.commitUserUpdate((prev) => ({ ...prev, showIconsInMenus }));
   }
 
+  setLocale(locale: 'auto' | 'en' | 'de'): void {
+    this.commitUserUpdate((prev) => ({ ...prev, locale }));
+  }
+
+  setOnboardingCompleted(onboardingCompleted: boolean): void {
+    this.commitUserUpdate((prev) => ({ ...prev, onboardingCompleted }));
+  }
+
   setToolWindowStripeStyle(toolWindowStripeStyle: DcToolWindowStripeStyle): void {
     this.commitUserUpdate((prev) => ({ ...prev, toolWindowStripeStyle }));
   }

@@ -7,12 +7,12 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
   imports: [DcIconComponent, TooltipDirective],
   host: { style: 'display: contents' },
   template: `
-    <aside class="tool-stripe right-stripe" aria-label="Right Tool Windows">
+    <aside class="tool-stripe right-stripe" [attr.aria-label]="wb.i18n.t('dock.rightStripeAria')">
       <button
         type="button"
         class="stripe-btn"
-        aria-label="AI Assistant"
-        dcTooltip="AI Assistant (Claude / Gemini / Codex)"
+        [attr.aria-label]="wb.i18n.t('tool.ai')"
+        [dcTooltip]="wb.i18n.t('tool.ai')"
         [class.active]="
           wb.layoutService.rightDock().open &&
           (wb.layoutService.rightDock().primaryToolId === 'ai' ||
@@ -31,8 +31,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
       <button
         type="button"
         class="stripe-btn"
-        aria-label="AI Agent Mode and Code Review"
-        dcTooltip="Autonomous AI Agent, Multi-File Diff & Code Review"
+        [attr.aria-label]="wb.i18n.t('tool.ai-agent')"
+        [dcTooltip]="wb.i18n.t('tool.ai-agent')"
         [class.active]="
           wb.layoutService.rightDock().open &&
           (wb.layoutService.rightDock().primaryToolId === 'ai-agent' ||
@@ -51,8 +51,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
       <button
         type="button"
         class="stripe-btn"
-        aria-label="Live Share Collaboration"
-        dcTooltip="Real-Time Collaborative Editing & Live Share"
+        [attr.aria-label]="wb.i18n.t('tool.collab')"
+        [dcTooltip]="wb.i18n.t('tool.collab')"
         [class.active]="
           wb.layoutService.rightDock().open &&
           (wb.layoutService.rightDock().primaryToolId === 'collab' ||

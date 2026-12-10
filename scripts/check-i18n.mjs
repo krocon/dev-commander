@@ -240,13 +240,19 @@ function extractVerifiedDynamicKeys() {
     dynamicValid.add(`settings.kw.${m[1]}`);
   }
 
-  // 4. tool.<id> from layout.service.ts ToolWindowId union
+  // 4. tool.<id> from layout.service.ts + workbench-helpers.ts
   const layoutSrc = fs.readFileSync(
     path.join(REPO_ROOT, 'packages/ui-kit/src/layout.service.ts'),
     'utf8',
   );
-  for (const m of layoutSrc.matchAll(/'([a-z0-9-]+)'/g)) {
-    dynamicValid.add(`tool.${m[1]}`);
+  const wbHelpersSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/ide/src/app/workbench/services/workbench-helpers.ts'),
+    'utf8',
+  );
+  for (const src of [layoutSrc, wbHelpersSrc]) {
+    for (const m of src.matchAll(/'([a-z0-9-]+)'/g)) {
+      dynamicValid.add(`tool.${m[1]}`);
+    }
   }
 
   // 5. errors.code.<Variant> from crates/dc-core/src/error.rs DcErrorCode enum
@@ -254,7 +260,9 @@ function extractVerifiedDynamicKeys() {
   const enumBlock = /pub enum DcErrorCode\s*\{([\s\S]*?)\}/.exec(errSrc);
   if (enumBlock) {
     for (const m of enumBlock[1].matchAll(/^\s*([A-Z][a-zA-Z0-9]+)\s*,/gm)) {
-      dynamicValid.add(`errors.code.${m[1]}`);
+      const variant = m[1];
+      dynamicValid.add(`errors.code.${variant}`);
+      dynamicValid.add(`errors.code.${variant[0].toLowerCase()}${variant.slice(1)}`);
     }
   }
 
@@ -307,10 +315,10 @@ function auditTemplateForHardcodedStrings(relPath) {
     }
   }
 
-  // Check visible text nodes between tags (ignoring Angular control flow `@if(...) {` / `}`)
+  // Check visible text nodes between tags (quote-aware tag stripping so `>` in expressions like `step() > idx` never breaks parsing)
   const withoutTags = cleaned
     .replace(/@(?:if|else\s+if|else|for|empty|switch|case|default|defer|placeholder|loading|error)\b[^{]*\{/g, '\n')
-    .replace(/<[^>]+>/g, '\n');
+    .replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, '\n');
 
   for (const line of withoutTags.split('\n')) {
     const text = line.replace(/[{}()[\]:;,./\\|•—–\-+=*!?0-9\s]/g, '').trim();
@@ -425,8 +433,8 @@ function main() {
       ? rawSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(?<!:)\/\/[^\n]*/g, '')
       : rawSrc;
 
-    // Explicit `.t('key')`, `.tEn('key')`, and `'key' | dcT` calls -> must exist in EN_CATALOG!
-    for (const m of src.matchAll(/\b(?:t|tEn)\(\s*'([a-zA-Z0-9_.-]+)'/g)) {
+    // Explicit static `.t('key')`, `.tEn('key')`, and `'key' | dcT` calls -> must exist in EN_CATALOG!
+    for (const m of src.matchAll(/\b(?:t|tEn)\(\s*'([a-zA-Z0-9_.-]+)'\s*[,)]/g)) {
       const key = m[1];
       referencedKeys.add(key);
       if (!en.combined.has(key)) {

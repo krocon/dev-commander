@@ -16,13 +16,13 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
       <dc-menu-bar />
     }
 
-    <header class="toolbar" role="banner">
+    <header class="toolbar" role="banner" [attr.aria-label]="wb.i18n.t('toolbar.mainAria')">
       <div class="toolbar-group toolbar-group-left">
         <button
           type="button"
           class="project-badge-btn"
-          aria-label="Switch or open project folder"
-          dcTooltip="Active Workspace - Click to switch or open project"
+          [attr.aria-label]="wb.i18n.t('toolbar.switchProject')"
+          [dcTooltip]="wb.i18n.t('toolbar.switchProject')"
           (click)="wb.openProjectMenu($event)"
         >
           <span class="monogram" aria-hidden="true">
@@ -36,15 +36,15 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         <button
           type="button"
           class="icon-btn"
-          aria-label="Open Project Folder"
-          dcTooltip="Open Folder... (Cmd+O)"
+          [attr.aria-label]="wb.i18n.t('toolbar.openProject')"
+          [dcTooltip]="wb.i18n.t('welcome.openFolder')"
           (click)="wb.openProjectFolder(false)"
         >
           <dc-icon name="folder-open" [size]="14" tone="accent" />
-          <span class="tb-btn-label">Open Folder</span>
+          <span class="tb-btn-label">{{ wb.i18n.t('welcome.shortcut.openFolder') }}</span>
         </button>
         @if (wb.gitBranchLabel()) {
-          <span class="pill branch-pill" dcTooltip="Current Git Branch">
+          <span class="pill branch-pill" [dcTooltip]="wb.i18n.t('toolbar.gitBranch')">
             <dc-icon name="git-branch" [size]="13" tone="accent" />
             <span>{{ wb.gitBranchLabel() }}</span>
           </span>
@@ -63,7 +63,9 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
       </div>
 
       <div class="toolbar-group toolbar-group-right">
-        <label class="sr-only" for="run-config-select">Run configuration</label>
+        <label class="sr-only" for="run-config-select">
+          {{ wb.i18n.t('toolbar.runConfigAria') }}
+        </label>
         <select
           id="run-config-select"
           class="toolbar-select"
@@ -76,29 +78,29 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
               {{ wb.packagesService.packageManager() }}: {{ script }}
             </option>
           } @empty {
-            <option value="" disabled selected>No scripts</option>
+            <option value="" disabled selected>{{ wb.i18n.t('toolbar.noScripts') }}</option>
           }
         </select>
         <button
           type="button"
           class="icon-btn run-btn"
-          aria-label="Run selected script"
-          dcTooltip="Run Selected Script"
+          [attr.aria-label]="wb.i18n.t('toolbar.runSelected')"
+          [dcTooltip]="wb.i18n.t('toolbar.runSelected')"
           [disabled]="wb.availableScripts().length === 0 || !wb.activeRunConfig()"
           (click)="wb.runScript(wb.activeRunConfig())"
         >
           <dc-icon name="play" [size]="13" />
-          <span class="tb-btn-label">Run</span>
+          <span class="tb-btn-label">{{ wb.i18n.t('menu.cat.Run') }}</span>
         </button>
         <button
           type="button"
           class="icon-btn"
-          aria-label="Debug selected configuration"
-          dcTooltip="Debug Selected Configuration (Ctrl+D / F5)"
+          [attr.aria-label]="wb.i18n.t('toolbar.debugSelected')"
+          [dcTooltip]="wb.i18n.t('toolbar.debugSelected')"
           (click)="wb.startDebugSelected()"
         >
           <dc-icon name="debug" [size]="13" tone="success" />
-          <span class="tb-btn-label">Debug</span>
+          <span class="tb-btn-label">{{ wb.i18n.t('tool.debug') }}</span>
         </button>
 
         <label class="sr-only" for="quick-theme-select">IDE Theme</label>
@@ -154,23 +156,23 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         <button
           type="button"
           class="icon-btn"
-          aria-label="Open Search Everywhere / Command Palette"
-          dcTooltip="Search Everywhere (Double-Shift / Cmd+Shift+P)"
+          [attr.aria-label]="wb.i18n.t('toolbar.searchEverywhere')"
+          [dcTooltip]="wb.i18n.t('toolbar.searchEverywhere')"
           (click)="wb.openCommandPalette()"
         >
           <dc-icon name="search" [size]="16" />
-          <span class="tb-btn-label">Search</span>
+          <span class="tb-btn-label">{{ wb.i18n.t('toolbar.searchShort') }}</span>
         </button>
 
         <button
           type="button"
           class="icon-btn"
-          aria-label="Open Appearance Settings"
-          dcTooltip="Settings (Cmd+,)"
+          [attr.aria-label]="wb.i18n.t('toolbar.settings')"
+          [dcTooltip]="wb.i18n.t('toolbar.settings')"
           (click)="wb.openSettings()"
         >
           <dc-icon name="settings" [size]="16" />
-          <span class="tb-btn-label">Settings</span>
+          <span class="tb-btn-label">{{ wb.i18n.t('toolbar.settings') }}</span>
         </button>
       </div>
     </header>

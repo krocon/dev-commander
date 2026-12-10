@@ -1,5 +1,5 @@
 import { Component, inject } from '@angular/core';
-import { DcIconComponent } from '@dev-commander/ui-kit';
+import { DcIconComponent, I18nService } from '@dev-commander/ui-kit';
 import { FILE_COMPARE_HOST } from './file-compare.models';
 
 @Component({
@@ -21,7 +21,7 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
             (click)="fc.setMode('sideBySide')"
           >
             <dc-icon name="split-horizontal" [size]="14" />
-            <span>Side-by-Side</span>
+            <span>{{ i18n.t('panel.diff.sideBySide') }}</span>
           </button>
           <button
             type="button"
@@ -32,7 +32,7 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
             (click)="fc.setMode('unified')"
           >
             <dc-icon name="list-tree" [size]="14" />
-            <span>Unified</span>
+            <span>{{ i18n.t('panel.diff.unified') }}</span>
           </button>
           <button
             type="button"
@@ -319,4 +319,5 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
 })
 export class FileCompareToolbarComponent {
   readonly fc = inject(FILE_COMPARE_HOST);
+  readonly i18n = inject(I18nService);
 }

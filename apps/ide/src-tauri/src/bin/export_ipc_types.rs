@@ -2924,8 +2924,7 @@ fn run() -> Result<(), String> {
                polyglotTests: {{ runners: TestRunnerDescriptor[]; structuredReport: StructuredTestRunReport; }};\n\
                remoteWorkspace: {{ remoteConnectionStatus: RemoteConnectionStatusDto; remoteBootstrapReport: RemoteBootstrapReport; remoteReconnectResult: RemoteReconnectResult; wslDistro: WslDistroInfo; }};\n\
                extensionPlatform: {{ extensionHostSnapshot: ExtensionHostSnapshot; vsixCompatibilityReport: VsixCompatibilityReport; staticRegistryIndex: StaticRegistryIndex; }};\n\
-               collabV2: {{ networkInterface: NetworkInterfaceInfo; sharedFile: CollabSharedFileInfo; sharedTerminal: CollabSharedTerminalInfo; sharedAgent: CollabSharedAgentSession; guestJoinResult: CollabGuestJoinResult; }};\n\
-               syncOnboarding: {{ syncConfig: SettingsSyncConfig; syncRunOutcome: SyncRunOutcome; onboardingState: OnboardingStateDto; onboardingPreview: OnboardingImportPreview; }};\n\
+               collabV2: {{ networkInterface: NetworkInterfaceInfo; sharedFile: CollabSharedFileInfo; sharedTerminal: CollabSharedTerminalInfo; sharedAgent: CollabSharedAgentSession; guestJoinResult: CollabGuestJoinResult; }}; syncOnboarding: {{ syncConfig: SettingsSyncConfig; syncRunOutcome: SyncRunOutcome; onboardingState: OnboardingStateDto; onboardingPreview: OnboardingImportPreview; }};\n\
                requests: {{ launchConfiguration: LaunchConfiguration; breakpoint: BreakpointSpec; spawnShell: SpawnShellRequest; testRun: TestRunRequest; containerRun: ContainerRunRequest; workspaceSearch: WorkspaceSearchOptions; createGist: CreateGistRequest; thinkingConfig: ThinkingConfig; acpStartSession: AcpStartSessionRequest; createAgentSession: CreateAgentSessionRequest; }};\n\
              }}\n\n\
              export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {pretty};\n"

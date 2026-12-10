@@ -1,5 +1,5 @@
 import { Component, inject } from '@angular/core';
-import { DcIconComponent } from '@dev-commander/ui-kit';
+import { DcIconComponent, I18nService } from '@dev-commander/ui-kit';
 import { GIT_BROWSER_HOST } from './git-browser.renderers';
 
 @Component({
@@ -31,10 +31,7 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
           (click)="gb.setTab('commit')"
         >
           <dc-icon name="git-commit" [size]="14" />
-          <span>Changes</span>
-          @if (gb.dirtyCount() > 0) {
-            <span class="dc-gb-badge">{{ gb.dirtyCount() }}</span>
-          }
+          <span>{{ i18n.t('panel.git.changes', { count: gb.dirtyCount() }) }}</span>
         </button>
         <button
           type="button"
@@ -438,4 +435,5 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
 })
 export class GitTopbarComponent {
   readonly gb = inject(GIT_BROWSER_HOST);
+  readonly i18n = inject(I18nService);
 }

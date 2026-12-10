@@ -13,6 +13,7 @@ import { WebStudioPanelComponent } from '@dev-commander/ide-workbench/web-studio
 import { ShellConsoleComponent } from '@dev-commander/shell-console';
 import { DcIconComponent, TooltipDirective } from '@dev-commander/ui-kit';
 import { IdeWorkbenchController } from './ide-workbench.controller';
+import { WorkbenchSyncConflictBarComponent } from './workbench-sync-conflict-bar.component';
 import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
 
 @Component({
@@ -32,6 +33,7 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
     TodoPanelComponent,
     TooltipDirective,
     WebStudioPanelComponent,
+    WorkbenchSyncConflictBarComponent,
   ],
   host: {
     class: 'island toolwindow-island bottom-island',
@@ -40,7 +42,7 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
   },
   template: `
     <div class="bottom-header">
-      <div class="bottom-tabs" role="tablist" aria-label="Tool Windows">
+      <div class="bottom-tabs" role="tablist" [attr.aria-label]="wb.i18n.t('dock.bottomTabsAria')">
         @for (tool of wb.bottomPrimaryTools; track tool.id) {
           <button
             type="button"
@@ -52,7 +54,7 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
           >
             <dc-icon [name]="tool.icon" [size]="13" />
             <span>
-              {{ tool.label
+              {{ toolLabel(tool.id, tool.label)
               }}{{
                 tool.id === 'problems' &&
                 wb.lspService.errorCount() + wb.lspService.warningCount() > 0
@@ -75,7 +77,7 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
             (click)="wb.activateBottomTool(overflowActive.id)"
           >
             <dc-icon [name]="overflowActive.icon" [size]="13" />
-            <span>{{ overflowActive.label }}</span>
+            <span>{{ toolLabel(overflowActive.id, overflowActive.label) }}</span>
           </button>
         }
       </div>
@@ -104,8 +106,8 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
         <button
           type="button"
           class="bottom-hide-btn"
-          aria-label="Hide bottom tool window"
-          dcTooltip="Collapse Bottom Panel (Shift+Esc)"
+          [attr.aria-label]="wb.i18n.t('dock.hidePanel')"
+          [dcTooltip]="wb.i18n.t('dock.hidePanel')"
           (click)="wb.hideBottomPanel()"
         >
           <dc-icon name="chevron-down" [size]="16" />
@@ -174,6 +176,11 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
         }
         @case ('compare') {
           @defer (when activeTool() === 'compare') {
+            @if (wb.activeSyncConflict() !== null) {
+              @defer (when wb.activeSyncConflict() !== null) {
+                <dc-workbench-sync-conflict-bar />
+              }
+            }
             @if (wb.hasCustomCompare()) {
               <dc-file-compare
                 #compareHost
@@ -371,6 +378,11 @@ export class WorkbenchBottomDockComponent {
         untracked(() => void this.wb.tools.initializeRemoteSession());
       }
     });
+  }
+
+  toolLabel(id: string, fallback: string): string {
+    const key = id === 'compare' ? 'tool.diff' : id === 'find' ? 'tool.search' : `tool.${id}`;
+    return this.wb.i18n.hasKey(key) ? this.wb.i18n.t(key) : fallback;
   }
 
   async onTerminalTrustRequested(blockedCwd: string): Promise<void> {

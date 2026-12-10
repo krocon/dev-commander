@@ -1,8 +1,10 @@
-import { Component, computed, inject, input } from '@angular/core';
+import { Component, computed, inject, input, output } from '@angular/core';
 import {
   BUILTIN_ICON_THEMES,
   DcIconThemeId,
   DcToolWindowStripeStyle,
+  I18nService,
+  LocalePreference,
   ThemeService,
 } from '@dev-commander/ui-kit';
 import { ScreenReaderModePreference } from '../settings.models';
@@ -25,9 +27,50 @@ const UI_FONT_OPTIONS: readonly string[] = [
       <div class="dc-section">
         <div
           class="dc-row-inline"
-          [class.dc-search-hit]="matches('theme islands dark light sync with os')"
+          [class.dc-search-hit]="matches('language locale sprache deutsch english')"
         >
-          <label class="dc-label" for="dc-set-ide-theme">Theme:</label>
+          <label class="dc-label" for="dc-set-ui-language">
+            {{ i18n.t('settings.appearance.language') }}
+          </label>
+          <select
+            id="dc-set-ui-language"
+            class="dc-select"
+            data-testid="dc-settings-language-select"
+            [value]="i18n.localePreference()"
+            (change)="onLanguageChange($event)"
+          >
+            <option value="auto" [selected]="i18n.localePreference() === 'auto'">
+              {{
+                i18n.t('settings.appearance.languageAuto', {
+                  osLocale: i18n.osLocale().toUpperCase(),
+                })
+              }}
+            </option>
+            <option value="en" [selected]="i18n.localePreference() === 'en'">
+              {{ i18n.t('settings.appearance.languageEn') }}
+            </option>
+            <option value="de" [selected]="i18n.localePreference() === 'de'">
+              {{ i18n.t('settings.appearance.languageDe') }}
+            </option>
+          </select>
+          <button
+            type="button"
+            class="dc-btn-subtle"
+            data-testid="dc-settings-open-onboarding-btn"
+            (click)="openOnboardingRequested.emit()"
+          >
+            {{ i18n.t('settings.appearance.runOnboarding') }}
+          </button>
+        </div>
+        <span class="dc-help">{{ i18n.t('settings.appearance.languageHelp') }}</span>
+
+        <div
+          class="dc-row-inline"
+          [class.dc-search-hit]="matches('theme islands dark light sync with os design')"
+        >
+          <label class="dc-label" for="dc-set-ide-theme">
+            {{ i18n.t('settings.appearance.theme') }}
+          </label>
           <select
             id="dc-set-ide-theme"
             class="dc-select"
@@ -35,14 +78,14 @@ const UI_FONT_OPTIONS: readonly string[] = [
             [disabled]="draft().appearance.syncWithOs"
             (change)="onIdeThemeChange($event)"
           >
-            <optgroup label="Light Themes">
+            <optgroup [label]="i18n.t('settings.appearance.lightThemes')">
               @for (theme of lightThemes(); track theme.id) {
                 <option [value]="theme.id" [selected]="theme.id === draft().appearance.ideThemeId">
                   {{ theme.name }}
                 </option>
               }
             </optgroup>
-            <optgroup label="Dark Themes">
+            <optgroup [label]="i18n.t('settings.appearance.darkThemes')">
               @for (theme of darkThemes(); track theme.id) {
                 <option [value]="theme.id" [selected]="theme.id === draft().appearance.ideThemeId">
                   {{ theme.name }}
@@ -57,12 +100,17 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.syncWithOs"
               (change)="onBool('syncWithOs', $event)"
             />
-            <span>Sync with OS</span>
+            <span>{{ i18n.t('settings.appearance.syncWithOs') }}</span>
           </label>
         </div>
 
-        <div class="dc-row-inline" [class.dc-search-hit]="matches('editor color scheme link')">
-          <label class="dc-label" for="dc-set-editor-scheme">Editor color scheme:</label>
+        <div
+          class="dc-row-inline"
+          [class.dc-search-hit]="matches('editor color scheme link farbschema')"
+        >
+          <label class="dc-label" for="dc-set-editor-scheme">
+            {{ i18n.t('settings.appearance.editorScheme') }}
+          </label>
           <select
             id="dc-set-editor-scheme"
             class="dc-select"
@@ -85,12 +133,17 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.linkEditorToIdeTheme"
               (change)="onBool('linkEditorToIdeTheme', $event)"
             />
-            <span>Match IDE theme</span>
+            <span>{{ i18n.t('settings.appearance.matchIdeTheme') }}</span>
           </label>
         </div>
 
-        <div class="dc-row-inline" [class.dc-search-hit]="matches('icon theme icons stripe svg')">
-          <label class="dc-label" for="dc-set-icon-theme">Icon theme:</label>
+        <div
+          class="dc-row-inline"
+          [class.dc-search-hit]="matches('icon theme icons stripe svg symbol')"
+        >
+          <label class="dc-label" for="dc-set-icon-theme">
+            {{ i18n.t('settings.appearance.iconTheme') }}
+          </label>
           <select
             id="dc-set-icon-theme"
             class="dc-select"
@@ -107,7 +160,9 @@ const UI_FONT_OPTIONS: readonly string[] = [
             }
           </select>
 
-          <label class="dc-label-inline" for="dc-set-stripe-style">Tool stripe:</label>
+          <label class="dc-label-inline" for="dc-set-stripe-style">
+            {{ i18n.t('settings.appearance.toolStripe') }}
+          </label>
           <select
             id="dc-set-stripe-style"
             class="dc-select dc-select-sm"
@@ -118,20 +173,20 @@ const UI_FONT_OPTIONS: readonly string[] = [
               value="iconsAndLabels"
               [selected]="draft().appearance.toolWindowStripeStyle === 'iconsAndLabels'"
             >
-              Icons + Labels
+              {{ i18n.t('settings.appearance.iconsAndLabels') }}
             </option>
             <option
               value="iconsOnly"
               [selected]="draft().appearance.toolWindowStripeStyle === 'iconsOnly'"
             >
-              Icons only
+              {{ i18n.t('settings.appearance.iconsOnly') }}
             </option>
           </select>
         </div>
 
         <div
           class="dc-field-stack"
-          [class.dc-search-hit]="matches('different tool window background')"
+          [class.dc-search-hit]="matches('different tool window background werkzeugfenster')"
         >
           <label class="dc-checkbox-label">
             <input
@@ -139,19 +194,22 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.differentToolWindowBackground"
               (change)="onBool('differentToolWindowBackground', $event)"
             />
-            <span>Different tool window background</span>
+            <span>{{ i18n.t('settings.appearance.diffToolBg') }}</span>
           </label>
           <span class="dc-help">
-            Use a distinct surface tone for side tool windows compared to the editor.
+            {{ i18n.t('settings.appearance.diffToolBgHelp') }}
           </span>
         </div>
       </div>
 
       <div class="dc-section">
-        <h2 class="dc-section-title">Accessibility</h2>
+        <h2 class="dc-section-title">{{ i18n.t('settings.appearance.accessibility') }}</h2>
 
-        <div class="dc-row-inline" [class.dc-search-hit]="matches('zoom accessibility scale')">
-          <label class="dc-label" for="dc-set-zoom">Zoom:</label>
+        <div
+          class="dc-row-inline"
+          [class.dc-search-hit]="matches('zoom accessibility scale barrierefreiheit')"
+        >
+          <label class="dc-label" for="dc-set-zoom">{{ i18n.t('settings.appearance.zoom') }}</label>
           <select
             id="dc-set-zoom"
             class="dc-select dc-select-sm"
@@ -381,7 +439,9 @@ const UI_FONT_OPTIONS: readonly string[] = [
 })
 export class SettingsAppearancePageComponent {
   readonly searchQuery = input<string>('');
+  readonly openOnboardingRequested = output<void>();
   readonly store = inject(SettingsStoreService);
+  readonly i18n = inject(I18nService);
   private readonly themeService = inject(ThemeService);
 
   readonly draft = this.store.draft;
@@ -397,6 +457,12 @@ export class SettingsAppearancePageComponent {
 
   matches(keywords: string): boolean {
     return matchesSettingsSearch(this.searchQuery(), keywords);
+  }
+
+  onLanguageChange(event: Event): void {
+    const pref = (event.target as HTMLSelectElement).value as LocalePreference;
+    this.store.patchAppearance({ locale: pref });
+    void this.i18n.setLocale(pref);
   }
 
   onIdeThemeChange(event: Event): void {

@@ -1,6 +1,7 @@
 import { Component, inject } from '@angular/core';
 import { DcIconComponent } from '../icons/icon.component';
 import { DcIconName, DcIconTone } from '../icons/icon-registry';
+import { I18nService } from '../i18n/i18n.service';
 import { ToastService } from './toast.service';
 
 @Component({
@@ -34,8 +35,8 @@ import { ToastService } from './toast.service';
           <button
             type="button"
             class="dc-toast-close"
-            aria-label="Dismiss notification"
-            title="Dismiss"
+            [attr.aria-label]="i18n.t('toast.dismiss')"
+            [title]="i18n.t('common.dismiss')"
             (click)="toastService.dismiss(toast.id)"
           >
             <dc-icon name="close" [size]="13" />
@@ -119,6 +120,7 @@ import { ToastService } from './toast.service';
 })
 export class ToastHostComponent {
   readonly toastService = inject(ToastService);
+  readonly i18n = inject(I18nService);
 
   iconFor(severity: string): DcIconName {
     switch (severity) {

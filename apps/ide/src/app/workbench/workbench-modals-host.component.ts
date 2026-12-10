@@ -12,6 +12,7 @@ import {
   SwitcherModalComponent,
 } from '@dev-commander/ide-workbench/productivity';
 import { QuickNavComponent } from '@dev-commander/ide-workbench/search';
+import { OnboardingWizardComponent } from '@dev-commander/ide-workbench/onboarding';
 import { SettingsDialogComponent } from '@dev-commander/ide-workbench/settings';
 import { UpdateReleaseDialogComponent } from '@dev-commander/ide-workbench/release';
 import {
@@ -19,11 +20,12 @@ import {
   CreateGistDialogComponent,
   LocalHistoryLabelDialogComponent,
 } from '@dev-commander/ide-workbench/tab-actions';
-import { ContextMenuComponent, DcIconComponent, ToastHostComponent } from '@dev-commander/ui-kit';
+import { ContextMenuComponent, ToastHostComponent } from '@dev-commander/ui-kit';
 import { CommandPaletteComponent } from '@dev-commander/ui-kit/command-palette';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 import { WorkbenchActionModalsComponent } from './workbench-action-modals.component';
 import { WorkbenchRemoteDialogsComponent } from './workbench-remote-dialogs.component';
+import { WorkbenchTransientOverlaysComponent } from './workbench-transient-overlays.component';
 import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.component';
 
 @Component({
@@ -33,13 +35,13 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     ContextMenuComponent,
     CopyPathDialogComponent,
     CreateGistDialogComponent,
-    DcIconComponent,
     ExtensionInstallDialogComponent,
     FrameworkGeneratorComponent,
     InlineAiPromptComponent,
     LocalHistoryDialogComponent,
     LocalHistoryLabelDialogComponent,
     McpApprovalElicitationModalsComponent,
+    OnboardingWizardComponent,
     QuickNavComponent,
     RecentLocationsComponent,
     SettingsDialogComponent,
@@ -48,6 +50,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     UpdateReleaseDialogComponent,
     WorkbenchActionModalsComponent,
     WorkbenchRemoteDialogsComponent,
+    WorkbenchTransientOverlaysComponent,
     WorkspaceEditPreviewModalComponent,
     WorkspaceTrustPromptComponent,
   ],
@@ -67,7 +70,11 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
       }
     }
 
-    <dc-workspace-trust-prompt />
+    @if (wb.trustPrompt.pendingRoot() !== null) {
+      @defer (when wb.trustPrompt.pendingRoot() !== null) {
+        <dc-workspace-trust-prompt />
+      }
+    }
     @if (wb.lspService.pendingApplyEdit() !== null) {
       @defer (when wb.lspService.pendingApplyEdit() !== null) {
         <dc-workspace-edit-preview-modal />
@@ -97,10 +104,30 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     @if (wb.settingsOpen()) {
       @defer (when wb.settingsOpen()) {
         <dc-settings-dialog
+          #settingsDlg
           [open]="wb.settingsOpen()"
           [initialPage]="wb.settingsInitialPage()"
+          [workspaceRoot]="wb.activeProjectRoot()"
           (applied)="wb.onSettingsApplied($event)"
           (closed)="wb.closeSettings()"
+          (openOnboardingRequested)="wb.openOnboarding()"
+          (openSyncConflictDiffRequested)="wb.openSyncConflictInDiff($event)"
+          (syncPickFolderRequested)="
+            wb.onSyncPickFolder(settingsDlg.setSyncFolderPath.bind(settingsDlg))
+          "
+          (syncExportFileRequested)="wb.onSyncExportFile($event)"
+          (syncImportFileRequested)="wb.onSyncImportFile()"
+        />
+      }
+    }
+
+    @if (wb.onboardingOpen()) {
+      @defer (when wb.onboardingOpen()) {
+        <dc-onboarding-wizard
+          [open]="wb.onboardingOpen()"
+          [workspaceRoot]="wb.activeProjectRoot()"
+          (completed)="wb.onOnboardingCompleted($event)"
+          (closed)="wb.onboardingOpen.set(false)"
         />
       }
     }
@@ -243,26 +270,10 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
       }
     }
 
-    @if (
-      wb.productivityService.viewModes().screencastMode &&
-        wb.productivityService.screencastEvents()[0];
-      as hud
-    ) {
-      <div class="screencast-hud" role="status" aria-live="polite">
-        <kbd>{{ hud.keys }}</kbd>
-      </div>
-    }
-
-    @if (wb.osFileDropActive()) {
-      <div class="workbench-drop-overlay" role="status" aria-live="polite">
-        <div class="workbench-drop-card">
-          <dc-icon name="folder-open" [size]="24" tone="accent" />
-          <span>Drop files or folders to open in Dev Commander</span>
-          <span class="workbench-drop-sub"
-            >Files open in Super-Editor; folders open in Explorer</span
-          >
-        </div>
-      </div>
+    @if (hasTransientOverlay()) {
+      @defer (when hasTransientOverlay()) {
+        <dc-workbench-transient-overlays />
+      }
     }
 
     <dc-context-menu />
@@ -279,5 +290,11 @@ export class WorkbenchModalsHostComponent {
       this.wb.saveAsModalOpen() ||
       this.wb.renameFileModalOpen() ||
       this.wb.pendingCreateIgnoreFile() !== null,
+  );
+  readonly hasTransientOverlay = computed(
+    () =>
+      this.wb.osFileDropActive() ||
+      (this.wb.productivityService.viewModes().screencastMode &&
+        this.wb.productivityService.screencastEvents().length > 0),
   );
 }

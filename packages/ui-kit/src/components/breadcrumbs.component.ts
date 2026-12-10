@@ -1,6 +1,7 @@
-import { Component, input, output } from '@angular/core';
+import { Component, inject, input, output } from '@angular/core';
 import { DcIconComponent } from '../icons/icon.component';
 import { DcFileIconComponent } from '../icons/file-icon.component';
+import { I18nService } from '../i18n/i18n.service';
 
 export interface BreadcrumbSegment {
   readonly id: string;
@@ -14,7 +15,7 @@ export interface BreadcrumbSegment {
   selector: 'dc-breadcrumbs',
   imports: [DcIconComponent, DcFileIconComponent],
   template: `
-    <nav class="dc-breadcrumbs" aria-label="Breadcrumb">
+    <nav class="dc-breadcrumbs" [attr.aria-label]="i18n.t('breadcrumbs.ariaLabel')">
       <ol class="dc-breadcrumbs-list">
         @for (segment of segments(); track segment.id; let idx = $index; let last = $last) {
           <li class="dc-breadcrumbs-item">
@@ -106,6 +107,7 @@ export interface BreadcrumbSegment {
   `,
 })
 export class BreadcrumbsComponent {
+  readonly i18n = inject(I18nService);
   readonly segments = input.required<readonly BreadcrumbSegment[]>();
   readonly segmentSelected = output<BreadcrumbSegment>();
 }

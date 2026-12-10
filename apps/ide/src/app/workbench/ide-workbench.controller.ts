@@ -25,6 +25,8 @@ import {
   ServicesPanelTab,
   SettingsPageId,
   SettingsStoreService,
+  SyncConflictPayloadDto,
+  SyncConflictResolutionDto,
   WORKSPACE_BACKEND_API,
   WorkspaceFileEntry,
   WorkspacePackagesService,
@@ -45,7 +47,9 @@ import {
   ActionCatalogService,
   CommandHistoryService,
   ContextMenuService,
+  I18nService,
   IconThemeService,
+  KeymapProfileId,
   KeyboardDispatcherService,
   LayoutService,
   ThemeService,
@@ -72,6 +76,7 @@ import { WorkbenchRunDebugService } from './services/workbench-run-debug.service
 import { WorkbenchToolsService } from './services/workbench-tools.service';
 import { LazyWorkbenchServices } from './services/lazy-workbench-services';
 import { WorkbenchAiService } from './services/workbench-ai.service';
+import { WorkspaceTrustPromptService } from './workspace-trust-prompt.service';
 import {
   BOTTOM_OVERFLOW_TOOLS,
   BOTTOM_PRIMARY_TOOLS,
@@ -128,6 +133,8 @@ export class IdeWorkbenchController {
   readonly ai = inject(WorkbenchAiService);
 
   readonly themeService = inject(ThemeService);
+  readonly i18n = inject(I18nService);
+  readonly trustPrompt = inject(WorkspaceTrustPromptService);
   readonly iconThemeService = inject(IconThemeService);
   readonly layoutService = inject(LayoutService);
   readonly actionCatalog = inject(ActionCatalogService);
@@ -155,6 +162,8 @@ export class IdeWorkbenchController {
   readonly backendConnection = inject(BackendConnectionService);
   readonly remoteFolderPickerOpen = signal<boolean>(false);
   readonly remoteReconnectDialogOpen = signal<boolean>(false);
+  readonly onboardingOpen = signal<boolean>(false);
+  readonly activeSyncConflict = signal<SyncConflictPayloadDto | null>(null);
   readonly remoteStatusBarLabel = computed<string>(() => this.backendConnection.statusLabel());
   readonly architectureService = this.lazyServices.architectureService;
   readonly collabService = this.lazyServices.collabService;
@@ -597,6 +606,56 @@ export class IdeWorkbenchController {
   readonly cancelCloseWindow = bind(this.projFiles, 'cancelCloseWindow');
   readonly saveAllAndCloseWindow = bind(this.projFiles, 'saveAllAndCloseWindow');
   readonly discardChangesAndCloseWindow = bind(this.projFiles, 'discardChangesAndCloseWindow');
+
+  openOnboarding(): void {
+    this.settingsOpen.set(false);
+    this.onboardingOpen.set(true);
+  }
+
+  openSettingsSync(): void {
+    this.openSettings('settings-sync');
+  }
+
+  onOnboardingCompleted(ev: { locale: string; keymapProfile: KeymapProfileId }): void {
+    this.themeService.setOnboardingCompleted(true);
+    this.keyboardDispatcher.setProfile(ev.keymapProfile);
+    this.onboardingOpen.set(false);
+  }
+
+  openSyncConflictInDiff(conflict: SyncConflictPayloadDto): void {
+    this.settingsOpen.set(false);
+    this.activeSyncConflict.set(conflict);
+    this.compareBaseContent.set(conflict.baseJson ?? '');
+    this.compareMergeLeftContent.set(conflict.localJson);
+    this.compareMergeRightContent.set(conflict.remoteJson);
+    this.git.openCustomDiff({
+      leftLabel: 'Local Profile (settings-sync)',
+      rightLabel: conflict.remoteLabel || 'Remote Profile (settings-sync)',
+      leftContent: conflict.localJson,
+      rightContent: conflict.remoteJson,
+      mode: conflict.baseJson ? 'merge' : 'sideBySide',
+    });
+  }
+
+  async resolveSyncConflictFromDiff(resolution: SyncConflictResolutionDto): Promise<void> {
+    const m = await import('./services/workbench-sync-onboarding.helper');
+    await m.runResolveSyncConflictFromDiff(this, resolution);
+  }
+
+  async onSyncPickFolder(onPicked: (path: string) => void): Promise<void> {
+    const m = await import('./services/workbench-sync-onboarding.helper');
+    await m.runSyncPickFolder(this, onPicked);
+  }
+
+  async onSyncExportFile(deviceLabel: string | null): Promise<void> {
+    const m = await import('./services/workbench-sync-onboarding.helper');
+    await m.runSyncExportFile(this, deviceLabel);
+  }
+
+  async onSyncImportFile(): Promise<void> {
+    const m = await import('./services/workbench-sync-onboarding.helper');
+    await m.runSyncImportFile(this);
+  }
 
   onExtensionStatusBarClick(item: ExtensionStatusBarItemDto): void {
     if (item.commandId) {

@@ -8,6 +8,7 @@ import {
 import { KeyboardDispatcherService } from '../actions/keyboard-dispatcher.service';
 import { DcIconComponent } from '../icons/icon.component';
 import { DcIconName, isValidIconName } from '../icons/icon-registry';
+import { I18nService } from '../i18n/i18n.service';
 
 function resolveActionIcon(action: ActionDefinition): DcIconName | null {
   if (action.icon && isValidIconName(action.icon)) {
@@ -54,7 +55,7 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
       #menubarEl
       class="dc-menubar"
       role="menubar"
-      aria-label="Application Menu"
+      [attr.aria-label]="i18n.t('menubar.ariaLabel')"
       (pointerdown)="$event.stopPropagation()"
     >
       @for (category of categories; track category; let catIdx = $index) {
@@ -72,7 +73,7 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
             (mouseenter)="hoverCategory(category, catIdx, $event)"
             (keydown)="onTriggerKeydown($event, category, catIdx)"
           >
-            {{ category }}
+            {{ i18n.categoryLabel(category) }}
           </button>
 
           @if (openCategory() === category) {
@@ -80,7 +81,9 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
               class="dc-menubar-dropdown"
               [class.align-right]="alignRight()"
               role="menu"
-              [attr.aria-label]="category + ' menu'"
+              [attr.aria-label]="
+                i18n.t('menubar.submenuAriaLabel', { category: i18n.categoryLabel(category) })
+              "
               (keydown)="onMenuKeydown($event, catIdx)"
             >
               @for (
@@ -105,7 +108,7 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
                         <dc-icon [name]="iconName" [size]="13" tone="muted" />
                       </span>
                     }
-                    <span>{{ action.title }}</span>
+                    <span>{{ i18n.actionTitle(action.id, action.title) }}</span>
                   </span>
                   @if (dispatcher.getShortcutForAction(action.id); as shortcut) {
                     <kbd class="dc-menubar-shortcut">{{ shortcut }}</kbd>
@@ -132,19 +135,23 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
       height: 26px;
       background: var(--dc-bg-canvas);
       font-size: 12px;
+      max-width: 100%;
+      min-inline-size: 0;
     }
 
     .dc-menubar-slot {
       position: relative;
+      flex: 0 0 auto;
     }
 
     .dc-menubar-trigger {
-      padding: 3px 8px;
+      padding: 3px 7px;
       border: none;
       border-radius: var(--dc-radius-sm);
       background: transparent;
       color: var(--dc-text);
       font-size: 12px;
+      white-space: nowrap;
       cursor: pointer;
     }
 
@@ -220,6 +227,9 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
       display: inline-flex;
       align-items: center;
       gap: 8px;
+      min-inline-size: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
       white-space: nowrap;
     }
 
@@ -242,6 +252,7 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
 export class MenuBarComponent {
   readonly catalog = inject(ActionCatalogService);
   readonly dispatcher = inject(KeyboardDispatcherService);
+  readonly i18n = inject(I18nService);
   readonly categories = ACTION_CATEGORIES;
   readonly openCategory = signal<ActionCategory | null>(null);
   readonly activeCategoryIndex = signal<number>(0);

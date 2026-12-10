@@ -17,7 +17,6 @@ export const DE_SETTINGS_CATALOG: I18nCatalog = {
   'settings.forwardAria': 'Vorwärts zur nächsten Einstellungsseite',
   'settings.breadcrumbAria': 'Einstellungspfad',
   'settings.unsavedChanges': 'Ungespeicherte Änderungen',
-  'settings.resetDefaults': 'Seite auf Standard zurücksetzen',
 
   // Settings Tree Labels & Bilingual Search Keywords
   'settings.tree.appearance': 'Darstellung & Verhalten',
@@ -39,8 +38,10 @@ export const DE_SETTINGS_CATALOG: I18nCatalog = {
   'settings.tree.tools': 'Werkzeuge',
   'settings.tree.updates-privacy': 'Updates & Datenschutz',
 
-  'settings.kw.appearance': 'sprache deutsch englisch design farbschema dunkel hell schriftart zoom barrierefreiheit einrichtungsassistent',
-  'settings.kw.settings-sync': 'synchronisieren profil export import git ordner sicherung konflikt geheimnisse',
+  'settings.kw.appearance':
+    'sprache deutsch englisch design farbschema dunkel hell schriftart zoom barrierefreiheit einrichtungsassistent',
+  'settings.kw.settings-sync':
+    'synchronisieren profil export import git ordner sicherung konflikt geheimnisse',
   'settings.kw.keymap': 'tastenkürzel tastaturbelegung shortcut kurzbefehl webstorm vscode',
   'settings.kw.editor-general': 'editor allgemein zeilenumbruch rechtschreibung vim scrollen',
   'settings.kw.editor-code-completion': 'vervollständigung autovervollständigung inline fim ollama',
@@ -90,7 +91,8 @@ export const DE_SETTINGS_CATALOG: I18nCatalog = {
     'Keine-Geheimnisse-Garantie: API-Schlüssel & Tokens werden immer entfernt',
   'settingsSync.modeLegend': 'Synchronisierungs-Backend',
   'settingsSync.mode.disabled': 'Deaktiviert (nur manueller Export/Import)',
-  'settingsSync.mode.folder': 'Lokaler oder Cloud-Laufwerk-Ordner (iCloud, Dropbox, Nextcloud, OneDrive)',
+  'settingsSync.mode.folder':
+    'Lokaler oder Cloud-Laufwerk-Ordner (iCloud, Dropbox, Nextcloud, OneDrive)',
   'settingsSync.mode.git': 'Eigenes Git-Repository (HTTPS, SSH oder lokales Bare-Repo)',
   'settingsSync.folderPathLabel': 'Synchronisierungsordner:',
   'settingsSync.folderPathPlaceholder': '/pfad/zum/cloud-laufwerk/dev-commander-sync',
@@ -125,7 +127,8 @@ export const DE_SETTINGS_CATALOG: I18nCatalog = {
   'settingsSync.status.conflict': 'Konflikt zwischen lokalen und entfernten Einstellungen erkannt.',
   'settingsSync.status.disabled': 'Die Einstellungs-Synchronisierung ist deaktiviert.',
   'settingsSync.status.resolvedLocal': 'Konflikt durch Behalten der lokalen Einstellungen gelöst.',
-  'settingsSync.status.resolvedRemote': 'Konflikt durch Übernahme der entfernten Einstellungen gelöst.',
+  'settingsSync.status.resolvedRemote':
+    'Konflikt durch Übernahme der entfernten Einstellungen gelöst.',
   'settingsSync.status.resolvedMerged': 'Konflikt mit zusammengeführten Einstellungen gelöst.',
 
   // Onboarding Wizard (5 Steps)

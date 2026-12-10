@@ -47,6 +47,27 @@ export function registerWorkbenchEffects(wb: WorkbenchHost): void {
   });
 
   effect(() => {
+    const root = wb.activeProjectRoot();
+    untracked(() => void wb.trustPrompt.evaluate(root));
+  });
+
+  let onboardingAutoChecked = false;
+  effect(() => {
+    if (
+      onboardingAutoChecked ||
+      !wb.backend.isDesktop ||
+      !wb.runtime.sessionRestoreDone() ||
+      !wb.computed.showWelcomeScreen()
+    ) {
+      return;
+    }
+    onboardingAutoChecked = true;
+    if (!wb.themeService.preferences().onboardingCompleted) {
+      untracked(() => wb.onboardingOpen.set(true));
+    }
+  });
+
+  effect(() => {
     const editor = wb.editorRef();
     if (editor) {
       wb.runtime.resolveEditorMounted(editor);

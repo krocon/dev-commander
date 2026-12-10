@@ -6,6 +6,7 @@ import {
 
 export type SettingsPageId =
   | 'appearance'
+  | 'settings-sync'
   | 'keymap'
   | 'editor-general'
   | 'editor-code-completion'

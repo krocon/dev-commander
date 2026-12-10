@@ -131,6 +131,8 @@ export class WorkbenchNavigationService {
     });
 
     // --- Window & Help ---
+    catalog.registerHandler('file.settingsSync', () => this.wb.openSettingsSync());
+    catalog.registerHandler('help.onboarding', () => this.wb.openOnboarding());
     catalog.registerHandler('window.resetLayout', () => {
       this.wb.layoutService.resetLayout();
       this.wb.toastService.show('Restored default workspace layout', { severity: 'info' });

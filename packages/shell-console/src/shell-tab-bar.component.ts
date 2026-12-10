@@ -1,5 +1,14 @@
-import { Component, ElementRef, effect, input, output, signal, viewChild } from '@angular/core';
-import { DcIconComponent } from '@dev-commander/ui-kit';
+import {
+  Component,
+  ElementRef,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { DcIconComponent, I18nService } from '@dev-commander/ui-kit';
 import { TerminalSharedMode } from './shell-ai-agent';
 import { ShellKind, ShellProfile } from './shell-backend.api';
 
@@ -19,7 +28,7 @@ export interface ShellTabHeaderItem {
       <div class="shell-header-left">
         <span class="shell-title">
           <dc-icon name="terminal" [size]="14" tone="accent" />
-          <span>Terminal</span>
+          <span>{{ i18n.t('panel.terminal.title') }}</span>
         </span>
 
         @if (sharedMode() !== 'none') {
@@ -87,8 +96,8 @@ export interface ShellTabHeaderItem {
         <button
           type="button"
           class="shell-icon-btn"
-          aria-label="New local terminal tab"
-          title="New Terminal"
+          [attr.aria-label]="i18n.t('panel.terminal.newTab')"
+          [title]="i18n.t('panel.terminal.newTab')"
           (click)="newTabRequested.emit()"
         >
           <dc-icon name="plus" [size]="14" />
@@ -614,6 +623,7 @@ export class ShellTabBarComponent {
   readonly clearRequested = output<void>();
   readonly interruptRequested = output<void>();
 
+  readonly i18n = inject(I18nService);
   private readonly renameInputRef = viewChild<ElementRef<HTMLInputElement>>('renameField');
   private readonly profileTriggerRef = viewChild<ElementRef<HTMLButtonElement>>('profileTrigger');
   private readonly aiTriggerRef = viewChild<ElementRef<HTMLButtonElement>>('aiTrigger');

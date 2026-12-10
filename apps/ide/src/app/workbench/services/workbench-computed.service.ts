@@ -61,7 +61,8 @@ export class WorkbenchComputedService {
 
   readonly activeProjectName = computed(
     () =>
-      this.wb.activeProject()?.name ?? (this.wb.backend.isDesktop ? 'No Project' : 'dev-commander'),
+      this.wb.activeProject()?.name ??
+      (this.wb.backend.isDesktop ? this.wb.i18n.t('toolbar.noProject') : 'dev-commander'),
   );
 
   readonly activeProjectMonogram = computed(() => this.wb.activeProject()?.monogram ?? 'DC');
@@ -149,7 +150,7 @@ export class WorkbenchComputedService {
     const frame = this.wb.activeEditorFrame();
     const caret = frame?.caret;
     if (!caret) {
-      return 'Ln 1, Col 1';
+      return this.wb.i18n.t('statusbar.lineCol', { line: 1, col: 1 });
     }
     const lineText = frame?.lines.find((l) => l.lineNumber === caret.line)?.text ?? '';
     if (lineText.includes('\t')) {
@@ -163,9 +164,9 @@ export class WorkbenchComputedService {
         visual = ch === '\t' ? visual + (tabSize - (visual % tabSize)) : visual + 1;
         idx += 1;
       }
-      return `Ln ${caret.line}, Col ${visual + 1}`;
+      return this.wb.i18n.t('statusbar.lineCol', { line: caret.line, col: visual + 1 });
     }
-    return `Ln ${caret.line}, Col ${caret.column}`;
+    return this.wb.i18n.t('statusbar.lineCol', { line: caret.line, col: caret.column });
   });
 
   readonly isScreenReaderModeActive = computed(() => {
@@ -316,13 +317,33 @@ export class WorkbenchComputedService {
       }
     }
 
-    items.push({
-      id: 'appearance',
-      title: 'Appearance & Color Schemes',
-      detail: 'Settings > Appearance & Behavior',
-      kind: 'setting' as const,
-      run: () => this.wb.nav.openSettings(),
-    });
+    items.push(
+      {
+        id: 'appearance',
+        title: this.wb.i18n.t('settings.tree.appearance'),
+        detail: `${this.wb.i18n.t('settings.title')} > ${this.wb.i18n.t('settings.tree.appearance')}`,
+        kind: 'setting' as const,
+        searchAliases: [
+          this.wb.i18n.tEn('settings.tree.appearance'),
+          this.wb.i18n.t('settings.kw.appearance'),
+          this.wb.i18n.tEn('settings.kw.appearance'),
+          'Appearance & Color Schemes',
+        ],
+        run: () => this.wb.nav.openSettings('appearance'),
+      },
+      {
+        id: 'settings-sync',
+        title: this.wb.i18n.t('settings.tree.settings-sync'),
+        detail: `${this.wb.i18n.t('settings.title')} > ${this.wb.i18n.t('settings.tree.settings-sync')}`,
+        kind: 'setting' as const,
+        searchAliases: [
+          this.wb.i18n.tEn('settings.tree.settings-sync'),
+          this.wb.i18n.t('settings.kw.settings-sync'),
+          this.wb.i18n.tEn('settings.kw.settings-sync'),
+        ],
+        run: () => this.wb.nav.openSettings('settings-sync'),
+      },
+    );
 
     return items;
   });

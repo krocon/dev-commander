@@ -7,7 +7,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
   imports: [DcIconComponent, TooltipDirective],
   host: { style: 'display: contents' },
   template: `
-    <nav class="tool-stripe" aria-label="Left Tool Windows">
+    <nav class="tool-stripe" [attr.aria-label]="wb.i18n.t('dock.leftStripeAria')">
       @for (tool of wb.pinnedLeftToolItems(); track tool.id) {
         <button
           type="button"

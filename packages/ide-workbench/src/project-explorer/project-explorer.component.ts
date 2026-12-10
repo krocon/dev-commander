@@ -17,6 +17,7 @@ import {
   ContextMenuService,
   DcFileIconComponent,
   DcIconComponent,
+  I18nService,
 } from '@dev-commander/ui-kit';
 import {
   type ExplorerPendingDeleteState,
@@ -84,7 +85,7 @@ type PendingMoveState = ExplorerPendingMoveState;
             <span class="dc-project-badge" aria-hidden="true">{{ project.monogram }}</span>
             <span class="dc-explorer-title" [title]="project.rootPath">{{ project.name }}</span>
           } @else {
-            <span class="dc-explorer-title">Project</span>
+            <span class="dc-explorer-title">{{ i18n.t('panel.explorer.title') }}</span>
           }
         </div>
         <div class="dc-explorer-actions" role="toolbar" aria-label="Explorer actions">
@@ -122,7 +123,7 @@ type PendingMoveState = ExplorerPendingMoveState;
         <input
           type="search"
           class="dc-filter-input"
-          placeholder="Type to filter files..."
+          [placeholder]="i18n.t('panel.explorer.filterPlaceholder')"
           aria-label="Filter project files"
           [value]="filterQuery()"
           (input)="onFilterInput($event)"
@@ -182,13 +183,13 @@ type PendingMoveState = ExplorerPendingMoveState;
             @if (filterQuery()) {
               No files matching "{{ filterQuery() }}"
             } @else {
-              <p>No open project.</p>
+              <p>{{ i18n.t('panel.explorer.noProject') }}</p>
               <button
                 type="button"
                 class="dc-prompt-btn dc-prompt-confirm"
                 (click)="openFolderRequested.emit()"
               >
-                Open Folder...
+                {{ i18n.t('panel.explorer.openFolder') }}
               </button>
             }
           </div>
@@ -725,9 +726,9 @@ type PendingMoveState = ExplorerPendingMoveState;
 })
 export class ProjectExplorerComponent implements OnInit {
   readonly explorer = inject(ProjectExplorerService);
+  readonly i18n = inject(I18nService);
   private readonly contextMenu = inject(ContextMenuService);
   private readonly settingsStore = inject(SettingsStoreService, { optional: true });
-
   readonly dropTargetPath = signal<string | null>(null);
   readonly pendingMove = signal<PendingMoveState | null>(null);
   private draggedRow: FlatTreeRow | null = null;
