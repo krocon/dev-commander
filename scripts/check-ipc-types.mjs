@@ -64,7 +64,7 @@ function main() {
         '--quiet',
         '-p',
         'dev-commander-ide',
-        '--bin',
+        '--example',
         'export_ipc_types',
         '--',
         '--out-ts',
