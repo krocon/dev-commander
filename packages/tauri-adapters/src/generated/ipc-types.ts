@@ -621,9 +621,36 @@ export const IDE_IPC_COMMANDS = [
   'remote_list_forwarded_ports',
   'remote_forward_port',
   'remote_stop_forwarded_port',
+  'ext_install_unified',
+  'ext_set_workspace_disabled',
+  'ext_host_snapshot',
+  'ext_host_activate_event',
+  'ext_host_execute_command',
+  'ext_host_analyze_document',
+  'ext_host_provide_completions',
+  'ext_host_provide_hover',
+  'ext_host_provide_code_actions',
+  'ext_host_chat_slash_command',
+  'ext_host_chat_context',
+  'ext_download_verified_binary',
+  'ext_registry_list_sources',
+  'ext_registry_save_sources',
+  'ext_registry_fetch_index',
+  'ext_registry_install_package',
+  'ext_workspace_recommendations',
+  'ext_audit_vsix_path',
 ] as const;
 
 export type IdeIpcCommandName = (typeof IDE_IPC_COMMANDS)[number];
+
+export interface AcpAgentContribution {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  description?: string | null;
+  authHint?: string | null;
+}
 
 export interface AcpAgentDescriptor {
   id: string;
@@ -1366,6 +1393,13 @@ export interface BackupGenerationEntry {
   backupDir: string;
 }
 
+export interface BinaryDownloadSpec {
+  url?: string | null;
+  sha256?: string | null;
+  binaryName?: string | null;
+  platforms: PlatformBinaryArtifact[];
+}
+
 export interface BookmarkEntry {
   id: string;
   filePath: string;
@@ -1507,6 +1541,12 @@ export type ChatContentBlock =
       is_error: boolean;
     };
 
+export interface ChatContextProviderContribution {
+  id: string;
+  label: string;
+  description: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: ChatRole;
@@ -1525,6 +1565,12 @@ export interface ChatSearchHit {
   snippet: string;
   updatedAtMs: number;
   score: number;
+}
+
+export interface ChatSlashCommandContribution {
+  name: string;
+  description: string;
+  argumentHint?: string | null;
 }
 
 export type CliAgentKind = 'claudeCode' | 'geminiCli' | 'codexCli';
@@ -2092,6 +2138,16 @@ export type DeadCodeIssueKind =
 
 export type DebugAdapterArchiveKind = 'tarGz' | 'zip' | 'vsix' | 'wheel';
 
+export interface DebugAdapterContribution {
+  id: string;
+  label: string;
+  adapterType: string;
+  languages: string[];
+  command: string;
+  args: string[];
+  download?: BinaryDownloadSpec | null;
+}
+
 export interface DebugAdapterInstallProgress {
   adapterId: string;
   stage: DebugAdapterInstallStage;
@@ -2544,6 +2600,63 @@ export interface ExceptionBreakpointFilter {
   condition?: string | null;
 }
 
+export interface ExtensionBinaryDownloadResult {
+  extensionId: string;
+  serverId: string;
+  binaryPath: string;
+  sha256: string;
+  bytesDownloaded: number;
+}
+
+export interface ExtensionChatContextProviderDto {
+  extensionId: string;
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface ExtensionChatResponseDto {
+  extensionId: string;
+  markdown: string;
+  proposedEdits: ExtensionTextEditDto[];
+}
+
+export interface ExtensionChatSlashCommandDto {
+  extensionId: string;
+  name: string;
+  description: string;
+  argumentHint?: string | null;
+}
+
+export interface ExtensionCodeActionDto {
+  extensionId: string;
+  title: string;
+  kind: string;
+  isPreferred: boolean;
+  edits: ExtensionTextEditDto[];
+  commandId?: string | null;
+}
+
+export interface ExtensionCommandExecutionResult {
+  extensionId: string;
+  commandId: string;
+  ok: boolean;
+  message: string;
+  proposedEdits: ExtensionTextEditDto[];
+  notifications: ExtensionNotificationDto[];
+  statusBarItems: ExtensionStatusBarItemDto[];
+  diagnostics: ExtensionDiagnosticDto[];
+}
+
+export interface ExtensionCompletionDto {
+  extensionId: string;
+  label: string;
+  kind: string;
+  detail?: string | null;
+  documentation?: string | null;
+  insertText: string;
+}
+
 export interface ExtensionContributes {
   themes: ThemeContribution[];
   iconThemes: IconThemeContribution[];
@@ -2551,14 +2664,65 @@ export interface ExtensionContributes {
   snippets: SnippetContribution[];
   liveTemplates: SnippetContribution[];
   languages: LanguageContribution[];
+  languagePacks: ExtensionLanguagePackContribution[];
   languageServers: LanguageServerContribution[];
+  debugAdapters: DebugAdapterContribution[];
+  testRunners: LanguagePackTestRunnerSpec[];
   mcpServers: McpServerContribution[];
+  acpAgents: AcpAgentContribution[];
   commands: CommandContribution[];
   panels: PanelContribution[];
+  chatSlashCommands: ChatSlashCommandContribution[];
+  chatContextProviders: ChatContextProviderContribution[];
+}
+
+export interface ExtensionDiagnosticDto {
+  extensionId: string;
+  filePath: string;
+  range: ExtensionTextRangeDto;
+  severity: string;
+  code?: string | null;
+  source: string;
+  message: string;
+}
+
+export interface ExtensionDocumentSnapshot {
+  filePath: string;
+  languageId: string;
+  text: string;
 }
 
 export interface ExtensionEngines {
   devCommander: string;
+}
+
+export interface ExtensionHostSnapshot {
+  restrictedMode: boolean;
+  loadedExtensions: ExtensionRuntimeStatusDto[];
+  commands: ExtensionRuntimeCommandDto[];
+  statusBarItems: ExtensionStatusBarItemDto[];
+  notifications: ExtensionNotificationDto[];
+  diagnostics: ExtensionDiagnosticDto[];
+  serverConfigs: ExtensionServerConfigDto[];
+  chatSlashCommands: ExtensionChatSlashCommandDto[];
+  chatContextProviders: ExtensionChatContextProviderDto[];
+  logs: string[];
+}
+
+export interface ExtensionHoverDto {
+  extensionId: string;
+  contentsMarkdown: string;
+  range?: ExtensionTextRangeDto | null;
+}
+
+export interface ExtensionLanguagePackContribution {
+  id: string;
+  name: string;
+  fileAssociations: LanguageFileAssociations;
+  grammar: LanguageGrammarSpec;
+  queries: LanguageQueryPaths;
+  editorConfig: LanguageEditorConfig;
+  lspServerIds: string[];
 }
 
 export interface ExtensionManifest {
@@ -2572,8 +2736,19 @@ export interface ExtensionManifest {
   readmePath?: string | null;
   categories: string[];
   engines: ExtensionEngines;
+  activationEvents: string[];
   permissions: ExtensionPermission[];
+  allowedNetworkHosts: string[];
+  allowedProcesses: string[];
+  wasm?: WasmExtensionSpec | null;
   contributes: ExtensionContributes;
+}
+
+export interface ExtensionNotificationDto {
+  extensionId: string;
+  level: string;
+  title: string;
+  detail?: string | null;
 }
 
 export type ExtensionPermission =
@@ -2584,9 +2759,76 @@ export type ExtensionPermission =
   | 'webviewPanel'
   | 'network'
   | 'clipboard'
-  | 'settingsWrite';
+  | 'settingsWrite'
+  | 'processSpawn'
+  | 'debugAdapter'
+  | 'testRunner'
+  | 'acpAgent'
+  | 'wasmExecution'
+  | 'chatProvider'
+  | 'editorIntelligence';
+
+export interface ExtensionPositionDto {
+  line: number;
+  column: number;
+}
+
+export interface ExtensionRegistrySourceDto {
+  id: string;
+  name: string;
+  kind: MarketplaceRegistryKind;
+  baseUrl: string;
+  enabled: boolean;
+  authKeyringKey?: string | null;
+}
+
+export interface ExtensionRuntimeCommandDto {
+  extensionId: string;
+  id: string;
+  title: string;
+  category?: string | null;
+}
+
+export interface ExtensionRuntimeStatusDto {
+  extensionId: string;
+  version: string;
+  active: boolean;
+  activationEvents: string[];
+  fuelConsumedTotal: number;
+  lastError?: string | null;
+}
+
+export interface ExtensionServerConfigDto {
+  extensionId: string;
+  id: string;
+  kind: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  downloadUrl?: string | null;
+  sha256?: string | null;
+}
 
 export type ExtensionSource = 'builtIn' | 'global' | 'workspace' | 'localDev';
+
+export interface ExtensionStatusBarItemDto {
+  extensionId: string;
+  id: string;
+  text: string;
+  tooltip?: string | null;
+  commandId?: string | null;
+}
+
+export interface ExtensionTextEditDto {
+  filePath: string;
+  range: ExtensionTextRangeDto;
+  newText: string;
+}
+
+export interface ExtensionTextRangeDto {
+  start: ExtensionPositionDto;
+  end: ExtensionPositionDto;
+}
 
 export interface ExtensionValidationIssue {
   extensionId: string;
@@ -3725,6 +3967,7 @@ export interface LanguageServerContribution {
   command: string;
   args: string[];
   initializationOptions?: JsonValue | null;
+  download?: BinaryDownloadSpec | null;
 }
 
 export interface LargeFileProfile {
@@ -4905,6 +5148,16 @@ export interface PersistedChatSessionSummary {
   preview: string;
 }
 
+export interface PlatformBinaryArtifact {
+  /**
+   * Target triple or platform key (e.g. `macos-aarch64`, `macos-x86_64`, `linux-x86_64`, `windows-x86_64`).
+   */
+  platform: string;
+  url: string;
+  sha256: string;
+  binaryName?: string | null;
+}
+
 export type PositionEncoding = 'utf8' | 'utf16' | 'utf32';
 
 export interface ProcessResourceSnapshot {
@@ -5658,6 +5911,43 @@ export interface StartMultiAgentRequest {
   entrySource?: string | null;
 }
 
+export interface StaticRegistryIndex {
+  schemaVersion: number;
+  registryId: string;
+  name: string;
+  updatedAt: string;
+  packages: StaticRegistryPackage[];
+}
+
+export interface StaticRegistryPackage {
+  id: string;
+  name: string;
+  publisher: string;
+  description: string;
+  license: string;
+  categories: string[];
+  permissions: ExtensionPermission[];
+  contributionsSummary: string[];
+  hasWasm: boolean;
+  latestVersion: string;
+  releases: StaticRegistryRelease[];
+}
+
+export interface StaticRegistryRelease {
+  version: string;
+  engineRequirement: string;
+  /**
+   * Relative path inside a local/Git registry OR full `https://` archive URL.
+   */
+  archivePath: string;
+  /**
+   * Mandatory 64-character lowercase hex SHA-256 checksum of the `.dc-ext` archive.
+   */
+  sha256: string;
+  releasedAt: string;
+  changelog: string;
+}
+
 export interface StaticServerInfo {
   port: number;
   url: string;
@@ -5956,6 +6246,14 @@ export type TrustDecision = 'trusted' | 'restricted';
 
 export type TrustPromptState = 'trusted' | 'restricted' | 'undecided';
 
+export interface UnifiedExtensionInstallResult {
+  extension: InstalledExtension;
+  sha256: string;
+  approvedPermissions: ExtensionPermission[];
+  installedLanguagePackIds: string[];
+  vsixReport?: VsixCompatibilityReport | null;
+}
+
 export type UnsavedRestartMode =
   'abortIfDirty' | 'hotExitSnapshot' | 'discardConfirmed' | 'savedAll';
 
@@ -6117,7 +6415,42 @@ export interface VimStatusDto {
   statusMessage?: string | null;
 }
 
+export interface VsixCompatibilityReport {
+  packageId: string;
+  hasUnexecutedCode: boolean;
+  adoptedDeclarative: string[];
+  ignoredCodeParts: string[];
+  summary: string;
+}
+
 export type VulnerabilitySeverity = 'low' | 'moderate' | 'high' | 'critical';
+
+export interface WasmExtensionSpec {
+  /**
+   * Relative path to the compiled `.wasm` Component Model binary.
+   */
+  entry: string;
+  /**
+   * WIT world name (defaults to `dev-commander:extension/extension@1.0.0`).
+   */
+  witWorld: string;
+  /**
+   * Optional pinned 64-char hex SHA-256 checksum of the `.wasm` binary.
+   */
+  sha256?: string | null;
+  /**
+   * Optional requested fuel budget per invocation (clamped to host safety ceiling).
+   */
+  maxFuel?: number | null;
+  /**
+   * Optional requested linear memory limit in MiB (clamped to host ceiling).
+   */
+  maxMemoryMb?: number | null;
+  /**
+   * Optional wall-clock execution limit in milliseconds (clamped to host ceiling).
+   */
+  maxExecutionMs?: number | null;
+}
 
 export interface WasmSecurityProbeResult {
   extensionId: string;
@@ -6186,6 +6519,12 @@ export interface WorkspacePackagesReport {
   isMonorepo: boolean;
   workspaceGlobs: string[];
   packages: WorkspacePackageInfo[];
+}
+
+export interface WorkspaceRecommendations {
+  recommendations: string[];
+  unwantedRecommendations: string[];
+  sources: string[];
 }
 
 export interface WorkspaceSearchHit {

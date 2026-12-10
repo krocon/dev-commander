@@ -16,6 +16,7 @@ import {
   DATABASE_BACKEND_API,
   DEBUG_BACKEND_API,
   DOCKER_BACKEND_API,
+  EXTENSION_HOST_BACKEND_API,
   EXTENSIONS_BACKEND_API,
   HTTP_CLIENT_BACKEND_API,
   IdeSettingsDocument,
@@ -285,6 +286,15 @@ export const appConfig: ApplicationConfig = {
               m.createHttpClientBackend(),
             ),
           { isBrowserFake: false },
+        ),
+    },
+    {
+      provide: EXTENSION_HOST_BACKEND_API,
+      useFactory: () =>
+        lazyBackend(() =>
+          import('./core/backend/domains/extension-host-backend').then((m) =>
+            m.createExtensionHostBackend(),
+          ),
         ),
     },
     {

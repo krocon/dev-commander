@@ -156,6 +156,9 @@ import type {
   WorktreeDeletionReport,
   StructuredTestRunReport,
   TestRunnerDescriptor,
+  ExtensionHostSnapshot,
+  StaticRegistryIndex,
+  VsixCompatibilityReport,
 } from './ipc-types';
 
 export interface RustIpcContractFixtures {
@@ -333,6 +336,11 @@ export interface RustIpcContractFixtures {
     remoteBootstrapReport: RemoteBootstrapReport;
     remoteReconnectResult: RemoteReconnectResult;
     wslDistro: WslDistroInfo;
+  };
+  extensionPlatform: {
+    extensionHostSnapshot: ExtensionHostSnapshot;
+    vsixCompatibilityReport: VsixCompatibilityReport;
+    staticRegistryIndex: StaticRegistryIndex;
   };
   requests: {
     launchConfiguration: LaunchConfiguration;
@@ -1317,7 +1325,10 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
         engines: {
           devCommander: '>=1.0.0',
         },
+        activationEvents: [],
         permissions: ['workspaceRead'],
+        allowedNetworkHosts: [],
+        allowedProcesses: [],
         contributes: {
           themes: [],
           iconThemes: [],
@@ -1325,10 +1336,16 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
           snippets: [],
           liveTemplates: [],
           languages: [],
+          languagePacks: [],
           languageServers: [],
+          debugAdapters: [],
+          testRunners: [],
           mcpServers: [],
+          acpAgents: [],
           commands: [],
           panels: [],
+          chatSlashCommands: [],
+          chatContextProviders: [],
         },
       },
       source: 'builtIn',
@@ -3405,6 +3422,71 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       state: 'Running',
       wslVersion: 2,
       isDefault: true,
+    },
+  },
+  extensionPlatform: {
+    extensionHostSnapshot: {
+      restrictedMode: false,
+      loadedExtensions: [
+        {
+          extensionId: 'dev-commander.reference-todo-linter',
+          version: '1.0.0',
+          active: true,
+          activationEvents: ['onStartup'],
+          fuelConsumedTotal: 24930,
+        },
+      ],
+      commands: [
+        {
+          extensionId: 'dev-commander.reference-todo-linter',
+          id: 'referenceTodo.scanSummary',
+          title: 'TODO Linter: Summarize Open TODOs',
+          category: 'TODO Linter',
+        },
+      ],
+      statusBarItems: [
+        {
+          extensionId: 'dev-commander.reference-todo-linter',
+          id: 'referenceTodo.counter',
+          text: 'TODOs: 2',
+          tooltip: 'Click to summarize open TODOs',
+          commandId: 'referenceTodo.scanSummary',
+        },
+      ],
+      notifications: [],
+      diagnostics: [],
+      serverConfigs: [],
+      chatSlashCommands: [
+        {
+          extensionId: 'dev-commander.reference-todo-linter',
+          name: 'todo-audit',
+          description: 'Summarize open TODO/FIXME items',
+          argumentHint: '[filter]',
+        },
+      ],
+      chatContextProviders: [
+        {
+          extensionId: 'dev-commander.reference-todo-linter',
+          id: 'todo-list',
+          label: 'Active File TODOs',
+          description: 'Provides open TODO annotations',
+        },
+      ],
+      logs: ['[INFO] Activated reference-todo-linter'],
+    },
+    vsixCompatibilityReport: {
+      packageId: 'acme.sample-hybrid',
+      hasUnexecutedCode: true,
+      adoptedDeclarative: ['Color Themes (1)'],
+      ignoredCodeParts: ["JS entrypoint './dist/extension.js' is NOT executed"],
+      summary: 'Declarative assets adopted; JS code is not executed.',
+    },
+    staticRegistryIndex: {
+      schemaVersion: 1,
+      registryId: 'local-team-registry',
+      name: 'Team Static Registry',
+      updatedAt: '2026-12-10T00:00:00Z',
+      packages: [],
     },
   },
   requests: {

@@ -3,8 +3,8 @@
 
 use dev_commander_ide_lib::ipc_dtos::{
     ArchRulesCheckResult, BufferSummaryDto, StaticServerInfo, WasmSecurityProbeResult,
-    WorkspaceSsrMatch, build_release_ipc_fixture, remote_ipc_golden_fixtures,
-    remote_ipc_ts_declarations,
+    WorkspaceSsrMatch, build_release_ipc_fixture, extension_ipc_golden_fixtures,
+    extension_ipc_ts_declarations, remote_ipc_golden_fixtures, remote_ipc_ts_declarations,
 };
 use dev_commander_ide_lib::test_runner_helpers::build_prompt025_test_fixtures;
 use serde_json::{Value, json};
@@ -501,6 +501,7 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
 
     let mut out: BTreeMap<String, String> = c.decls.into_iter().map(|(k, (_, v))| (k, v)).collect();
     out.extend(remote_ipc_ts_declarations());
+    out.extend(extension_ipc_ts_declarations());
     Ok(out)
 }
 
@@ -2571,6 +2572,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         },
         "releaseTrust": build_release_ipc_fixture(), "polyglotTests": build_prompt025_test_fixtures()?,
         "remoteWorkspace": remote_ipc_golden_fixtures(),
+        "extensionPlatform": extension_ipc_golden_fixtures(),
         "requests": {
             "launchConfiguration": ser(&req_launch_config)?,
             "breakpoint": ser(&debug_breakpoint)?,
@@ -2776,7 +2778,7 @@ fn run() -> Result<(), String> {
                WorkspaceState,\n\
                WorkspaceTask,\n\
                WorkspaceTrustState,\n\
-               WorktreeDeletionReport, StructuredTestRunReport, TestRunnerDescriptor,\n\
+               WorktreeDeletionReport, StructuredTestRunReport, TestRunnerDescriptor, ExtensionHostSnapshot, StaticRegistryIndex, VsixCompatibilityReport,\n\
              }} from './ipc-types';\n\n\
              export interface RustIpcContractFixtures {{\n\
                ideBackend: {{\n\
@@ -2920,6 +2922,7 @@ fn run() -> Result<(), String> {
                releaseTrust: {{ statusSnapshot: ReleaseStatusSnapshot; checkOutcome: UpdateCheckOutcome; stageResult: UpdateStageResult; installRequest: UpdateInstallRequest; installOutcome: UpdateInstallOutcome; crashSummary: CrashReportSummary; crashPreview: CrashReportPreview; crashExport: CrashReportExportResult; crashSubmit: CrashReportSubmitResult; }};\n\
                polyglotTests: {{ runners: TestRunnerDescriptor[]; structuredReport: StructuredTestRunReport; }};\n\
                remoteWorkspace: {{ remoteConnectionStatus: RemoteConnectionStatusDto; remoteBootstrapReport: RemoteBootstrapReport; remoteReconnectResult: RemoteReconnectResult; wslDistro: WslDistroInfo; }};\n\
+               extensionPlatform: {{ extensionHostSnapshot: ExtensionHostSnapshot; vsixCompatibilityReport: VsixCompatibilityReport; staticRegistryIndex: StaticRegistryIndex; }};\n\
                requests: {{ launchConfiguration: LaunchConfiguration; breakpoint: BreakpointSpec; spawnShell: SpawnShellRequest; testRun: TestRunRequest; containerRun: ContainerRunRequest; workspaceSearch: WorkspaceSearchOptions; createGist: CreateGistRequest; thinkingConfig: ThinkingConfig; acpStartSession: AcpStartSessionRequest; createAgentSession: CreateAgentSessionRequest; }};\n\
              }}\n\n\
              export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {pretty};\n"

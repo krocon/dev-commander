@@ -17,6 +17,9 @@ mod devtools_profiler_commands;
 #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
 mod e2e_harness;
 mod editor_commands;
+mod extension_host_commands;
+#[cfg(test)]
+mod extension_trust_tests;
 mod git_commands;
 mod indexer_arch_commands;
 mod language_pack_commands;
@@ -43,6 +46,9 @@ mod webview_windows;
 pub mod ipc_dtos {
     pub use crate::commands::StaticServerInfo;
     pub use crate::editor_commands::BufferSummaryDto;
+    pub use crate::extension_host_commands::{
+        extension_ipc_golden_fixtures, extension_ipc_ts_declarations,
+    };
     pub use crate::indexer_arch_commands::{ArchRulesCheckResult, WorkspaceSsrMatch};
     pub use crate::platform_wave4_commands::WasmSecurityProbeResult;
     pub use crate::release_commands::build_release_ipc_fixture;
@@ -727,6 +733,24 @@ pub fn run() {
             release_commands::crash_report_export,
             release_commands::crash_report_submit,
             release_commands::crash_report_delete,
+            extension_host_commands::ext_install_unified,
+            extension_host_commands::ext_set_workspace_disabled,
+            extension_host_commands::ext_host_snapshot,
+            extension_host_commands::ext_host_activate_event,
+            extension_host_commands::ext_host_execute_command,
+            extension_host_commands::ext_host_analyze_document,
+            extension_host_commands::ext_host_provide_completions,
+            extension_host_commands::ext_host_provide_hover,
+            extension_host_commands::ext_host_provide_code_actions,
+            extension_host_commands::ext_host_chat_slash_command,
+            extension_host_commands::ext_host_chat_context,
+            extension_host_commands::ext_download_verified_binary,
+            extension_host_commands::ext_registry_list_sources,
+            extension_host_commands::ext_registry_save_sources,
+            extension_host_commands::ext_registry_fetch_index,
+            extension_host_commands::ext_registry_install_package,
+            extension_host_commands::ext_workspace_recommendations,
+            extension_host_commands::ext_audit_vsix_path,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

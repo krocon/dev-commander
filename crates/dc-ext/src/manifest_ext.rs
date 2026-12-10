@@ -59,7 +59,7 @@ pub struct WasmExtensionSpec {
     pub sha256: Option<String>,
     /// Optional requested fuel budget per invocation (clamped to host safety ceiling).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
+    #[ts(optional = nullable, type = "number | null")]
     pub max_fuel: Option<u64>,
     /// Optional requested linear memory limit in MiB (clamped to host ceiling).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,7 +67,7 @@ pub struct WasmExtensionSpec {
     pub max_memory_mb: Option<u32>,
     /// Optional wall-clock execution limit in milliseconds (clamped to host ceiling).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
+    #[ts(optional = nullable, type = "number | null")]
     pub max_execution_ms: Option<u64>,
 }
 
@@ -336,6 +336,7 @@ pub struct ExtensionRuntimeStatusDto {
     pub version: String,
     pub active: bool,
     pub activation_events: Vec<String>,
+    #[ts(type = "number")]
     pub fuel_consumed_total: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]

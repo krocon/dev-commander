@@ -9,7 +9,14 @@ export type ExtensionPermission =
   | 'webviewPanel'
   | 'network'
   | 'clipboard'
-  | 'settingsWrite';
+  | 'settingsWrite'
+  | 'processSpawn'
+  | 'debugAdapter'
+  | 'testRunner'
+  | 'acpAgent'
+  | 'wasmExecution'
+  | 'chatProvider'
+  | 'editorIntelligence';
 
 export type ExtensionSource = 'builtIn' | 'global' | 'workspace' | 'localDev';
 
@@ -133,6 +140,20 @@ export interface ExtensionContributes {
   readonly mcpServers: readonly McpServerContribution[];
   readonly commands: readonly CommandContribution[];
   readonly panels: readonly PanelContribution[];
+  readonly languagePacks?: readonly unknown[];
+  readonly debugAdapters?: readonly unknown[];
+  readonly testRunners?: readonly unknown[];
+  readonly acpAgents?: readonly unknown[];
+  readonly chatSlashCommands?: readonly {
+    readonly name: string;
+    readonly description: string;
+    readonly argumentHint?: string | null;
+  }[];
+  readonly chatContextProviders?: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly description: string;
+  }[];
 }
 
 export interface ExtensionManifest {
@@ -147,6 +168,17 @@ export interface ExtensionManifest {
   readonly categories: readonly string[];
   readonly engines: ExtensionEngines;
   readonly permissions: readonly ExtensionPermission[];
+  readonly activationEvents?: readonly string[];
+  readonly wasm?: {
+    readonly entry: string;
+    readonly witWorld: string;
+    readonly sha256?: string | null;
+    readonly maxFuel?: number | null;
+    readonly maxMemoryMb?: number | null;
+    readonly maxExecutionMs?: number | null;
+  } | null;
+  readonly allowedNetworkHosts?: readonly string[];
+  readonly allowedProcesses?: readonly string[];
   readonly contributes: ExtensionContributes;
 }
 
@@ -165,6 +197,7 @@ export interface ExtensionRegistryState {
   readonly activeProfileId: string;
   readonly disabledByProfile: Readonly<Record<string, readonly string[]>>;
   readonly enabledByProfile: Readonly<Record<string, readonly string[]>>;
+  readonly disabledByWorkspace?: Readonly<Record<string, readonly string[]>>;
   readonly localDevPaths: readonly string[];
 }
 

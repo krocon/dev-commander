@@ -1,47 +1,7 @@
 import { Injectable, computed, signal } from '@angular/core';
+import { ActionCategory, ActionDefinition } from './action-catalog.models';
 
-export type ActionCategory =
-  | 'File'
-  | 'Edit'
-  | 'View'
-  | 'Navigate'
-  | 'Code'
-  | 'Refactor'
-  | 'Build'
-  | 'Run'
-  | 'Tools'
-  | 'Git'
-  | 'Window'
-  | 'Help';
-
-export type ActionContext = 'global' | 'editor' | 'projectTree' | 'git' | 'terminal' | 'diff';
-
-export type KeymapProfileId = 'webstorm-macos' | 'webstorm-win-linux' | 'vscode';
-
-export interface ActionDefinition {
-  readonly id: string;
-  readonly title: string;
-  readonly category: ActionCategory;
-  readonly icon?: string;
-  readonly when: ActionContext;
-  readonly shortcuts: Readonly<Partial<Record<KeymapProfileId, string>>>;
-  readonly separatorBefore?: boolean;
-}
-
-export const ACTION_CATEGORIES: readonly ActionCategory[] = [
-  'File',
-  'Edit',
-  'View',
-  'Navigate',
-  'Code',
-  'Refactor',
-  'Build',
-  'Run',
-  'Tools',
-  'Git',
-  'Window',
-  'Help',
-];
+export * from './action-catalog.models';
 
 export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
   // --- File (img_main_menu_file.png) ---
@@ -1578,6 +1538,26 @@ export class ActionCatalogService {
     if (handler) {
       this.registerHandler(action.id, handler);
     }
+  }
+
+  unregisterAction(actionId: string): void {
+    this.definitions.update((list) => list.filter((a) => a.id !== actionId));
+    this.handlers.update((map) => {
+      if (!map.has(actionId)) {
+        return map;
+      }
+      const next = new Map(map);
+      next.delete(actionId);
+      return next;
+    });
+    this.enabledOverrides.update((map) => {
+      if (!map.has(actionId)) {
+        return map;
+      }
+      const next = new Map(map);
+      next.delete(actionId);
+      return next;
+    });
   }
 
   registerHandler(actionId: string, handler: ActionHandler): () => void {

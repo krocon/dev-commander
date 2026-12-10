@@ -147,6 +147,7 @@ import {
 } from '@dev-commander/tauri-adapters/ipc-types';
 import { TauriShellBackend } from '@dev-commander/tauri-adapters/shell';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TauriExtensionHostBackend } from './core/backend/domains/extension-host-backend';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
 import {
   TauriAgentSessionsBackend,
@@ -1684,5 +1685,36 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     ).toBe(true);
     expect((await backend.reconnectRemoteWorkspace()).restoredBufferPaths).toEqual(['src/main.ts']);
     expect((await backend.listWslDistros())[0]?.wslVersion).toBe(2);
+  });
+
+  it('38. TauriExtensionHostBackend deserializes real Rust Prompt 027 extension platform fixtures', async () => {
+    const ext = RUST_IPC_CONTRACT_FIXTURES.extensionPlatform;
+    expect(ext.extensionHostSnapshot.restrictedMode).toBe(false);
+    expect(ext.extensionHostSnapshot.commands[0]?.id).toBe('referenceTodo.scanSummary');
+    expect(ext.vsixCompatibilityReport.hasUnexecutedCode).toBe(true);
+    expect(ext.staticRegistryIndex.schemaVersion).toBe(1);
+
+    mockTauri((cmd) => {
+      switch (cmd) {
+        case 'ext_host_snapshot':
+          return ext.extensionHostSnapshot;
+        case 'ext_audit_vsix_path':
+          return ext.vsixCompatibilityReport;
+        case 'ext_registry_fetch_index':
+          return ext.staticRegistryIndex;
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    const backend = new TauriExtensionHostBackend();
+    const snap = await backend.getHostSnapshot('/workspace');
+    expect(snap.loadedExtensions[0]?.extensionId).toBe('dev-commander.reference-todo-linter');
+    expect(snap.statusBarItems[0]?.text).toBe('TODOs: 2');
+    expect(snap.chatSlashCommands[0]?.name).toBe('todo-audit');
+    expect((await backend.auditVsixPath('acme.sample-hybrid')).hasUnexecutedCode).toBe(true);
+    expect((await backend.fetchStaticRegistryIndex('/tmp/registry')).registryId).toBe(
+      'local-team-registry',
+    );
   });
 });

@@ -338,7 +338,7 @@ pub struct InstallPackageRequest {
 
 /// Merged workspace extension recommendations from `.dev-commander/extensions.json`
 /// and `.vscode/extensions.json`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceRecommendations {
     pub recommendations: Vec<String>,

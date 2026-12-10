@@ -14,9 +14,8 @@ use dc_debug::{
 };
 use dc_ext::{
     ExtensionRegistryState, ImportPreviewItem, ImportedSnippet, ImportedThemeTokens,
-    InstalledExtension, discover_extensions, import_vscode_snippets_json, import_vscode_theme_json,
-    import_webstorm_live_templates_xml, load_registry_state, preview_vscode_migration,
-    set_extension_enabled,
+    InstalledExtension, import_vscode_snippets_json, import_vscode_theme_json,
+    import_webstorm_live_templates_xml, preview_vscode_migration, set_extension_enabled,
 };
 use dc_git::{
     PullRequestSummary, list_pull_requests, stage_hunk_patch, suggest_conventional_scopes,
@@ -415,21 +414,24 @@ pub async fn git_list_pull_requests(repo_path: String) -> DcResult<Vec<PullReque
 pub async fn ext_discover_extensions(
     workspace_root: Option<String>,
     profile_id: Option<String>,
+    state: tauri::State<'_, crate::commands::BackendState>,
 ) -> DcResult<Vec<InstalledExtension>> {
     let cfg = app_config_dir();
-    let global_dir = cfg.join("extensions");
-    let ws_dir = workspace_root
+    let ws_root = workspace_root
         .filter(|w| !w.trim().is_empty())
-        .map(|w| PathBuf::from(w).join(".dev-commander").join("extensions"));
+        .map(PathBuf::from)
+        .or_else(|| state.active_workspace_root());
+    let workspace_trusted = ws_root
+        .as_deref()
+        .map(crate::trust::is_workspace_trusted)
+        .unwrap_or(false);
 
     tokio::task::spawn_blocking(move || {
-        let state = load_registry_state(&cfg)?;
-        discover_extensions(
-            Some(&global_dir),
-            ws_dir.as_deref(),
-            &[],
-            &state,
+        dc_ext::discover_extensions_unified(
+            &cfg,
+            ws_root.as_deref(),
             profile_id.as_deref(),
+            workspace_trusted,
         )
     })
     .await
@@ -441,10 +443,16 @@ pub async fn ext_set_enabled(
     profile_id: String,
     extension_id: String,
     enabled: bool,
+    state: tauri::State<'_, crate::commands::BackendState>,
 ) -> DcResult<ExtensionRegistryState> {
     let cfg = app_config_dir();
+    let host = std::sync::Arc::clone(&state.extension_host);
     tokio::task::spawn_blocking(move || {
-        set_extension_enabled(&cfg, &profile_id, &extension_id, enabled)
+        let updated = set_extension_enabled(&cfg, &profile_id, &extension_id, enabled)?;
+        if !enabled {
+            let _ = host.unload_extension(&extension_id);
+        }
+        Ok(updated)
     })
     .await
     .map_err(join_err)?

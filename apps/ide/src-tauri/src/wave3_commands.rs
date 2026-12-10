@@ -304,12 +304,16 @@ pub async fn security_trust_folder(
 }
 
 #[tauri::command]
-pub async fn security_revoke_trust(folder_path: String) -> DcResult<WorkspaceTrustState> {
+pub async fn security_revoke_trust(
+    folder_path: String,
+    state: tauri::State<'_, crate::commands::BackendState>,
+) -> DcResult<WorkspaceTrustState> {
     let cfg = trust_store_dir();
     let folder = PathBuf::from(&folder_path);
     let updated = tokio::task::spawn_blocking(move || revoke_trust(&cfg, &folder))
         .await
         .map_err(join_err)??;
+    let _ = state.extension_host.sync_workspace_trust(false);
     if let Some(conn) = crate::backend_connection::current_remote_connection() {
         conn.sync_remote_trust(&folder_path).await;
     }

@@ -23,6 +23,8 @@ export * from '../http-client/http-client.models';
 export * from '../http-client/http-client.service';
 export * from '../extensions/extensions.models';
 export * from '../extensions/extensions.service';
+export * from '../extensions/extension-host.models';
+export * from '../extensions/extension-host.service';
 export * from '../productivity/productivity.models';
 export * from '../productivity/productivity.service';
 export * from '../services-panel/services-panel.models';

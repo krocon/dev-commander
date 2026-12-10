@@ -1,5 +1,6 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import type { ThemeMode } from '@dev-commander/ui-kit';
+import { getExtensionPermissionMeta } from './extension-host.models';
 import {
   EXTENSIONS_BACKEND_API,
   ExtensionContributes,
@@ -41,63 +42,14 @@ export interface PermissionDescriptor {
   readonly description: string;
 }
 
-const PERMISSION_METADATA: Readonly<Record<ExtensionPermission, PermissionDescriptor>> = {
-  workspaceRead: {
-    permission: 'workspaceRead',
-    label: 'Read Workspace Files',
-    risk: 'low',
-    description: 'Allows read-only inspection of open files and project configuration metadata.',
-  },
-  workspaceWrite: {
-    permission: 'workspaceWrite',
-    label: 'Modify Workspace Files',
-    risk: 'elevated',
-    description:
-      'Allows writing generated templates or configuration updates inside the workspace.',
-  },
-  spawnLanguageServer: {
-    permission: 'spawnLanguageServer',
-    label: 'Spawn Language Server (LSP)',
-    risk: 'elevated',
-    description:
-      'Permits launching declarative Language Server child processes configured in the manifest.',
-  },
-  mcpServer: {
-    permission: 'mcpServer',
-    label: 'Run MCP Tool Server',
-    risk: 'elevated',
-    description:
-      'Permits registering an MCP tool server for AI workflows with explicit IDE context opt-in.',
-  },
-  webviewPanel: {
-    permission: 'webviewPanel',
-    label: 'Sandboxed Tool Panel',
-    risk: 'low',
-    description:
-      'Allows rendering a sandboxed declarative panel constrained by an explicit strict CSP.',
-  },
-  network: {
-    permission: 'network',
-    label: 'Outbound Network Access',
-    risk: 'elevated',
-    description: 'Permits network requests to explicitly declared remote endpoints.',
-  },
-  clipboard: {
-    permission: 'clipboard',
-    label: 'Clipboard Read/Write',
-    risk: 'low',
-    description: 'Allows copying formatted snippets or diagnostics to the system clipboard.',
-  },
-  settingsWrite: {
-    permission: 'settingsWrite',
-    label: 'Update IDE Settings',
-    risk: 'elevated',
-    description: 'Allows persisting theme, keymap, or workspace profile overrides.',
-  },
-};
-
 export function getPermissionDescriptor(permission: ExtensionPermission): PermissionDescriptor {
-  return PERMISSION_METADATA[permission];
+  const meta = getExtensionPermissionMeta(permission);
+  return {
+    permission,
+    label: meta.label,
+    risk: meta.risk === 'low' ? 'low' : 'elevated',
+    description: meta.description,
+  };
 }
 
 export function countManifestContributions(contributes: ExtensionContributes): number {
