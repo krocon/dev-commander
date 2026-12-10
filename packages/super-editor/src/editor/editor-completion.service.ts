@@ -314,12 +314,19 @@ export class EditorCompletionService {
     const frame = this.se.primaryFrame();
     if (!frame) return;
     const reqSeq = ++this.se.completionQuerySeq;
-    // For automatic typing popups when LSP/viewport context is available, derive line-aligned
-    // text from the current ViewportFrame instead of issuing a full-document `editor_get_text` IPC.
+    // For typing-driven popups (auto-popup / Basic completion and the re-query of an incomplete
+    // list on the next keystroke) derive line-aligned text from the current ViewportFrame instead
+    // of issuing a full-document `editor_get_text` IPC. Only a full-text mirror that is actively
+    // kept in sync (Markdown/SVG preview) takes precedence; an incidental `activeBufferFullText`
+    // snapshot cached by inline completion, signature help or code actions must not, otherwise
+    // every popup after the first typing pause would transfer the whole document again.
+    const activeId = this.se.activeBufferId();
+    const hasMaintainedFullText =
+      activeId !== null && this.se.viewportSyncSvc.maintainsFullTextMirror(activeId);
     const canUseViewportContext =
-      options?.triggerKind === 1 &&
+      (options?.triggerKind === 1 || options?.triggerKind === 3) &&
       !options?.smartMode &&
-      !this.se.activeBufferFullText() &&
+      !hasMaintainedFullText &&
       Boolean(this.se.intelligence.provideCompletionList) &&
       frame.firstCol === 0 &&
       (frame.foldedLineStarts?.length ?? 0) === 0 &&

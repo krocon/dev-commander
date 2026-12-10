@@ -944,13 +944,16 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         15_000,
       );
 
-      // 2. Search Everywhere via real `list_workspace_files` + `<dc-quick-nav>` UI
+      // 2. Search Everywhere via real `list_workspace_files` + `<dc-quick-nav>` UI.
+      //    `navigate.goToFile` is bound per default keymap profile (see action-catalog.service.ts):
+      //    `webstorm-macos` -> Shift+Cmd+O, `webstorm-win-linux` -> Ctrl+Shift+N. Ctrl+Shift+O is
+      //    unbound on Windows/Linux, so the chord has to follow the platform profile.
       await app.evalAsync(
         `
           const isMac = navigator.platform.toLowerCase().includes('mac');
           window.dispatchEvent(new KeyboardEvent('keydown', {
-            key: 'o',
-            code: 'KeyO',
+            key: isMac ? 'o' : 'n',
+            code: isMac ? 'KeyO' : 'KeyN',
             shiftKey: true,
             metaKey: isMac,
             ctrlKey: !isMac,

@@ -435,14 +435,27 @@ export class EditorViewportSyncService {
       }
     }
     // Only materialize full text when Markdown/SVG preview needs it (never during normal code editing).
-    const needsFullText =
+    if (this.maintainsFullTextMirror(id)) {
+      await this.se.buffersSvc.syncActiveBufferText();
+    }
+  }
+
+  /**
+   * Whether `activeBufferFullText` is an actively maintained mirror for `bufferId` (Markdown/SVG
+   * split preview, or a backend that neither pushes nor computes folds).
+   *
+   * Every other non-empty `activeBufferFullText` is an incidental snapshot left behind by an
+   * on-demand consumer (`ensureIntelligenceText`: inline completion, signature help, code actions).
+   * It goes stale with the next edit, so hot-path code must decide on this predicate and never on
+   * whether the signal happens to be populated.
+   */
+  maintainsFullTextMirror(bufferId: string): boolean {
+    return (
       !this.se.render.fullTextSyncDisabledByProfile() &&
       (this.se.render.isMarkdownActiveBuffer() ||
         this.se.render.isSvgActiveBuffer() ||
-        (!this.se.backend.getBufferFolds && !isPushed));
-    if (needsFullText) {
-      await this.se.buffersSvc.syncActiveBufferText();
-    }
+        (!this.se.backend.getBufferFolds && this.se.derivedSubscribedBufferId !== bufferId))
+    );
   }
 
   async refreshViewportBrackets(pane: EditorViewId): Promise<void> {
