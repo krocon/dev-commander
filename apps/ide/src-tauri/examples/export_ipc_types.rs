@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use ts_rs::{Config, TS, TypeVisitor};
 
-include!("../command_manifest.rs");
+include!("../src/command_manifest.rs");
 
 struct TypeCollector {
     cfg: Config,

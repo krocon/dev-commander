@@ -20,7 +20,7 @@ path = "src/main.rs"
 
 [[example]]
 name = "export_ipc_types"
-path = "src/bin/export_ipc_types.rs"
+path = "examples/export_ipc_types.rs"
 
 [features]
 default = []

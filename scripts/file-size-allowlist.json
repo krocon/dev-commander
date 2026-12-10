@@ -3,7 +3,7 @@
   "description": "Decreasing per-file line-count caps for pre-existing legacy source files > 1000 lines. No new file may exceed 1000 lines, no allowlisted file may grow above its cap, and stale entries (<= 1000 lines or removed) fail the gate.",
   "caps": {
     "apps/ide/src-tauri/src/ai_commands.rs": 2737,
-    "apps/ide/src-tauri/src/bin/export_ipc_types.rs": 2957,
+    "apps/ide/src-tauri/examples/export_ipc_types.rs": 2957,
     "apps/ide/src-tauri/src/debug_test_http_commands.rs": 1503,
     "apps/ide/src-tauri/src/editor_commands.rs": 2819,
     "apps/ide/src-tauri/src/lsp_commands.rs": 1255,
