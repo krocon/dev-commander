@@ -84,9 +84,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
       <button
         type="button"
         class="bottom-tab bottom-overflow-btn"
-        aria-label="More bottom tool windows"
+        [attr.aria-label]="wb.i18n.t('dock.moreToolsAria')"
         aria-haspopup="menu"
-        dcTooltip="More Tool Windows (Web Studio, Profiler, Remote / K8s)"
+        [dcTooltip]="wb.i18n.t('dock.moreToolsTip')"
         (click)="wb.openBottomOverflowMenu($event)"
       >
         <dc-icon name="more-horizontal" [size]="14" />
@@ -96,8 +96,8 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
           <button
             type="button"
             class="bottom-hide-btn"
-            aria-label="Open panel in Editor Tab"
-            dcTooltip="Open in Editor Tab for full workspace height"
+            [attr.aria-label]="wb.i18n.t('dock.openInEditorTabAria')"
+            [dcTooltip]="wb.i18n.t('dock.openInEditorTabTip')"
             (click)="wb.openActiveBottomInEditorTab()"
           >
             <dc-icon name="external-link" [size]="14" />
@@ -135,7 +135,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
               (fixReviewFindingWithAgentRequested)="wb.onFixReviewFindingWithAgent($event)"
             />
           } @placeholder {
-            <p class="panel-hint">Loading Git Browser...</p>
+            <p class="panel-hint">
+              {{ wb.i18n.t('dock.loadingPanel', { name: wb.i18n.t('tool.git') }) }}
+            </p>
           }
         }
         @case ('terminal') {
@@ -159,7 +161,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
               (securityCenterRequested)="wb.openSecuritySection('trust-security')"
             />
           } @placeholder {
-            <p class="panel-hint">Loading Terminal...</p>
+            <p class="panel-hint">
+              {{ wb.i18n.t('dock.loadingPanel', { name: wb.i18n.t('tool.terminal') }) }}
+            </p>
           }
         }
         @case ('find') {
@@ -171,7 +175,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
               (openInToolWindow)="wb.onFindInFilesPinToggled($event)"
             />
           } @placeholder {
-            <p class="panel-hint">Loading Find in Files...</p>
+            <p class="panel-hint">
+              {{ wb.i18n.t('dock.loadingPanel', { name: wb.i18n.t('tool.search') }) }}
+            </p>
           }
         }
         @case ('compare') {
@@ -202,6 +208,7 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
                 [mergeAiSuggester]="wb.mergeAiSuggester"
                 (leftContentChange)="wb.compareLeftContent.set($event)"
                 (rightContentChange)="wb.compareRightContent.set($event)"
+                (mergeOutputChange)="wb.compareMergedContent.set($event)"
                 (mergedOutput)="wb.onFileCompareMergedOutput($event)"
                 (fileOpened)="wb.onFileComparePairOpened($event)"
                 (saveFileRequested)="wb.onFileCompareSave($event)"
@@ -211,8 +218,8 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
                 #compareHost
                 [mode]="wb.effectiveCompareMode()"
                 (modeChange)="wb.compareModeOverride.set($event)"
-                [leftLabel]="'Left File'"
-                [rightLabel]="'Right File'"
+                [leftLabel]="wb.i18n.t('panel.diff.leftFile')"
+                [rightLabel]="wb.i18n.t('panel.diff.rightFile')"
                 [leftContent]="''"
                 [rightContent]="''"
                 [leftDir]="wb.activeProjectRoot()"
@@ -238,7 +245,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
               />
             }
           } @placeholder {
-            <p class="panel-hint">Loading File Compare...</p>
+            <p class="panel-hint">
+              {{ wb.i18n.t('dock.loadingPanel', { name: wb.i18n.t('tool.diff') }) }}
+            </p>
           }
         }
         @case ('problems') {
@@ -248,7 +257,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
               (fixWithAgentRequested)="wb.onFixProblemWithAgent($event)"
             />
           } @placeholder {
-            <p class="panel-hint">Loading Problems...</p>
+            <p class="panel-hint">
+              {{ wb.i18n.t('dock.loadingPanel', { name: wb.i18n.t('tool.problems') }) }}
+            </p>
           }
         }
         @case ('todo') {
@@ -263,7 +274,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
               (delegateToAgentRequested)="wb.onDelegateTodoToAgent($event)"
             />
           } @placeholder {
-            <p class="panel-hint">Loading TODO Panel...</p>
+            <p class="panel-hint">
+              {{ wb.i18n.t('dock.loadingPanel', { name: wb.i18n.t('tool.todo') }) }}
+            </p>
           }
         }
         @case ('agent-sessions') {
@@ -276,7 +289,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
               (gitStateChanged)="wb.onAgentSessionGitChanged()"
             />
           } @placeholder {
-            <p class="panel-hint">Loading Agent Sessions Center...</p>
+            <p class="panel-hint">
+              {{ wb.i18n.t('dock.loadingPanel', { name: wb.i18n.t('tool.agent-sessions') }) }}
+            </p>
           }
         }
         @case ('debug') {
@@ -287,7 +302,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
               (openLocation)="wb.onDebugOpenLocation($event)"
             />
           } @placeholder {
-            <p class="panel-hint">Loading Debugger...</p>
+            <p class="panel-hint">
+              {{ wb.i18n.t('dock.loadingPanel', { name: wb.i18n.t('tool.debug') }) }}
+            </p>
           }
         }
         @case ('services') {
@@ -298,7 +315,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
               (notificationAction)="wb.onServiceNotificationAction($event)"
             />
           } @placeholder {
-            <p class="panel-hint">Loading Services &amp; Ports...</p>
+            <p class="panel-hint">
+              {{ wb.i18n.t('dock.loadingPanel', { name: wb.i18n.t('tool.services') }) }}
+            </p>
           }
         }
         @case ('web-studio') {
@@ -309,7 +328,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
               (generatedHttpRequest)="wb.onWebStudioOpenHttpRequest($event)"
             />
           } @placeholder {
-            <p class="panel-hint">Loading Frontend Web Studio...</p>
+            <p class="panel-hint">
+              {{ wb.i18n.t('dock.loadingPanel', { name: wb.i18n.t('tool.web-studio') }) }}
+            </p>
           }
         }
         @case ('profiler') {
@@ -319,7 +340,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
               (attachProcessRequested)="wb.onProfilerAttachProcess($event)"
             />
           } @placeholder {
-            <p class="panel-hint">Loading Performance Profiler...</p>
+            <p class="panel-hint">
+              {{ wb.i18n.t('dock.loadingPanel', { name: wb.i18n.t('tool.profiler') }) }}
+            </p>
           }
         }
         @case ('remote') {
@@ -331,7 +354,9 @@ import type { FileCompareHandle, GitBrowserHandle, ShellConsoleHandle } from './
               (compareRemoteFile)="wb.onRemoteFileCompare($event)"
             />
           } @placeholder {
-            <p class="panel-hint">Loading Remote SSH, Dev Containers &amp; Kubernetes...</p>
+            <p class="panel-hint">
+              {{ wb.i18n.t('dock.loadingPanel', { name: 'Remote SSH / Kubernetes' }) }}
+            </p>
           }
         }
       }

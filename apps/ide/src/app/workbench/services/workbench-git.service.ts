@@ -672,6 +672,7 @@ export class WorkbenchGitService {
   }
 
   onFileCompareMergedOutput(merged: string): void {
+    this.wb.compareMergedContent.set(merged);
     const target = this.wb.compareMergeTargetPath();
     this.wb.lastRunMessage.set(
       target

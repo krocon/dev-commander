@@ -20,6 +20,7 @@ import { OnboardingSourceEditorDto } from '../sync-onboarding/sync-onboarding.mo
 import { SyncOnboardingService } from '../sync-onboarding/sync-onboarding.service';
 
 type WizardStep = 0 | 1 | 2 | 3 | 4;
+type OnboardingKeymapPreset = 'webstorm-macos' | 'webstorm-win-linux' | 'vscode' | 'dc-standard';
 
 const TOTAL_STEPS = 5;
 
@@ -263,37 +264,43 @@ const TOTAL_STEPS = 5;
                   <div class="dc-ob-choice-grid">
                     <label
                       class="dc-ob-card"
-                      [class.selected]="selectedKeymap() === 'webstorm-macos'"
+                      [class.selected]="selectedKeymapPreset() === 'webstorm-macos'"
                     >
                       <input
                         type="radio"
                         name="ob-keymap"
                         value="webstorm-macos"
-                        [checked]="selectedKeymap() === 'webstorm-macos'"
-                        (change)="selectedKeymap.set('webstorm-macos')"
+                        data-testid="dc-ob-keymap-webstorm-mac"
+                        [checked]="selectedKeymapPreset() === 'webstorm-macos'"
+                        (change)="selectedKeymapPreset.set('webstorm-macos')"
                       />
                       <span>{{ i18n.t('onboarding.keymap.webstormMac') }}</span>
                     </label>
                     <label
                       class="dc-ob-card"
-                      [class.selected]="selectedKeymap() === 'webstorm-win-linux'"
+                      [class.selected]="selectedKeymapPreset() === 'webstorm-win-linux'"
                     >
                       <input
                         type="radio"
                         name="ob-keymap"
                         value="webstorm-win-linux"
-                        [checked]="selectedKeymap() === 'webstorm-win-linux'"
-                        (change)="selectedKeymap.set('webstorm-win-linux')"
+                        data-testid="dc-ob-keymap-webstorm-win"
+                        [checked]="selectedKeymapPreset() === 'webstorm-win-linux'"
+                        (change)="selectedKeymapPreset.set('webstorm-win-linux')"
                       />
                       <span>{{ i18n.t('onboarding.keymap.webstormWin') }}</span>
                     </label>
-                    <label class="dc-ob-card" [class.selected]="selectedKeymap() === 'vscode'">
+                    <label
+                      class="dc-ob-card"
+                      [class.selected]="selectedKeymapPreset() === 'vscode'"
+                    >
                       <input
                         type="radio"
                         name="ob-keymap"
                         value="vscode"
-                        [checked]="selectedKeymap() === 'vscode'"
-                        (change)="selectedKeymap.set('vscode')"
+                        data-testid="dc-ob-keymap-vscode"
+                        [checked]="selectedKeymapPreset() === 'vscode'"
+                        (change)="selectedKeymapPreset.set('vscode')"
                       />
                       <span>{{ i18n.t('onboarding.keymap.vscode') }}</span>
                     </label>
@@ -305,8 +312,9 @@ const TOTAL_STEPS = 5;
                         type="radio"
                         name="ob-keymap"
                         value="dc-standard"
+                        data-testid="dc-ob-keymap-dc-standard"
                         [checked]="selectedKeymapPreset() === 'dc-standard'"
-                        (change)="selectKeymapPreset('dc-standard', 'webstorm-macos')"
+                        (change)="selectedKeymapPreset.set('dc-standard')"
                       />
                       <span>{{ i18n.t('onboarding.keymap.dcDefault') }}</span>
                     </label>
@@ -477,6 +485,7 @@ export class OnboardingWizardComponent {
   readonly workspaceRoot = input<string | null>(null);
   readonly closed = output<void>();
   readonly completed = output<{ locale: string; keymapProfile: KeymapProfileId }>();
+  readonly profileApplied = output<void>();
 
   readonly i18n = inject(I18nService);
   readonly syncService = inject(SyncOnboardingService);
@@ -500,8 +509,11 @@ export class OnboardingWizardComponent {
   readonly selectedEditor = signal<OnboardingSourceEditorDto>('vsCode');
   readonly customEditorDir = signal<string>('');
   readonly selectedCategories = signal<ReadonlySet<string>>(new Set());
-  readonly selectedKeymap = signal<KeymapProfileId>('webstorm-macos');
-  readonly selectedKeymapPreset = signal<string>('webstorm-macos');
+  readonly selectedKeymapPreset = signal<OnboardingKeymapPreset>('dc-standard');
+  readonly selectedKeymap = computed<KeymapProfileId>(() => {
+    const preset = this.selectedKeymapPreset();
+    return preset === 'dc-standard' ? 'webstorm-macos' : preset;
+  });
   readonly selectedProviderId = signal<string>('');
   readonly apiKeyDraft = signal<string>('');
   readonly lastAppliedImportSummary = signal<string | null>(null);
@@ -561,11 +573,6 @@ export class OnboardingWizardComponent {
     await this.i18n.setLocale(pref);
   }
 
-  selectKeymapPreset(preset: string, profile: KeymapProfileId): void {
-    this.selectedKeymapPreset.set(preset);
-    this.selectedKeymap.set(profile);
-  }
-
   selectEditor(editor: OnboardingSourceEditorDto): void {
     this.selectedEditor.set(editor);
     this.syncService.importPreview.set(null);
@@ -579,9 +586,9 @@ export class OnboardingWizardComponent {
     );
     this.selectedCategories.set(new Set(preview.willImport.map((item) => item.category)));
     if (preview.recommendedKeymapProfile === 'vscode') {
-      this.selectedKeymap.set('vscode');
+      this.selectedKeymapPreset.set('vscode');
     } else if (preview.recommendedKeymapProfile === 'webstorm-win-linux') {
-      this.selectedKeymap.set('webstorm-win-linux');
+      this.selectedKeymapPreset.set('webstorm-win-linux');
     }
   }
 
@@ -610,6 +617,7 @@ export class OnboardingWizardComponent {
       editor: displayName,
     });
     this.lastAppliedImportSummary.set(summary);
+    this.profileApplied.emit();
     this.toast.show(displayName, { detail: summary, severity: 'success' });
   }
 

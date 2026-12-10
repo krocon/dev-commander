@@ -56,13 +56,15 @@ export function registerWorkbenchEffects(wb: WorkbenchHost): void {
     if (
       onboardingAutoChecked ||
       !wb.backend.isDesktop ||
-      !wb.runtime.sessionRestoreDone() ||
+      !wb.runtime.startupHydrationDone() ||
       !wb.computed.showWelcomeScreen()
     ) {
       return;
     }
     onboardingAutoChecked = true;
-    if (!wb.themeService.preferences().onboardingCompleted) {
+    // Auto-open the first-run setup wizard only on a genuine Welcome Screen (no workspace open),
+    // never hijacking an explicitly opened CLI/project workspace with a modal top-layer dialog.
+    if (!wb.activeProjectRoot() && !wb.themeService.preferences().onboardingCompleted) {
       untracked(() => wb.onboardingOpen.set(true));
     }
   });

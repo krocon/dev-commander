@@ -17,6 +17,7 @@ import {
 import {
   DcIconComponent,
   I18nService,
+  LocalePreference,
   ModalDialogComponent,
   ThemeService,
 } from '@dev-commander/ui-kit';
@@ -234,33 +235,37 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
                 class="dc-btn-subtle dc-btn-compact"
                 (click)="openJsonTransfer('export')"
               >
-                Export
+                {{ i18n.t('settings.exportBtn') }}
               </button>
               <button
                 type="button"
                 class="dc-btn-subtle dc-btn-compact"
                 (click)="openJsonTransfer('import')"
               >
-                Import
+                {{ i18n.t('settings.importBtn') }}
               </button>
               <button
                 type="button"
                 class="dc-btn-subtle dc-btn-compact"
                 (click)="store.resetAllDefaults()"
               >
-                Reset
+                {{ i18n.t('settings.resetBtn') }}
               </button>
             </div>
           </header>
 
           @if (jsonTransferMode(); as transferMode) {
-            <div class="dc-transfer-drawer" role="region" aria-label="Import or Export settings">
+            <div
+              class="dc-transfer-drawer"
+              role="region"
+              [attr.aria-label]="i18n.t('settings.transferRegionAria')"
+            >
               <div class="dc-transfer-header">
                 <strong>
                   {{
                     transferMode === 'export'
-                      ? 'Export Settings JSON'
-                      : 'Import Settings JSON (Paste & Apply to Draft)'
+                      ? i18n.t('settings.exportJsonTitle')
+                      : i18n.t('settings.importJsonTitle')
                   }}
                 </strong>
                 <button
@@ -268,10 +273,12 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
                   class="dc-btn-subtle dc-btn-compact"
                   (click)="closeJsonTransfer()"
                 >
-                  Close
+                  {{ i18n.t('common.close') }}
                 </button>
               </div>
-              <label class="dc-sr-only" for="dc-settings-json-area">Settings JSON payload</label>
+              <label class="dc-sr-only" for="dc-settings-json-area">
+                {{ i18n.t('settings.jsonPayloadLabel') }}
+              </label>
               <textarea
                 id="dc-settings-json-area"
                 class="dc-textarea"
@@ -283,7 +290,7 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
               <div class="dc-transfer-actions">
                 @if (transferMode === 'import') {
                   <button type="button" class="dc-btn-primary" (click)="applyImportedJson()">
-                    Load into Draft
+                    {{ i18n.t('settings.loadIntoDraftBtn') }}
                   </button>
                 }
                 @if (transferFeedback(); as msg) {
@@ -311,6 +318,7 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
                   (exportFileRequested)="syncExportFileRequested.emit($event)"
                   (importFileRequested)="syncImportFileRequested.emit()"
                   (openConflictDiffRequested)="openSyncConflictDiffRequested.emit($event)"
+                  (profileApplied)="syncProfileApplied.emit()"
                 />
               }
               @case ('keymap') {
@@ -627,6 +635,7 @@ export class SettingsDialogComponent {
   readonly syncPickFolderRequested = output<void>();
   readonly syncExportFileRequested = output<string | null>();
   readonly syncImportFileRequested = output<void>();
+  readonly syncProfileApplied = output<void>();
 
   readonly store = inject(SettingsStoreService);
   readonly i18n = inject(I18nService);
@@ -649,6 +658,7 @@ export class SettingsDialogComponent {
   readonly selectedTokenId = signal<string>('general.todo');
 
   private wasOpen = false;
+  private initialLocaleOnOpen: LocalePreference = 'auto';
 
   readonly activePage = computed<SettingsPageId>(
     () => this.history()[this.historyIndex()] ?? 'appearance',
@@ -689,6 +699,7 @@ export class SettingsDialogComponent {
       if (isOpen && !this.wasOpen) {
         this.wasOpen = true;
         this.store.beginEdit();
+        this.initialLocaleOnOpen = this.i18n.localePreference();
         const startPage = this.initialPage();
         this.history.set([startPage]);
         this.historyIndex.set(0);
@@ -767,11 +778,19 @@ export class SettingsDialogComponent {
   }
 
   onApply(): void {
-    this.applied.emit(this.store.apply());
+    const committed = this.store.apply();
+    const pref = committed.appearance.locale ?? 'auto';
+    this.initialLocaleOnOpen = pref;
+    void this.i18n.setLocale(pref);
+    this.applied.emit(committed);
   }
 
   onOk(): void {
-    this.applied.emit(this.store.commitAndClose());
+    const committed = this.store.commitAndClose();
+    const pref = committed.appearance.locale ?? 'auto';
+    this.initialLocaleOnOpen = pref;
+    void this.i18n.setLocale(pref);
+    this.applied.emit(committed);
     this.closed.emit();
   }
 
@@ -780,6 +799,7 @@ export class SettingsDialogComponent {
       return;
     }
     this.store.cancel();
+    void this.i18n.previewLocale(this.initialLocaleOnOpen);
     this.closed.emit();
   }
 

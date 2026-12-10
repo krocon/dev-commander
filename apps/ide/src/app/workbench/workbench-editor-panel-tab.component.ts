@@ -8,6 +8,7 @@ import { RemoteK8sPanelComponent } from '@dev-commander/ide-workbench/remote';
 import { WebStudioPanelComponent } from '@dev-commander/ide-workbench/web-studio';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import { IdeWorkbenchController } from './ide-workbench.controller';
+import { WorkbenchSyncConflictBarComponent } from './workbench-sync-conflict-bar.component';
 import type { FileCompareHandle, GitBrowserHandle } from './workbench.handles';
 
 @Component({
@@ -21,6 +22,7 @@ import type { FileCompareHandle, GitBrowserHandle } from './workbench.handles';
     ProfilerPanelComponent,
     RemoteK8sPanelComponent,
     WebStudioPanelComponent,
+    WorkbenchSyncConflictBarComponent,
   ],
   host: { style: 'display: contents' },
   template: `
@@ -74,6 +76,11 @@ import type { FileCompareHandle, GitBrowserHandle } from './workbench.handles';
           }
           @case ('compare') {
             @defer (when expandedPanel() === 'compare') {
+              @if (wb.activeSyncConflict() !== null) {
+                @defer (when wb.activeSyncConflict() !== null) {
+                  <dc-workbench-sync-conflict-bar />
+                }
+              }
               @if (wb.hasCustomCompare()) {
                 <dc-file-compare
                   #compareTabHost
@@ -95,6 +102,7 @@ import type { FileCompareHandle, GitBrowserHandle } from './workbench.handles';
                   [mergeAiSuggester]="wb.mergeAiSuggester"
                   (leftContentChange)="wb.compareLeftContent.set($event)"
                   (rightContentChange)="wb.compareRightContent.set($event)"
+                  (mergeOutputChange)="wb.compareMergedContent.set($event)"
                   (mergedOutput)="wb.onFileCompareMergedOutput($event)"
                   (fileOpened)="wb.onFileComparePairOpened($event)"
                   (saveFileRequested)="wb.onFileCompareSave($event)"

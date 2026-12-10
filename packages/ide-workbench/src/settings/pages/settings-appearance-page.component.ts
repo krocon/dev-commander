@@ -36,20 +36,29 @@ const UI_FONT_OPTIONS: readonly string[] = [
             id="dc-set-ui-language"
             class="dc-select"
             data-testid="dc-settings-language-select"
-            [value]="i18n.localePreference()"
+            [value]="draft().appearance.locale ?? i18n.localePreference()"
             (change)="onLanguageChange($event)"
           >
-            <option value="auto" [selected]="i18n.localePreference() === 'auto'">
+            <option
+              value="auto"
+              [selected]="(draft().appearance.locale ?? i18n.localePreference()) === 'auto'"
+            >
               {{
                 i18n.t('settings.appearance.languageAuto', {
                   osLocale: i18n.osLocale().toUpperCase(),
                 })
               }}
             </option>
-            <option value="en" [selected]="i18n.localePreference() === 'en'">
+            <option
+              value="en"
+              [selected]="(draft().appearance.locale ?? i18n.localePreference()) === 'en'"
+            >
               {{ i18n.t('settings.appearance.languageEn') }}
             </option>
-            <option value="de" [selected]="i18n.localePreference() === 'de'">
+            <option
+              value="de"
+              [selected]="(draft().appearance.locale ?? i18n.localePreference()) === 'de'"
+            >
               {{ i18n.t('settings.appearance.languageDe') }}
             </option>
           </select>
@@ -229,10 +238,10 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.customUiFont !== null"
               (change)="onToggleCustomUiFont($event)"
             />
-            <span>Use custom font:</span>
+            <span>{{ i18n.t('settings.appearance.useCustomFont') }}</span>
           </label>
           <select
-            aria-label="Custom UI font family"
+            [attr.aria-label]="i18n.t('settings.appearance.customFontAria')"
             class="dc-select"
             [disabled]="draft().appearance.customUiFont === null"
             [value]="draft().appearance.customUiFont ?? 'Inter'"
@@ -247,7 +256,9 @@ const UI_FONT_OPTIONS: readonly string[] = [
               </option>
             }
           </select>
-          <label class="dc-label-inline" for="dc-set-font-size">Size:</label>
+          <label class="dc-label-inline" for="dc-set-font-size">
+            {{ i18n.t('settings.appearance.fontSize') }}
+          </label>
           <input
             id="dc-set-font-size"
             type="number"
@@ -265,7 +276,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
             [checked]="draft().appearance.useContrastScrollbars"
             (change)="onBool('useContrastScrollbars', $event)"
           />
-          <span>Use contrast scrollbars</span>
+          <span>{{ i18n.t('settings.appearance.contrastScrollbars') }}</span>
         </label>
 
         <label
@@ -277,7 +288,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
             [checked]="draft().appearance.colorVisionDeficiency"
             (change)="onBool('colorVisionDeficiency', $event)"
           />
-          <span>Adjust colors for red-green vision deficiency</span>
+          <span>{{ i18n.t('settings.appearance.cvd') }}</span>
         </label>
 
         <div
@@ -286,7 +297,9 @@ const UI_FONT_OPTIONS: readonly string[] = [
             matches('screen reader optimized mode voiceover nvda accessibility')
           "
         >
-          <label class="dc-label" for="dc-set-sr-mode">Screen Reader Mode:</label>
+          <label class="dc-label" for="dc-set-sr-mode">
+            {{ i18n.t('settings.appearance.srMode') }}
+          </label>
           <select
             id="dc-set-sr-mode"
             class="dc-select dc-select-sm"
@@ -294,20 +307,20 @@ const UI_FONT_OPTIONS: readonly string[] = [
             (change)="onScreenReaderModeChange($event)"
           >
             <option value="off" [selected]="draft().appearance.screenReaderMode === 'off'">
-              Off
+              {{ i18n.t('settings.appearance.srOff') }}
             </option>
             <option value="auto" [selected]="draft().appearance.screenReaderMode === 'auto'">
-              Auto (OS Accessibility)
+              {{ i18n.t('settings.appearance.srAuto') }}
             </option>
             <option value="on" [selected]="draft().appearance.screenReaderMode === 'on'">
-              Always On
+              {{ i18n.t('settings.appearance.srOn') }}
             </option>
           </select>
         </div>
       </div>
 
       <div class="dc-section">
-        <h2 class="dc-section-title">UI Options</h2>
+        <h2 class="dc-section-title">{{ i18n.t('settings.appearance.uiOptions') }}</h2>
         <div class="dc-two-col">
           <label class="dc-checkbox-label" [class.dc-search-hit]="matches('compact mode')">
             <input
@@ -315,7 +328,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.compactMode"
               (change)="onBool('compactMode', $event)"
             />
-            <span>Compact mode</span>
+            <span>{{ i18n.t('settings.appearance.compactMode') }}</span>
           </label>
 
           <label class="dc-checkbox-label" [class.dc-search-hit]="matches('drag and drop alt')">
@@ -324,7 +337,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.dragDropWithAltOnly"
               (change)="onBool('dragDropWithAltOnly', $event)"
             />
-            <span>Drag-and-drop with Alt pressed only</span>
+            <span>{{ i18n.t('settings.appearance.dragDropAlt') }}</span>
           </label>
 
           <label class="dc-checkbox-label" [class.dc-search-hit]="matches('full path header')">
@@ -333,7 +346,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.fullPathInWindowHeader"
               (change)="onBool('fullPathInWindowHeader', $event)"
             />
-            <span>Always show full path in window header</span>
+            <span>{{ i18n.t('settings.appearance.fullPathHeader') }}</span>
           </label>
 
           <label class="dc-checkbox-label" [class.dc-search-hit]="matches('smooth scrolling')">
@@ -342,7 +355,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.smoothScrolling"
               (change)="onBool('smoothScrolling', $event)"
             />
-            <span>Smooth scrolling</span>
+            <span>{{ i18n.t('settings.appearance.smoothScrolling') }}</span>
           </label>
 
           <label
@@ -354,7 +367,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.useProjectColorsInMainToolbar"
               (change)="onBool('useProjectColorsInMainToolbar', $event)"
             />
-            <span>Use project colors in main toolbar</span>
+            <span>{{ i18n.t('settings.appearance.projectColorsToolbar') }}</span>
           </label>
 
           <label class="dc-checkbox-label" [class.dc-search-hit]="matches('display icons menu')">
@@ -363,12 +376,14 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.displayIconsInMenus"
               (change)="onBool('displayIconsInMenus', $event)"
             />
-            <span>Display icons in menu items</span>
+            <span>{{ i18n.t('settings.appearance.iconsInMenus') }}</span>
           </label>
 
           @if (draft().appearance.useProjectColorsInMainToolbar) {
             <div class="dc-row-inline">
-              <label class="dc-label-inline" for="dc-project-accent">Project accent:</label>
+              <label class="dc-label-inline" for="dc-project-accent">
+                {{ i18n.t('settings.appearance.projectAccent') }}
+              </label>
               <input
                 id="dc-project-accent"
                 type="color"
@@ -382,7 +397,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
                   class="dc-btn-subtle dc-btn-compact"
                   (click)="store.patchAppearance({ projectAccentColor: null })"
                 >
-                  Default
+                  {{ i18n.t('settings.appearance.defaultBtn') }}
                 </button>
               }
             </div>
@@ -391,7 +406,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
       </div>
 
       <div class="dc-section">
-        <h2 class="dc-section-title">Tree Views &amp; Tool Windows</h2>
+        <h2 class="dc-section-title">{{ i18n.t('settings.appearance.treeViewsHeading') }}</h2>
         <div class="dc-two-col">
           <label class="dc-checkbox-label" [class.dc-search-hit]="matches('tree indent guides')">
             <input
@@ -399,7 +414,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.treeIndentGuides"
               (change)="onBool('treeIndentGuides', $event)"
             />
-            <span>Show indent guides</span>
+            <span>{{ i18n.t('settings.appearance.showIndentGuides') }}</span>
           </label>
 
           <label class="dc-checkbox-label" [class.dc-search-hit]="matches('smaller indents tree')">
@@ -408,7 +423,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.treeSmallerIndents"
               (change)="onBool('treeSmallerIndents', $event)"
             />
-            <span>Use smaller indents</span>
+            <span>{{ i18n.t('settings.appearance.smallerIndents') }}</span>
           </label>
 
           <label class="dc-checkbox-label" [class.dc-search-hit]="matches('show tool window bars')">
@@ -417,7 +432,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.showToolWindowBars"
               (change)="onBool('showToolWindowBars', $event)"
             />
-            <span>Show tool window bars</span>
+            <span>{{ i18n.t('settings.appearance.showToolWindowBars') }}</span>
           </label>
 
           <label
@@ -429,7 +444,7 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [checked]="draft().appearance.showToolWindowNames"
               (change)="onBool('showToolWindowNames', $event)"
             />
-            <span>Show tool window names</span>
+            <span>{{ i18n.t('settings.appearance.showToolWindowNames') }}</span>
           </label>
         </div>
       </div>
@@ -462,7 +477,7 @@ export class SettingsAppearancePageComponent {
   onLanguageChange(event: Event): void {
     const pref = (event.target as HTMLSelectElement).value as LocalePreference;
     this.store.patchAppearance({ locale: pref });
-    void this.i18n.setLocale(pref);
+    void this.i18n.previewLocale(pref);
   }
 
   onIdeThemeChange(event: Event): void {

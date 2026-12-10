@@ -165,6 +165,7 @@ export class FileCompareComponent {
   readonly rightDir = model<string>('/workspace/feature-diff');
 
   readonly mergedOutput = output<string>();
+  readonly mergeOutputChange = output<string>();
   readonly fileOpened = output<FileComparePair>();
   readonly saveFileRequested = output<FileCompareSaveEvent>();
   readonly rightApplyRequested = output<string>();
@@ -365,6 +366,10 @@ export class FileCompareComponent {
       const sha = this.folderUseSha256();
       const filter = this.folderFilter();
       void this.loadFolderEntries(lDir, rDir, sha, filter);
+    });
+    effect(() => {
+      const mergedText = this.mergeOutputText();
+      if (this.mode() === 'merge') this.mergeOutputChange.emit(mergedText);
     });
   }
 

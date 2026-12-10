@@ -567,7 +567,7 @@ pub fn apply_onboarding_editor_import(
     let mut mcp_servers_imported = 0usize;
     let mut rules_imported = 0usize;
 
-    // 1. Theme
+    // 1. Theme (keep both `appearance.json` and `ide_settings.json` synchronized)
     if selected.contains("theme")
         && let Some(ref theme_id) = bundle.mapped_settings.mapped_theme_id
     {
@@ -576,6 +576,25 @@ pub fn apply_onboarding_editor_import(
         appearance.editor_scheme_id = theme_id.clone();
         appearance.link_editor_to_ide_theme = true;
         save_appearance_settings(config_dir, appearance)?;
+
+        let ide_path = config_dir.join("ide_settings.json");
+        let mut doc =
+            read_json_optional::<Value>(&ide_path)?.unwrap_or_else(|| serde_json::json!({}));
+        if let Some(root_obj) = doc.as_object_mut() {
+            let app_entry = root_obj
+                .entry("appearance")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(app_obj) = app_entry.as_object_mut() {
+                app_obj.insert("ideThemeId".to_string(), Value::String(theme_id.clone()));
+                app_obj.insert(
+                    "editorSchemeId".to_string(),
+                    Value::String(theme_id.clone()),
+                );
+                app_obj.insert("linkEditorToIdeTheme".to_string(), Value::Bool(true));
+                app_obj.insert("syncWithOs".to_string(), Value::Bool(false));
+            }
+            atomic_write_json(&ide_path, &doc)?;
+        }
         applied_categories.push("theme".to_string());
     }
 

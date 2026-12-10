@@ -5,6 +5,7 @@ import {
   SyncBackendModeDto,
   SyncConflictPayloadDto,
   SyncConflictResolutionDto,
+  SyncImportPreviewDto,
 } from '../../sync-onboarding/sync-onboarding.models';
 import { SyncOnboardingService } from '../../sync-onboarding/sync-onboarding.service';
 import { SETTINGS_PAGE_STYLES } from './settings-page-styles';
@@ -248,10 +249,44 @@ import { SETTINGS_PAGE_STYLES } from './settings-page-styles';
           data-testid="dc-sync-profile-textarea"
           [placeholder]="i18n.t('settingsSync.importJsonPlaceholder')"
           [value]="profileJsonText()"
-          (input)="profileJsonText.set(inputVal($event))"
+          (input)="onProfileJsonInput($event)"
         ></textarea>
 
+        @if (pendingImportPreview(); as preview) {
+          <div class="dc-sync-status" role="region" data-testid="dc-sync-import-preview-card">
+            <strong>
+              {{ i18n.t('settingsSync.previewHeading', { device: preview.deviceLabel }) }}
+            </strong>
+            <div class="dc-sync-intro">
+              {{
+                i18n.t('settingsSync.previewDetails', {
+                  sections: preview.changedSections.join(', ') || '-',
+                  snippets: preview.snippetCount,
+                  providers: preview.aiProviderCount,
+                  keymaps: preview.keymapOverrideCount,
+                })
+              }}
+            </div>
+            <div class="dc-sync-intro">
+              {{
+                i18n.t('settingsSync.secretAudit', {
+                  count: preview.secretAudit.strippedCount,
+                })
+              }}
+            </div>
+          </div>
+        }
+
         <div class="dc-row-inline">
+          <button
+            type="button"
+            class="dc-btn-subtle"
+            data-testid="dc-sync-preview-json-btn"
+            [disabled]="!profileJsonText().trim()"
+            (click)="onPreviewJson()"
+          >
+            {{ i18n.t('settingsSync.previewJsonBtn') }}
+          </button>
           <button
             type="button"
             class="dc-btn-primary"
@@ -259,7 +294,11 @@ import { SETTINGS_PAGE_STYLES } from './settings-page-styles';
             [disabled]="!profileJsonText().trim()"
             (click)="onImportJson()"
           >
-            {{ i18n.t('settingsSync.importJsonBtn') }}
+            {{
+              pendingImportPreview()
+                ? i18n.t('settingsSync.confirmImportBtn')
+                : i18n.t('settingsSync.importJsonBtn')
+            }}
           </button>
         </div>
       </div>
@@ -357,12 +396,12 @@ import { SETTINGS_PAGE_STYLES } from './settings-page-styles';
 })
 export class SettingsSyncPageComponent implements OnInit {
   readonly workspaceRoot = input<string | null>(null);
-  readonly pickedFolderPath = input<string | null>(null);
 
   readonly pickFolderRequested = output<void>();
   readonly exportFileRequested = output<string | null>();
   readonly importFileRequested = output<void>();
   readonly openConflictDiffRequested = output<SyncConflictPayloadDto>();
+  readonly profileApplied = output<void>();
 
   readonly syncService = inject(SyncOnboardingService);
   readonly i18n = inject(I18nService);
@@ -374,6 +413,7 @@ export class SettingsSyncPageComponent implements OnInit {
   readonly gitBranch = signal<string>('main');
   readonly deviceLabel = signal<string>('');
   readonly profileJsonText = signal<string>('');
+  readonly pendingImportPreview = signal<SyncImportPreviewDto | null>(null);
 
   readonly lastSyncLabel = computed(() => {
     const ts = this.syncService.syncConfig().lastSyncAtMs;
@@ -398,6 +438,11 @@ export class SettingsSyncPageComponent implements OnInit {
 
   inputVal(event: Event): string {
     return (event.target as HTMLInputElement | HTMLTextAreaElement).value;
+  }
+
+  onProfileJsonInput(event: Event): void {
+    this.profileJsonText.set(this.inputVal(event));
+    this.pendingImportPreview.set(null);
   }
 
   private buildConfig(): SettingsSyncConfigDto {
@@ -444,12 +489,18 @@ export class SettingsSyncPageComponent implements OnInit {
         detail: this.i18n.t(outcome.messageKey),
         severity: 'success',
       });
+      if (outcome.status === 'pulled') {
+        this.profileApplied.emit();
+      }
     }
   }
 
   async onResolveConflict(resolution: SyncConflictResolutionDto): Promise<void> {
     const outcome = await this.syncService.resolveConflict(resolution, null, this.workspaceRoot());
     this.applyConfigToForm(outcome.config);
+    if (resolution === 'useRemote' || resolution === 'useMerged') {
+      this.profileApplied.emit();
+    }
     this.toast.show(this.i18n.t('settings.tree.settings-sync'), {
       detail: this.i18n.t(outcome.messageKey),
       severity: 'success',
@@ -459,13 +510,27 @@ export class SettingsSyncPageComponent implements OnInit {
   async onExportJson(): Promise<void> {
     const res = await this.syncService.exportProfileJson(this.deviceLabel().trim() || null);
     this.profileJsonText.set(res.json);
+    this.pendingImportPreview.set(null);
+  }
+
+  async onPreviewJson(): Promise<void> {
+    const raw = this.profileJsonText().trim();
+    if (!raw) return;
+    const preview = await this.syncService.previewImportJson(raw);
+    this.pendingImportPreview.set(preview);
   }
 
   async onImportJson(): Promise<void> {
     const raw = this.profileJsonText().trim();
     if (!raw) return;
-    await this.syncService.previewImportJson(raw);
+    if (!this.pendingImportPreview()) {
+      const preview = await this.syncService.previewImportJson(raw);
+      this.pendingImportPreview.set(preview);
+      return;
+    }
     const res = await this.syncService.importProfileJson(raw, this.workspaceRoot());
+    this.pendingImportPreview.set(null);
+    this.profileApplied.emit();
     this.toast.show(this.i18n.t('settings.tree.settings-sync'), {
       detail: this.i18n.t('settingsSync.secretAudit', { count: res.secretAudit.strippedCount }),
       severity: 'success',

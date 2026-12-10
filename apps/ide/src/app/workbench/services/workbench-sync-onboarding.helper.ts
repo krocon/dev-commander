@@ -1,6 +1,19 @@
 import type { SyncConflictResolutionDto } from '@dev-commander/ide-workbench/tokens';
 import type { WorkbenchHost } from './workbench-host.token';
 
+export async function reloadLiveWorkbenchProfile(wb: WorkbenchHost): Promise<void> {
+  try {
+    await wb.settingsStore.reloadFromPersistence();
+    const nextLocale =
+      wb.themeService.preferences().locale ?? wb.settingsStore.committed().appearance.locale;
+    if (nextLocale) {
+      await wb.i18n.hydratePreference(nextLocale);
+    }
+  } catch {
+    // Keep current runtime services active if reload fails.
+  }
+}
+
 export async function runResolveSyncConflictFromDiff(
   wb: WorkbenchHost,
   resolution: SyncConflictResolutionDto,
@@ -8,10 +21,14 @@ export async function runResolveSyncConflictFromDiff(
   const { SyncOnboardingService } =
     await import('@dev-commander/ide-workbench/sync-onboarding-service');
   const svc = wb.envInjector.get(SyncOnboardingService);
-  const mergedJson = resolution === 'useMerged' ? wb.compareLeftContent() : null;
+  const mergedJson =
+    resolution === 'useMerged' ? wb.compareMergedContent().trim() || wb.compareLeftContent() : null;
   try {
     const outcome = await svc.resolveConflict(resolution, mergedJson, wb.activeProjectRoot());
     wb.activeSyncConflict.set(null);
+    if (resolution === 'useRemote' || resolution === 'useMerged') {
+      await reloadLiveWorkbenchProfile(wb);
+    }
     wb.toastService.show(wb.i18n.t('settings.tree.settings-sync'), {
       detail: wb.i18n.t(outcome.messageKey),
       severity: 'success',
@@ -66,6 +83,7 @@ export async function runSyncImportFile(wb: WorkbenchHost): Promise<void> {
   const svc = wb.envInjector.get(SyncOnboardingService);
   try {
     const res = await svc.importProfileFile(picked, wb.activeProjectRoot());
+    await reloadLiveWorkbenchProfile(wb);
     wb.toastService.show(wb.i18n.t('settingsSync.importFileBtn'), {
       detail: wb.i18n.t('settingsSync.secretAudit', { count: res.secretAudit.strippedCount }),
       severity: 'success',

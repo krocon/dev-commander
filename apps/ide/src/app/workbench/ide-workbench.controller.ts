@@ -266,6 +266,7 @@ export class IdeWorkbenchController {
   readonly compareBaseContent = signal<string>('');
   readonly compareMergeLeftContent = signal<string>('');
   readonly compareMergeRightContent = signal<string>('');
+  readonly compareMergedContent = signal<string>('');
   readonly hasCustomCompare = signal<boolean>(false);
   readonly activeProject = this.explorerService.activeProject;
   readonly npmScripts = DEFAULT_SCRIPTS;
@@ -620,11 +621,19 @@ export class IdeWorkbenchController {
     this.themeService.setOnboardingCompleted(true);
     this.keyboardDispatcher.setProfile(ev.keymapProfile);
     this.onboardingOpen.set(false);
+    void this.onExternalProfileApplied();
+  }
+
+  async onExternalProfileApplied(): Promise<void> {
+    const m = await import('./services/workbench-sync-onboarding.helper');
+    await m.reloadLiveWorkbenchProfile(this);
   }
 
   openSyncConflictInDiff(conflict: SyncConflictPayloadDto): void {
     this.settingsOpen.set(false);
     this.activeSyncConflict.set(conflict);
+    this.compareMergeTargetPath.set('');
+    this.compareMergedContent.set('');
     this.compareBaseContent.set(conflict.baseJson ?? '');
     this.compareMergeLeftContent.set(conflict.localJson);
     this.compareMergeRightContent.set(conflict.remoteJson);

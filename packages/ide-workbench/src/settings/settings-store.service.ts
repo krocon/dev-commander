@@ -38,6 +38,12 @@ import {
   cloneIdeSettings,
   createDefaultIdeSettings,
 } from './settings.models';
+import {
+  clamp,
+  sanitizeFileStatusColors,
+  sanitizeHexColor,
+  sanitizeTokenStyle,
+} from './settings-sanitize.helper';
 
 const SETTINGS_STORAGE_KEY = 'dev-commander.ide-settings.v1';
 
@@ -53,49 +59,6 @@ export const SETTINGS_PERSISTENCE = new InjectionToken<SettingsPersistenceAdapte
 export interface SettingsImportResult {
   readonly ok: boolean;
   readonly error?: string;
-}
-
-function clamp(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
-  return Math.min(max, Math.max(min, value));
-}
-
-function sanitizeHexColor(value: string | null | undefined): string | null {
-  if (!value) {
-    return null;
-  }
-  const trimmed = value.trim();
-  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed : null;
-}
-
-function sanitizeTokenStyle(raw: Partial<ColorTokenStyleOverride>): ColorTokenStyleOverride {
-  return {
-    foreground: sanitizeHexColor(raw.foreground),
-    background: sanitizeHexColor(raw.background),
-    bold: Boolean(raw.bold),
-    italic: Boolean(raw.italic),
-    underwaved: Boolean(raw.underwaved),
-    strikethrough: Boolean(raw.strikethrough),
-    errorStripe: sanitizeHexColor(raw.errorStripe),
-  };
-}
-
-function sanitizeFileStatusColors(
-  raw: FileStatusColorOverrides | undefined,
-): FileStatusColorOverrides {
-  if (!raw || typeof raw !== 'object') {
-    return {};
-  }
-  const clean: Partial<Record<VcsFileStatusColorKey, string>> = {};
-  for (const desc of VCS_FILE_STATUS_COLORS) {
-    const val = sanitizeHexColor(raw[desc.key]);
-    if (val) {
-      clean[desc.key] = val;
-    }
-  }
-  return clean;
 }
 
 function mergeWithDefaults(partial: Partial<IdeSettingsDocument> | null): IdeSettingsDocument {
@@ -1163,6 +1126,7 @@ export class SettingsStoreService {
           iconThemeId: doc.appearance.iconThemeId,
           showIconsInMenus: doc.appearance.displayIconsInMenus,
           toolWindowStripeStyle: doc.appearance.toolWindowStripeStyle,
+          locale: doc.appearance.locale,
         },
         { persist: persistTheme },
       );
@@ -1250,10 +1214,22 @@ export class SettingsStoreService {
     }
   }
 
-  private async hydrateFromPersistence(): Promise<void> {
-    await this.themeService.hydrationComplete;
+  /** Reloads settings from persistence after external sync/import and refreshes live UI state. */
+  async reloadFromPersistence(): Promise<void> {
+    await this.hydrateFromPersistence(true);
+    await Promise.all([
+      this.themeService.reloadFromPersistence(),
+      this.keyboardDispatcher.reloadFromPersistence(),
+    ]);
+    const synced = this.syncCommittedFromRuntimeServices(this.committedState());
+    this.committedState.set(synced);
+    this.draftState.set(cloneIdeSettings(synced));
+  }
+
+  private async hydrateFromPersistence(force = false): Promise<void> {
+    if (!force) await this.themeService.hydrationComplete;
     if (!this.persistence) {
-      if (!this.userCommitted && !this.editingState()) {
+      if (force || (!this.userCommitted && !this.editingState())) {
         const synced = this.syncCommittedFromRuntimeServices(this.committedState());
         this.committedState.set(synced);
         this.draftState.set(cloneIdeSettings(synced));
@@ -1262,9 +1238,7 @@ export class SettingsStoreService {
     }
     try {
       const remote = await this.persistence.load();
-      if (this.userCommitted || this.editingState()) {
-        return;
-      }
+      if (!force && (this.userCommitted || this.editingState())) return;
       if (remote) {
         const merged = mergeWithDefaults(remote);
         this.committedState.set(merged);

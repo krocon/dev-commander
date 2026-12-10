@@ -6,6 +6,7 @@ import { GitBrowserHandle, ShellConsoleHandle } from '../workbench.handles';
 
 export class WorkbenchRuntimeState {
   readonly sessionRestoreDone = signal(false);
+  readonly startupHydrationDone = signal(false);
   readonly switchingProjectSession = signal(false);
   sessionRestore: Promise<void> = Promise.resolve();
   vcsOverlayGeneration = 0;

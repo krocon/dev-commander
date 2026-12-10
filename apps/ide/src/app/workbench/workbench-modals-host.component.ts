@@ -117,6 +117,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           "
           (syncExportFileRequested)="wb.onSyncExportFile($event)"
           (syncImportFileRequested)="wb.onSyncImportFile()"
+          (syncProfileApplied)="wb.onExternalProfileApplied()"
         />
       }
     }
@@ -127,6 +128,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           [open]="wb.onboardingOpen()"
           [workspaceRoot]="wb.activeProjectRoot()"
           (completed)="wb.onOnboardingCompleted($event)"
+          (profileApplied)="wb.onExternalProfileApplied()"
           (closed)="wb.onboardingOpen.set(false)"
         />
       }

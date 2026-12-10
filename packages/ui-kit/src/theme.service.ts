@@ -342,6 +342,22 @@ export class ThemeService {
     this.osPrefersDark.set(prefersDark);
   }
 
+  /** Reloads appearance preferences from backend persistence after external sync/import. */
+  async reloadFromPersistence(): Promise<void> {
+    if (!this.persistence) {
+      return;
+    }
+    try {
+      const remote = await this.persistence.load();
+      if (remote) {
+        this.applySnapshot(remote, { persist: false });
+        this.saveLocalPreferences(this.prefs());
+      }
+    } catch {
+      // Keep current preferences on reload failure.
+    }
+  }
+
   private async hydrateFromPersistence(): Promise<void> {
     if (!this.persistence) {
       return;

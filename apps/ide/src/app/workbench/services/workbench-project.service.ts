@@ -231,6 +231,8 @@ export class WorkbenchProjectService {
       }
     }
     await this.hydrateIdeCliLaunch();
+    await this.wb.runtime.sessionRestore;
+    this.wb.runtime.startupHydrationDone.set(true);
   }
 
   async restoreSession(): Promise<void> {

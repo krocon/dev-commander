@@ -554,6 +554,20 @@ export class KeyboardDispatcherService {
     }
   }
 
+  /** Reloads keymap configuration from backend persistence after external sync/import. */
+  async reloadFromPersistence(): Promise<void> {
+    if (!this.persistence) return;
+    try {
+      const remote = await this.persistence.load();
+      if (remote) {
+        this.configState.set(remote);
+        this.saveLocal(remote);
+      }
+    } catch {
+      // Keep current keymap config on reload failure.
+    }
+  }
+
   private async hydrateFromPersistence(): Promise<void> {
     if (!this.persistence) return;
     try {
