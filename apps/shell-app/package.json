@@ -1,6 +1,6 @@
 {
   "name": "@dev-commander/shell-app",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Standalone Shell-Console desktop & web app (Angular 22 zoneless, Tauri 2, dc-shell)",
   "license": "MIT",
   "private": true,

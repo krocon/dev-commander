@@ -7,6 +7,13 @@ import path from 'node:path';
 import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
 import { TempFixtureWorkspace, createTempFixtureWorkspace } from './fixture-workspace';
 
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const CURRENT_APP_VERSION: string = JSON.parse(
+  fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'),
+).version;
+const [CUR_MAJOR = 1, CUR_MINOR = 0] = CURRENT_APP_VERSION.split('.').map((n) => Number(n));
+const NEXT_UPDATE_VERSION = `${CUR_MAJOR}.${CUR_MINOR + 1}.0`;
+
 /**
  * Generates an ephemeral Ed25519 / Minisign keypair and produces standard Tauri v2
  * base64-encoded `.pub` and prehashed (`ED`, Blake2b-512) `.sig` payloads.
@@ -28,7 +35,7 @@ function createMinisignFixture(payload: Buffer): {
   const prehash = crypto.createHash('blake2b512').update(payload).digest();
   const rawSig = crypto.sign(null, prehash, privateKey);
   const sigBox = Buffer.concat([Buffer.from('ED', 'ascii'), keyId, rawSig]);
-  const trustedComment = 'timestamp:1765296000\tfile:dev-commander-1.1.0.tar.gz';
+  const trustedComment = `timestamp:1765296000\tfile:dev-commander-${NEXT_UPDATE_VERSION}.tar.gz`;
   const globalSig = crypto.sign(
     null,
     Buffer.concat([rawSig, Buffer.from(trustedComment, 'utf8')]),
@@ -62,8 +69,8 @@ async function startLoopbackUpdateServer(opts: {
         url: `${baseUrl}/good.tar.gz`,
       };
       const manifest = {
-        version: '1.1.0',
-        notes: '## [1.1.0] - 2026-12-09\n- Signed loopback E2E update\n- Hardened crash scrubbing',
+        version: NEXT_UPDATE_VERSION,
+        notes: `## [${NEXT_UPDATE_VERSION}] - 2026-12-10\n- Signed loopback E2E update\n- Hardened crash scrubbing`,
         pub_date: '2026-12-09T16:00:00Z',
         platforms: {
           'darwin-aarch64': targetEntry,
@@ -116,10 +123,13 @@ async function startLoopbackUpdateServer(opts: {
 }
 
 test.describe('Prompt 023: Real Desktop Auto-Updater, Policy Enforcement & Scrubbed Crash Reports', () => {
-  test('verifies 1.0.0 -> 1.1.0 update discovery, tampered rejection, dirty-buffer guard, and scrubbed crash report export', async () => {
+  test('verifies current -> next-minor update discovery, tampered rejection, dirty-buffer guard, and scrubbed crash report export', async () => {
     test.setTimeout(180_000);
 
-    const goodPayload = Buffer.from('dev-commander-1.1.0-authentic-release-bundle-bytes', 'utf8');
+    const goodPayload = Buffer.from(
+      `dev-commander-${NEXT_UPDATE_VERSION}-authentic-release-bundle-bytes`,
+      'utf8',
+    );
     const tamperedPayload = Buffer.from(goodPayload);
     tamperedPayload[0] ^= 0xff;
     const { tauriPubkey, validSignature } = createMinisignFixture(goodPayload);
@@ -193,11 +203,14 @@ test.describe('Prompt 023: Real Desktop Auto-Updater, Policy Enforcement & Scrub
         };
       `);
 
-      expect(dialogInfo.availableText).toContain('1.1.0');
+      expect(dialogInfo.availableText).toContain(NEXT_UPDATE_VERSION);
       expect(dialogInfo.releaseNotes).toContain('Signed loopback E2E update');
 
       // 2. Tampered artifact MUST be rejected by real Rust Minisign/Ed25519 verification!
-      const tamperedRejection = await app.evalAsync<string, { tamperedUrl: string; sig: string }>(
+      const tamperedRejection = await app.evalAsync<
+        string,
+        { tamperedUrl: string; sig: string; currentVer: string; nextVer: string }
+      >(
         `
         const tauriInvoke = window.__TAURI_INTERNALS__?.invoke;
         if (!tauriInvoke) throw new Error('__TAURI_INTERNALS__.invoke missing');
@@ -205,8 +218,8 @@ test.describe('Prompt 023: Real Desktop Auto-Updater, Policy Enforcement & Scrub
           await tauriInvoke('updater_verify_and_stage', {
             manifest: {
               status: 'available',
-              currentVersion: '1.0.0',
-              availableVersion: '1.1.0',
+              currentVersion: args.currentVer,
+              availableVersion: args.nextVer,
               channel: 'stable',
               target: 'darwin-aarch64',
               releaseNotes: 'test',
@@ -222,18 +235,26 @@ test.describe('Prompt 023: Real Desktop Auto-Updater, Policy Enforcement & Scrub
           return typeof err === 'string' ? err : JSON.stringify(err);
         }
         `,
-        { tamperedUrl: `${server.baseUrl}/tampered.tar.gz`, sig: validSignature },
+        {
+          tamperedUrl: `${server.baseUrl}/tampered.tar.gz`,
+          sig: validSignature,
+          currentVer: CURRENT_APP_VERSION,
+          nextVer: NEXT_UPDATE_VERSION,
+        },
       );
       expect(tamperedRejection).toContain('Cryptographic update signature verification failed');
 
       // 3. Create an unsaved dirty buffer in Super-Editor, verify authentic update, and confirm
       //    BOTH Rust IPC (`abortIfDirty`) AND UI (`dc-update-dirty-guard`) block silent restart!
-      const dirtyFlow = await app.evalAsync<{
-        readonly verifiedVisible: boolean;
-        readonly rustRefusal: string;
-        readonly dirtyGuardVisible: boolean;
-        readonly hotExitSaved: boolean;
-      }>(`
+      const dirtyFlow = await app.evalAsync<
+        {
+          readonly verifiedVisible: boolean;
+          readonly rustRefusal: string;
+          readonly dirtyGuardVisible: boolean;
+          readonly hotExitSaved: boolean;
+        },
+        { nextVer: string }
+      >(`
         const waitFor = async (pred, ms = 12000) => {
           const t0 = performance.now();
           while (performance.now() - t0 < ms) {
@@ -292,7 +313,7 @@ test.describe('Prompt 023: Real Desktop Auto-Updater, Policy Enforcement & Scrub
         let rustRefusal = 'UNEXPECTED_OK';
         try {
           await tauriInvoke('updater_install_and_restart', {
-            request: { version: '1.1.0', unsavedMode: 'abortIfDirty' },
+            request: { version: args.nextVer, unsavedMode: 'abortIfDirty' },
           });
         } catch (err) {
           rustRefusal = typeof err === 'string' ? err : JSON.stringify(err);
@@ -322,7 +343,7 @@ test.describe('Prompt 023: Real Desktop Auto-Updater, Policy Enforcement & Scrub
           dirtyGuardVisible,
           hotExitSaved: true,
         };
-      `);
+      `, { nextVer: NEXT_UPDATE_VERSION });
 
       expect(dirtyFlow.verifiedVisible).toBe(true);
       expect(dirtyFlow.rustRefusal).toContain('Unsaved changes detected');

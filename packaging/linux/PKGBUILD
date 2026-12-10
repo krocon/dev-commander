@@ -1,6 +1,6 @@
 # Maintainer: Marc Kronberg <https://github.com/krocon/dev-commander>
 pkgname=dev-commander-bin
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Fast cross-platform native IDE and AI agent workbench built with Tauri 2 and Rust"
 arch=('x86_64' 'aarch64')

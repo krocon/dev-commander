@@ -2,6 +2,18 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
+## [1.1.0] - 2026-12-10
+
+Major feature & quality release completing the full **Agent Workbench & Core Quality Roadmap (Waves A-D, Prompts 009-030)** on top of `v1.0.0`.
+
+### Highlights
+
+- **Honest Desktop UI, Security & Real Desktop E2E (Prompts 009, 010):** Zero simulated controls or caller-supplied `config_dir` parameters; 277 dangerous IPC commands fail-closed under Workspace Trust / Restricted Mode; macOS Seatbelt & Linux `bwrap`/Landlock OS sandboxes; 691 generated Rust->TypeScript IPC types (`ts-rs`) and 34 real Tauri 2 Desktop E2E tests.
+- **AI Agent Workbench (Prompts 011-017):** Fixed Claude Code CLI routing, OpenAI Responses API, dynamic model discovery, prompt caching, extended thinking, Agent-Loop v2 (streaming tools, exact `edit_file`, Plan Mode, checkpoints/rollback, subagents), native ACP Host (`dc-acp`), Streamable HTTP IDE MCP Server (`2025-11-25`) + OAuth MCP Client, parallel Agents in isolated Git worktrees, real `@`-mentions/nested rules/SQLite hybrid search/memory, Next-Edit, Inline-Edit, and live LLM Git workflows.
+- **Languages, Debugger & Polyglot Test Runner (Prompts 018-020, 025):** Rust UTF-16 LSP sync with 18+ Tree-sitter language packs and auto-install LSP registry; rebuilt DAP 1.60 TCP+stdio debugger with child sessions and SHA-256 adapter registry; polyglot Test Runner (`pytest`/unittest, JUnit Maven/Gradle, `go test -json`, `.NET`, PHPUnit) with coverage and structured `run_tests` agent test loop.
+- **Editor Performance, Accessibility, Vim & Architecture (Prompts 021, 022, 024):** Enforced 1.0 IPC/keystroke and 0 full-text IPC budgets, 4-tier Large-File mode (100 MB edit+save in 81 ms, 50 MB single-line virtualization), synchronized screenreader model, `.editorconfig` tab widths, Bidi/Trojan-Source warnings, Rust-backed Vim mode, modularized God-Files (`boundaries:check` 142 legacy cap), and `1.48 MB` IDE initial bundle with 0 warnings across all 5 apps.
+- **Release Trust, Remote Workspaces, WASM Extensions, Live Share, i18n & Onboarding (Prompts 023, 026-030):** Minisign/Ed25519 Auto-Updater + scrubbed Crash Reports + CycloneDX 1.5 SBOM; headless `dc-server` Remote Workspaces (SSH, Dev Containers, WSL); `wasmtime` WASM Component Model Extension Host (WIT v1) + static SHA-256 registry + `dc ext` CLI; Rust-to-Rust CRDT Live Share with ChaCha20-Poly1305 E2EE/TLS & self-hostable `dc-collab-relay`; runtime EN/DE i18n (621 keys + native OS menus), secret-free Settings Sync (JSON/Folder/Git + 3-way Diff), 5-step Onboarding Wizard, and Prompt 030 Acceptance Gate & Benchmarks.
+
 ## [1.0.0] - 2026-12-10
 
 First beta-ready cross-platform release of **Dev Commander** - a native AI agent workbench and software development IDE built on **Tauri 2**, **Rust (Edition 2024)**, **Angular 22 (zoneless)**, **GuiExpert Table**, and a Rust-backed **Super-Editor** (`crates/dc-editor-core`).

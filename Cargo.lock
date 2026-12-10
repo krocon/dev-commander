@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "dc-acp"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "agent-client-protocol",
  "dc-ai",
@@ -977,7 +977,7 @@ dependencies = [
 
 [[package]]
 name = "dc-ai"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "dc-git",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "dc-arch"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "dc-index",
@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "dc-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "dc-ext",
@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "dc-collab"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "dc-collab-relay",
@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "dc-collab-relay"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "futures-util",
@@ -1069,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "dc-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -1090,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "dc-debug"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "flate2",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "dc-devtools"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "futures-util",
@@ -1123,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "dc-diff"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "serde",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "dc-docker"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "reqwest 0.12.28",
@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "dc-editor-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chardetng",
  "dc-core",
@@ -1180,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "dc-ext"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "dc-editor-core",
@@ -1204,7 +1204,7 @@ dependencies = [
 
 [[package]]
 name = "dc-git"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "regex",
@@ -1216,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "dc-http"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "regex",
@@ -1230,7 +1230,7 @@ dependencies = [
 
 [[package]]
 name = "dc-index"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "dc-editor-core",
@@ -1257,7 +1257,7 @@ dependencies = [
 
 [[package]]
 name = "dc-k8s"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "serde",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "dc-lsp"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "dc-editor-core",
@@ -1292,7 +1292,7 @@ dependencies = [
 
 [[package]]
 name = "dc-mcp"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "futures-util",
@@ -1308,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "dc-profile"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "futures-util",
@@ -1322,7 +1322,7 @@ dependencies = [
 
 [[package]]
 name = "dc-remote"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "dc-core",
@@ -1336,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "dc-remote-server"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "dc-acp",
@@ -1358,7 +1358,7 @@ dependencies = [
 
 [[package]]
 name = "dc-shell"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "libc",
@@ -1371,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "dc-sql"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "rusqlite",
@@ -1385,7 +1385,7 @@ dependencies = [
 
 [[package]]
 name = "dc-tauri-bridge"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-ai",
  "dc-core",
@@ -1403,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "dc-test"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-arch",
  "dc-core",
@@ -1453,7 +1453,7 @@ dependencies = [
 
 [[package]]
 name = "dev-commander-file-compare"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "dc-diff",
@@ -1469,7 +1469,7 @@ dependencies = [
 
 [[package]]
 name = "dev-commander-git-browser"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "dc-diff",
@@ -1485,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "dev-commander-ide"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-acp",
  "dc-ai",
@@ -1525,7 +1525,7 @@ dependencies = [
 
 [[package]]
 name = "dev-commander-shell"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "dc-shell",
@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "dev-commander-super-editor"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dc-core",
  "dc-editor-core",

@@ -1,6 +1,6 @@
 {
   "name": "@dev-commander/ide-workbench",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "IDE Workbench panels (Project Explorer, Structure, Search, npm/pnpm, Docker, SQL, AI, Settings)",
   "license": "MIT",
   "private": true,

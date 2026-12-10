@@ -42,11 +42,13 @@ test('extractReleaseNotesForVersion extracts ONLY the requested version from CHA
   );
 });
 
-test('extractReleaseNotesForVersion succeeds against real repository CHANGELOG.md for 1.0.0', () => {
+test('extractReleaseNotesForVersion succeeds against real repository CHANGELOG.md for workspace version', () => {
   const repoRoot = path.resolve(import.meta.dirname, '..');
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const changelog = fs.readFileSync(path.join(repoRoot, 'CHANGELOG.md'), 'utf8');
-  const notes = extractReleaseNotesForVersion(changelog, '1.0.0');
-  assert.match(notes, /^## \[1\.0\.0\]/);
+  const notes = extractReleaseNotesForVersion(changelog, rootPkg.version);
+  const escaped = rootPkg.version.replaceAll('.', '\\.');
+  assert.match(notes, new RegExp(`^## \\[${escaped}\\]`));
   assert.doesNotMatch(notes, /^# Changelog/m);
 });
 
@@ -98,10 +100,11 @@ test('buildUpdaterManifest generates Tauri v2 latest.json for all signed platfor
 
 test('generateCycloneDxSbom produces valid CycloneDX 1.5 JSON for Cargo.lock and pnpm-lock.yaml', () => {
   const repoRoot = path.resolve(import.meta.dirname, '..');
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const sbom = generateCycloneDxSbom(repoRoot, '2026-12-09T16:00:00Z');
   assert.equal(sbom.bomFormat, 'CycloneDX');
   assert.equal(sbom.specVersion, '1.5');
-  assert.equal(sbom.metadata.component.version, '1.0.0');
+  assert.equal(sbom.metadata.component.version, rootPkg.version);
   assert.ok(sbom.components.some((c) => c.purl.startsWith('pkg:cargo/')));
   assert.ok(sbom.components.some((c) => c.purl.startsWith('pkg:npm/')));
 });
