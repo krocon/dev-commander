@@ -12,6 +12,7 @@ pub mod credentials;
 pub mod git_workflows;
 pub mod inline_completion;
 pub mod live_workflows;
+pub mod local_models;
 pub mod mcp;
 pub mod memory;
 pub mod mentions;
@@ -32,6 +33,7 @@ pub use catalog::{
     parse_anthropic_models_response, parse_gemini_models_response, parse_ollama_tags_response,
     parse_openai_models_response,
 };
+pub use local_models::{LocalAiModelInfo, probe_local_ai_runtimes};
 
 pub use git_workflows::{
     CommitStyleAnalysis, DEFAULT_GIT_DIFF_MAX_TOKENS, GitBranchReviewResult,

@@ -3,300 +3,587 @@ use tauri::{AppHandle, Emitter, Runtime};
 
 pub const MENU_ACTION_EVENT: &str = "dc://menu-action";
 
+/// Supported native OS menu bar locales.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuLocale {
+    En,
+    De,
+}
+
+impl MenuLocale {
+    pub fn from_tag(tag: &str) -> Self {
+        match dc_core::normalize_locale_tag(tag) {
+            "de" => Self::De,
+            _ => Self::En,
+        }
+    }
+}
+
 struct MenuItemSpec {
     action_id: &'static str,
-    label: &'static str,
+    label_en: &'static str,
+    label_de: &'static str,
     accelerator: Option<&'static str>,
 }
 
+impl MenuItemSpec {
+    const fn label(&self, locale: MenuLocale) -> &'static str {
+        match locale {
+            MenuLocale::En => self.label_en,
+            MenuLocale::De => self.label_de,
+        }
+    }
+}
+
 struct MenuSpec {
-    title: &'static str,
+    title_en: &'static str,
+    title_de: &'static str,
     include_native_edit_clipboard: bool,
     items: &'static [MenuItemSpec],
 }
 
+impl MenuSpec {
+    const fn title(&self, locale: MenuLocale) -> &'static str {
+        match locale {
+            MenuLocale::En => self.title_en,
+            MenuLocale::De => self.title_de,
+        }
+    }
+}
+
 const fn item(
     action_id: &'static str,
-    label: &'static str,
+    label_en: &'static str,
+    label_de: &'static str,
     accelerator: Option<&'static str>,
 ) -> MenuItemSpec {
     MenuItemSpec {
         action_id,
-        label,
+        label_en,
+        label_de,
         accelerator,
     }
 }
 
 const APP_MENUS: &[MenuSpec] = &[
     MenuSpec {
-        title: "File",
+        title_en: "File",
+        title_de: "Datei",
         include_native_edit_clipboard: false,
         items: &[
-            item("file.new", "New...", Some("CmdOrCtrl+N")),
-            item("file.open", "Open...", Some("CmdOrCtrl+O")),
-            item("file.attachProject", "Attach Project...", None),
-            item("file.saveAll", "Save All", Some("CmdOrCtrl+S")),
-            item("file.saveAs", "Save As...", Some("CmdOrCtrl+Shift+S")),
+            item("file.new", "New...", "Neu...", Some("CmdOrCtrl+N")),
+            item("file.open", "Open...", "Öffnen...", Some("CmdOrCtrl+O")),
+            item(
+                "file.attachProject",
+                "Attach Project...",
+                "Projekt anhängen...",
+                None,
+            ),
+            item(
+                "file.saveAll",
+                "Save All",
+                "Alle speichern",
+                Some("CmdOrCtrl+S"),
+            ),
+            item(
+                "file.saveAs",
+                "Save As...",
+                "Speichern unter...",
+                Some("CmdOrCtrl+Shift+S"),
+            ),
             item(
                 "file.reloadAllFromDisk",
                 "Reload All from Disk",
+                "Alle von Festplatte neu laden",
                 Some("CmdOrCtrl+Alt+Y"),
             ),
-            item("file.closeProject", "Close Project", None),
-            item("file.closeOtherProjects", "Close Other Projects", None),
-            item("file.closeAllProjects", "Close All Projects", None),
-            item("file.renameProject", "Rename Project...", None),
-            item("file.localHistory", "Local History", None),
-            item("file.settings", "Settings...", Some("CmdOrCtrl+,")),
+            item(
+                "file.closeProject",
+                "Close Project",
+                "Projekt schließen",
+                None,
+            ),
+            item(
+                "file.closeOtherProjects",
+                "Close Other Projects",
+                "Andere Projekte schließen",
+                None,
+            ),
+            item(
+                "file.closeAllProjects",
+                "Close All Projects",
+                "Alle Projekte schließen",
+                None,
+            ),
+            item(
+                "file.renameProject",
+                "Rename Project...",
+                "Projekt umbenennen...",
+                None,
+            ),
+            item(
+                "file.localHistory",
+                "Local History",
+                "Lokaler Verlauf",
+                None,
+            ),
+            item(
+                "file.settingsSync",
+                "Settings Sync & Profiles...",
+                "Einstellungs-Sync & Profile...",
+                None,
+            ),
+            item(
+                "file.settings",
+                "Settings...",
+                "Einstellungen...",
+                Some("CmdOrCtrl+,"),
+            ),
         ],
     },
     MenuSpec {
-        title: "Edit",
+        title_en: "Edit",
+        title_de: "Bearbeiten",
         include_native_edit_clipboard: true,
         items: &[
-            item("edit.undo", "Undo", Some("CmdOrCtrl+Z")),
-            item("edit.redo", "Redo", Some("CmdOrCtrl+Shift+Z")),
-            item("edit.find", "Find...", Some("CmdOrCtrl+F")),
-            item("edit.replace", "Replace...", Some("CmdOrCtrl+R")),
+            item("edit.undo", "Undo", "Rückgängig", Some("CmdOrCtrl+Z")),
+            item(
+                "edit.redo",
+                "Redo",
+                "Wiederholen",
+                Some("CmdOrCtrl+Shift+Z"),
+            ),
+            item("edit.find", "Find...", "Suchen...", Some("CmdOrCtrl+F")),
+            item(
+                "edit.replace",
+                "Replace...",
+                "Ersetzen...",
+                Some("CmdOrCtrl+R"),
+            ),
             item(
                 "edit.findInFiles",
                 "Find in Files...",
+                "In Dateien suchen...",
                 Some("CmdOrCtrl+Shift+F"),
             ),
             item(
                 "edit.replaceInFiles",
                 "Replace in Files...",
+                "In Dateien ersetzen...",
                 Some("CmdOrCtrl+Shift+R"),
             ),
             item(
                 "edit.duplicateLine",
                 "Duplicate Line or Selection",
+                "Zeile oder Auswahl duplizieren",
                 Some("CmdOrCtrl+D"),
             ),
-            item("edit.joinLines", "Join Lines", Some("Ctrl+Shift+J")),
-            item("edit.toggleCase", "Toggle Case", Some("CmdOrCtrl+Shift+U")),
-            item("edit.sortLines", "Sort Lines", None),
+            item(
+                "edit.joinLines",
+                "Join Lines",
+                "Zeilen zusammenführen",
+                Some("Ctrl+Shift+J"),
+            ),
+            item(
+                "edit.toggleCase",
+                "Toggle Case",
+                "Groß-/Kleinschreibung wechseln",
+                Some("CmdOrCtrl+Shift+U"),
+            ),
+            item("edit.sortLines", "Sort Lines", "Zeilen sortieren", None),
         ],
     },
     MenuSpec {
-        title: "View",
+        title_en: "View",
+        title_de: "Ansicht",
         include_native_edit_clipboard: false,
         items: &[
             item(
                 "view.commandPalette",
                 "Search Everywhere / Command Palette...",
+                "Überall suchen / Befehlspalette...",
                 Some("CmdOrCtrl+Shift+P"),
             ),
             item(
                 "view.toggleProject",
                 "Toggle Project Tool Window",
+                "Projekt-Werkzeugfenster umschalten",
                 Some("CmdOrCtrl+1"),
             ),
             item(
                 "view.toggleBottomPanel",
                 "Toggle Bottom Tool Window",
+                "Unteres Werkzeugfenster umschalten",
                 Some("Shift+Escape"),
             ),
-            item("view.toggleTerminal", "Toggle Terminal", Some("Alt+F12")),
-            item("view.toggleGit", "Toggle Git", Some("CmdOrCtrl+9")),
-            item("view.splitRight", "Split Right", Some("CmdOrCtrl+\\")),
-            item("view.splitDown", "Split Down", None),
+            item(
+                "view.toggleTerminal",
+                "Toggle Terminal",
+                "Terminal umschalten",
+                Some("Alt+F12"),
+            ),
+            item(
+                "view.toggleGit",
+                "Toggle Git",
+                "Git umschalten",
+                Some("CmdOrCtrl+9"),
+            ),
+            item(
+                "view.splitRight",
+                "Split Right",
+                "Nach rechts teilen",
+                Some("CmdOrCtrl+\\"),
+            ),
+            item("view.splitDown", "Split Down", "Nach unten teilen", None),
         ],
     },
     MenuSpec {
-        title: "Navigate",
+        title_en: "Navigate",
+        title_de: "Navigieren",
         include_native_edit_clipboard: false,
         items: &[
             item(
                 "navigate.goToFile",
                 "Go to File...",
+                "Gehe zu Datei...",
                 Some("CmdOrCtrl+Shift+O"),
             ),
             item(
                 "navigate.goToSymbol",
                 "Go to Symbol...",
+                "Gehe zu Symbol...",
                 Some("CmdOrCtrl+Alt+O"),
             ),
             item(
                 "navigate.goToLine",
                 "Go to Line:Column...",
+                "Gehe zu Zeile:Spalte...",
                 Some("CmdOrCtrl+L"),
             ),
             item(
                 "navigate.recentFiles",
                 "Recent Files...",
+                "Zuletzt geöffnete Dateien...",
                 Some("CmdOrCtrl+E"),
             ),
         ],
     },
     MenuSpec {
-        title: "Code",
+        title_en: "Code",
+        title_de: "Quelltext",
         include_native_edit_clipboard: false,
         items: &[
-            item("code.generate", "Generate...", Some("Ctrl+Enter")),
-            item("code.generateWithAi", "Generate Code with AI...", None),
-            item("code.completion", "Code Completion", Some("Ctrl+Space")),
+            item(
+                "code.generate",
+                "Generate...",
+                "Generieren...",
+                Some("Ctrl+Enter"),
+            ),
+            item(
+                "code.generateWithAi",
+                "Generate Code with AI...",
+                "Code mit KI generieren...",
+                None,
+            ),
+            item(
+                "code.completion",
+                "Code Completion",
+                "Code-Vervollständigung",
+                Some("Ctrl+Space"),
+            ),
             item(
                 "code.smartCompletion",
                 "Code Completion: Type-Matching",
+                "Code-Vervollständigung: Typ-Passend",
                 Some("Ctrl+Shift+Space"),
             ),
             item(
                 "code.completeStatement",
                 "Complete Current Statement",
+                "Aktuelle Anweisung vervollständigen",
                 Some("CmdOrCtrl+Shift+Enter"),
             ),
-            item("code.hippieCompletion", "Cyclic Expand Word", Some("Alt+/")),
+            item(
+                "code.hippieCompletion",
+                "Cyclic Expand Word",
+                "Wort zyklisch vervollständigen",
+                Some("Alt+/"),
+            ),
             item(
                 "code.hippieCompletionBackward",
                 "Cyclic Expand Word (Backward)",
+                "Wort zyklisch vervollständigen (Rückwärts)",
                 Some("Alt+Shift+/"),
             ),
             item(
                 "code.lineComment",
                 "Comment with Line Comment",
+                "Mit Zeilenkommentar auskommentieren",
                 Some("CmdOrCtrl+/"),
             ),
             item(
                 "code.blockComment",
                 "Comment with Block Comment",
+                "Mit Blockkommentar auskommentieren",
                 Some("CmdOrCtrl+Alt+/"),
             ),
-            item("code.reformat", "Reformat Code", Some("CmdOrCtrl+Alt+L")),
+            item(
+                "code.reformat",
+                "Reformat Code",
+                "Code neu formatieren",
+                Some("CmdOrCtrl+Alt+L"),
+            ),
             item(
                 "code.optimizeImports",
                 "Optimize Imports",
+                "Importe optimieren",
                 Some("Ctrl+Alt+O"),
             ),
             item(
                 "code.folding.collapse",
                 "Collapse Fold",
+                "Codeblock einklappen",
                 Some("CmdOrCtrl+Alt+["),
             ),
             item(
                 "code.folding.expand",
                 "Expand Fold",
+                "Codeblock ausklappen",
                 Some("CmdOrCtrl+Alt+]"),
             ),
         ],
     },
     MenuSpec {
-        title: "Refactor",
+        title_en: "Refactor",
+        title_de: "Refaktorisieren",
         include_native_edit_clipboard: false,
         items: &[
-            item("refactor.rename", "Rename...", Some("Shift+F6")),
+            item(
+                "refactor.rename",
+                "Rename...",
+                "Umbenennen...",
+                Some("Shift+F6"),
+            ),
             item(
                 "refactor.extractMethod",
                 "Extract Method...",
+                "Methode extrahieren...",
                 Some("CmdOrCtrl+Alt+M"),
             ),
         ],
     },
     MenuSpec {
-        title: "Build",
+        title_en: "Build",
+        title_de: "Erstellen",
         include_native_edit_clipboard: false,
         items: &[
-            item("build.workspace", "Build Workspace", Some("CmdOrCtrl+F9")),
-            item("build.check", "Run Full Check", None),
+            item(
+                "build.workspace",
+                "Build Workspace",
+                "Workspace erstellen",
+                Some("CmdOrCtrl+F9"),
+            ),
+            item(
+                "build.check",
+                "Run Full Check",
+                "Vollständige Prüfung ausführen",
+                None,
+            ),
         ],
     },
     MenuSpec {
-        title: "Run",
+        title_en: "Run",
+        title_de: "Ausführen",
         include_native_edit_clipboard: false,
         items: &[
             item(
                 "run.runSelected",
                 "Run Selected Configuration",
+                "Ausgewählte Konfiguration ausführen",
                 Some("Ctrl+R"),
             ),
             item(
                 "run.debugSelected",
                 "Debug Selected Configuration",
+                "Ausgewählte Konfiguration debuggen",
                 Some("Ctrl+D"),
             ),
         ],
     },
     MenuSpec {
-        title: "Tools",
+        title_en: "Tools",
+        title_de: "Werkzeuge",
         include_native_edit_clipboard: false,
         items: &[
-            item("tools.openTerminal", "Open Terminal", None),
-            item("tools.dockerExplorer", "Docker & Registry Explorer", None),
-            item("tools.databaseStudio", "Database / SQL Studio", None),
+            item(
+                "tools.openTerminal",
+                "Open Terminal",
+                "Terminal öffnen",
+                None,
+            ),
+            item(
+                "tools.dockerExplorer",
+                "Docker & Registry Explorer",
+                "Docker- & Registry-Explorer",
+                None,
+            ),
+            item(
+                "tools.databaseStudio",
+                "Database / SQL Studio",
+                "Datenbank- / SQL-Studio",
+                None,
+            ),
         ],
     },
     MenuSpec {
-        title: "Git",
+        title_en: "Git",
+        title_de: "Git",
         include_native_edit_clipboard: false,
         items: &[
-            item("git.commit", "Commit...", Some("CmdOrCtrl+K")),
-            item("git.push", "Push...", Some("CmdOrCtrl+Shift+K")),
-            item("git.updateProject", "Update Project", Some("CmdOrCtrl+T")),
-            item("git.pull", "Pull...", None),
-            item("git.fetch", "Fetch", None),
-            item("git.branches", "Branches...", None),
-            item("git.newBranch", "New Branch...", Some("CmdOrCtrl+Alt+N")),
-            item("git.newWorktree", "New Worktree...", None),
-            item("git.showLog", "Show Git Log", None),
+            item("git.commit", "Commit...", "Commit...", Some("CmdOrCtrl+K")),
+            item("git.push", "Push...", "Push...", Some("CmdOrCtrl+Shift+K")),
+            item(
+                "git.updateProject",
+                "Update Project",
+                "Projekt aktualisieren",
+                Some("CmdOrCtrl+T"),
+            ),
+            item("git.pull", "Pull...", "Pull...", None),
+            item("git.fetch", "Fetch", "Abrufen (Fetch)", None),
+            item("git.branches", "Branches...", "Branches...", None),
+            item(
+                "git.newBranch",
+                "New Branch...",
+                "Neuer Branch...",
+                Some("CmdOrCtrl+Alt+N"),
+            ),
+            item(
+                "git.newWorktree",
+                "New Worktree...",
+                "Neuer Worktree...",
+                None,
+            ),
+            item(
+                "git.showLog",
+                "Show Git Log",
+                "Git-Protokoll anzeigen",
+                None,
+            ),
             item(
                 "git.vcsOperationsPopup",
                 "VCS Operations...",
+                "VCS-Aktionen...",
                 Some("Ctrl+V"),
             ),
         ],
     },
     MenuSpec {
-        title: "Window",
+        title_en: "Window",
+        title_de: "Fenster",
         include_native_edit_clipboard: false,
-        items: &[item("window.resetLayout", "Restore Default Layout", None)],
+        items: &[item(
+            "window.resetLayout",
+            "Restore Default Layout",
+            "Standardlayout wiederherstellen",
+            None,
+        )],
     },
     MenuSpec {
-        title: "Help",
+        title_en: "Help",
+        title_de: "Hilfe",
         include_native_edit_clipboard: false,
-        items: &[item("help.about", "About Dev Commander", None)],
+        items: &[
+            item(
+                "help.onboarding",
+                "Setup Wizard & Editor Import...",
+                "Einrichtungsassistent & Editor-Import...",
+                None,
+            ),
+            item(
+                "help.about",
+                "About Dev Commander",
+                "Über Dev Commander",
+                None,
+            ),
+        ],
     },
 ];
 
-pub fn build_native_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+pub fn build_native_menu_for_locale<R: Runtime>(
+    app: &AppHandle<R>,
+    locale: MenuLocale,
+) -> tauri::Result<Menu<R>> {
     let mut root = MenuBuilder::new(app);
 
     #[cfg(target_os = "macos")]
     {
-        let settings_item = MenuItemBuilder::with_id("file.settings", "Settings...")
+        let (
+            about_lbl,
+            settings_lbl,
+            services_lbl,
+            hide_lbl,
+            hide_others_lbl,
+            show_all_lbl,
+            quit_lbl,
+        ) = match locale {
+            MenuLocale::En => (
+                "About Dev Commander",
+                "Settings...",
+                "Services",
+                "Hide Dev Commander",
+                "Hide Others",
+                "Show All",
+                "Quit Dev Commander",
+            ),
+            MenuLocale::De => (
+                "Über Dev Commander",
+                "Einstellungen...",
+                "Dienste",
+                "Dev Commander ausblenden",
+                "Andere ausblenden",
+                "Alle einblenden",
+                "Dev Commander beenden",
+            ),
+        };
+        let settings_item = MenuItemBuilder::with_id("file.settings", settings_lbl)
             .accelerator("Cmd+,")
             .build(app)?;
         let app_submenu = SubmenuBuilder::new(app, "Dev Commander")
-            .item(&PredefinedMenuItem::about(
-                app,
-                Some("About Dev Commander"),
-                None,
-            )?)
+            .item(&PredefinedMenuItem::about(app, Some(about_lbl), None)?)
             .separator()
             .item(&settings_item)
             .separator()
-            .item(&PredefinedMenuItem::services(app, Some("Services"))?)
+            .item(&PredefinedMenuItem::services(app, Some(services_lbl))?)
             .separator()
-            .item(&PredefinedMenuItem::hide(app, Some("Hide Dev Commander"))?)
-            .item(&PredefinedMenuItem::hide_others(app, Some("Hide Others"))?)
-            .item(&PredefinedMenuItem::show_all(app, Some("Show All"))?)
+            .item(&PredefinedMenuItem::hide(app, Some(hide_lbl))?)
+            .item(&PredefinedMenuItem::hide_others(
+                app,
+                Some(hide_others_lbl),
+            )?)
+            .item(&PredefinedMenuItem::show_all(app, Some(show_all_lbl))?)
             .separator()
-            .item(&PredefinedMenuItem::quit(app, Some("Quit Dev Commander"))?)
+            .item(&PredefinedMenuItem::quit(app, Some(quit_lbl))?)
             .build()?;
         root = root.item(&app_submenu);
     }
 
+    let (cut_lbl, copy_lbl, paste_lbl, select_all_lbl) = match locale {
+        MenuLocale::En => ("Cut", "Copy", "Paste", "Select All"),
+        MenuLocale::De => ("Ausschneiden", "Kopieren", "Einfügen", "Alles auswählen"),
+    };
+
     for spec in APP_MENUS {
-        let mut submenu = SubmenuBuilder::new(app, spec.title);
+        let mut submenu = SubmenuBuilder::new(app, spec.title(locale));
         if spec.include_native_edit_clipboard {
             submenu = submenu
-                .item(&PredefinedMenuItem::cut(app, Some("Cut"))?)
-                .item(&PredefinedMenuItem::copy(app, Some("Copy"))?)
-                .item(&PredefinedMenuItem::paste(app, Some("Paste"))?)
-                .item(&PredefinedMenuItem::select_all(app, Some("Select All"))?)
+                .item(&PredefinedMenuItem::cut(app, Some(cut_lbl))?)
+                .item(&PredefinedMenuItem::copy(app, Some(copy_lbl))?)
+                .item(&PredefinedMenuItem::paste(app, Some(paste_lbl))?)
+                .item(&PredefinedMenuItem::select_all(app, Some(select_all_lbl))?)
                 .separator();
         }
         for entry in spec.items {
-            let mut builder = MenuItemBuilder::with_id(entry.action_id, entry.label);
+            let mut builder = MenuItemBuilder::with_id(entry.action_id, entry.label(locale));
             if let Some(accel) = entry.accelerator {
                 builder = builder.accelerator(accel);
             }
@@ -320,14 +607,34 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn all_native_menu_action_ids_and_accelerators_are_unique() {
+    fn all_native_menu_action_ids_and_accelerators_are_unique_and_localized_en_de() {
         let mut ids = HashSet::new();
         let mut accels = HashSet::new();
         let mut total_items = 0usize;
+        let mut translated_titles = 0usize;
+        let mut translated_items = 0usize;
 
         for spec in APP_MENUS {
+            assert!(!spec.title(MenuLocale::En).trim().is_empty());
+            assert!(!spec.title(MenuLocale::De).trim().is_empty());
+            if spec.title(MenuLocale::En) != spec.title(MenuLocale::De) {
+                translated_titles += 1;
+            }
             for entry in spec.items {
                 total_items += 1;
+                assert!(
+                    !entry.label(MenuLocale::En).trim().is_empty(),
+                    "Empty EN label for {}",
+                    entry.action_id
+                );
+                assert!(
+                    !entry.label(MenuLocale::De).trim().is_empty(),
+                    "Empty DE label for {}",
+                    entry.action_id
+                );
+                if entry.label(MenuLocale::En) != entry.label(MenuLocale::De) {
+                    translated_items += 1;
+                }
                 assert!(
                     ids.insert(entry.action_id),
                     "Duplicate native menu action_id: {}",
@@ -343,19 +650,23 @@ mod tests {
             }
         }
 
-        assert_eq!(total_items, 67);
+        assert_eq!(total_items, 69);
+        assert!(translated_titles >= 11, "expected German top-level menus");
+        assert!(
+            translated_items >= 60,
+            "expected German menu item translations"
+        );
+        assert!(ids.contains("file.settingsSync"));
+        assert!(ids.contains("help.onboarding"));
         assert!(ids.contains("code.smartCompletion"));
         assert!(ids.contains("code.completeStatement"));
-        assert!(ids.contains("code.hippieCompletion"));
-        assert!(ids.contains("code.hippieCompletionBackward"));
-        assert!(ids.contains("file.closeProject"));
-        assert!(ids.contains("file.closeOtherProjects"));
-        assert!(ids.contains("file.closeAllProjects"));
         assert!(ids.contains("file.saveAs"));
-        assert!(ids.contains("file.renameProject"));
         assert!(accels.contains("CmdOrCtrl+K"));
-        assert!(accels.contains("CmdOrCtrl+Alt+O"));
-        assert!(accels.contains("CmdOrCtrl+Alt+L"));
         assert!(accels.contains("Alt+F12"));
+        assert_eq!(MenuLocale::from_tag("de_DE.UTF-8"), MenuLocale::De);
+        assert_eq!(MenuLocale::from_tag("en-US"), MenuLocale::En);
+        assert_eq!(APP_MENUS[0].title(MenuLocale::De), "Datei");
+        assert_eq!(APP_MENUS[1].title(MenuLocale::De), "Bearbeiten");
+        assert_eq!(APP_MENUS[11].title(MenuLocale::De), "Hilfe");
     }
 }

@@ -648,6 +648,22 @@ export const IDE_IPC_COMMANDS = [
   'ext_registry_install_package',
   'ext_workspace_recommendations',
   'ext_audit_vsix_path',
+  'i18n_detect_os_locale',
+  'i18n_set_native_menu_locale',
+  'settings_sync_get_config',
+  'settings_sync_save_config',
+  'settings_sync_export_profile_json',
+  'settings_sync_export_profile_file',
+  'settings_sync_preview_import_json',
+  'settings_sync_import_profile_json',
+  'settings_sync_import_profile_file',
+  'settings_sync_run',
+  'settings_sync_resolve_conflict',
+  'onboarding_get_state',
+  'onboarding_complete',
+  'onboarding_preview_editor_import',
+  'onboarding_apply_editor_import',
+  'onboarding_save_provider_key',
 ] as const;
 
 export type IdeIpcCommandName = (typeof IDE_IPC_COMMANDS)[number];
@@ -2263,6 +2279,23 @@ export interface DatabaseSchema {
   tables: TableSchema[];
 }
 
+export interface DcError {
+  code: DcErrorCode;
+  message: string;
+  path?: string | null;
+  messageKey?: string | null;
+  params?: Record<string, string>;
+}
+
+export type DcErrorCode =
+  | 'notFound'
+  | 'permissionDenied'
+  | 'invalidPath'
+  | 'invalidInput'
+  | 'ioError'
+  | 'cancelled'
+  | 'internal';
+
 export interface DeadCodeIssue {
   kind: DeadCodeIssueKind;
   relPath: string;
@@ -2487,6 +2520,14 @@ export interface DetectedDebugAdapter {
   adapterId?: string | null;
   version?: string | null;
   description?: string | null;
+}
+
+export interface DetectedExternalEditor {
+  editor: OnboardingSourceEditor;
+  displayName: string;
+  installed: boolean;
+  configDir?: string | null;
+  detectedCategories: string[];
 }
 
 export interface DetectedFramework {
@@ -4195,6 +4236,12 @@ export interface LiveAgentSessionResult {
   checkpoints: AgentCheckpoint[];
 }
 
+export interface LocalAiModelInfo {
+  runtime: string;
+  endpoint: string;
+  modelId: string;
+}
+
 export interface LocalFimModelInfo {
   name: string;
   family: string;
@@ -5172,6 +5219,108 @@ export interface NextEditResponse {
   latencyMs: number;
 }
 
+export interface OnboardingAcpAgentSummary {
+  id: string;
+  name: string;
+  installed: boolean;
+  command?: string | null;
+}
+
+export interface OnboardingCompleteRequest {
+  locale: string;
+  keymapProfile?: string | null;
+}
+
+export interface OnboardingImportApplyRequest {
+  editor: OnboardingSourceEditor;
+  sourceDir?: string | null;
+  workspaceRoot?: string | null;
+  selectedCategories: string[];
+}
+
+export interface OnboardingImportApplyResult {
+  editor: OnboardingSourceEditor;
+  appliedCategories: string[];
+  settingsApplied: number;
+  keybindingsImported: number;
+  snippetsImported: number;
+  mcpServersImported: number;
+  rulesImported: number;
+  secretsStripped: number;
+  skippedItemsCount: number;
+}
+
+export interface OnboardingImportPreview {
+  editor: OnboardingSourceEditor;
+  displayName: string;
+  found: boolean;
+  sourceDir?: string | null;
+  recommendedKeymapProfile: string;
+  mappedSettings: OnboardingMappedSettings;
+  willImport: OnboardingPreviewItem[];
+  willNotImport: OnboardingSkippedItem[];
+  keybindingsCount: number;
+  snippetsCount: number;
+  mcpServers: OnboardingMcpServerPreview[];
+  rules: OnboardingRulePreview[];
+}
+
+export interface OnboardingMappedSettings {
+  themeName?: string | null;
+  mappedThemeId?: string | null;
+  fontSize?: number | null;
+  tabSize?: number | null;
+  insertSpaces?: boolean | null;
+  wordWrap?: boolean | null;
+  vimMode?: boolean | null;
+}
+
+export interface OnboardingMcpServerPreview {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  url?: string | null;
+  strippedSecretEnvCount: number;
+}
+
+export interface OnboardingPreviewItem {
+  id: string;
+  category: string;
+  titleKey: string;
+  detail: string;
+  itemCount: number;
+  selected: boolean;
+}
+
+export interface OnboardingRulePreview {
+  id: string;
+  title: string;
+  sourceFile: string;
+  globs: string[];
+  contentChars: number;
+}
+
+export interface OnboardingSkippedItem {
+  category: string;
+  reasonKey: string;
+  detail: string;
+  itemCount: number;
+}
+
+export type OnboardingSourceEditor = 'vsCode' | 'cursor' | 'jetBrains' | 'zed';
+
+export interface OnboardingStateDto {
+  osLocale: string;
+  savedLocale: string;
+  effectiveLocale: string;
+  onboardingCompleted: boolean;
+  detectedEditors: DetectedExternalEditor[];
+  localModels: LocalAiModelInfo[];
+  detectedAcpAgents: OnboardingAcpAgentSummary[];
+  providerStatuses: ProviderCredentialStatus[];
+}
+
 export interface OpId {
   clock: number;
   site: number;
@@ -5890,6 +6039,16 @@ export interface SessionReviewDiff {
   totalHunkCount: number;
 }
 
+export interface SettingsSyncConfig {
+  mode: SyncBackendMode;
+  folderPath?: string | null;
+  gitRepoUrl?: string | null;
+  gitBranch: string;
+  deviceLabel?: string | null;
+  lastSyncAtMs?: number | null;
+  lastSyncHash?: string | null;
+}
+
 export interface SftpEntry {
   name: string;
   path: string;
@@ -6145,6 +6304,89 @@ export interface SymbolQueryHit {
   column: number;
   exported: boolean;
   score: number;
+}
+
+export type SyncBackendMode = 'disabled' | 'folder' | 'git';
+
+export interface SyncConflictPayload {
+  localJson: string;
+  remoteJson: string;
+  baseJson?: string | null;
+  changedSections: string[];
+  remoteLabel: string;
+}
+
+export type SyncConflictResolution = 'useLocal' | 'useRemote' | 'useMerged';
+
+export interface SyncExportResult {
+  json: string;
+  contentHash: string;
+  writtenPath?: string | null;
+  secretAudit: SyncSecretStripReport;
+  snippetCount: number;
+  extensionProfileCount: number;
+  aiProviderCount: number;
+}
+
+export interface SyncImportPreview {
+  schemaVersion: number;
+  deviceLabel: string;
+  locale: string;
+  changedSections: string[];
+  snippetCount: number;
+  aiProviderCount: number;
+  keymapOverrideCount: number;
+  secretAudit: SyncSecretStripReport;
+}
+
+export interface SyncImportResult {
+  appliedSections: string[];
+  snippetCount: number;
+  aiProviderCount: number;
+  secretAudit: SyncSecretStripReport;
+  effectiveLocale: string;
+}
+
+export type SyncOutcomeStatus = 'upToDate' | 'pushed' | 'pulled' | 'conflict';
+
+export interface SyncRunOutcome {
+  status: SyncOutcomeStatus;
+  messageKey: string;
+  changedSections: string[];
+  secretAudit: SyncSecretStripReport;
+  conflict?: SyncConflictPayload | null;
+  config: SettingsSyncConfig;
+}
+
+export interface SyncSecretStripReport {
+  strippedCount: number;
+  strippedPaths: string[];
+}
+
+export interface SyncedAiProviderEntry {
+  id: string;
+  kind: string;
+  displayName: string;
+  baseUrl?: string | null;
+  defaultModel?: string | null;
+  enabled: boolean;
+  maxTokens?: number | null;
+  promptCaching: boolean;
+}
+
+export interface SyncedExtensionsSnapshot {
+  activeProfileId: string;
+  enabledByProfile: Record<string, string[]>;
+  disabledByProfile: Record<string, string[]>;
+}
+
+export interface SyncedSnippetEntry {
+  trigger: string;
+  description: string;
+  languages: string[];
+  body: string;
+  source: string;
+  enabled: boolean;
 }
 
 export interface TableSchema {

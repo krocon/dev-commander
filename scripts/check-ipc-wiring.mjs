@@ -329,6 +329,15 @@ const DANGEROUS_COMMANDS = new Set([
   'git_pr_approve',
   'git_pr_merge',
   'git_create_gist',
+  // Settings Sync & Onboarding (Prompt 029)
+  'settings_sync_save_config',
+  'settings_sync_export_profile_file',
+  'settings_sync_import_profile_json',
+  'settings_sync_import_profile_file',
+  'settings_sync_run',
+  'settings_sync_resolve_conflict',
+  'onboarding_apply_editor_import',
+  'onboarding_save_provider_key',
 ]);
 
 const TRUST_MANAGEMENT_COMMANDS = new Set([
@@ -930,6 +939,22 @@ function main() {
         'allow-collab-terminal-write',
         'allow-collab-share-agent-session',
         'allow-collab-list-shared-agent-sessions',
+        'allow-i18n-detect-os-locale',
+        'allow-i18n-set-native-menu-locale',
+        'allow-settings-sync-get-config',
+        'allow-settings-sync-save-config',
+        'allow-settings-sync-export-profile-json',
+        'allow-settings-sync-export-profile-file',
+        'allow-settings-sync-preview-import-json',
+        'allow-settings-sync-import-profile-json',
+        'allow-settings-sync-import-profile-file',
+        'allow-settings-sync-run',
+        'allow-settings-sync-resolve-conflict',
+        'allow-onboarding-get-state',
+        'allow-onboarding-complete',
+        'allow-onboarding-preview-editor-import',
+        'allow-onboarding-apply-editor-import',
+        'allow-onboarding-save-provider-key',
       ];
       for (const forbidden of forbiddenInDetached) {
         if (detachedRaw.includes(`"${forbidden}"`)) {

@@ -42,6 +42,9 @@ mod remote_routing;
 mod remote_trust_tests;
 mod session_commands;
 mod sql_docker_commands;
+mod sync_onboarding_commands;
+#[cfg(test)]
+mod sync_onboarding_trust_tests;
 pub mod test_runner_helpers;
 mod trust;
 mod wave2_commands;
@@ -60,6 +63,9 @@ pub mod ipc_dtos {
     pub use crate::platform_wave4_commands::WasmSecurityProbeResult;
     pub use crate::release_commands::build_release_ipc_fixture;
     pub use crate::remote_commands::{remote_ipc_golden_fixtures, remote_ipc_ts_declarations};
+    pub use crate::sync_onboarding_commands::{
+        sync_onboarding_ipc_golden_fixtures, sync_onboarding_ipc_ts_declarations,
+    };
 }
 
 pub fn run() {
@@ -74,14 +80,20 @@ pub fn run() {
         .manage(wave2_commands::IdeCliLaunchState::from_env())
         .setup(|app| {
             let boot_start = std::time::Instant::now();
-            let native_menu = menu::build_native_menu(app.handle())?;
+            let app_cfg_dir = commands::app_config_dir();
+            let startup_locale = dc_core::load_appearance_settings(&app_cfg_dir)
+                .map(|s| dc_core::resolve_effective_locale(&s.locale))
+                .unwrap_or_else(|_| dc_core::detect_system_locale());
+            let native_menu = menu::build_native_menu_for_locale(
+                app.handle(),
+                menu::MenuLocale::from_tag(&startup_locale),
+            )?;
             app.set_menu(native_menu)?;
             webview_windows::create_main_window(app.handle())?;
             #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
             e2e_harness::start_loopback_server(app.handle().clone())?;
             let menu_ms = boot_start.elapsed().as_secs_f64() * 1000.0;
             let state = app.state::<commands::BackendState>();
-            let app_cfg_dir = commands::app_config_dir();
             state.lsp.set_config_dir(app_cfg_dir.clone());
             let _ = dc_ext::sync_language_packs_into_registry(&app_cfg_dir);
             test_runner_helpers::sync_language_pack_test_runners();
@@ -767,6 +779,22 @@ pub fn run() {
             extension_host_commands::ext_registry_install_package,
             extension_host_commands::ext_workspace_recommendations,
             extension_host_commands::ext_audit_vsix_path,
+            sync_onboarding_commands::i18n_detect_os_locale,
+            sync_onboarding_commands::i18n_set_native_menu_locale,
+            sync_onboarding_commands::settings_sync_get_config,
+            sync_onboarding_commands::settings_sync_save_config,
+            sync_onboarding_commands::settings_sync_export_profile_json,
+            sync_onboarding_commands::settings_sync_export_profile_file,
+            sync_onboarding_commands::settings_sync_preview_import_json,
+            sync_onboarding_commands::settings_sync_import_profile_json,
+            sync_onboarding_commands::settings_sync_import_profile_file,
+            sync_onboarding_commands::settings_sync_run,
+            sync_onboarding_commands::settings_sync_resolve_conflict,
+            sync_onboarding_commands::onboarding_get_state,
+            sync_onboarding_commands::onboarding_complete,
+            sync_onboarding_commands::onboarding_preview_editor_import,
+            sync_onboarding_commands::onboarding_apply_editor_import,
+            sync_onboarding_commands::onboarding_save_provider_key,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

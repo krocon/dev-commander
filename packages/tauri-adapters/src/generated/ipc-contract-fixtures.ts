@@ -164,6 +164,10 @@ import type {
   ExtensionHostSnapshot,
   StaticRegistryIndex,
   VsixCompatibilityReport,
+  SettingsSyncConfig,
+  SyncRunOutcome,
+  OnboardingStateDto,
+  OnboardingImportPreview,
 } from './ipc-types';
 
 export interface RustIpcContractFixtures {
@@ -353,6 +357,12 @@ export interface RustIpcContractFixtures {
     sharedTerminal: CollabSharedTerminalInfo;
     sharedAgent: CollabSharedAgentSession;
     guestJoinResult: CollabGuestJoinResult;
+  };
+  syncOnboarding: {
+    syncConfig: SettingsSyncConfig;
+    syncRunOutcome: SyncRunOutcome;
+    onboardingState: OnboardingStateDto;
+    onboardingPreview: OnboardingImportPreview;
   };
   requests: {
     launchConfiguration: LaunchConfiguration;
@@ -3550,6 +3560,60 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       requestId: 'req-1',
       roomId: 'dc-room-001',
       mode: 'relay',
+    },
+  },
+  syncOnboarding: {
+    syncConfig: {
+      mode: 'folder',
+      folderPath: '/Users/dev/Sync/dev-commander',
+      gitBranch: 'main',
+      deviceLabel: 'MacBook',
+      lastSyncAtMs: 1765300000000,
+      lastSyncHash: 'abc123',
+    },
+    syncRunOutcome: {
+      status: 'upToDate',
+      messageKey: 'settingsSync.status.upToDate',
+      changedSections: [],
+      secretAudit: {
+        strippedCount: 0,
+        strippedPaths: [],
+      },
+      config: {
+        mode: 'disabled',
+        gitBranch: 'main',
+      },
+    },
+    onboardingState: {
+      osLocale: 'de',
+      savedLocale: 'auto',
+      effectiveLocale: 'de',
+      onboardingCompleted: false,
+      detectedEditors: [
+        {
+          editor: 'vsCode',
+          displayName: 'VS Code',
+          installed: false,
+          detectedCategories: [],
+        },
+      ],
+      localModels: [],
+      detectedAcpAgents: [],
+      providerStatuses: [],
+    },
+    onboardingPreview: {
+      editor: 'cursor',
+      displayName: 'Cursor',
+      found: true,
+      sourceDir: '/tmp/cursor',
+      recommendedKeymapProfile: 'vscode',
+      mappedSettings: {},
+      willImport: [],
+      willNotImport: [],
+      keybindingsCount: 0,
+      snippetsCount: 0,
+      mcpServers: [],
+      rules: [],
     },
   },
   requests: {
