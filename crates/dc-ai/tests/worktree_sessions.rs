@@ -1075,3 +1075,52 @@ fn review_accept_markers_binary_reject_and_symlink_hygiene() {
         assert_eq!(err.code, DcErrorCode::InvalidPath);
     }
 }
+
+#[test]
+fn concurrent_save_and_list_never_clobbers_completed_session_into_interrupted() {
+    let (repo_dir, _repo) = init_test_repo();
+    let store_dir = TempDir::new().expect("store dir");
+    let store = MultiSessionStore::new(store_dir.path());
+
+    let ids = ["sess-conc-1", "sess-conc-2", "sess-conc-3", "sess-conc-4"];
+    for id in ids {
+        let running = make_managed_session(
+            id,
+            repo_dir.path(),
+            repo_dir.path(),
+            ManagedSessionStatus::Running,
+        );
+        store.save_session(&running).expect("seed running");
+    }
+
+    let ws_root = repo_dir.path().to_path_buf();
+    let dir_path = store_dir.path().to_path_buf();
+    std::thread::scope(|scope| {
+        for id in ids {
+            let ws = ws_root.clone();
+            let dir = dir_path.clone();
+            scope.spawn(move || {
+                let s = MultiSessionStore::new(&dir);
+                for _ in 0..10 {
+                    let completed =
+                        make_managed_session(id, &ws, &ws, ManagedSessionStatus::Completed);
+                    s.save_session(&completed).expect("save completed");
+                }
+            });
+        }
+    });
+
+    let empty_active = HashSet::new();
+    let summaries = store
+        .list_sessions(repo_dir.path(), false, &empty_active)
+        .expect("list after concurrent completions");
+    assert_eq!(summaries.len(), ids.len());
+    for id in ids {
+        let item = summaries.iter().find(|s| s.id == id).expect("summary");
+        assert_eq!(
+            item.status,
+            ManagedSessionStatus::Completed,
+            "session {id} must remain Completed and never be clobbered to Interrupted"
+        );
+    }
+}

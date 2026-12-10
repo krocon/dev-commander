@@ -11,7 +11,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+fn multi_session_store_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 const HUB_INDEX_FILE_NAME: &str = "index.json";
 const HUB_SETTINGS_FILE_NAME: &str = "settings.json";
@@ -742,7 +748,7 @@ impl MultiSessionStore {
         Ok(clean)
     }
 
-    pub fn save_session(&self, session: &ManagedAgentSession) -> DcResult<()> {
+    fn save_session_unlocked(&self, session: &ManagedAgentSession) -> DcResult<()> {
         validate_session_id(&session.id)?;
         let ws = Path::new(&session.workspace_root);
         let session_path = self.session_file_path(ws, &session.id)?;
@@ -756,6 +762,13 @@ impl MultiSessionStore {
         summaries.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
         atomic_write_json(&index_path, &summaries)?;
         Ok(())
+    }
+
+    pub fn save_session(&self, session: &ManagedAgentSession) -> DcResult<()> {
+        let _guard = multi_session_store_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.save_session_unlocked(session)
     }
 
     pub fn load_session(
@@ -773,11 +786,7 @@ impl MultiSessionStore {
         })
     }
 
-    /// Recovers any persisted sessions that were `Running` or `AwaitingApproval` before an IDE
-    /// restart (i.e. not present in `active_runtime_ids`) by transitioning them atomically to
-    /// `ManagedSessionStatus::Interrupted` while preserving their full transcript, worktree,
-    /// cost, and gate history.
-    pub fn recover_interrupted_sessions(
+    fn recover_interrupted_sessions_unlocked(
         &self,
         workspace_root: &Path,
         active_runtime_ids: &HashSet<String>,
@@ -793,16 +802,36 @@ impl MultiSessionStore {
                 && !active_runtime_ids.contains(&summary.id)
                 && let Ok(mut full) = self.load_session(workspace_root, &summary.id)
             {
-                full.status = ManagedSessionStatus::Interrupted;
-                full.status_detail =
-                    Some("Interrupted by IDE restart - resume to continue".to_string());
-                full.pending_approval = None;
-                full.updated_at_ms = now;
-                self.save_session(&full)?;
-                recovered.push(full);
+                if full.status.is_active_run() {
+                    full.status = ManagedSessionStatus::Interrupted;
+                    full.status_detail =
+                        Some("Interrupted by IDE restart - resume to continue".to_string());
+                    full.pending_approval = None;
+                    full.updated_at_ms = now;
+                    self.save_session_unlocked(&full)?;
+                    recovered.push(full);
+                } else {
+                    // Reconcile stale index entry without clobbering completed session file.
+                    self.save_session_unlocked(&full)?;
+                }
             }
         }
         Ok(recovered)
+    }
+
+    /// Recovers any persisted sessions that were `Running` or `AwaitingApproval` before an IDE
+    /// restart (i.e. not present in `active_runtime_ids`) by transitioning them atomically to
+    /// `ManagedSessionStatus::Interrupted` while preserving their full transcript, worktree,
+    /// cost, and gate history.
+    pub fn recover_interrupted_sessions(
+        &self,
+        workspace_root: &Path,
+        active_runtime_ids: &HashSet<String>,
+    ) -> DcResult<Vec<ManagedAgentSession>> {
+        let _guard = multi_session_store_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.recover_interrupted_sessions_unlocked(workspace_root, active_runtime_ids)
     }
 
     /// Lists managed session summaries for `workspace_root` (newest first), automatically
@@ -813,7 +842,10 @@ impl MultiSessionStore {
         include_archived: bool,
         active_runtime_ids: &HashSet<String>,
     ) -> DcResult<Vec<ManagedSessionSummary>> {
-        let _ = self.recover_interrupted_sessions(workspace_root, active_runtime_ids)?;
+        let _guard = multi_session_store_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _ = self.recover_interrupted_sessions_unlocked(workspace_root, active_runtime_ids)?;
         let index_path = self.index_file_path(workspace_root);
         let mut summaries: Vec<ManagedSessionSummary> =
             read_json_optional(&index_path)?.unwrap_or_default();
@@ -825,6 +857,9 @@ impl MultiSessionStore {
     }
 
     pub fn delete_session(&self, workspace_root: &Path, session_id: &str) -> DcResult<bool> {
+        let _guard = multi_session_store_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let path = self.session_file_path(workspace_root, session_id)?;
         let existed = if path.is_file() {
             fs::remove_file(&path).map_err(|err| DcError::from_io(err, &path))?;

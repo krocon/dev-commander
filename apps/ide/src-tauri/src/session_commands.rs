@@ -741,18 +741,6 @@ async fn spawn_managed_session_turn(
     }
     session.finished_at_ms = None;
 
-    append_transcript(
-        &mut session,
-        &hub,
-        AgentTranscriptKind::User,
-        prompt_text.clone(),
-        None,
-        None,
-        None,
-    );
-    persist_and_emit_async(&store, &hub, &mut session).await;
-    hub.remember_session_source(&session_id, &session.workspace_root);
-
     let cancel = CancellationHandle::new();
     slot_guard.bind_active_run(
         session_id.clone(),
@@ -763,6 +751,18 @@ async fn spawn_managed_session_turn(
             effective_root: PathBuf::from(&session.effective_root),
         },
     );
+    hub.remember_session_source(&session_id, &session.workspace_root);
+
+    append_transcript(
+        &mut session,
+        &hub,
+        AgentTranscriptKind::User,
+        prompt_text.clone(),
+        None,
+        None,
+        None,
+    );
+    persist_and_emit_async(&store, &hub, &mut session).await;
 
     match session.agent_kind {
         AgentSessionKind::BuiltIn => {
@@ -1181,7 +1181,7 @@ async fn spawn_builtin_background_task(
         })
         .await;
 
-        drop(persist_tx);
+        drop((approver, plan_approver, budget_approver, persist_tx));
         let _ = persister_handle.await;
 
         let mut final_session = match session_shared.lock() {
