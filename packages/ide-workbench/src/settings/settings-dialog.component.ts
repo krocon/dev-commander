@@ -318,7 +318,7 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
                   (exportFileRequested)="syncExportFileRequested.emit($event)"
                   (importFileRequested)="syncImportFileRequested.emit()"
                   (openConflictDiffRequested)="openSyncConflictDiffRequested.emit($event)"
-                  (profileApplied)="syncProfileApplied.emit()"
+                  (profileApplied)="onSyncProfileApplied()"
                 />
               }
               @case ('keymap') {
@@ -683,6 +683,16 @@ export class SettingsDialogComponent {
 
   setSyncFolderPath(path: string): void {
     this.syncPageRef()?.setFolderPathFromPicker(path);
+  }
+
+  /** Syncs the Cancel revert baseline after an external Settings Sync import/pull reloaded locale. */
+  syncCommittedLocaleBaseline(): void {
+    this.initialLocaleOnOpen = this.i18n.localePreference();
+  }
+
+  onSyncProfileApplied(): void {
+    this.initialLocaleOnOpen = this.i18n.localePreference();
+    this.syncProfileApplied.emit();
   }
   readonly activePreviewSchemeLabel = computed(() => {
     const cs = this.draft().colorSchemeOverrides;

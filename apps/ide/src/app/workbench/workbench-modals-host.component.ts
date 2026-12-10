@@ -117,7 +117,9 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           "
           (syncExportFileRequested)="wb.onSyncExportFile($event)"
           (syncImportFileRequested)="wb.onSyncImportFile()"
-          (syncProfileApplied)="wb.onExternalProfileApplied()"
+          (syncProfileApplied)="
+            wb.onExternalProfileApplied().then(() => settingsDlg.syncCommittedLocaleBaseline())
+          "
         />
       }
     }

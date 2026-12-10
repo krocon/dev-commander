@@ -24,6 +24,7 @@ pub mod security;
 pub mod settings;
 pub mod settings_sync;
 pub mod settings_sync_backends;
+pub mod settings_sync_fs;
 pub mod settings_sync_secrets;
 pub mod tasks;
 pub mod theme;

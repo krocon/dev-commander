@@ -178,6 +178,7 @@ export class ModalDialogComponent {
   private readonly dialogRef = viewChild<ElementRef<HTMLDialogElement>>('dialogEl');
   private pressedOutside = false;
   private previouslyFocused: HTMLElement | null = null;
+  private suppressNextNativeClose = false;
 
   constructor() {
     effect(() => {
@@ -186,6 +187,7 @@ export class ModalDialogComponent {
         return;
       }
       if (this.open()) {
+        this.suppressNextNativeClose = false;
         if (!dialog.open) {
           const active = this.document.activeElement;
           this.previouslyFocused = active instanceof HTMLElement ? active : null;
@@ -203,6 +205,7 @@ export class ModalDialogComponent {
         }
       } else if (dialog.open) {
         if (typeof dialog.close === 'function') {
+          this.suppressNextNativeClose = true;
           dialog.close();
         } else {
           dialog.removeAttribute('open');
@@ -216,16 +219,14 @@ export class ModalDialogComponent {
     const dialog = this.dialogRef()?.nativeElement;
     if (dialog?.open) {
       if (typeof dialog.close === 'function') {
+        this.suppressNextNativeClose = true;
         dialog.close();
       } else {
         dialog.removeAttribute('open');
-        this.restoreFocus();
-        this.closed.emit();
       }
-    } else {
-      this.restoreFocus();
-      this.closed.emit();
     }
+    this.restoreFocus();
+    this.closed.emit();
   }
 
   onCancel(event: Event): void {
@@ -244,6 +245,10 @@ export class ModalDialogComponent {
     const dialog = this.dialogRef()?.nativeElement;
     if (dialog) {
       dialog.returnValue = '';
+    }
+    if (this.suppressNextNativeClose) {
+      this.suppressNextNativeClose = false;
+      return;
     }
     this.restoreFocus();
     if (this.open()) {

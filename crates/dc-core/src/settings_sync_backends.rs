@@ -82,7 +82,26 @@ fn is_missing_remote_branch_stderr(stderr: &str) -> bool {
 
 fn ensure_sync_git_clone(config_dir: &Path, remote_url: &str, branch: &str) -> DcResult<PathBuf> {
     let clone_dir = config_dir.join(SETTINGS_SYNC_GIT_DIR);
-    if !clone_dir.join(".git").exists() {
+    if let Ok(meta) = std::fs::symlink_metadata(&clone_dir)
+        && meta.file_type().is_symlink()
+    {
+        return Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "Refusing to use symlinked Settings Sync Git clone directory.",
+            &clone_dir,
+        ));
+    }
+    let git_meta_dir = clone_dir.join(".git");
+    if let Ok(gmeta) = std::fs::symlink_metadata(&git_meta_dir)
+        && gmeta.file_type().is_symlink()
+    {
+        return Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "Refusing to use symlinked .git metadata directory inside Settings Sync clone.",
+            &git_meta_dir,
+        ));
+    }
+    if !git_meta_dir.exists() {
         if clone_dir.exists() {
             let _ = std::fs::remove_dir_all(&clone_dir);
         }
@@ -140,16 +159,21 @@ fn reject_git_profile_symlink(clone_dir: &Path) -> DcResult<()> {
         .args(["ls-files", "--stage", "--", SYNC_PROFILE_FILE_NAME])
         .output()
         .map_err(|err| DcError::new(DcErrorCode::IoError, format!("git ls-files failed: {err}")))?;
-    if ls.status.success() {
-        let stdout = String::from_utf8_lossy(&ls.stdout);
-        for line in stdout.lines() {
-            if line.trim_start().starts_with("120000 ") {
-                return Err(DcError::with_path(
-                    DcErrorCode::PermissionDenied,
-                    "Refusing Git sync profile stored as a Git symlink (mode 120000).",
-                    &target_file,
-                ));
-            }
+    if !ls.status.success() {
+        let stderr = String::from_utf8_lossy(&ls.stderr).trim().to_string();
+        return Err(DcError::new(
+            DcErrorCode::IoError,
+            format!("git ls-files failed while verifying sync profile mode: {stderr}"),
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&ls.stdout);
+    for line in stdout.lines() {
+        if line.trim_start().starts_with("120000 ") {
+            return Err(DcError::with_path(
+                DcErrorCode::PermissionDenied,
+                "Refusing Git sync profile stored as a Git symlink (mode 120000).",
+                &target_file,
+            ));
         }
     }
     Ok(())

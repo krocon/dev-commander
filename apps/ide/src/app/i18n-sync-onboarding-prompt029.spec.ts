@@ -896,5 +896,24 @@ describe('Prompt 029: Runtime i18n (EN/DE), ICU Plurals, Bilingual Search, Setti
     fixture.detectChanges();
     expect(mockBackend.importProfileJson).toHaveBeenCalledTimes(1);
     expect(profileAppliedSpy).toHaveBeenCalledTimes(1);
+
+    // [Niedrig-5] If SettingsDialog opened in 'en' and a live Settings Sync import switches locale
+    // to 'de', clicking Cancel afterwards must NOT revert the newly imported 'de' locale back to 'en'!
+    await i18n.setLocale('en');
+    fixture.componentRef.setInput('open', false);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('initialPage', 'settings-sync');
+    fixture.componentRef.setInput('open', true);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    // Simulate parent live-reloading 'de' after syncProfileApplied and syncing the dialog baseline
+    await i18n.hydratePreference('de');
+    fixture.componentInstance.syncCommittedLocaleBaseline();
+    fixture.componentInstance.onCancel();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(i18n.activeLocale()).toBe('de');
+    expect(document.documentElement.getAttribute('lang')).toBe('de');
   });
 });

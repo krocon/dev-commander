@@ -2,10 +2,11 @@ use dc_core::{
     AppearanceSettings, DcErrorCode, KeymapConfig, KeymapProfileId, ProfileStoreState,
     SettingsSyncConfig, SyncBackendMode, SyncConflictResolution, SyncOutcomeStatus,
     atomic_write_json, export_sync_profile_bundle, export_sync_profile_to_file,
-    import_sync_profile_from_file, import_sync_profile_json, load_appearance_settings,
-    load_keymap_config, load_profile_store, preview_sync_profile_import, resolve_sync_conflict,
-    save_appearance_settings, save_keymap_config, save_profile_store, save_settings_sync_config,
-    sync_settings_now, validate_sync_git_branch, validate_sync_git_remote,
+    import_sync_profile_from_file, import_sync_profile_json, is_safe_https_or_loopback_url,
+    load_appearance_settings, load_keymap_config, load_profile_store, preview_sync_profile_import,
+    resolve_sync_conflict, save_appearance_settings, save_keymap_config, save_profile_store,
+    save_settings_sync_config, sync_settings_now, validate_sync_git_branch,
+    validate_sync_git_remote, validate_sync_target_path,
 };
 use serde_json::json;
 use std::process::Command;
@@ -679,4 +680,174 @@ fn import_from_file_rejects_oversized_file_and_git_sync_propagates_fetch_errors(
     let git_err = sync_settings_now(cfg.path())
         .expect_err("broken Git remote must propagate fetch error, not silently push empty");
     assert_eq!(git_err.code, DcErrorCode::IoError);
+}
+
+#[test]
+fn re_audit_blocks_intermediate_symlinks_loopback_spoof_invalid_provider_kind_and_multi_at_scp() {
+    let cfg = TempDir::new().expect("cfg");
+
+    // [Mittel-1] 2-level intermediate symlinks into `.git` and `.ssh` + symlinked `settings-sync-git` clone_dir
+    #[cfg(unix)]
+    {
+        let root = TempDir::new().expect("root");
+        let git_hooks = root.path().join("repo/.git/hooks");
+        let ssh_sub = root.path().join("home/.ssh/sub");
+        std::fs::create_dir_all(&git_hooks).expect("mkdir .git/hooks");
+        std::fs::create_dir_all(&ssh_sub).expect("mkdir .ssh/sub");
+
+        let link_git = root.path().join("link-git");
+        let link_ssh = root.path().join("link-ssh");
+        std::os::unix::fs::symlink(root.path().join("repo/.git"), &link_git)
+            .expect("symlink -> .git");
+        std::os::unix::fs::symlink(root.path().join("home/.ssh"), &link_ssh)
+            .expect("symlink -> .ssh");
+
+        // Direct validation must reject intermediate symlink to `.git` (both existing subdir & deeper nonexistent path)
+        let err_git_file =
+            validate_sync_target_path(&link_git.join("hooks/out.json"), Some(cfg.path()), false)
+                .expect_err("must reject 2-level symlink into .git/hooks");
+        assert_eq!(err_git_file.code, DcErrorCode::PermissionDenied);
+
+        let err_git_deep = validate_sync_target_path(
+            &link_git.join("hooks/nested/out.json"),
+            Some(cfg.path()),
+            false,
+        )
+        .expect_err("must reject deeper nonexistent path under symlink -> .git");
+        assert_eq!(err_git_deep.code, DcErrorCode::PermissionDenied);
+
+        // Direct validation + export must reject 2-level symlink into `.ssh`
+        let err_ssh_export =
+            export_sync_profile_to_file(cfg.path(), &link_ssh.join("sub/out.json"), Some("Evil"))
+                .expect_err("must reject export through 2-level symlink into .ssh");
+        assert_eq!(err_ssh_export.code, DcErrorCode::PermissionDenied);
+        assert!(!ssh_sub.join("out.json").exists());
+
+        // Folder-Sync config save targeting 2-level intermediate symlink (`link-git/hooks/nested`
+        // where immediate parent `hooks` is a real directory!) must fail closed!
+        let save_git_err = save_settings_sync_config(
+            cfg.path(),
+            SettingsSyncConfig {
+                mode: SyncBackendMode::Folder,
+                folder_path: Some(link_git.join("hooks/nested").to_string_lossy().into_owned()),
+                ..SettingsSyncConfig::default()
+            },
+        )
+        .expect_err("Folder-Sync save into 2-level symlink -> .git/hooks/nested must fail");
+        assert_eq!(save_git_err.code, DcErrorCode::PermissionDenied);
+
+        let save_ssh_err = save_settings_sync_config(
+            cfg.path(),
+            SettingsSyncConfig {
+                mode: SyncBackendMode::Folder,
+                folder_path: Some(link_ssh.join("sub/nested").to_string_lossy().into_owned()),
+                ..SettingsSyncConfig::default()
+            },
+        )
+        .expect_err("Folder-Sync save into 2-level symlink -> .ssh/sub/nested must fail");
+        assert_eq!(save_ssh_err.code, DcErrorCode::PermissionDenied);
+
+        // Even if `settings_sync.json` already referenced `link-git/hooks/nested` (e.g. symlink
+        // swapped in after save), `sync_settings_now` must ALSO fail closed with PermissionDenied!
+        atomic_write_json(
+            &cfg.path().join("settings_sync.json"),
+            &SettingsSyncConfig {
+                mode: SyncBackendMode::Folder,
+                folder_path: Some(link_git.join("hooks/nested").to_string_lossy().into_owned()),
+                ..SettingsSyncConfig::default()
+            },
+        )
+        .expect("write raw settings_sync.json");
+        let sync_git_err = sync_settings_now(cfg.path())
+            .expect_err("sync_settings_now into 2-level symlink -> .git/hooks/nested must fail");
+        assert_eq!(sync_git_err.code, DcErrorCode::PermissionDenied);
+
+        // Symlinked `settings-sync-git` clone_dir inside config_dir must be rejected!
+        let bare = TempDir::new().expect("bare");
+        assert!(
+            Command::new("git")
+                .current_dir(bare.path())
+                .args(["init", "--bare"])
+                .status()
+                .expect("git init --bare")
+                .success()
+        );
+        let outside_clone = TempDir::new().expect("outside_clone");
+        std::os::unix::fs::symlink(outside_clone.path(), cfg.path().join("settings-sync-git"))
+            .expect("symlink clone_dir");
+        save_settings_sync_config(
+            cfg.path(),
+            SettingsSyncConfig {
+                mode: SyncBackendMode::Git,
+                git_repo_url: Some(bare.path().to_string_lossy().into_owned()),
+                git_branch: "main".to_string(),
+                ..SettingsSyncConfig::default()
+            },
+        )
+        .expect("save git cfg");
+        let clone_err = sync_settings_now(cfg.path())
+            .expect_err("Git sync must reject symlinked settings-sync-git directory");
+        assert_eq!(clone_err.code, DcErrorCode::PermissionDenied);
+    }
+
+    // [Niedrig-1] Loopback IPv6 authority spoof `http://[::1].evil.com/v1` must be rejected!
+    assert!(!is_safe_https_or_loopback_url("http://[::1].evil.com/v1"));
+    assert!(!is_safe_https_or_loopback_url("http://[::1]:notaport/v1"));
+    assert!(!is_safe_https_or_loopback_url(
+        "http://localhost.evil.com/v1"
+    ));
+    assert!(is_safe_https_or_loopback_url("http://[::1]/v1"));
+    assert!(is_safe_https_or_loopback_url("http://[::1]:11434/v1"));
+    assert!(is_safe_https_or_loopback_url("http://127.0.0.1:11434/v1"));
+
+    let spoof_bundle = json!({
+        "schemaVersion": 1,
+        "exportedAtMs": 1_733_817_600_000_u64,
+        "aiProviders": [
+            {
+                "id": "spoof",
+                "kind": "localOpenAi",
+                "label": "Spoof",
+                "model": "qwen",
+                "baseUrl": "http://[::1].evil.com/v1",
+                "enabled": true
+            }
+        ]
+    })
+    .to_string();
+    let spoof_err = import_sync_profile_json(cfg.path(), &spoof_bundle)
+        .expect_err("must reject spoofed IPv6 loopback URL in AI provider");
+    assert_eq!(spoof_err.code, DcErrorCode::InvalidInput);
+
+    // [Niedrig-2] Invalid `aiProviders[].kind` must be rejected against `dc_ai::AiProviderKind` allowlist!
+    let bad_kind_bundle = json!({
+        "schemaVersion": 1,
+        "exportedAtMs": 1_733_817_600_000_u64,
+        "aiProviders": [
+            {
+                "id": "bad-kind",
+                "kind": "arbitraryShell",
+                "label": "Bad",
+                "model": "test",
+                "baseUrl": "https://api.example.com/v1",
+                "enabled": true
+            }
+        ]
+    })
+    .to_string();
+    let kind_err = import_sync_profile_json(cfg.path(), &bad_kind_bundle)
+        .expect_err("must reject unknown AI provider kind");
+    assert_eq!(kind_err.code, DcErrorCode::InvalidInput);
+
+    // [Niedrig-4] Multi-`@` SCP option-injection and whitespace in SCP remote must be rejected!
+    for evil_scp in [
+        "a@b@-oProxyCommand=id:org/repo.git",
+        "git@host@evil:org/repo.git",
+        "git@github.com:org/repo with space.git",
+        "git @github.com:org/repo.git",
+    ] {
+        let err = validate_sync_git_remote(evil_scp)
+            .expect_err(&format!("must reject malformed SCP remote: {evil_scp}"));
+        assert_eq!(err.code, DcErrorCode::InvalidInput);
+    }
 }

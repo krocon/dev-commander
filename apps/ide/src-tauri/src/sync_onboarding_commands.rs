@@ -5,7 +5,7 @@
 
 use crate::commands::{BackendState, app_config_dir};
 use crate::menu::{MenuLocale, build_native_menu_for_locale};
-use crate::trust::require_trusted_workspace_or_active;
+use crate::trust::{is_workspace_trusted, require_trusted_workspace_or_active};
 use dc_acp::discover_agents_with_trust;
 use dc_ai::{
     LocalAiModelInfo, ProviderCredentialStatus, SecretStore, load_api_providers,
@@ -221,12 +221,17 @@ pub async fn onboarding_get_state(
 ) -> DcResult<OnboardingStateDto> {
     let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    let ws_path = workspace_root
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| state.active_workspace_root());
+    let ws_path = if state.connection.is_remote() {
+        None
+    } else {
+        workspace_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| state.active_workspace_root())
+            .filter(|ws| is_workspace_trusted(ws))
+    };
 
     let local_models = probe_local_ai_runtimes(&state.ai_registry.transport).await;
 
@@ -348,12 +353,17 @@ pub async fn onboarding_preview_editor_import(
     state: State<'_, BackendState>,
 ) -> DcResult<OnboardingImportPreview> {
     let dir = app_config_dir();
-    let ws_path = workspace_root
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| state.active_workspace_root());
+    let ws_path = if state.connection.is_remote() {
+        None
+    } else {
+        workspace_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| state.active_workspace_root())
+            .filter(|ws| is_workspace_trusted(ws))
+    };
     let src_override = source_dir
         .as_deref()
         .map(str::trim)
@@ -365,10 +375,9 @@ pub async fn onboarding_preview_editor_import(
             require_welcome_or_trusted_local_workspace(workspace_root.as_deref(), &state)?;
         }
     }
-    // Never read workspace rules/metadata while in Restricted Mode (only when trusted).
-    let trusted_ws = ws_path.filter(|ws| crate::trust::is_workspace_trusted(ws));
+    // `ws_path` is already filtered to trusted local workspaces only (None in Restricted or Remote mode).
     tokio::task::spawn_blocking(move || {
-        preview_onboarding_editor_import(editor, src_override.as_deref(), trusted_ws.as_deref())
+        preview_onboarding_editor_import(editor, src_override.as_deref(), ws_path.as_deref())
     })
     .await
     .map_err(join_err)?

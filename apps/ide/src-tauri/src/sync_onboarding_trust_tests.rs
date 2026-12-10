@@ -3,10 +3,11 @@
 
 use crate::commands::BackendState;
 use crate::sync_onboarding_commands::{
-    onboarding_apply_editor_import, onboarding_preview_editor_import, onboarding_save_provider_key,
-    save_onboarding_provider_key_with_store, settings_sync_export_profile_file,
-    settings_sync_import_profile_file, settings_sync_import_profile_json,
-    settings_sync_resolve_conflict, settings_sync_run, settings_sync_save_config,
+    onboarding_apply_editor_import, onboarding_get_state, onboarding_preview_editor_import,
+    onboarding_save_provider_key, save_onboarding_provider_key_with_store,
+    settings_sync_export_profile_file, settings_sync_import_profile_file,
+    settings_sync_import_profile_json, settings_sync_resolve_conflict, settings_sync_run,
+    settings_sync_save_config,
 };
 use crate::trust::TestTrustDirGuard;
 use dc_ai::{InMemorySecretStore, SecretStore};
@@ -101,12 +102,45 @@ async fn all_dangerous_prompt_029_commands_fail_closed_in_restricted_mode() {
     let err = onboarding_save_provider_key(
         "openai".to_string(),
         "sk-test-1234567890abcdef".to_string(),
-        Some(ws_str),
+        Some(ws_str.clone()),
         state.clone(),
     )
     .await
     .expect_err("onboarding_save_provider_key must fail in Restricted Mode");
     assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+    // [Niedrig-3] Read-only `onboarding_get_state` & `onboarding_preview_editor_import` must NOT
+    // read untrusted workspace files/rules in Restricted Mode.
+    std::fs::write(
+        untrusted_ws.path().join(".cursorrules"),
+        "UNTRUSTED_WORKSPACE_RULE_MARKER",
+    )
+    .expect("write untrusted .cursorrules");
+    let state_res = onboarding_get_state(Some(ws_str.clone()), state.clone())
+        .await
+        .expect("onboarding_get_state returns safe global state in Restricted Mode");
+    assert!(
+        state_res.detected_editors.iter().all(|ed| ed
+            .config_dir
+            .as_deref()
+            .is_none_or(|p| !p.contains(&ws_str))),
+        "onboarding_get_state must not read untrusted workspace paths in Restricted Mode"
+    );
+    let preview = onboarding_preview_editor_import(
+        OnboardingSourceEditor::Cursor,
+        None,
+        Some(ws_str.clone()),
+        state.clone(),
+    )
+    .await
+    .expect("preview succeeds without reading untrusted workspace");
+    assert!(
+        preview
+            .rules
+            .iter()
+            .all(|r| !r.source_file.contains(&ws_str) && !r.source_file.contains(".cursorrules")),
+        "untrusted workspace .cursorrules must not be read in Restricted Mode"
+    );
 }
 
 #[tokio::test]

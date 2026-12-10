@@ -523,3 +523,101 @@ fn onboarding_importer_strips_mcp_args_rules_snippets_blocks_unsafe_mcps_workspa
     .expect_err("must reject /etc as onboarding source_dir");
     assert_eq!(etc_err.code, dc_core::DcErrorCode::PermissionDenied);
 }
+
+#[test]
+fn onboarding_importer_strips_multiline_pem_private_keys_from_rules_and_snippets() {
+    let src = TempDir::new().expect("src");
+    let ws = TempDir::new().expect("ws");
+    let cfg = TempDir::new().expect("cfg");
+
+    // Multi-line RSA PEM private key (with encrypted headers + Base64 body) in `.cursorrules`
+    let rsa_pem_rule = "\
+Always run cargo clippy before committing.
+-----BEGIN RSA PRIVATE KEY-----
+Proc-Type: 4,ENCRYPTED
+DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF
+
+MIIEpAIBAAKCAQEAtTestLineOne1234567890abcdefghijklmnopqrstuvwxyz
+MIIEpAIBAAKCAQEAtTestLineTwo1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ
+AwEAAQ==
+-----END RSA PRIVATE KEY-----
+Keep TypeScript strict mode enabled.
+";
+    fs::write(ws.path().join(".cursorrules"), rsa_pem_rule).expect("write .cursorrules");
+
+    // Multi-line OpenSSH PEM private key + truncated ENCRYPTED PRIVATE KEY (missing END footer) in snippet
+    fs::create_dir_all(src.path().join("snippets")).expect("mkdir snippets");
+    fs::write(
+        src.path().join("snippets/keys.json"),
+        r#"{
+            "SSH Key Snippet": {
+                "prefix": "sshkey",
+                "body": [
+                    "// safe header line",
+                    "-----BEGIN OPENSSH PRIVATE KEY-----",
+                    "b3BlbnNzaC1rZXktdjEAAAAACmTestOpenSshBodyLine1234567890abcd",
+                    "c2Vjb25kT3BlblNzaEJvZHlMaW5lMTIzNDU2Nzg5MGFiY2RlZmdoaWprbG0=",
+                    "-----END OPENSSH PRIVATE KEY-----",
+                    "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+                    "VHJ1bmNhdGVkRW5jcnlwdGVkS2V5Qm9keUxpbmUxMjM0NTY3ODkwYWJjZGVm",
+                    "// safe footer line"
+                ],
+                "description": "Key template"
+            }
+        }"#,
+    )
+    .expect("write keys snippet");
+
+    let applied = apply_onboarding_editor_import(
+        cfg.path(),
+        &OnboardingImportApplyRequest {
+            editor: OnboardingSourceEditor::Cursor,
+            source_dir: Some(src.path().to_string_lossy().into_owned()),
+            workspace_root: Some(ws.path().to_string_lossy().into_owned()),
+            selected_categories: vec!["rules".to_string(), "snippets".to_string()],
+        },
+    )
+    .expect("apply onboarding import");
+
+    assert!(
+        applied.secrets_stripped >= 3,
+        "expected >= 3 stripped PEM private key blocks, got {}",
+        applied.secrets_stripped
+    );
+
+    let rules_json = fs::read_to_string(cfg.path().join("user_rules.json")).expect("read rules");
+    assert!(rules_json.contains("Always run cargo clippy before committing."));
+    assert!(rules_json.contains("Keep TypeScript strict mode enabled."));
+    for leaked in [
+        "BEGIN RSA PRIVATE KEY",
+        "END RSA PRIVATE KEY",
+        "Proc-Type:",
+        "DEK-Info:",
+        "MIIEpAIBAAKCAQEAtTestLineOne",
+        "MIIEpAIBAAKCAQEAtTestLineTwo",
+        "AwEAAQ==",
+    ] {
+        assert!(
+            !rules_json.contains(leaked),
+            "user_rules.json leaked PEM fragment: {leaked}"
+        );
+    }
+
+    let snippets_json =
+        fs::read_to_string(cfg.path().join("live-templates.json")).expect("read snippets");
+    assert!(snippets_json.contains("// safe header line"));
+    assert!(snippets_json.contains("// safe footer line"));
+    for leaked in [
+        "BEGIN OPENSSH PRIVATE KEY",
+        "END OPENSSH PRIVATE KEY",
+        "BEGIN ENCRYPTED PRIVATE KEY",
+        "b3BlbnNzaC1rZXktdjEAAAAACmTestOpenSshBodyLine",
+        "c2Vjb25kT3BlblNzaEJvZHlMaW5l",
+        "VHJ1bmNhdGVkRW5jcnlwdGVkS2V5Qm9keUxpbmU",
+    ] {
+        assert!(
+            !snippets_json.contains(leaked),
+            "live-templates.json leaked PEM fragment: {leaked}"
+        );
+    }
+}

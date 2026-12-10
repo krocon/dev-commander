@@ -337,22 +337,27 @@ pub(crate) fn validate_sync_git_remote_with_config(
         && trimmed.contains(':')
         && !trimmed.starts_with('/');
     if is_scp {
-        let Some((user, after_at)) = trimmed.split_once('@') else {
+        if trimmed.chars().any(char::is_whitespace) {
+            return Err(invalid("SCP-style Git remote must not contain whitespace."));
+        }
+        let Some((user, after_at)) = trimmed.rsplit_once('@') else {
             return Err(invalid("Invalid SCP-style Git remote."));
         };
         let Some((host, repo_path)) = after_at.split_once(':') else {
             return Err(invalid("Invalid SCP-style Git remote."));
         };
         if user.is_empty()
+            || user.contains('@')
             || user.contains(':')
             || user.starts_with('-')
             || host.is_empty()
+            || host.contains('@')
             || host.starts_with('-')
             || repo_path.is_empty()
             || repo_path.starts_with('-')
         {
             return Err(invalid(
-                "SCP-style Git remote must not embed passwords or leading '-' in host/user.",
+                "SCP-style Git remote must not embed passwords, extra '@', or leading '-' in host/user.",
             ));
         }
         return Ok(trimmed.to_string());
@@ -730,6 +735,22 @@ pub(crate) fn parse_and_sanitize_incoming_bundle(
         sanitize_ide_settings_doc(doc, &mut audit);
     }
     for provider in &mut bundle.ai_providers {
+        let trimmed_kind = provider.kind.trim().to_string();
+        if !matches!(
+            trimmed_kind.as_str(),
+            "claudeCodeCli" | "anthropic" | "openAi" | "gemini" | "localOpenAi"
+        ) {
+            return Err(DcError::localized(
+                DcErrorCode::InvalidInput,
+                "errors.syncInvalidProfileJson",
+                BTreeMap::new(),
+                format!(
+                    "AI provider '{}' has unsupported kind '{}'.",
+                    provider.id, trimmed_kind
+                ),
+            ));
+        }
+        provider.kind = trimmed_kind;
         let trimmed_url = provider.base_url.trim().to_string();
         if !trimmed_url.is_empty() && !is_safe_https_or_loopback_url(&trimmed_url) {
             return Err(DcError::localized(

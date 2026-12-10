@@ -42,11 +42,86 @@ pub(crate) fn read_text_confined(root: &Path, path: &Path) -> Option<String> {
     read_regular_file_bounded(path, MAX_READ_BYTES).ok()
 }
 
-/// Strips inline secrets and secret key-value assignments from free-form text (rules, snippets)
-/// before persisting to disk. Increments `secrets_stripped` for every redacted match.
-pub(crate) fn strip_secrets_from_text(raw: &str, secrets_stripped: &mut usize) -> String {
+/// Strips complete AND truncated multi-line PEM private key blocks BEFORE `redact_secrets_in_text`
+/// replaces standalone headers (which would otherwise leave truncated Base64 body lines behind).
+fn strip_pem_private_key_blocks(raw: &str, secrets_stripped: &mut usize) -> String {
     let mut out_lines = Vec::new();
+    let mut in_pem = false;
+    let mut saw_pem_header_meta = false;
+
     for line in raw.lines() {
+        let trimmed = line.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        if upper.contains("-----BEGIN ") && upper.contains("PRIVATE KEY-----") {
+            *secrets_stripped += 1;
+            if upper.contains("-----END ") && upper.contains("PRIVATE KEY-----") {
+                // Single-line complete PEM block
+                out_lines.push("[REDACTED:PRIVATE_KEY]".to_string());
+                in_pem = false;
+                saw_pem_header_meta = false;
+            } else {
+                in_pem = true;
+                saw_pem_header_meta = false;
+                out_lines.push("[REDACTED:PRIVATE_KEY]".to_string());
+            }
+            continue;
+        }
+        if in_pem {
+            if upper.contains("-----END ") && upper.contains("PRIVATE KEY-----") {
+                in_pem = false;
+                saw_pem_header_meta = false;
+                continue;
+            }
+            if trimmed.starts_with("Proc-Type:") || trimmed.starts_with("DEK-Info:") {
+                saw_pem_header_meta = true;
+                continue;
+            }
+            if saw_pem_header_meta && trimmed.is_empty() {
+                saw_pem_header_meta = false;
+                continue;
+            }
+            // Strip Base64 PEM body lines (including short final padding lines like `AwEAAQ==`)
+            let is_base64_body = !trimmed.is_empty()
+                && trimmed.len() >= 4
+                && trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+            if is_base64_body {
+                continue;
+            }
+            // Non-PEM content reached in a truncated key block: close block and process this line.
+            in_pem = false;
+            saw_pem_header_meta = false;
+        }
+        out_lines.push(line.to_string());
+    }
+    out_lines.join("\n")
+}
+
+/// Strips multi-line PEM private keys, inline secrets, and secret key-value assignments from
+/// free-form text (rules, snippets) before persisting to disk. Increments `secrets_stripped` for
+/// every redacted match.
+pub(crate) fn strip_secrets_from_text(raw: &str, secrets_stripped: &mut usize) -> String {
+    // 1. Strip complete and truncated multi-line PEM private key blocks first.
+    let pem_stripped = strip_pem_private_key_blocks(raw, secrets_stripped);
+
+    // 2. Run whole-document multiline scan & redaction so multi-line secrets / Basic-Auth URLs /
+    // high-entropy tokens are caught before line-by-line processing.
+    let whole_findings = scan_text_for_secrets("onboarding-text", &pem_stripped);
+    let pre_redacted = if !whole_findings.is_empty() {
+        *secrets_stripped += whole_findings.len();
+        redact_secrets_in_text(&pem_stripped)
+    } else {
+        let candidate = redact_secrets_in_text(&pem_stripped);
+        if candidate != pem_stripped {
+            *secrets_stripped += 1;
+        }
+        candidate
+    };
+
+    // 3. Line-by-line redaction for KEY=VALUE / KEY: VALUE secrets and residual token values.
+    let mut out_lines = Vec::new();
+    for line in pre_redacted.lines() {
         let mut current = line.to_string();
         for sep in ['=', ':'] {
             if let Some((lhs, rhs)) = current.split_once(sep) {
@@ -59,6 +134,7 @@ pub(crate) fn strip_secrets_from_text(raw: &str, secrets_stripped: &mut usize) -
                 if !key_candidate.is_empty()
                     && !val_candidate.is_empty()
                     && !val_candidate.eq_ignore_ascii_case("[redacted]")
+                    && !val_candidate.eq_ignore_ascii_case("[redacted:private_key]")
                     && (is_secret_key_name(key_candidate) || looks_like_secret_value(val_candidate))
                     && key_candidate
                         .bytes()
