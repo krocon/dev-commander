@@ -483,20 +483,38 @@ test.describe('Prompt 030 Acceptance Gate: End-to-End Agent Scenarios (Section 2
       expect(verifiedRun.failed).toBe(0);
       expect(verifiedRun.passed).toBeGreaterThanOrEqual(3);
 
-      // 5. Real Git stage & commit via IDE Git IPC (Intervention: commit)
+      // 5. Real Git stage & commit via IDE Git IPC (with brief retry if live file watcher holds `.git/index.lock`)
       const commitMessage = 'fix(math): return a - b in subtract (acceptance gate S1)';
       const commitHash = await app.evalAsync<string>(
         `
-          await window.__TAURI_INTERNALS__.invoke('git_stage_file', {
-            repoPath: args.workspaceRoot,
-            filePath: 'src/math.ts',
-          });
-          return await window.__TAURI_INTERNALS__.invoke('git_commit', {
-            repoPath: args.workspaceRoot,
-            message: args.message,
-            amend: false,
-            sign: false,
-          });
+          const retryOnIndexLock = async (fn) => {
+            let lastErr = null;
+            for (let attempt = 0; attempt < 8; attempt += 1) {
+              try {
+                return await fn();
+              } catch (err) {
+                lastErr = err;
+                const msg = typeof err === 'string' ? err : JSON.stringify(err);
+                if (!msg.includes('index.lock')) throw err;
+                await new Promise((r) => setTimeout(r, 120 * (attempt + 1)));
+              }
+            }
+            throw lastErr;
+          };
+          await retryOnIndexLock(() =>
+            window.__TAURI_INTERNALS__.invoke('git_stage_file', {
+              repoPath: args.workspaceRoot,
+              filePath: 'src/math.ts',
+            }),
+          );
+          return await retryOnIndexLock(() =>
+            window.__TAURI_INTERNALS__.invoke('git_commit', {
+              repoPath: args.workspaceRoot,
+              message: args.message,
+              amend: false,
+              sign: false,
+            }),
+          );
         `,
         { workspaceRoot: fixture.rootDir, message: commitMessage },
       );

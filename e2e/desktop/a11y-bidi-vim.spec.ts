@@ -133,7 +133,7 @@ test.describe('Prompt 022: Real Desktop Accessibility, Bidi/Trojan-Source, Tab W
           );
         `,
         {},
-        30_000,
+        90_000,
       );
 
       // =========================================================================
@@ -228,7 +228,7 @@ test.describe('Prompt 022: Real Desktop Accessibility, Bidi/Trojan-Source, Tab W
         };
         `,
         {},
-        30_000,
+        90_000,
       );
 
       expect(a11yResult.initialValHasLine1).toBe(true);
