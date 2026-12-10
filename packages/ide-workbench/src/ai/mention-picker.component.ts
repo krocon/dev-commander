@@ -296,9 +296,9 @@ function fuzzyMatchQuery(text: string, query: string): boolean {
       max-height: 260px;
       display: flex;
       flex-direction: column;
-      border: 1px solid var(--dc-border-strong);
+      border: 1px solid var(--dc-border);
       border-radius: var(--dc-radius-md);
-      background: var(--dc-bg-popup);
+      background: var(--dc-bg-elevated);
       color: var(--dc-text);
       box-shadow: var(--dc-shadow-md);
       overflow: hidden;
@@ -421,7 +421,7 @@ function fuzzyMatchQuery(text: string, query: string): boolean {
       padding: 4px 8px;
       border-radius: var(--dc-radius-sm);
       border: 1px solid var(--dc-border);
-      background: var(--dc-bg-input);
+      background: var(--dc-bg-surface);
       color: var(--dc-text);
       font-family: var(--dc-font-mono);
       font-size: 11px;

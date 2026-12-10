@@ -236,7 +236,7 @@ const SNIPPET_OPTIONS: readonly SnippetOption[] = [
       color: var(--dc-text);
       border: 1px solid var(--dc-border);
       border-radius: var(--dc-radius-md);
-      box-shadow: var(--dc-shadow-lg);
+      box-shadow: var(--dc-shadow-popover);
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;

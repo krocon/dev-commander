@@ -163,6 +163,12 @@ export function extractTextareaInputDelta(
   ) {
     return { kind: 'insert', text: inputData };
   }
+  // Chromium/Blink splits multi-line `Input.insertText` into synchronous `insertText` events
+  // per line separated by `{ inputType: 'insertText', data: null }` for each `\n` (after
+  // `onImeInput` restores `textarea.value`, subsequent events see `nextValue === prev.value`).
+  if (inputType === 'insertText' && inputData === null && nextValue === prev.value) {
+    return { kind: 'insert', text: '\n' };
+  }
   if (nextValue === prev.value) {
     return { kind: 'noop', text: '' };
   }

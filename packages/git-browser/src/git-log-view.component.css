@@ -95,6 +95,10 @@
   scrollbar-width: none;
 }
 
+.dc-gb-filter-bar::-webkit-scrollbar {
+  display: none;
+}
+
 .dc-gb-toggle-btn {
   display: inline-flex;
   align-items: center;

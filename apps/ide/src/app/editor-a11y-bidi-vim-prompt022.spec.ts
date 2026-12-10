@@ -153,6 +153,11 @@ describe('Prompt 022: Editor Accessibility, Bidi/Text Correctness, Font Metrics,
       );
       expect(deltaInsert).toEqual({ kind: 'insert', text: '!' });
 
+      // Chromium/Blink emits `{ inputType: 'insertText', data: null }` for `\n` inside
+      // multi-line `Input.insertText` after the textarea value was restored.
+      const deltaBlinkNewline = extractTextareaInputDelta(state, state.value, 'insertText', null);
+      expect(deltaBlinkNewline).toEqual({ kind: 'insert', text: '\n' });
+
       const deltaDelete = extractTextareaInputDelta(
         state,
         'alpha\nhell world\nomega',

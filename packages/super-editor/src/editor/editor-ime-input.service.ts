@@ -625,7 +625,7 @@ export class EditorImeInputService {
         : [];
 
     const frame =
-      text.length === 1
+      text.length === 1 && text !== '\n'
         ? await this.se.backend.insertWithAutoClose(id, text, viewId)
         : await this.se.backend.insertText(id, text, viewId);
     this.se.viewportSyncSvc.applyMutatedFrame(pane, id, frame);
@@ -669,7 +669,7 @@ export class EditorImeInputService {
         } else {
           void this.se.completionSvc.triggerCompletions({ triggerKind: 2, triggerCharacter: text });
         }
-      } else if (isIdentifierChar) {
+      } else if (isIdentifierChar && text.length <= 8 && !/\s/.test(text)) {
         if (this.se.completionOpen()) {
           this.se.completionSvc.refreshOpenCompletionAfterEdit(frame, false);
         } else if (

@@ -43,7 +43,7 @@ test.describe('Dev Commander Core IDE Journeys', () => {
     await expect(page.locator('.bottom-island')).toBeVisible();
 
     // 6. Queue pnpm script from toolbar
-    await page.getByRole('button', { name: 'Run selected script' }).click();
+    await page.getByRole('button', { name: 'Run selected configuration' }).click();
 
     // 7. Open Settings dialog and cancel cleanly
     await page.getByRole('button', { name: 'Open Appearance Settings' }).click();

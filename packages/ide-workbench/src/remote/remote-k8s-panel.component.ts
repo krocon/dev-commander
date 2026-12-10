@@ -123,14 +123,16 @@ function formatBytes(sizeBytes: number): string {
         </div>
       </header>
 
-      <dc-remote-connections-bar
-        (openFolderOnHostRequested)="remoteSession.openFolderPicker()"
-        (disconnectRequested)="remoteSession.disconnect()"
-        (openRecentRequested)="remoteSession.openFolderPicker($event.target, $event.remotePath)"
-        (openWslDistroRequested)="
-          remoteSession.openFolderPicker({ kind: 'wsl', distro: $event.name })
-        "
-      />
+      @if (remote.activeTab() !== 'kubernetes') {
+        <dc-remote-connections-bar
+          (openFolderOnHostRequested)="remoteSession.openFolderPicker()"
+          (disconnectRequested)="remoteSession.disconnect()"
+          (openRecentRequested)="remoteSession.openFolderPicker($event.target, $event.remotePath)"
+          (openWslDistroRequested)="
+            remoteSession.openFolderPicker({ kind: 'wsl', distro: $event.name })
+          "
+        />
+      }
 
       @if (remote.securityWarning(); as warn) {
         <div class="dc-alert-banner" data-tone="warning" role="alert">

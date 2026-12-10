@@ -2145,7 +2145,7 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
       padding: 0 4px;
       border-radius: var(--dc-radius-sm);
       background: var(--dc-warning);
-      color: var(--dc-bg-editor);
+      color: var(--dc-accent-fg);
       font-size: 9.5px;
       font-weight: 700;
     }
@@ -2199,7 +2199,7 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
       padding: 4px 6px;
       border: 1px solid var(--dc-border-subtle);
       border-radius: var(--dc-radius-sm);
-      background: var(--dc-bg-editor);
+      background: var(--dc-bg-surface-alt);
       color: var(--dc-text);
       font-family: var(--dc-font-ui);
       font-size: 11px;

@@ -356,7 +356,7 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
         .first()
         .click();
 
-      const card = page.locator('.dc-inline-ai-card').first();
+      const card = page.locator('.se-ie-zone, .dc-inline-ai-card').first();
       await expect(card).toBeVisible();
       const box = await card.boundingBox();
       expect(box).not.toBeNull();
@@ -365,7 +365,9 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
       expect(box!.x).toBeGreaterThanOrEqual(0);
       expect(box!.x + box!.width).toBeLessThanOrEqual(1440);
 
-      await expect(page.locator('#dc-inline-ai-input')).toBeFocused();
+      await expect(
+        page.locator('[data-testid="ie-instruction-input"], #dc-inline-ai-input').first(),
+      ).toBeFocused();
       await page.keyboard.press('Escape');
       await expect(card).toHaveCount(0);
     });

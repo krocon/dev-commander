@@ -46,7 +46,7 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
             class="se-ime-capture"
             data-dc-editor-surface="true"
             [attr.role]="se.completionOpen() ? 'combobox' : 'textbox'"
-            aria-multiline="true"
+            [attr.aria-multiline]="se.completionOpen() ? null : 'true'"
             aria-roledescription="code editor"
             aria-label="Code editor input"
             [attr.aria-readonly]="se.readOnly()"

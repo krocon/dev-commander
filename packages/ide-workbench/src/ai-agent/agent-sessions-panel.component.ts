@@ -1346,7 +1346,7 @@ interface SessionRowDisplay {
       margin: 0;
       padding: 6px;
       border-radius: var(--dc-radius-sm);
-      background: var(--dc-bg-base);
+      background: var(--dc-bg-surface-alt);
       font-family: var(--dc-font-mono);
       font-size: 11px;
       max-height: 120px;

@@ -358,7 +358,7 @@ export type ContextDrawerTab = 'rules' | 'memory';
     .dc-ctx-card {
       border: 1px solid var(--dc-border-subtle);
       border-radius: var(--dc-radius-sm);
-      background: var(--dc-bg-editor);
+      background: var(--dc-bg-surface-alt);
       padding: 6px 8px;
       display: flex;
       flex-direction: column;
@@ -449,7 +449,7 @@ export type ContextDrawerTab = 'rules' | 'memory';
       padding: 6px;
       border: 1px solid var(--dc-border);
       border-radius: var(--dc-radius-sm);
-      background: var(--dc-bg-editor);
+      background: var(--dc-bg-surface-alt);
     }
 
     .dc-ctx-input,
@@ -459,7 +459,7 @@ export type ContextDrawerTab = 'rules' | 'memory';
       padding: 4px 7px;
       border-radius: var(--dc-radius-sm);
       border: 1px solid var(--dc-border);
-      background: var(--dc-bg-input);
+      background: var(--dc-bg-surface);
       color: var(--dc-text);
       font-family: var(--dc-font-ui);
       font-size: 11px;

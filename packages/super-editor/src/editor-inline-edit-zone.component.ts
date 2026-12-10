@@ -1,4 +1,13 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  afterNextRender,
+  computed,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
   InlineEditAnchor,
@@ -110,6 +119,7 @@ export interface InlineEditApplyEvent {
           <span>&#64; Context</span>
         </button>
         <input
+          #instructionInput
           type="text"
           class="se-ie-input"
           data-testid="ie-instruction-input"
@@ -522,11 +532,20 @@ export class EditorInlineEditZoneComponent {
   readonly stopRequested = output<void>();
   readonly closed = output<void>();
 
+  private readonly instructionInputRef =
+    viewChild<ElementRef<HTMLInputElement>>('instructionInput');
+
   readonly instruction = signal<string>('');
   readonly followUpText = signal<string>('');
   readonly mentions = signal<readonly InlineEditMentionChip[]>([]);
   readonly mentionPickerOpen = signal<boolean>(false);
   readonly mentionQuery = signal<string>('');
+
+  constructor() {
+    afterNextRender(() => {
+      this.instructionInputRef()?.nativeElement.focus();
+    });
+  }
 
   readonly hasProposal = computed<boolean>(
     () => this.proposedCode().length > 0 || this.hunks().length > 0,

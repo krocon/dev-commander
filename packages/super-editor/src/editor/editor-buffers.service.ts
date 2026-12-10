@@ -513,6 +513,12 @@ export class EditorBuffersService {
   }
 
   async toggleSplitView(): Promise<void> {
+    this.se.aiInlineSvc.cancelAutoPopupTimer();
+    if (this.se.completionOpen()) {
+      this.se.aiInlineSvc.closeCompletionPopup();
+    }
+    this.se.hoverCard.set(null);
+    this.se.signatureHelp.set(null);
     const next = !this.se.splitEnabled();
     this.se.splitEnabled.set(next);
     if (next) {

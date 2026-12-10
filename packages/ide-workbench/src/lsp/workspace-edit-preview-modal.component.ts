@@ -146,7 +146,7 @@ import { LspService } from './lsp.service';
       color: var(--dc-text);
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
-      box-shadow: var(--dc-shadow-lg, var(--dc-shadow-md));
+      box-shadow: var(--dc-shadow-popover);
       overflow: hidden;
     }
 
@@ -160,7 +160,7 @@ import { LspService } from './lsp.service';
     }
 
     .dc-ws-edit-dialog::backdrop {
-      background: var(--dc-backdrop, color-mix(in srgb, var(--dc-bg-base) 65%, transparent));
+      background: var(--dc-backdrop);
       overflow: hidden;
       overscroll-behavior: contain;
     }

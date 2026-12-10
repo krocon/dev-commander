@@ -617,6 +617,17 @@ export class GitBrowserComponent {
     this.logViewRef()?.focusBranchSearch();
   }
 
+  openCreateTagDialog(targetHash?: string): void {
+    this.setTab('log');
+    const resolved =
+      targetHash?.trim() ||
+      this.selectedDetail()?.commit.hash ||
+      this.status().headHash ||
+      this.commitRows()[0]?.commit.hash ||
+      'HEAD';
+    this.openTagDialog(resolved);
+  }
+
   openMergeDialog(): void {
     this.setTab('log');
     const first = this.selectedBranchFilter() || this.mergeableBranches()[0]?.name || '';
