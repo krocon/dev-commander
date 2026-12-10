@@ -9,13 +9,85 @@
 use crate::launch::{
     default_extension_search_dirs, detect_debug_adapters_in_dirs, find_executable_in_path,
 };
-use crate::models::{AdapterDiscoverySource, AdapterTransportKind, DebugAdapterKind};
+use crate::models::{
+    AdapterDiscoverySource, AdapterTransportKind, DebugAdapterKind, DetectedDebugAdapter,
+};
 use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_json};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
+
+/// Extension-contributed DAP debug adapter synced from `dc-extension.toml` or WIT `configure-server`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionDebugAdapterEntry {
+    pub id: String,
+    pub display_name: String,
+    pub adapter_type: String,
+    pub languages: Vec<String>,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub download_url: Option<String>,
+    pub download_sha256: Option<String>,
+    pub extension_id: String,
+}
+
+static EXTENSION_DEBUG_ADAPTERS: OnceLock<RwLock<Vec<ExtensionDebugAdapterEntry>>> =
+    OnceLock::new();
+
+fn extension_debug_store() -> &'static RwLock<Vec<ExtensionDebugAdapterEntry>> {
+    EXTENSION_DEBUG_ADAPTERS.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+/// Replaces the process-wide extension-contributed DAP adapters list.
+pub fn sync_extension_debug_adapters(entries: Vec<ExtensionDebugAdapterEntry>) {
+    if let Ok(mut guard) = extension_debug_store().write() {
+        *guard = entries;
+    }
+}
+
+/// Returns all currently active extension-contributed DAP adapters.
+pub fn list_extension_debug_adapters() -> Vec<ExtensionDebugAdapterEntry> {
+    extension_debug_store()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+/// Resolves active extension-contributed DAP adapters into [`DetectedDebugAdapter`] records.
+pub fn list_extension_detected_debug_adapters(
+    path_env: Option<&OsStr>,
+) -> Vec<DetectedDebugAdapter> {
+    list_extension_debug_adapters()
+        .into_iter()
+        .map(|ext| {
+            let cmd_path = PathBuf::from(&ext.command);
+            let resolved = if cmd_path.is_file() {
+                Some(cmd_path)
+            } else {
+                path_env.and_then(|p| find_executable_in_path(p, &ext.command))
+            };
+            let available = resolved.is_some();
+            let kind = DebugAdapterKind::from_launch_type(&ext.adapter_type)
+                .unwrap_or(DebugAdapterKind::LldbDap);
+            DetectedDebugAdapter {
+                kind,
+                name: ext.display_name,
+                command: resolved.unwrap_or_else(|| PathBuf::from(&ext.command)),
+                args: ext.args,
+                source: AdapterDiscoverySource::VsCodeExtension,
+                transport: AdapterTransportKind::Stdio,
+                env: ext.env,
+                available,
+                adapter_id: Some(ext.id),
+                version: None,
+                description: Some(format!("Contributed by extension '{}'", ext.extension_id)),
+            }
+        })
+        .collect()
+}
 
 const ADAPTERS_MANIFEST_JSON: &str = include_str!("../data/adapters.json");
 const INSTALLED_LOCKFILE_NAME: &str = "installed-adapters.json";
@@ -417,6 +489,53 @@ pub fn list_adapter_registry_with_env(
             source,
             resolved_command,
             install_hint: entry.install_hint.clone(),
+        });
+    }
+
+    for ext in list_extension_debug_adapters() {
+        if statuses.iter().any(|s| s.id == ext.id) {
+            continue;
+        }
+        let cmd_path = PathBuf::from(&ext.command);
+        let resolved = if cmd_path.is_file() {
+            Some(cmd_path)
+        } else {
+            path_env.and_then(|p| find_executable_in_path(p, &ext.command))
+        };
+        let installed = resolved.is_some();
+        let resolved_command = resolved.map(|p| {
+            if ext.args.is_empty() {
+                p.to_string_lossy().into_owned()
+            } else {
+                format!("{} {}", p.display(), ext.args.join(" "))
+            }
+        });
+        let kind = DebugAdapterKind::from_launch_type(&ext.adapter_type)
+            .unwrap_or(DebugAdapterKind::LldbDap);
+        statuses.push(DebugAdapterRegistryStatus {
+            id: ext.id.clone(),
+            display_name: ext.display_name.clone(),
+            adapter_kinds: vec![kind],
+            languages: ext.languages.clone(),
+            version: "extension".to_string(),
+            installed_version: installed.then(|| "extension".to_string()),
+            license: "Extension".to_string(),
+            homepage: String::new(),
+            description: format!("Contributed by extension '{}'", ext.extension_id),
+            transport: AdapterTransportKind::Stdio,
+            installed,
+            managed_by_ide: false,
+            supports_auto_install: ext.download_url.is_some() && ext.download_sha256.is_some(),
+            download_url: ext.download_url,
+            download_sha256: ext.download_sha256,
+            requires_runtime: None,
+            runtime_available: true,
+            source: installed.then_some(AdapterDiscoverySource::VsCodeExtension),
+            resolved_command,
+            install_hint: format!(
+                "Provided by extension '{}' (command: {})",
+                ext.extension_id, ext.command
+            ),
         });
     }
 

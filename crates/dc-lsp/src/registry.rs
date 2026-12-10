@@ -412,6 +412,57 @@ pub fn list_lsp_registry_statuses(
         });
     }
 
+    // Include active extension-contributed LSP servers (manifest + WIT `configure-server`) when trusted.
+    if workspace_trusted {
+        for ext_spec in crate::custom::list_extension_lsp_servers() {
+            if !ext_spec.enabled || statuses.iter().any(|s| s.id == ext_spec.id) {
+                continue;
+            }
+            let cmd_path = PathBuf::from(&ext_spec.command);
+            let resolved_bin = if cmd_path.is_file() {
+                Some(cmd_path)
+            } else {
+                find_executable_in_path(&ext_spec.command)
+            };
+            let installed = resolved_bin.is_some();
+            let resolved_command = resolved_bin.map(|p| p.to_string_lossy().into_owned());
+            let source = installed.then_some(ServerDiscoverySource::CustomConfig);
+            let matches_active_file =
+                active_file_path.is_some_and(|p| ext_spec.matches_document(Some(p), None));
+            statuses.push(LspRegistryServerStatus {
+                id: ext_spec.id.clone(),
+                display_name: if ext_spec.name.trim().is_empty() {
+                    ext_spec.id.clone()
+                } else {
+                    ext_spec.name.clone()
+                },
+                server_kind: LspServerKind::Custom,
+                languages: ext_spec.languages.clone(),
+                file_extensions: ext_spec.file_extensions.clone(),
+                root_markers: ext_spec.root_markers.clone(),
+                version: "extension".to_string(),
+                installed_version: installed.then(|| "extension".to_string()),
+                update_available: false,
+                license: "Extension".to_string(),
+                homepage: String::new(),
+                description: format!("Extension-contributed LSP server ({})", ext_spec.command),
+                install_strategy: LspInstallStrategy::System,
+                installed,
+                managed_by_ide: false,
+                supports_auto_install: false,
+                matches_active_file,
+                requires_runtime: None,
+                runtime_available: true,
+                source,
+                resolved_command,
+                install_hint: format!(
+                    "Provided by an installed extension (command: {})",
+                    ext_spec.command
+                ),
+            });
+        }
+    }
+
     Ok(statuses)
 }
 

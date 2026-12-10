@@ -3427,6 +3427,8 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
   extensionPlatform: {
     extensionHostSnapshot: {
       restrictedMode: false,
+      hasInstalledWasmExtensions: true,
+      disabledForActiveWorkspace: [],
       loadedExtensions: [
         {
           extensionId: 'dev-commander.reference-todo-linter',

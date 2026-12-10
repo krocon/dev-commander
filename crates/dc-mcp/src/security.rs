@@ -435,19 +435,53 @@ fn match_secret_prefix(text: &str) -> Option<(usize, &str)> {
 // MCP Server Config Persistence & Validation
 // ---------------------------------------------------------------------------
 
-/// Loads configured MCP servers from `<config_dir>/mcp_servers.json`.
-pub fn load_mcp_servers(config_dir: &Path) -> DcResult<Vec<McpServerConfig>> {
-    let target = config_dir.join(MCP_SERVERS_FILE_NAME);
-    Ok(read_json_optional(&target)?.unwrap_or_default())
+static EXTENSION_MCP_SERVERS: std::sync::OnceLock<std::sync::RwLock<Vec<McpServerConfig>>> =
+    std::sync::OnceLock::new();
+
+fn extension_mcp_store() -> &'static std::sync::RwLock<Vec<McpServerConfig>> {
+    EXTENSION_MCP_SERVERS.get_or_init(|| std::sync::RwLock::new(Vec::new()))
 }
 
-/// Validates and atomically persists MCP server configurations to `<config_dir>/mcp_servers.json`.
+/// Replaces the active process-wide extension-contributed MCP servers (trusted mode only).
+pub fn sync_extension_mcp_servers(servers: Vec<McpServerConfig>) {
+    if let Ok(mut guard) = extension_mcp_store().write() {
+        *guard = servers;
+    }
+}
+
+/// Returns all currently active extension-contributed MCP servers.
+pub fn list_extension_mcp_servers() -> Vec<McpServerConfig> {
+    extension_mcp_store()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+/// Loads configured MCP servers from `<config_dir>/mcp_servers.json` merged with active
+/// extension-contributed MCP servers (deduplicated by `id`).
+pub fn load_mcp_servers(config_dir: &Path) -> DcResult<Vec<McpServerConfig>> {
+    let target = config_dir.join(MCP_SERVERS_FILE_NAME);
+    let mut servers: Vec<McpServerConfig> = read_json_optional(&target)?.unwrap_or_default();
+    for ext in list_extension_mcp_servers() {
+        if !servers.iter().any(|s| s.id == ext.id) {
+            servers.push(ext);
+        }
+    }
+    Ok(servers)
+}
+
+/// Validates and atomically persists user MCP server configurations to `<config_dir>/mcp_servers.json`.
+/// Ephemeral extension-contributed servers (`ext:*`) are excluded from user config persistence.
 pub fn save_mcp_servers(config_dir: &Path, servers: &[McpServerConfig]) -> DcResult<()> {
-    for server in servers {
+    let persisted: Vec<&McpServerConfig> = servers
+        .iter()
+        .filter(|s| !s.id.starts_with("ext:"))
+        .collect();
+    for server in &persisted {
         validate_mcp_server(server)?;
     }
     let target = config_dir.join(MCP_SERVERS_FILE_NAME);
-    atomic_write_json(&target, &servers)
+    atomic_write_json(&target, &persisted)
 }
 
 /// Validates an MCP server configuration and blocks plaintext secret persistence.

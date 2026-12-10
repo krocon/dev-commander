@@ -17,6 +17,29 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
+
+static EXTENSION_LSP_SERVERS: OnceLock<RwLock<Vec<CustomLspServerSpec>>> = OnceLock::new();
+
+fn extension_lsp_store() -> &'static RwLock<Vec<CustomLspServerSpec>> {
+    EXTENSION_LSP_SERVERS.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+/// Replaces the active process-wide extension-contributed LSP server specifications
+/// (populated from enabled `dc-extension.toml` manifests and WIT `configure-server` calls).
+pub fn sync_extension_lsp_servers(specs: Vec<CustomLspServerSpec>) {
+    if let Ok(mut guard) = extension_lsp_store().write() {
+        *guard = specs;
+    }
+}
+
+/// Returns all currently active extension-contributed LSP server specifications.
+pub fn list_extension_lsp_servers() -> Vec<CustomLspServerSpec> {
+    extension_lsp_store()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
 
 /// User-level custom LSP config file under `<config_dir>/lsp.json`.
 pub const USER_CUSTOM_LSP_FILE: &str = "lsp.json";
@@ -390,6 +413,11 @@ pub fn effective_custom_servers_for_workspace(
         for entry in snap.project_servers {
             if entry.approved && entry.spec.enabled && !entry.blocked_by_restricted_mode {
                 active.push(entry.spec);
+            }
+        }
+        for ext_spec in list_extension_lsp_servers() {
+            if ext_spec.enabled && !active.iter().any(|s| s.id == ext_spec.id) {
+                active.push(ext_spec);
             }
         }
     }

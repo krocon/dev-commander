@@ -81,11 +81,12 @@ pub use protocol::{
 pub use registry::{
     DebugAdapterArchiveKind, DebugAdapterInstallProgress, DebugAdapterInstallResult,
     DebugAdapterInstallStage, DebugAdapterManifestArtifact, DebugAdapterManifestEntry,
-    DebugAdapterRegistryStatus, InstalledAdaptersLockFile, InstalledDebugAdapterLock,
-    builtin_adapter_manifest, current_target_platform, find_ide_managed_adapter,
-    find_manifest_entry, installed_lockfile_path, list_adapter_registry,
-    list_adapter_registry_with_env, load_installed_adapters_lock, resolve_java_debug_plugin_jar,
-    save_installed_adapters_lock,
+    DebugAdapterRegistryStatus, ExtensionDebugAdapterEntry, InstalledAdaptersLockFile,
+    InstalledDebugAdapterLock, builtin_adapter_manifest, current_target_platform,
+    find_ide_managed_adapter, find_manifest_entry, installed_lockfile_path, list_adapter_registry,
+    list_adapter_registry_with_env, list_extension_debug_adapters,
+    list_extension_detected_debug_adapters, load_installed_adapters_lock,
+    resolve_java_debug_plugin_jar, save_installed_adapters_lock, sync_extension_debug_adapters,
 };
 pub use session_manager::{
     AdapterLaunchSpec, DebugSessionManager, TerminalRunner, TerminalRunnerFuture,

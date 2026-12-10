@@ -49,11 +49,11 @@ pub use security::{
     compute_mcp_server_signature, constant_time_eq, current_epoch_ms, encode_base64url_nopad,
     encode_hex_lower, expand_env_placeholders, expand_env_placeholders_with,
     generate_random_base64url, generate_random_hex, ide_mcp_lockfile_path, is_loopback_host,
-    is_project_mcp_server_approved, is_valid_env_var_name, load_mcp_servers,
-    load_project_mcp_approvals, looks_like_raw_secret, oauth_keychain_account,
+    is_project_mcp_server_approved, is_valid_env_var_name, list_extension_mcp_servers,
+    load_mcp_servers, load_project_mcp_approvals, looks_like_raw_secret, oauth_keychain_account,
     read_ide_mcp_lockfile, redact_secrets_in_text, remove_ide_mcp_lockfile_if_owned,
-    save_mcp_servers, sha256_hex, validate_ide_server_origin, validate_mcp_server,
-    validate_mcp_url, write_ide_mcp_lockfile,
+    save_mcp_servers, sha256_hex, sync_extension_mcp_servers, validate_ide_server_origin,
+    validate_mcp_server, validate_mcp_url, write_ide_mcp_lockfile,
 };
 pub use server::{
     IdeMcpHost, IdeMcpHostFuture, IdeMcpServerManager, IdeMcpToolSpec, ide_mcp_tool_catalog,

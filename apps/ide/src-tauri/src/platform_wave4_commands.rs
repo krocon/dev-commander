@@ -140,7 +140,14 @@ pub async fn marketplace_install_vsix(
         Some(url) => OpenVsxClient::with_base_url(url)?,
         None => OpenVsxClient::new()?,
     };
-    client.download_and_install_vsix(&request, &storage).await
+    let installed = client.download_and_install_vsix(&request, &storage).await?;
+    let install_dir = PathBuf::from(&installed.install_dir);
+    let pkg_id = installed.lock.id.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        dc_ext::write_declarative_bridge_for_vsix(&pkg_id, &install_dir)
+    })
+    .await;
+    Ok(installed)
 }
 
 #[tauri::command]

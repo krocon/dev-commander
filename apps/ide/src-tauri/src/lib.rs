@@ -17,6 +17,7 @@ mod devtools_profiler_commands;
 #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
 mod e2e_harness;
 mod editor_commands;
+mod extension_contributions_sync;
 mod extension_host_commands;
 #[cfg(test)]
 mod extension_trust_tests;

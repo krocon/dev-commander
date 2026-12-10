@@ -13,7 +13,29 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
+
+static EXTENSION_ACP_AGENTS: OnceLock<RwLock<Vec<AcpAgentDescriptor>>> = OnceLock::new();
+
+fn extension_acp_store() -> &'static RwLock<Vec<AcpAgentDescriptor>> {
+    EXTENSION_ACP_AGENTS.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+/// Replaces the active process-wide extension-contributed ACP agent descriptors (trusted mode only).
+pub fn sync_extension_acp_agents(agents: Vec<AcpAgentDescriptor>) {
+    if let Ok(mut guard) = extension_acp_store().write() {
+        *guard = agents;
+    }
+}
+
+/// Returns all currently active extension-contributed ACP agent descriptors.
+pub fn list_extension_acp_agents() -> Vec<AcpAgentDescriptor> {
+    extension_acp_store()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
 
 /// Filename stored in `<app_config_dir>/acp.json` and `<workspace_root>/.dc/acp.json`.
 pub const ACP_CONFIG_FILE_NAME: &str = "acp.json";
@@ -197,7 +219,14 @@ pub fn discover_agents(
         ));
     }
 
-    // 3. Built-in curated ACP agents with verified start commands
+    // 3. Extension-contributed ACP agents (trusted mode only)
+    for ext_agent in list_extension_acp_agents() {
+        if !out.iter().any(|a| a.id == ext_agent.id) {
+            out.push(ext_agent);
+        }
+    }
+
+    // 4. Built-in curated ACP agents with verified start commands
     out.extend(detect_builtin_agents());
 
     Ok(out)

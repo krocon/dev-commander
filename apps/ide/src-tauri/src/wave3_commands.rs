@@ -309,11 +309,25 @@ pub async fn security_revoke_trust(
     state: tauri::State<'_, crate::commands::BackendState>,
 ) -> DcResult<WorkspaceTrustState> {
     let cfg = trust_store_dir();
+    let app_cfg = app_config_dir();
     let folder = PathBuf::from(&folder_path);
-    let updated = tokio::task::spawn_blocking(move || revoke_trust(&cfg, &folder))
-        .await
-        .map_err(join_err)??;
-    let _ = state.extension_host.sync_workspace_trust(false);
+    let folder_sync = folder.clone();
+    let host = std::sync::Arc::clone(&state.extension_host);
+    let editors = std::sync::Arc::clone(&state.editors);
+    let updated = tokio::task::spawn_blocking(move || {
+        let res = revoke_trust(&cfg, &folder)?;
+        let _ = host.sync_workspace_trust(false);
+        crate::extension_contributions_sync::sync_all_extension_contributions(
+            &app_cfg,
+            Some(&folder_sync),
+            false,
+            Some(&host),
+            Some(&editors),
+        );
+        Ok::<_, DcError>(res)
+    })
+    .await
+    .map_err(join_err)??;
     if let Some(conn) = crate::backend_connection::current_remote_connection() {
         conn.sync_remote_trust(&folder_path).await;
     }

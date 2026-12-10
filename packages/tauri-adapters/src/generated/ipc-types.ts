@@ -1397,6 +1397,7 @@ export interface BinaryDownloadSpec {
   url?: string | null;
   sha256?: string | null;
   binaryName?: string | null;
+  allowedRedirectHosts: string[];
   platforms: PlatformBinaryArtifact[];
 }
 
@@ -2698,6 +2699,8 @@ export interface ExtensionEngines {
 
 export interface ExtensionHostSnapshot {
   restrictedMode: boolean;
+  hasInstalledWasmExtensions: boolean;
+  disabledForActiveWorkspace: string[];
   loadedExtensions: ExtensionRuntimeStatusDto[];
   commands: ExtensionRuntimeCommandDto[];
   statusBarItems: ExtensionStatusBarItemDto[];

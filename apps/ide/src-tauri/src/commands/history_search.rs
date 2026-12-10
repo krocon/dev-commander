@@ -212,7 +212,19 @@ pub async fn lsp_detect_servers(workspace_root: String) -> DcResult<Vec<Detected
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || {
         let trusted = is_workspace_trusted(&root);
-        detect_language_servers_for_trust(&root, trusted)
+        let mut servers = detect_language_servers_for_trust(&root, trusted);
+        if trusted {
+            for ext in dc_lsp::custom::list_extension_lsp_servers() {
+                if ext.enabled
+                    && !servers
+                        .iter()
+                        .any(|s| s.server_id.as_deref() == Some(ext.id.as_str()))
+                {
+                    servers.push(ext.to_detected_server());
+                }
+            }
+        }
+        servers
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))

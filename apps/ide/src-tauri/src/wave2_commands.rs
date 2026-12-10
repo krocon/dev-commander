@@ -59,10 +59,14 @@ pub async fn debug_detect_adapters(
         .unwrap_or_else(|| PathBuf::from("."));
     let adapters_dir = crate::debug_test_http_commands::debug_adapters_dir();
     tokio::task::spawn_blocking(move || {
-        Ok(detect_debug_adapters_with_adapters_dir(
-            &root,
-            Some(&adapters_dir),
-        ))
+        let mut adapters = detect_debug_adapters_with_adapters_dir(&root, Some(&adapters_dir));
+        let path_env = std::env::var_os("PATH");
+        for ext in dc_debug::list_extension_detected_debug_adapters(path_env.as_deref()) {
+            if !adapters.iter().any(|a| a.adapter_id == ext.adapter_id) {
+                adapters.push(ext);
+            }
+        }
+        Ok(adapters)
     })
     .await
     .map_err(join_err)?
@@ -447,11 +451,23 @@ pub async fn ext_set_enabled(
 ) -> DcResult<ExtensionRegistryState> {
     let cfg = app_config_dir();
     let host = std::sync::Arc::clone(&state.extension_host);
+    let editors = std::sync::Arc::clone(&state.editors);
+    let active_ws = state.active_workspace_root();
     tokio::task::spawn_blocking(move || {
         let updated = set_extension_enabled(&cfg, &profile_id, &extension_id, enabled)?;
         if !enabled {
             let _ = host.unload_extension(&extension_id);
         }
+        let trusted = active_ws
+            .as_deref()
+            .is_some_and(crate::trust::is_workspace_trusted);
+        crate::extension_contributions_sync::sync_all_extension_contributions(
+            &cfg,
+            active_ws.as_deref(),
+            trusted,
+            Some(&host),
+            Some(&editors),
+        );
         Ok(updated)
     })
     .await
