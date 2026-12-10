@@ -66,6 +66,7 @@ Read and follow these specialized rule files in `.agents/rules/` whenever workin
    - Follow WCAG AA contrast, visible focus indicators, keyboard navigation, and focus traps in modals.
 7. **Text Hygiene.**
    - Keep code, config, and docs clean: prefer plain ASCII punctuation (`"`, `'`, `-`) in config/code/technical Markdown, no zero-width or non-breaking spaces.
+   - **Exception for UI translation catalogs & localized OS menus:** User-facing UI translation catalogs (`packages/ui-kit/src/i18n/catalogs/*`) and localized native OS menu label tables (`apps/ide/src-tauri/src/menu.rs`) are explicitly exempt from the ASCII-only rule and MUST use genuine target-language characters (for example German `ä`, `ö`, `ü`, `ß`, `Ä`, `Ö`, `Ü`).
 
 ---
 
