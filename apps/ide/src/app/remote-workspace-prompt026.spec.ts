@@ -534,4 +534,129 @@ describe('Prompt 026: Real Remote Workspaces UI & Lifecycle', () => {
       remoteServerPath: '/usr/local/bin/dc-server',
     });
   });
+
+  it('[Final Mittel & Niedrig-1] clears/re-syncs hidden SSH & DevContainer signals on alias/chip change and matches Rust per-char sanitization', () => {
+    // Niedrig-1: Character-by-character sanitization parity with Rust `protocol.rs`
+    expect(
+      buildRemoteTrustUriPreview(
+        { kind: 'devContainer', name: 'Rust (Dev)', containerId: null },
+        '/workspaces/app',
+      ),
+    ).toBe('remote://devcontainer/Rust--Dev-/workspaces/app');
+
+    TestBed.configureTestingModule({
+      imports: [RemoteFolderPickerDialogComponent],
+      providers: [{ provide: REMOTE_K8S_BACKEND_API, useValue: createStubRemoteBackend() }],
+    });
+    const session = TestBed.inject(RemoteSessionService);
+
+    // Mittel (a): Prefill `prod-eu` with hidden SSH parameters, then edit alias -> must clear/re-sync!
+    session.openFolderPicker(
+      {
+        kind: 'ssh',
+        hostAlias: 'prod-eu',
+        hostName: '10.24.0.9',
+        user: 'deploy',
+        port: 2222,
+        identityFile: '/home/me/.ssh/id_prod',
+        proxyJump: 'bastion.prod',
+        forwardAgent: true,
+        sshConfigFile: '/tmp/prod.ssh',
+        remoteServerPath: '/opt/prod/dc-server',
+      },
+      '/srv/prod',
+    );
+    const fix = TestBed.createComponent(RemoteFolderPickerDialogComponent);
+    fix.componentRef.setInput('sshHosts', [
+      {
+        id: 'ssh-staging',
+        alias: 'staging',
+        hostName: '10.99.0.5',
+        user: 'stage',
+        port: 2200,
+        identityFile: '/home/me/.ssh/id_staging',
+        proxyJump: 'jump.stage',
+        authMethod: 'key-file',
+        remoteWorkspacePath: '/srv/staging',
+        status: 'disconnected',
+      },
+    ]);
+    fix.componentRef.setInput('localWorkspaceRoot', '/Users/dev/local-repo');
+    fix.componentRef.setInput('open', true);
+    fix.detectChanges();
+
+    // Changing alias to an unknown host MUST clear all hidden SSH fields from `prod-eu`!
+    fix.componentInstance.onSshHostAliasInput('custom-host');
+    const customTarget = fix.componentInstance.currentTarget();
+    expect(customTarget).toEqual({
+      kind: 'ssh',
+      hostAlias: 'custom-host',
+      hostName: null,
+      user: 'deploy',
+      port: null,
+      identityFile: null,
+      proxyJump: 'bastion.prod',
+      forwardAgent: false,
+      sshConfigFile: null,
+      remoteServerPath: null,
+    });
+
+    // Changing alias to known `staging` host MUST sync all fields from `sshHosts()`!
+    fix.componentInstance.onSshHostAliasInput('staging');
+    const stagingTarget = fix.componentInstance.currentTarget();
+    expect(stagingTarget).toEqual({
+      kind: 'ssh',
+      hostAlias: 'staging',
+      hostName: '10.99.0.5',
+      user: 'stage',
+      port: 2200,
+      identityFile: '/home/me/.ssh/id_staging',
+      proxyJump: 'jump.stage',
+      forwardAgent: false,
+      sshConfigFile: null,
+      remoteServerPath: null,
+    });
+
+    // Mittel (b): Prefill running DevContainer with containerId, then select another chip -> clears old containerId!
+    session.openFolderPicker(
+      {
+        kind: 'devContainer',
+        name: 'Old Container',
+        containerId: 'old-cid-999',
+        configPath: '.devcontainer/old/devcontainer.json',
+        localWorkspaceRoot: '/old/root',
+        image: 'old:1',
+        remoteUser: 'root',
+        remoteServerPath: '/old/dc-server',
+      },
+      '/workspaces/old',
+    );
+    const dcFix = TestBed.createComponent(RemoteFolderPickerDialogComponent);
+    dcFix.componentRef.setInput('localWorkspaceRoot', '/Users/dev/local-repo');
+    dcFix.componentRef.setInput('open', true);
+    dcFix.detectChanges();
+
+    dcFix.componentInstance.selectDevContainer({
+      id: 'dc-node',
+      name: 'Node 22 Dev',
+      configPath: '.devcontainer/node/devcontainer.json',
+      sourceKind: 'image',
+      imageOrService: 'node:22-bookworm',
+      workspaceFolder: '/workspaces/node-app',
+      forwardPorts: [3000],
+      postCreateCommand: null,
+      status: 'stopped',
+    });
+    expect(dcFix.componentInstance.remotePath()).toBe('/workspaces/node-app');
+    expect(dcFix.componentInstance.currentTarget()).toEqual({
+      kind: 'devContainer',
+      name: 'Node 22 Dev',
+      containerId: null,
+      configPath: '.devcontainer/node/devcontainer.json',
+      localWorkspaceRoot: '/Users/dev/local-repo',
+      image: 'node:22-bookworm',
+      remoteUser: null,
+      remoteServerPath: null,
+    });
+  });
 });

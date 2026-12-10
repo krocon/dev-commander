@@ -18,6 +18,7 @@ import {
       [reconnectDialogOpen]="wb.remoteReconnectDialogOpen()"
       [sshHosts]="wb.remoteService.sshHosts()"
       [devContainers]="wb.remoteService.devContainers()"
+      [localWorkspaceRoot]="wb.activeProjectRoot()"
       (connectRequested)="onConnect($event)"
       (folderPickerClosed)="wb.remoteFolderPickerOpen.set(false)"
       (reconnectRequested)="onReconnect()"

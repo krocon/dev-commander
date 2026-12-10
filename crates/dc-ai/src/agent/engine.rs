@@ -20,6 +20,7 @@ pub struct MockAgentSessionResult {
 pub struct AgentSessionEngine {
     workspace_root: PathBuf,
     workspace_trusted: bool,
+    remote_mode: bool,
     approval_policy: AgentApprovalPolicy,
     sandbox_status: SandboxStatus,
     command_allowlist: Vec<String>,
@@ -55,6 +56,7 @@ impl AgentSessionEngine {
         Ok(Self {
             workspace_root,
             workspace_trusted,
+            remote_mode: false,
             approval_policy,
             sandbox_status: detect_sandbox_status(),
             command_allowlist: DEFAULT_COMMAND_ALLOWLIST_PREFIXES
@@ -66,6 +68,39 @@ impl AgentSessionEngine {
             checkpoint_index_path,
             cancelled: Arc::new(AtomicBool::new(false)),
             checkpoints: Mutex::new(checkpoints),
+        })
+    }
+
+    /// Creates a remote-workspace agent session engine without reading any local filesystem paths
+    /// under `workspace_root` (preventing accidental reads of colliding untrusted local folders;
+    /// `.dcaiignore` and file operations are enforced remotely on `dc-server`).
+    pub fn new_remote(
+        workspace_root: impl Into<PathBuf>,
+        history_store_dir: impl Into<PathBuf>,
+        workspace_trusted: bool,
+        approval_policy: AgentApprovalPolicy,
+    ) -> DcResult<Self> {
+        let workspace_root = workspace_root.into();
+        let history_dir = history_store_dir.into();
+        let ws_hash = workspace_storage_hash(&workspace_root);
+        let checkpoint_index_path = history_dir
+            .join("agent-checkpoints")
+            .join(format!("remote-{ws_hash}.json"));
+        Ok(Self {
+            workspace_root,
+            workspace_trusted,
+            remote_mode: true,
+            approval_policy,
+            sandbox_status: detect_sandbox_status(),
+            command_allowlist: DEFAULT_COMMAND_ALLOWLIST_PREFIXES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            ignore_rules: AiIgnoreRules::default(),
+            history_store: LocalHistoryStore::new(history_dir),
+            checkpoint_index_path,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            checkpoints: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -91,6 +126,12 @@ impl AgentSessionEngine {
 
     pub fn workspace_trusted(&self) -> bool {
         self.workspace_trusted
+    }
+
+    /// Returns true when this engine backs a remote `dc-server` workspace and must never touch
+    /// local filesystem paths under `workspace_root()`.
+    pub fn is_remote_workspace(&self) -> bool {
+        self.remote_mode
     }
 
     pub fn approval_policy(&self) -> AgentApprovalPolicy {

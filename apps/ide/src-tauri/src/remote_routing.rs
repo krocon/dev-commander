@@ -97,6 +97,85 @@ pub(crate) async fn require_trusted_remote_session(state: &BackendState) -> DcRe
     require_trusted_remote_conn(&state.connection).await
 }
 
+/// Resolved local filesystem permissions for an AI command.
+///
+/// Guarantees strict local/remote isolation: whenever an AI command is authorized via an active
+/// remote workspace (`is_remote_target == true`), `local_workspace_path` is ALWAYS `None` and
+/// `allow_local_read_tools` is ALWAYS `false`, so a colliding untrusted local path (e.g. `/`,
+/// `/tmp`, or a same-named local folder) is never read from local disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedAiWorkspaceAccess {
+    pub local_workspace_path: Option<std::path::PathBuf>,
+    pub allow_local_read_tools: bool,
+    pub is_remote_target: bool,
+}
+
+/// Evaluates whether an AI command targets the active Remote Workspace or a Local Workspace,
+/// enforces Workspace Trust inside `spawn_blocking`, and enforces strict local filesystem isolation.
+pub(crate) async fn resolve_trusted_ai_workspace_access(
+    workspace_root: Option<&str>,
+    requested_read_tools: bool,
+    state: &BackendState,
+) -> DcResult<ResolvedAiWorkspaceAccess> {
+    if state.connection.is_remote() {
+        let explicit = workspace_root.map(str::trim).filter(|s| !s.is_empty());
+        let targets_active_remote = match explicit {
+            None => true,
+            Some(ws) => {
+                state
+                    .connection
+                    .status_dto()
+                    .remote_workspace_root
+                    .as_deref()
+                    == Some(ws)
+                    || state.connection.active_remote_trust_uri().as_deref() == Some(ws)
+            }
+        };
+        if targets_active_remote {
+            require_trusted_remote_session(state).await?;
+            return Ok(ResolvedAiWorkspaceAccess {
+                local_workspace_path: None,
+                allow_local_read_tools: false,
+                is_remote_target: true,
+            });
+        }
+        let local_path = std::path::PathBuf::from(explicit.unwrap_or_default());
+        let check_path = local_path.clone();
+        tokio::task::spawn_blocking(move || require_trusted_workspace(&check_path))
+            .await
+            .map_err(|err| {
+                DcError::new(DcErrorCode::Internal, format!("task join error: {err}"))
+            })??;
+        return Ok(ResolvedAiWorkspaceAccess {
+            local_workspace_path: Some(local_path),
+            allow_local_read_tools: requested_read_tools,
+            is_remote_target: false,
+        });
+    }
+
+    let explicit = workspace_root
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    let target = explicit
+        .or_else(|| state.active_workspace_root())
+        .ok_or_else(|| {
+            DcError::new(
+                DcErrorCode::PermissionDenied,
+                "No trusted workspace is active: action blocked in Restricted Mode.",
+            )
+        })?;
+    let check_path = target.clone();
+    tokio::task::spawn_blocking(move || require_trusted_workspace(&check_path))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
+    Ok(ResolvedAiWorkspaceAccess {
+        local_workspace_path: Some(target),
+        allow_local_read_tools: requested_read_tools,
+        is_remote_target: false,
+    })
+}
+
 /// Enforces Workspace Trust for AI/Agent commands when a Remote Workspace is active:
 /// - If `workspace_root` is `None` or matches the active remote workspace root / trust URI,
 ///   verifies the active `remote://...` trust scope inside `spawn_blocking`.

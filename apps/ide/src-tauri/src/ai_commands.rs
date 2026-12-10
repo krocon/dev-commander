@@ -495,31 +495,22 @@ pub async fn ai_stream_chat(
     on_chunk: Channel<AiStreamChunk>,
     state: State<'_, BackendState>,
 ) -> DcResult<AiStreamResult> {
-    let is_remote = state.connection.is_remote();
-    if is_remote {
-        crate::remote_routing::require_trusted_remote_agent_target(
-            workspace_root.as_deref(),
-            &state,
-        )
-        .await?;
-    }
+    let access = crate::remote_routing::resolve_trusted_ai_workspace_access(
+        workspace_root.as_deref(),
+        enable_read_tools.unwrap_or(true),
+        &state,
+    )
+    .await?;
     let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let pid_clone = provider_id.clone();
     let dir_clone = dir.clone();
-    let ws_clone = workspace_root.clone();
-    let active_local = state.active_workspace_root();
+    let local_ws_for_setup = access.local_workspace_path.clone();
+    let is_remote_target = access.is_remote_target;
     let (provider_cfg, api_key, ignore_rules, index_db, user_rules, embed_cfg, embed_api_key) =
         tokio::task::spawn_blocking(move || {
-            if !is_remote {
-                let target = ws_clone
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from)
-                    .or(active_local)
-                    .ok_or_else(ai_no_active_ws)?;
-                require_trusted_workspace(&target)?;
+            if let Some(ref local_ws) = local_ws_for_setup {
+                require_trusted_workspace(local_ws)?;
             }
             let (provider_cfg, api_key) = resolve_provider_and_key(
                 &dir_clone,
@@ -527,16 +518,20 @@ pub async fn ai_stream_chat(
                 AiWorkflow::Chat,
                 secret_store.as_ref(),
             )?;
-            let ignore_rules = load_workspace_ignore(ws_clone.as_deref());
-            let ws_path_opt = ws_clone
+            if is_remote_target && provider_cfg.kind == AiProviderKind::ClaudeCodeCli {
+                return Err(DcError::new(
+                    DcErrorCode::InvalidInput,
+                    "Local Claude Code CLI provider cannot run against a Remote Workspace; use an API provider or launch Claude Code via ACP on the remote host.",
+                ));
+            }
+            let local_ws_str = local_ws_for_setup
                 .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from);
-            let index_db = ws_path_opt
+                .map(|p| p.to_string_lossy().into_owned());
+            let ignore_rules = load_workspace_ignore(local_ws_str.as_deref());
+            let index_db = local_ws_for_setup
                 .as_deref()
                 .map(|ws| crate::indexer_arch_commands::workspace_index_db_path(&dir_clone, ws));
-            let trusted = ws_path_opt
+            let trusted = local_ws_for_setup
                 .as_deref()
                 .is_some_and(crate::trust::is_workspace_trusted);
             let (embed_cfg, embed_api_key) =
@@ -557,7 +552,7 @@ pub async fn ai_stream_chat(
             ))
         })
         .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+        .map_err(ai_join_err)??;
 
     let cancel = CancellationHandle::new();
 
@@ -576,8 +571,8 @@ pub async fn ai_stream_chat(
         context,
         system_prompt.as_deref(),
         thinking,
-        enable_read_tools.unwrap_or(true),
-        workspace_root.as_deref().map(Path::new),
+        access.allow_local_read_tools,
+        access.local_workspace_path.as_deref(),
         index_db.as_deref(),
         ignore_rules.as_ref(),
         &user_rules,
@@ -628,30 +623,21 @@ pub async fn ai_generate_inline_code(
     workspace_root: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<InlineCodeResult> {
-    let is_remote = state.connection.is_remote();
-    if is_remote {
-        crate::remote_routing::require_trusted_remote_agent_target(
-            workspace_root.as_deref(),
-            &state,
-        )
-        .await?;
-    }
+    let access = crate::remote_routing::resolve_trusted_ai_workspace_access(
+        workspace_root.as_deref(),
+        false,
+        &state,
+    )
+    .await?;
     let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let pid_clone = provider_id.clone();
-    let ws_clone = workspace_root.clone();
-    let active_local = state.active_workspace_root();
+    let local_ws_for_setup = access.local_workspace_path.clone();
+    let is_remote_target = access.is_remote_target;
     let (provider_cfg, api_key, user_rules, ignore_rules) =
         tokio::task::spawn_blocking(move || {
-            if !is_remote {
-                let target = ws_clone
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from)
-                    .or(active_local)
-                    .ok_or_else(ai_no_active_ws)?;
-                require_trusted_workspace(&target)?;
+            if let Some(ref local_ws) = local_ws_for_setup {
+                require_trusted_workspace(local_ws)?;
             }
             let (provider_cfg, api_key) = resolve_provider_and_key(
                 &dir,
@@ -659,8 +645,17 @@ pub async fn ai_generate_inline_code(
                 AiWorkflow::InlineCode,
                 secret_store.as_ref(),
             )?;
+            if is_remote_target && provider_cfg.kind == AiProviderKind::ClaudeCodeCli {
+                return Err(DcError::new(
+                    DcErrorCode::InvalidInput,
+                    "Local Claude Code CLI provider cannot run against a Remote Workspace; use an API provider or launch Claude Code via ACP on the remote host.",
+                ));
+            }
             let user_rules = dc_ai::load_user_rules(&dir).unwrap_or_default();
-            let ignore_rules = load_workspace_ignore(ws_clone.as_deref());
+            let local_ws_str = local_ws_for_setup
+                .as_deref()
+                .map(|p| p.to_string_lossy().into_owned());
+            let ignore_rules = load_workspace_ignore(local_ws_str.as_deref());
             Ok::<_, DcError>((provider_cfg, api_key, user_rules, ignore_rules))
         })
         .await
@@ -676,7 +671,7 @@ pub async fn ai_generate_inline_code(
         &original_code,
         &prompt,
         previous_proposal.as_deref(),
-        workspace_root.as_deref().map(Path::new),
+        access.local_workspace_path.as_deref(),
         &user_rules,
         ignore_rules.as_ref(),
         &state.ai_registry.transport,
@@ -709,10 +704,14 @@ pub async fn ai_agent_run(
     state: State<'_, BackendState>,
 ) -> DcResult<LiveAgentSessionResult> {
     let ws_path = PathBuf::from(&workspace_root);
-    if state.connection.is_remote() {
-        crate::remote_routing::require_trusted_remote_agent_target(Some(&workspace_root), &state)
-            .await?;
-    } else {
+    let access = crate::remote_routing::resolve_trusted_ai_workspace_access(
+        Some(&workspace_root),
+        false,
+        &state,
+    )
+    .await?;
+    let is_remote_target = access.is_remote_target;
+    if !is_remote_target {
         let ws_check = ws_path.clone();
         tokio::task::spawn_blocking(move || require_trusted_workspace(&ws_check))
             .await
@@ -742,7 +741,12 @@ pub async fn ai_agent_run(
                 AiWorkflow::AgentLoop,
                 secret_store.as_ref(),
             )?;
-            let mut engine = AgentSessionEngine::new(&ws_for_setup, &hist_dir, true, policy)?;
+            // Niedrig-3: Never read local disk under a remote workspace path (may collide with an untrusted local dir).
+            let mut engine = if is_remote_target {
+                AgentSessionEngine::new_remote(&ws_for_setup, &hist_dir, true, policy)?
+            } else {
+                AgentSessionEngine::new(&ws_for_setup, &hist_dir, true, policy)?
+            };
             if let Some(prefixes) = allowlist_for_setup {
                 engine = engine.with_command_allowlist(prefixes);
             }
@@ -829,11 +833,13 @@ pub async fn ai_agent_run(
     });
 
     let dir_setup = dir.clone();
-    let ws_setup = ws_path.clone();
+    let local_ws_for_index = access.local_workspace_path.clone();
     let secret_store_embed = Arc::clone(&state.ai_registry.secret_store);
     let trusted_agent = engine.workspace_trusted();
     let (index_db, user_rules, embed_cfg, embed_api_key) = tokio::task::spawn_blocking(move || {
-        let index_db = crate::indexer_arch_commands::workspace_index_db_path(&dir_setup, &ws_setup);
+        let index_db = local_ws_for_index
+            .as_deref()
+            .map(|ws| crate::indexer_arch_commands::workspace_index_db_path(&dir_setup, ws));
         let user_rules = dc_ai::load_user_rules(&dir_setup).unwrap_or_default();
         let (embed_cfg, embed_api_key) =
             crate::context_commands::load_effective_embedding_runtime_sync(
@@ -844,7 +850,7 @@ pub async fn ai_agent_run(
         (index_db, user_rules, embed_cfg, embed_api_key)
     })
     .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?;
+    .map_err(ai_join_err)?;
     let session_store = AgentSessionStore::new(agent_sessions_dir(&dir));
     let tool_host = IdeAgentToolHost::from_state(&state);
 
@@ -879,7 +885,7 @@ pub async fn ai_agent_run(
         api_key: api_key.as_deref(),
         transport: &state.ai_registry.transport,
         mcp_manager: Some(&state.ai_registry.mcp_manager),
-        index_db_path: Some(&index_db),
+        index_db_path: index_db.as_deref(),
         session_store: Some(&session_store),
         tool_host: Some(&tool_host),
         cancel: &cancel,
@@ -1909,30 +1915,21 @@ pub async fn ai_stream_inline_edit(
     on_event: Channel<InlineEditStreamEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<InlineCodeResult> {
-    let is_remote = state.connection.is_remote();
-    if is_remote {
-        crate::remote_routing::require_trusted_remote_agent_target(
-            workspace_root.as_deref(),
-            &state,
-        )
-        .await?;
-    }
+    let access = crate::remote_routing::resolve_trusted_ai_workspace_access(
+        workspace_root.as_deref(),
+        false,
+        &state,
+    )
+    .await?;
     let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let pid_clone = provider_id.clone();
-    let ws_clone = workspace_root.clone();
-    let active_local = state.active_workspace_root();
+    let local_ws_for_setup = access.local_workspace_path.clone();
+    let is_remote_target = access.is_remote_target;
     let (provider_cfg, api_key, user_rules, ignore_rules) =
         tokio::task::spawn_blocking(move || {
-            if !is_remote {
-                let target = ws_clone
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from)
-                    .or(active_local)
-                    .ok_or_else(ai_no_active_ws)?;
-                require_trusted_workspace(&target)?;
+            if let Some(ref local_ws) = local_ws_for_setup {
+                require_trusted_workspace(local_ws)?;
             }
             let (provider_cfg, api_key) = resolve_provider_and_key(
                 &dir,
@@ -1940,8 +1937,17 @@ pub async fn ai_stream_inline_edit(
                 AiWorkflow::InlineCode,
                 secret_store.as_ref(),
             )?;
+            if is_remote_target && provider_cfg.kind == AiProviderKind::ClaudeCodeCli {
+                return Err(DcError::new(
+                    DcErrorCode::InvalidInput,
+                    "Local Claude Code CLI provider cannot run against a Remote Workspace; use an API provider or launch Claude Code via ACP on the remote host.",
+                ));
+            }
             let user_rules = dc_ai::load_user_rules(&dir).unwrap_or_default();
-            let ignore_rules = load_workspace_ignore(ws_clone.as_deref());
+            let local_ws_str = local_ws_for_setup
+                .as_deref()
+                .map(|p| p.to_string_lossy().into_owned());
+            let ignore_rules = load_workspace_ignore(local_ws_str.as_deref());
             Ok::<_, DcError>((provider_cfg, api_key, user_rules, ignore_rules))
         })
         .await
@@ -1971,7 +1977,7 @@ pub async fn ai_stream_inline_edit(
         surrounding_suffix.as_deref(),
         &history,
         extra_context,
-        workspace_root.as_deref().map(Path::new),
+        access.local_workspace_path.as_deref(),
         &user_rules,
         ignore_rules.as_ref(),
         &state.ai_registry.transport,

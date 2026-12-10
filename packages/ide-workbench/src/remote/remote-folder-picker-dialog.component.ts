@@ -106,7 +106,7 @@ type PickerTargetTab = 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
                     autofocus
                     placeholder="e.g. devbox"
                     [value]="sshHostAlias()"
-                    (input)="sshHostAlias.set($any($event.target).value)"
+                    (input)="onSshHostAliasInput($any($event.target).value)"
                   />
                   <datalist id="dc-rfp-ssh-hosts">
                     @for (h of sshHosts(); track h.id) {
@@ -587,6 +587,7 @@ export class RemoteFolderPickerDialogComponent {
   readonly sshHosts = input<readonly SshHostItem[]>([]);
   readonly devContainers = input<readonly DevContainerItem[]>([]);
   readonly initialTarget = input<RemoteTargetSpecItem | null>(null);
+  readonly localWorkspaceRoot = input<string | null>(null);
 
   readonly connectRequested = output<RemoteConnectWorkspaceRequest>();
   readonly closed = output<void>();
@@ -720,9 +721,38 @@ export class RemoteFolderPickerDialogComponent {
     this.localError.set(null);
   }
 
+  onSshHostAliasInput(value: string): void {
+    this.sshHostAlias.set(value);
+    const trimmed = value.trim();
+    const matched = this.sshHosts().find((h) => h.alias === trimmed);
+    if (matched) {
+      this.sshHostName.set(matched.hostName || null);
+      this.sshUser.set(matched.user || '');
+      this.sshPort.set(matched.port || null);
+      this.sshIdentityFile.set(matched.identityFile || null);
+      this.sshProxyJump.set(matched.proxyJump ?? '');
+      this.sshForwardAgent.set(matched.authMethod === 'ssh-agent');
+      this.sshConfigFile.set(null);
+      this.sshRemoteServerPath.set(null);
+    } else {
+      this.sshHostName.set(null);
+      this.sshPort.set(null);
+      this.sshIdentityFile.set(null);
+      this.sshConfigFile.set(null);
+      this.sshRemoteServerPath.set(null);
+      this.sshForwardAgent.set(false);
+    }
+  }
+
   selectDevContainer(dc: DevContainerItem): void {
     this.devContainerName.set(dc.name);
+    this.devContainerId.set('');
     this.devContainerConfigPath.set(dc.configPath || null);
+    this.devContainerImage.set(dc.sourceKind === 'image' ? dc.imageOrService || null : null);
+    this.devContainerRemoteUser.set(null);
+    this.devContainerRemoteServerPath.set(null);
+    const localRoot = this.localWorkspaceRoot()?.trim() || null;
+    this.devContainerLocalWorkspaceRoot.set(localRoot && localRoot !== '.' ? localRoot : null);
     if (dc.workspaceFolder) {
       this.remotePath.set(dc.workspaceFolder);
     }

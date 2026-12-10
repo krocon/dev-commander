@@ -386,9 +386,13 @@ where
     }
 
     // Load confirmed project memory notes ONCE (transparent, user-confirmed `.dc/memory/*.md`).
-    let confirmed_memories =
+    // Never touch local disk when backing a remote workspace (`workspace_root` belongs to the remote host!).
+    let confirmed_memories = if ctx.engine.is_remote_workspace() {
+        Vec::new()
+    } else {
         list_project_memories(ctx.engine.workspace_root(), Some(ctx.engine.ignore_rules()))
-            .unwrap_or_default();
+            .unwrap_or_default()
+    };
     let memory_context_items = memories_to_context_items(&confirmed_memories);
 
     // Seed touched_files with any paths attached via @-mentions so glob/nested rules apply on Turn 1.
@@ -546,13 +550,15 @@ where
         // confirmed project memories, and user-attached @-mentions (deterministic order for caching).
         let mut ref_paths = initial_referenced_paths.clone();
         ref_paths.extend(touched_files.iter().cloned());
-        let mut turn_context = resolve_effective_rules(
-            Some(ctx.engine.workspace_root()),
-            &ref_paths,
-            &req.user_rules,
-        )
-        .map(|r| r.to_context_bundle())
-        .unwrap_or_default();
+        let ws_for_local_rules = if ctx.engine.is_remote_workspace() {
+            None
+        } else {
+            Some(ctx.engine.workspace_root())
+        };
+        let mut turn_context =
+            resolve_effective_rules(ws_for_local_rules, &ref_paths, &req.user_rules)
+                .map(|r| r.to_context_bundle())
+                .unwrap_or_default();
         for mem_item in &memory_context_items {
             turn_context.add_item(mem_item.clone());
         }

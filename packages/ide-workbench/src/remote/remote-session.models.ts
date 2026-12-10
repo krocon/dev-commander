@@ -155,7 +155,7 @@ export const LOCAL_REMOTE_CONNECTION_STATUS: RemoteConnectionStatus = {
 function sanitizeAuthority(raw: string, fallback: string): string {
   const cleaned = raw
     .trim()
-    .replace(/[^A-Za-z0-9._:@-]+/g, '-')
+    .replace(/[^A-Za-z0-9._:@-]/g, '-')
     .replace(/^-+/, '')
     .trim();
   if (!cleaned || cleaned === '.' || cleaned === '..') {

@@ -14,6 +14,7 @@ import { RemoteSessionService } from './remote-session.service';
         [open]="folderPickerOpen()"
         [sshHosts]="sshHosts()"
         [devContainers]="devContainers()"
+        [localWorkspaceRoot]="localWorkspaceRoot()"
         (connectRequested)="connectRequested.emit($event)"
         (closed)="folderPickerClosed.emit()"
       />
@@ -40,6 +41,7 @@ export class RemoteWorkspaceDialogsComponent {
   readonly reconnectDialogOpen = input<boolean>(false);
   readonly sshHosts = input<readonly SshHostItem[]>([]);
   readonly devContainers = input<readonly DevContainerItem[]>([]);
+  readonly localWorkspaceRoot = input<string | null>(null);
 
   readonly connectRequested = output<RemoteConnectWorkspaceRequest>();
   readonly folderPickerClosed = output<void>();

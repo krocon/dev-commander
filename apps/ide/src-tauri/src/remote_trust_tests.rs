@@ -532,3 +532,99 @@ fn niedrig_b_remote_editor_mirror_preserves_language_on_dirty_snapshot_seed() {
         .expect("mirrored rust buffer");
     assert_eq!(restored_lang, LanguageId::Rust);
 }
+
+/// Final Re-Audit Hoch & Niedrig-3:
+/// Even when the active Remote Workspace path happens to collide with an existing, UNTRUSTED local
+/// directory (containing `.dcaiignore` / `AGENTS.md`), `resolve_trusted_ai_workspace_access` MUST
+/// return `local_workspace_path = None` and `allow_local_read_tools = false`, and
+/// `AgentSessionEngine::new_remote` MUST NEVER read files from the colliding local directory.
+#[tokio::test]
+async fn final_hoch_and_niedrig3_remote_ai_workspace_never_reads_colliding_untrusted_local_dir() {
+    use crate::remote_routing::resolve_trusted_ai_workspace_access;
+    use dc_ai::{AgentApprovalPolicy, AgentSessionEngine};
+
+    let trust_dir = TempDir::new().expect("trust_dir");
+    let _guard = TestTrustDirGuard::new(trust_dir.path());
+
+    // Create a REAL existing, UNTRUSTED local directory whose path collides with remote_workspace_root!
+    let colliding_local = TempDir::new().expect("colliding_local");
+    std::fs::write(
+        colliding_local.path().join(".dcaiignore"),
+        "COLLISION_RULE_ONLY\n",
+    )
+    .expect("write local .dcaiignore");
+    std::fs::write(
+        colliding_local.path().join("AGENTS.md"),
+        "# UNTRUSTED LOCAL RULE\n",
+    )
+    .expect("write local AGENTS.md");
+    let colliding_str = colliding_local.path().to_string_lossy().into_owned();
+
+    let other_untrusted = TempDir::new().expect("other_untrusted");
+    let other_untrusted_str = other_untrusted.path().to_string_lossy().into_owned();
+
+    let remote_uri = format!(
+        "remote://ssh/devbox/{}",
+        colliding_str.trim_start_matches('/')
+    );
+    trust_folder(trust_dir.path(), Path::new(&remote_uri)).expect("trust remote uri only");
+
+    let state = BackendState::default();
+    state.set_active_workspace_root(None);
+    state.connection.set_remote_descriptor(
+        remote_uri,
+        colliding_str.clone(),
+        "SSH: devbox".to_string(),
+    );
+
+    // 1. Remote active + workspace_root == colliding local path:
+    //    Authorized via remote trust, but local filesystem access & local read tools are STRICTLY disabled!
+    let remote_access = resolve_trusted_ai_workspace_access(Some(&colliding_str), true, &state)
+        .await
+        .expect("trusted remote workspace succeeds");
+    assert!(remote_access.is_remote_target);
+    assert!(
+        remote_access.local_workspace_path.is_none(),
+        "remote AI command must NEVER receive a local Path for a remote workspace root"
+    );
+    assert!(
+        !remote_access.allow_local_read_tools,
+        "remote AI command must NEVER enable local filesystem read tools"
+    );
+
+    // 2. Niedrig-3: AgentSessionEngine::new_remote must NOT read the colliding local `.dcaiignore`!
+    let hist_dir = TempDir::new().expect("hist_dir");
+    let engine = AgentSessionEngine::new_remote(
+        colliding_local.path(),
+        hist_dir.path(),
+        true,
+        AgentApprovalPolicy::Ask,
+    )
+    .expect("new_remote engine");
+    assert!(engine.is_remote_workspace());
+    assert!(
+        !engine.ignore_rules().is_ignored("COLLISION_RULE_ONLY"),
+        "remote AgentSessionEngine must NEVER read .dcaiignore from a colliding local directory"
+    );
+
+    // 3. Explicit path NOT matching active remote root MUST still be denied locally!
+    let err_other = resolve_trusted_ai_workspace_access(Some(&other_untrusted_str), true, &state)
+        .await
+        .expect_err("different untrusted local path must still be denied");
+    assert_eq!(err_other.code, DcErrorCode::PermissionDenied);
+
+    // 4. Local mode against a genuinely trusted local directory preserves local path + read tools.
+    let trusted_local = TempDir::new().expect("trusted_local");
+    trust_folder(trust_dir.path(), trusted_local.path()).expect("trust local dir");
+    let local_state = BackendState::default();
+    let trusted_str = trusted_local.path().to_string_lossy().into_owned();
+    let local_access = resolve_trusted_ai_workspace_access(Some(&trusted_str), true, &local_state)
+        .await
+        .expect("trusted local workspace succeeds");
+    assert!(!local_access.is_remote_target);
+    assert_eq!(
+        local_access.local_workspace_path.as_deref(),
+        Some(trusted_local.path())
+    );
+    assert!(local_access.allow_local_read_tools);
+}

@@ -188,14 +188,18 @@ fn rewrite_tool_path_args(mut arguments: Value, canonical_rel: &str) -> Value {
     arguments
 }
 
-fn is_uri_ignored(ws: &Path, uri: &str, ignore_rules: &AiIgnoreRules) -> bool {
+fn is_uri_ignored_with_canon(
+    ws: &Path,
+    root_canon: &Path,
+    uri: &str,
+    ignore_rules: &AiIgnoreRules,
+) -> bool {
     let Some(target) = file_uri_to_path(uri) else {
         return false;
     };
-    let root_canon = std::fs::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
     let target_canon = std::fs::canonicalize(&target).unwrap_or(target);
     let rel = target_canon
-        .strip_prefix(&root_canon)
+        .strip_prefix(root_canon)
         .or_else(|_| target_canon.strip_prefix(ws))
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default();
@@ -477,12 +481,20 @@ async fn handle_agent_tool_execute(
                     };
                     state.lsp.diagnostics_for_uri(&path_to_file_uri(&abs))
                 }
-                None => state
-                    .lsp
-                    .all_diagnostics()
-                    .into_iter()
-                    .filter(|d| !is_uri_ignored(&ws, &d.uri, &ignore_rules))
-                    .collect(),
+                None => {
+                    let all_diags = state.lsp.all_diagnostics();
+                    tokio::task::spawn_blocking(move || {
+                        let root_canon = std::fs::canonicalize(&ws).unwrap_or_else(|_| ws.clone());
+                        all_diags
+                            .into_iter()
+                            .filter(|d| {
+                                !is_uri_ignored_with_canon(&ws, &root_canon, &d.uri, &ignore_rules)
+                            })
+                            .collect()
+                    })
+                    .await
+                    .map_err(join_err)?
+                }
             };
             let text = serde_json::to_string_pretty(&diags).unwrap_or_else(|_| "[]".to_string());
             let (redacted, red_count) = redact_agent_secrets(&text);
@@ -522,13 +534,21 @@ async fn handle_agent_tool_execute(
                     include_declaration: true,
                 }
             };
-            let locs: Vec<_> = state
+            let raw_locs = state
                 .lsp
                 .merged_locations(&uri, None, kind, LspPosition { line, column: col })
-                .await?
-                .into_iter()
-                .filter(|loc| !is_uri_ignored(&ws, &loc.uri, &ignore_rules))
-                .collect();
+                .await?;
+            let locs = tokio::task::spawn_blocking(move || {
+                let root_canon = std::fs::canonicalize(&ws).unwrap_or_else(|_| ws.clone());
+                raw_locs
+                    .into_iter()
+                    .filter(|loc| {
+                        !is_uri_ignored_with_canon(&ws, &root_canon, &loc.uri, &ignore_rules)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .map_err(join_err)?;
             let text = serde_json::to_string_pretty(&locs).unwrap_or_else(|_| "[]".to_string());
             let (redacted, red_count) = redact_agent_secrets(&text);
             Ok(

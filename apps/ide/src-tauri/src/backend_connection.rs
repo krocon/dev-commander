@@ -454,7 +454,14 @@ impl BackendConnectionManager {
             }
         };
 
-        let launch_argv = build_server_launch_argv(&target, &remote_bin, &remote_root, trusted)?;
+        let launch_target = target.clone();
+        let launch_bin = remote_bin.clone();
+        let launch_root = remote_root.clone();
+        let launch_argv = tokio::task::spawn_blocking(move || {
+            build_server_launch_argv(&launch_target, &launch_bin, &launch_root, trusted)
+        })
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
         let opts = RemoteClientOptions {
             workspace_root: remote_root.clone(),
             workspace_trusted: trusted,
@@ -475,8 +482,16 @@ impl BackendConnectionManager {
                 })
                 .await?;
                 remote_bin = rep.remote_binary_path.clone();
-                let upgraded_argv =
-                    build_server_launch_argv(&target, &remote_bin, &remote_root, trusted)?;
+                let up_target = target.clone();
+                let up_bin = remote_bin.clone();
+                let up_root = remote_root.clone();
+                let upgraded_argv = tokio::task::spawn_blocking(move || {
+                    build_server_launch_argv(&up_target, &up_bin, &up_root, trusted)
+                })
+                .await
+                .map_err(|err| {
+                    DcError::new(DcErrorCode::Internal, format!("Task join error: {err}"))
+                })??;
                 let client = RemoteWorkspaceClient::spawn_and_connect(&upgraded_argv, opts).await?;
                 Ok((client, Some(rep)))
             }
