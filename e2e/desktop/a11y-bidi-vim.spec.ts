@@ -19,43 +19,63 @@ import { TempFixtureWorkspace, createTempFixtureWorkspace } from './fixture-work
  *    `w` -> `ciw` -> type -> `Esc` -> `j` -> `dd` -> `u` -> `.` -> `:w`, and assert exact bytes on disk.
  */
 
-const OPEN_FILE_SCRIPT = `
-const { fileName, expectedSnippet } = args;
-const waitForCondition = async (pred, timeoutMs = 15000) => {
-  const start = performance.now();
-  while (performance.now() - start < timeoutMs) {
-    if (pred()) return true;
-    await new Promise((r) => setTimeout(r, 30));
-  }
-  return false;
-};
-const triggerOpen = () => {
-  const rows = Array.from(
-    document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'),
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function openFileViaExplorer(
+  app: DesktopAppSession,
+  fileName: string,
+  expectedSnippet: string,
+): Promise<void> {
+  await app.evalAsync(
+    `
+      const rows = Array.from(
+        document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'),
+      );
+      const targetRow = rows.find((el) => (el.textContent || '').trim().includes(args.fileName));
+      if (!targetRow) {
+        throw new Error('File row not found in project explorer: ' + args.fileName);
+      }
+      targetRow.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      return true;
+    `,
+    { fileName },
   );
-  const targetRow = rows.find((el) => (el.textContent || '').trim().includes(fileName));
-  if (!targetRow) {
-    throw new Error('File row not found in project explorer: ' + fileName);
-  }
-  targetRow.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-};
-triggerOpen();
-const opened = await waitForCondition(() => {
-  const activeTab = document.querySelector(
-    'dc-super-editor .se-tab.active, dc-super-editor [role="tab"][aria-selected="true"]',
+  await app.waitFor(
+    `
+      const activeTab = document.querySelector(
+        'dc-super-editor .se-tab.active, dc-super-editor [role="tab"][aria-selected="true"]',
+      );
+      const tabMatch = activeTab && (activeTab.textContent || '').includes(args.fileName);
+      const line1 =
+        document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.textContent || '';
+      return Boolean(tabMatch && line1.includes(args.expectedSnippet));
+    `,
+    { fileName, expectedSnippet },
+    20_000,
+    50,
   );
-  const tabMatch = activeTab && (activeTab.textContent || '').includes(fileName);
-  const line1 =
-    document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.textContent ||
-    '';
-  return Boolean(tabMatch && line1.includes(expectedSnippet));
-}, 20000);
-if (!opened) {
-  throw new Error('Timed out waiting for file to open: ' + fileName);
+  await sleep(100);
 }
-await new Promise((r) => setTimeout(r, 120));
-return true;
-`;
+
+async function sendEditorKey(
+  app: DesktopAppSession,
+  key: string,
+  mods: Record<string, boolean> = {},
+  delayMs = 70,
+): Promise<void> {
+  await app.evalAsync(
+    `
+      const textarea = document.querySelector('dc-super-editor textarea.se-ime-capture');
+      if (!textarea) throw new Error('Missing editor textarea');
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', { key: args.key, bubbles: true, cancelable: true, ...args.mods }),
+      );
+      return true;
+    `,
+    { key, mods },
+  );
+  await sleep(delayMs);
+}
 
 test.describe('Prompt 022: Real Desktop Accessibility, Bidi/Trojan-Source, Tab Width & Vim Mode', () => {
   test('verifies synchronized textarea, aria-live, tab widths 2/4/8, Trojan-Source warnings, and full Vim workflow to disk', async () => {
@@ -139,97 +159,120 @@ test.describe('Prompt 022: Real Desktop Accessibility, Bidi/Trojan-Source, Tab W
       // =========================================================================
       // 1. Screenreader Textarea Sync, aria-live, Tab Focus Mode & Help Dialog
       // =========================================================================
-      await app.evalAsync(OPEN_FILE_SCRIPT, {
-        fileName: 'a11y-sample.ts',
-        expectedSnippet: 'item_1',
-      });
+      await openFileViaExplorer(app, 'a11y-sample.ts', 'item_1');
 
-      const a11yResult = await app.evalAsync<{
-        readonly initialValHasLine1: boolean;
+      await app.evalAsync(
+        `
+          const textarea = document.querySelector('dc-super-editor textarea.se-ime-capture');
+          if (!textarea) throw new Error('Missing editor textarea');
+          textarea.focus();
+          return true;
+        `,
+      );
+      const initialValHasLine1 = await app.waitFor<boolean>(
+        `return (document.querySelector('dc-super-editor textarea.se-ime-capture')?.value || '').includes('export const item_1 = 1;');`,
+        {},
+        5_000,
+        50,
+      );
+
+      // Move down 2 lines and right 7 chars -> Line 3, Col 8 (right after "export ")
+      await sendEditorKey(app, 'ArrowDown', {}, 80);
+      await sendEditorKey(app, 'ArrowDown', {}, 80);
+      for (let i = 0; i < 7; i += 1) {
+        await sendEditorKey(app, 'ArrowRight', {}, 80);
+      }
+      await sleep(120);
+
+      const moveSnapshot = await app.evalAsync<{
         readonly afterMoveSelectionStart: number;
         readonly afterMoveSelectionEnd: number;
         readonly expectedOffsetAfterMove: number;
-        readonly liveLineText: string;
-        readonly tabFocusPillVisible: boolean;
-        readonly helpDialogOpen: boolean;
+      }>(
+        `
+          const textarea = document.querySelector('dc-super-editor textarea.se-ime-capture');
+          if (!textarea) throw new Error('Missing editor textarea');
+          const lines = textarea.value.split('\\n');
+          const line3Idx = lines.findIndex((l) => l.includes('export const item_3 = 3;'));
+          const prefixLen = lines.slice(0, line3Idx).reduce((acc, l) => acc + l.length + 1, 0);
+          return {
+            expectedOffsetAfterMove: prefixLen + 7,
+            afterMoveSelectionStart: textarea.selectionStart,
+            afterMoveSelectionEnd: textarea.selectionEnd,
+          };
+        `,
+      );
+
+      // Read Current Line Aloud (Alt+Shift+L) -> populates #se-live-polite
+      await sendEditorKey(app, 'L', { altKey: true, shiftKey: true }, 100);
+      const liveLineText = await app.evalAsync<string>(
+        `return (document.querySelector('#se-live-polite')?.textContent || '').trim();`,
+      );
+
+      // Tab Moves Focus (Ctrl+Shift+M) -> shows #dc-tab-focus-pill in IDE status bar
+      await sendEditorKey(app, 'M', { ctrlKey: true, shiftKey: true }, 100);
+      const tabFocusPillVisible = await app.evalAsync<boolean>(
+        `return Boolean(document.querySelector('#dc-tab-focus-pill'));`,
+      );
+      // Toggle back off so Tab works normally afterward
+      await sendEditorKey(app, 'M', { ctrlKey: true, shiftKey: true }, 100);
+
+      // Accessibility Help Dialog (Alt+F1) -> opens native <dialog>
+      await sendEditorKey(app, 'F1', { altKey: true }, 120);
+      const helpDialogOpen = await app.evalAsync<boolean>(
+        `
+          const helpDialog = document.querySelector('#dc-editor-a11y-help-dialog');
+          const isOpen = Boolean(helpDialog && (helpDialog.open || helpDialog.hasAttribute('open')));
+          if (helpDialog && typeof helpDialog.close === 'function') {
+            helpDialog.close();
+          }
+          return isOpen;
+        `,
+      );
+      await sleep(80);
+
+      // Toggle Screen Reader Mode from Status Bar pill
+      await app.evalAsync(
+        `
+          const srPill = document.querySelector('#dc-sr-mode-pill');
+          if (!srPill) throw new Error('Missing #dc-sr-mode-pill');
+          srPill.click();
+          return true;
+        `,
+      );
+      await app.waitFor(
+        `return document.querySelector('dc-super-editor')?.getAttribute('data-screen-reader') === 'true';`,
+        {},
+        5_000,
+        50,
+      );
+      const srSnapshot = await app.evalAsync<{
         readonly srModeAttr: string | null;
         readonly srWindowLineCount: number;
       }>(
         `
-        const textarea = document.querySelector('dc-super-editor textarea.se-ime-capture');
-        if (!textarea) throw new Error('Missing editor textarea');
-        textarea.focus();
-        await new Promise((r) => setTimeout(r, 120));
-        const initialValHasLine1 = textarea.value.includes('export const item_1 = 1;');
-
-        // Move down 2 lines and right 7 chars -> Line 3, Col 8 (right after "export ")
-        const sendKey = async (key, mods = {}) => {
-          textarea.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods }));
-          await new Promise((r) => setTimeout(r, 80));
-        };
-        await sendKey('ArrowDown');
-        await sendKey('ArrowDown');
-        for (let i = 0; i < 7; i += 1) {
-          await sendKey('ArrowRight');
-        }
-        await new Promise((r) => setTimeout(r, 120));
-
-        const lines = textarea.value.split('\\n');
-        const line3Idx = lines.findIndex((l) => l.includes('export const item_3 = 3;'));
-        const prefixLen = lines.slice(0, line3Idx).reduce((acc, l) => acc + l.length + 1, 0);
-        const expectedOffsetAfterMove = prefixLen + 7;
-        const afterMoveSelectionStart = textarea.selectionStart;
-        const afterMoveSelectionEnd = textarea.selectionEnd;
-
-        // Read Current Line Aloud (Alt+Shift+L) -> populates #se-live-polite
-        await sendKey('L', { altKey: true, shiftKey: true });
-        await new Promise((r) => setTimeout(r, 80));
-        const liveLineText = (document.querySelector('#se-live-polite')?.textContent || '').trim();
-
-        // Tab Moves Focus (Ctrl+Shift+M) -> shows #dc-tab-focus-pill in IDE status bar
-        await sendKey('M', { ctrlKey: true, shiftKey: true });
-        await new Promise((r) => setTimeout(r, 80));
-        const tabFocusPillVisible = Boolean(document.querySelector('#dc-tab-focus-pill'));
-        // Toggle back off so Tab works normally afterward
-        await sendKey('M', { ctrlKey: true, shiftKey: true });
-        await new Promise((r) => setTimeout(r, 80));
-
-        // Accessibility Help Dialog (Alt+F1) -> opens native <dialog>
-        await sendKey('F1', { altKey: true });
-        await new Promise((r) => setTimeout(r, 100));
-        const helpDialog = document.querySelector('#dc-editor-a11y-help-dialog');
-        const helpDialogOpen = Boolean(helpDialog && (helpDialog.open || helpDialog.hasAttribute('open')));
-        if (helpDialog && typeof helpDialog.close === 'function') {
-          helpDialog.close();
-        }
-        await new Promise((r) => setTimeout(r, 80));
-
-        // Toggle Screen Reader Mode from Status Bar pill
-        const srPill = document.querySelector('#dc-sr-mode-pill');
-        if (!srPill) throw new Error('Missing #dc-sr-mode-pill');
-        srPill.click();
-        await new Promise((r) => setTimeout(r, 150));
-        const srModeAttr = document.querySelector('dc-super-editor')?.getAttribute('data-screen-reader') ?? null;
-        const srWindowLineCount = textarea.value.split('\\n').length;
-        // Turn Screen Reader Mode back off for subsequent tests
-        srPill.click();
-        await new Promise((r) => setTimeout(r, 120));
-
-        return {
-          initialValHasLine1,
-          afterMoveSelectionStart,
-          afterMoveSelectionEnd,
-          expectedOffsetAfterMove,
-          liveLineText,
-          tabFocusPillVisible,
-          helpDialogOpen,
-          srModeAttr,
-          srWindowLineCount,
-        };
+          const textarea = document.querySelector('dc-super-editor textarea.se-ime-capture');
+          const srModeAttr = document.querySelector('dc-super-editor')?.getAttribute('data-screen-reader') ?? null;
+          const srWindowLineCount = (textarea?.value || '').split('\\n').length;
+          document.querySelector('#dc-sr-mode-pill')?.click();
+          return { srModeAttr, srWindowLineCount };
         `,
-        {},
-        90_000,
       );
+      await app.waitFor(
+        `return document.querySelector('dc-super-editor')?.getAttribute('data-screen-reader') !== 'true';`,
+        {},
+        5_000,
+        50,
+      );
+
+      const a11yResult = {
+        initialValHasLine1,
+        ...moveSnapshot,
+        liveLineText,
+        tabFocusPillVisible,
+        helpDialogOpen,
+        ...srSnapshot,
+      };
 
       expect(a11yResult.initialValHasLine1).toBe(true);
       expect(a11yResult.afterMoveSelectionStart).toBe(a11yResult.expectedOffsetAfterMove);
@@ -244,10 +287,7 @@ test.describe('Prompt 022: Real Desktop Accessibility, Bidi/Trojan-Source, Tab W
       // =========================================================================
       // 2. Configurable Tab Width (8 from .editorconfig, 4 from .editorconfig, 2 via Settings)
       // =========================================================================
-      await app.evalAsync(OPEN_FILE_SCRIPT, {
-        fileName: 'tab8.txt',
-        expectedSnippet: 'indented with tab 8',
-      });
+      await openFileViaExplorer(app, 'tab8.txt', 'indented with tab 8');
       const tab8Check = await app.evalAsync<{ tabSizeCss: string; statusText: string }>(
         `
         const codeLine = document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line');
@@ -261,10 +301,7 @@ test.describe('Prompt 022: Real Desktop Accessibility, Bidi/Trojan-Source, Tab W
       expect(tab8Check.tabSizeCss).toBe('8');
       expect(tab8Check.statusText).toContain('Tabs: 8');
 
-      await app.evalAsync(OPEN_FILE_SCRIPT, {
-        fileName: 'tab4.ts',
-        expectedSnippet: 'tabFour',
-      });
+      await openFileViaExplorer(app, 'tab4.ts', 'tabFour');
       const tab4Check = await app.evalAsync<{ tabSizeCss: string; statusText: string }>(
         `
         const codeLine = document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line');
@@ -278,10 +315,7 @@ test.describe('Prompt 022: Real Desktop Accessibility, Bidi/Trojan-Source, Tab W
       expect(tab4Check.tabSizeCss).toBe('4');
       expect(tab4Check.statusText).toContain('4 spaces');
 
-      await app.evalAsync(OPEN_FILE_SCRIPT, {
-        fileName: 'tab2.json',
-        expectedSnippet: '{',
-      });
+      await openFileViaExplorer(app, 'tab2.json', '{');
       const tab2Check = await app.evalAsync<{ tabSizeCss: string; statusText: string }>(
         `
         const codeLine = document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line');
@@ -298,10 +332,7 @@ test.describe('Prompt 022: Real Desktop Accessibility, Bidi/Trojan-Source, Tab W
       // =========================================================================
       // 3. Bidi RTL Rendering & Trojan-Source Warning Badge
       // =========================================================================
-      await app.evalAsync(OPEN_FILE_SCRIPT, {
-        fileName: 'trojan-bidi.ts',
-        expectedSnippet: 'greeting',
-      });
+      await openFileViaExplorer(app, 'trojan-bidi.ts', 'greeting');
       const bidiCheck = await app.evalAsync<{
         readonly line1HasRtlClass: boolean;
         readonly line1Dir: string | null;
@@ -327,128 +358,126 @@ test.describe('Prompt 022: Real Desktop Accessibility, Bidi/Trojan-Source, Tab W
       // =========================================================================
       // 4. Real Rust Vim Workflow (i -> type -> Esc -> ciw -> dd -> u -> . -> :w) + Disk Check
       // =========================================================================
-      await app.evalAsync(OPEN_FILE_SCRIPT, {
-        fileName: 'vim-work.ts',
-        expectedSnippet: 'const alpha = 1;',
-      });
+      await openFileViaExplorer(app, 'vim-work.ts', 'const alpha = 1;');
 
-      const vimResult = await app.evalAsync<{
-        readonly targetTabSize: string;
+      // Open Settings -> Editor > General -> change Tab Width & enable Vim Mode -> OK
+      await app.evalAsync(
+        `
+          const settingsBtn = document.querySelector('button[aria-label*="Settings"], button[title*="Settings"]');
+          if (settingsBtn) {
+            settingsBtn.click();
+          } else {
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, bubbles: true, cancelable: true }));
+          }
+          return true;
+        `,
+      );
+      await app.waitFor(`return Boolean(document.querySelector('dc-settings-dialog .dc-settings-shell'));`, {}, 15_000, 50);
+
+      await app.evalAsync(
+        `
+          const navItems = Array.from(document.querySelectorAll('dc-settings-dialog button[role="treeitem"]'));
+          const editorBtn = navItems.find((el) => (el.textContent || '').trim() === 'Editor');
+          if (!editorBtn) throw new Error('Editor settings nav item not found');
+          editorBtn.click();
+          return true;
+        `,
+      );
+      await app.waitFor(`return Boolean(document.querySelector('#dc-editor-vim-enabled'));`, {}, 15_000, 50);
+
+      const targetTabSize = await app.evalAsync<string>(
+        `
+          const tabSizeInput = document.querySelector('#dc-editor-tab-size');
+          if (!tabSizeInput) throw new Error('#dc-editor-tab-size not found');
+          const nextTab = tabSizeInput.value === '6' ? '5' : '6';
+          tabSizeInput.value = nextTab;
+          tabSizeInput.dispatchEvent(new Event('input', { bubbles: true }));
+          const vimCheckbox = document.querySelector('#dc-editor-vim-enabled');
+          if (!vimCheckbox.checked) {
+            vimCheckbox.click();
+          }
+          return nextTab;
+        `,
+      );
+      await sleep(80);
+
+      await app.evalAsync(
+        `
+          const footerBtns = Array.from(document.querySelectorAll('dc-settings-dialog button'));
+          const okBtn = footerBtns.find((b) => (b.textContent || '').trim() === 'OK');
+          if (!okBtn) throw new Error('OK button in Settings dialog not found');
+          okBtn.click();
+          return true;
+        `,
+      );
+      await app.waitFor(`return Boolean(document.querySelector('#dc-vim-status-pill'));`, {}, 15_000, 50);
+      await app.waitFor(
+        `return (document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.style?.tabSize || '') === args.targetTabSize;`,
+        { targetTabSize },
+        5_000,
+        50,
+      );
+
+      const { tabCssAfterSettings, vimPillInitial } = await app.evalAsync<{
         readonly tabCssAfterSettings: string;
         readonly vimPillInitial: string;
-        readonly vimPillInsert: string;
-        readonly vimPillNormalAfterEsc: string;
       }>(
         `
-        const waitFor = async (pred, timeoutMs = 10000) => {
-          const t0 = performance.now();
-          while (performance.now() - t0 < timeoutMs) {
-            if (pred()) return true;
-            await new Promise((r) => setTimeout(r, 30));
-          }
-          return false;
-        };
-
-        // Open Settings -> Editor > General -> change Tab Width & enable Vim Mode -> OK
-        const settingsBtn = document.querySelector('button[aria-label*="Settings"], button[title*="Settings"]');
-        if (settingsBtn) {
-          settingsBtn.click();
-        } else {
-          window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, bubbles: true, cancelable: true }));
-        }
-        const modalReady = await waitFor(() => Boolean(document.querySelector('dc-settings-dialog .dc-settings-shell')));
-        if (!modalReady) throw new Error('Settings dialog did not open');
-
-        // Navigate to Editor (General) page inside Settings tree
-        const navItems = Array.from(document.querySelectorAll('dc-settings-dialog button[role="treeitem"]'));
-        const editorBtn = navItems.find((el) => (el.textContent || '').trim() === 'Editor');
-        if (!editorBtn) throw new Error('Editor settings nav item not found');
-        editorBtn.click();
-        const vimReady = await waitFor(() => Boolean(document.querySelector('#dc-editor-vim-enabled')));
-        if (!vimReady) throw new Error('#dc-editor-vim-enabled not found');
-
-        const tabSizeInput = document.querySelector('#dc-editor-tab-size');
-        if (!tabSizeInput) throw new Error('#dc-editor-tab-size not found');
-        const targetTabSize = tabSizeInput.value === '6' ? '5' : '6';
-        tabSizeInput.value = targetTabSize;
-        tabSizeInput.dispatchEvent(new Event('input', { bubbles: true }));
-        const vimCheckbox = document.querySelector('#dc-editor-vim-enabled');
-        if (!vimCheckbox.checked) {
-          vimCheckbox.click();
-        }
-        await new Promise((r) => setTimeout(r, 60));
-
-        // Click OK button in settings dialog footer
-        const footerBtns = Array.from(document.querySelectorAll('dc-settings-dialog button'));
-        const okBtn = footerBtns.find((b) => (b.textContent || '').trim() === 'OK');
-        if (!okBtn) throw new Error('OK button in Settings dialog not found');
-        okBtn.click();
-
-        const vimPillReady = await waitFor(() => Boolean(document.querySelector('#dc-vim-status-pill')));
-        if (!vimPillReady) throw new Error('#dc-vim-status-pill did not appear');
-        await waitFor(
-          () =>
-            (document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.style
-              ?.tabSize || '') === targetTabSize,
-          3000,
-        );
-        const tabCssAfterSettings =
-          document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.style?.tabSize || '';
-        const vimPillInitial = (document.querySelector('#dc-vim-status-pill')?.textContent || '').trim();
-        const textarea = document.querySelector('dc-super-editor textarea.se-ime-capture');
-        textarea.focus();
-        await new Promise((r) => setTimeout(r, 80));
-
-        const sendVim = async (key, mods = {}) => {
-          textarea.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods }));
-          await new Promise((r) => setTimeout(r, 70));
-        };
-
-        // 1. Enter Insert mode at line 1 col 1, insert "// vim" + Enter, return to Normal
-        await sendVim('i');
-        const vimPillInsert = (document.querySelector('#dc-vim-status-pill')?.textContent || '').trim();
-        for (const ch of ['/', '/', ' ', 'v', 'i', 'm']) {
-          await sendVim(ch);
-        }
-        await sendVim('Enter');
-        await sendVim('Escape');
-        const vimPillNormalAfterEsc = (document.querySelector('#dc-vim-status-pill')?.textContent || '').trim();
-
-        // Now caret is on line 2 ("const alpha = 1;") col 1 -> 'w' jumps to "alpha"
-        await sendVim('w');
-        // 'ciw' changes "alpha" to "changed"
-        await sendVim('c');
-        await sendVim('i');
-        await sendVim('w');
-        for (const ch of ['c', 'h', 'a', 'n', 'g', 'e', 'd']) {
-          await sendVim(ch);
-        }
-        await sendVim('Escape');
-
-        // Move down to line 3 ("const beta = 2;"), delete line with 'dd', undo with 'u', dot-repeat with '.'
-        await sendVim('j');
-        await sendVim('d');
-        await sendVim('d');
-        await sendVim('u');
-        await sendVim('.');
-
-        // Save directly via Vim Ex command ':w' + Enter
-        await sendVim(':');
-        await sendVim('w');
-        await sendVim('Enter');
-        await new Promise((r) => setTimeout(r, 350));
-
-        return {
-          targetTabSize,
-          tabCssAfterSettings,
-          vimPillInitial,
-          vimPillInsert,
-          vimPillNormalAfterEsc,
-        };
+          const textarea = document.querySelector('dc-super-editor textarea.se-ime-capture');
+          textarea?.focus();
+          return {
+            tabCssAfterSettings:
+              document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.style?.tabSize || '',
+            vimPillInitial: (document.querySelector('#dc-vim-status-pill')?.textContent || '').trim(),
+          };
         `,
-        {},
-        60_000,
       );
+      await sleep(80);
+
+      // 1. Enter Insert mode at line 1 col 1, insert "// vim" + Enter, return to Normal
+      await sendEditorKey(app, 'i', {}, 70);
+      const vimPillInsert = await app.evalAsync<string>(
+        `return (document.querySelector('#dc-vim-status-pill')?.textContent || '').trim();`,
+      );
+      for (const ch of ['/', '/', ' ', 'v', 'i', 'm']) {
+        await sendEditorKey(app, ch, {}, 70);
+      }
+      await sendEditorKey(app, 'Enter', {}, 70);
+      await sendEditorKey(app, 'Escape', {}, 70);
+      const vimPillNormalAfterEsc = await app.evalAsync<string>(
+        `return (document.querySelector('#dc-vim-status-pill')?.textContent || '').trim();`,
+      );
+
+      // Now caret is on line 2 ("const alpha = 1;") col 1 -> 'w' jumps to "alpha"
+      await sendEditorKey(app, 'w', {}, 70);
+      // 'ciw' changes "alpha" to "changed"
+      await sendEditorKey(app, 'c', {}, 70);
+      await sendEditorKey(app, 'i', {}, 70);
+      await sendEditorKey(app, 'w', {}, 70);
+      for (const ch of ['c', 'h', 'a', 'n', 'g', 'e', 'd']) {
+        await sendEditorKey(app, ch, {}, 70);
+      }
+      await sendEditorKey(app, 'Escape', {}, 70);
+
+      // Move down to line 3 ("const beta = 2;"), delete line with 'dd', undo with 'u', dot-repeat with '.'
+      await sendEditorKey(app, 'j', {}, 70);
+      await sendEditorKey(app, 'd', {}, 70);
+      await sendEditorKey(app, 'd', {}, 70);
+      await sendEditorKey(app, 'u', {}, 70);
+      await sendEditorKey(app, '.', {}, 70);
+
+      // Save directly via Vim Ex command ':w' + Enter
+      await sendEditorKey(app, ':', {}, 70);
+      await sendEditorKey(app, 'w', {}, 70);
+      await sendEditorKey(app, 'Enter', {}, 350);
+
+      const vimResult = {
+        targetTabSize,
+        tabCssAfterSettings,
+        vimPillInitial,
+        vimPillInsert,
+        vimPillNormalAfterEsc,
+      };
 
       // Verify exact persisted file contents directly on disk!
       const diskContent = fs.readFileSync(vimPath, 'utf8');
