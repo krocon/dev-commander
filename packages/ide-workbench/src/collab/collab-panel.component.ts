@@ -1,6 +1,8 @@
 import { Component, effect, inject, input, output, signal } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
+  CollabAvailableAgentSession,
+  CollabAvailableTerminal,
   CollabFollowChangedEvent,
   CollabOpenLocationEvent,
   CollabOpenSharedBufferEvent,
@@ -297,8 +299,12 @@ const SHARE_ACCESS_OPTIONS: readonly {
 
         @if (collab.sessionActive()) {
           <dc-collab-shared-views
+            [availableTerminals]="availableTerminals()"
+            [availableAgentSessions]="availableAgentSessions()"
+            [workspaceRoot]="workspaceRoot()"
             (openLocation)="openLocation.emit($event)"
             (openSharedBuffer)="openSharedBuffer.emit($event)"
+            (refreshAgentSessionsRequested)="refreshAgentSessionsRequested.emit()"
           />
         }
 
@@ -775,11 +781,14 @@ export class CollabPanelComponent {
   readonly workspaceRoot = input<string>('');
   readonly activeFilePath = input<string>('');
   readonly activeLine = input<number>(1);
+  readonly availableTerminals = input<readonly CollabAvailableTerminal[]>([]);
+  readonly availableAgentSessions = input<readonly CollabAvailableAgentSession[]>([]);
 
   readonly openLocation = output<CollabOpenLocationEvent>();
   readonly openSharedBuffer = output<CollabOpenSharedBufferEvent>();
   readonly followParticipantChanged = output<CollabFollowChangedEvent>();
   readonly openSettingsRequested = output<void>();
+  readonly refreshAgentSessionsRequested = output<void>();
 
   constructor() {
     effect(() => {

@@ -798,6 +798,20 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
           };
         case 'k8s_get_resource_yaml_live':
           return 'apiVersion: v1\nkind: Pod\n';
+        case 'collab_set_terminal_write':
+          return {
+            id: 'guest-2',
+            name: 'GuestB',
+            role: 'readWrite',
+            colorToken: '--dc-collab-2',
+            fingerprint: 'fp-guest',
+            siteId: 2,
+            permissions: {
+              canEditFiles: true,
+              canRunTerminal: true,
+              canControlDebugger: false,
+            },
+          };
         default:
           return null;
       }
@@ -840,6 +854,7 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
     expect('sendOps' in collab).toBe(false);
     await collab.listNetworkInterfaces();
     await collab.shareTerminal('term-1', 'zsh', true);
+    await collab.setTerminalWrite('guest-2', true, 'term-1');
 
     expect(spy).toHaveBeenCalledWith('security_load_trust', {}, undefined);
     expect(spy).toHaveBeenCalledWith('index_stats', { workspaceRoot: '/repo' }, undefined);
@@ -867,6 +882,11 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
         version: null,
         baseUrl: null,
       },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      'collab_set_terminal_write',
+      { participantId: 'guest-2', canWrite: true, terminalId: 'term-1' },
       undefined,
     );
     expect(spy).toHaveBeenCalledWith(

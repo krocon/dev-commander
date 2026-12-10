@@ -1,6 +1,6 @@
-import { Component, OnInit, inject, input, output, signal } from '@angular/core';
+import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
-import { CollabConnectionMode, CollabRole } from './collab.models';
+import { CollabConnectionMode, CollabRole, validateCollabRelayUrl } from './collab.models';
 import { CollabService } from './collab.service';
 
 @Component({
@@ -93,24 +93,41 @@ import { CollabService } from './collab.service';
             </p>
           } @else {
             @if (collab.configuredRelayUrl(); as relayUrl) {
-              <p class="dc-muted">
-                Relay endpoint: <code>{{ relayUrl }}</code> (zero-knowledge E2EE; room key stays in
-                the invite link fragment).
-              </p>
-              <div class="dc-field">
-                <label class="dc-field-label" for="dc-collab-relay-token">
-                  Relay auth token (optional)
-                </label>
-                <input
-                  id="dc-collab-relay-token"
-                  type="password"
-                  class="dc-input"
-                  autocomplete="off"
-                  placeholder="Matches dc-collab-relay --auth-token"
-                  [value]="hostRelayToken()"
-                  (input)="onHostRelayToken($event)"
-                />
-              </div>
+              @if (relayUrlError(); as err) {
+                <div class="dc-notice" role="alert" data-testid="collab-invalid-relay-notice">
+                  <dc-icon name="shield-alert" [size]="12" tone="warning" />
+                  <div class="dc-notice-body">
+                    <span>{{ err }}</span>
+                    <button
+                      type="button"
+                      class="dc-btn"
+                      data-testid="collab-open-relay-settings"
+                      (click)="openSettingsRequested.emit()"
+                    >
+                      Fix Relay Settings
+                    </button>
+                  </div>
+                </div>
+              } @else {
+                <p class="dc-muted">
+                  Relay endpoint: <code>{{ relayUrl }}</code> (zero-knowledge E2EE; room key stays
+                  in the invite link fragment).
+                </p>
+                <div class="dc-field">
+                  <label class="dc-field-label" for="dc-collab-relay-token">
+                    Relay auth token (optional)
+                  </label>
+                  <input
+                    id="dc-collab-relay-token"
+                    type="password"
+                    class="dc-input"
+                    autocomplete="off"
+                    placeholder="Matches dc-collab-relay --auth-token"
+                    [value]="hostRelayToken()"
+                    (input)="onHostRelayToken($event)"
+                  />
+                </div>
+              }
             } @else {
               <div class="dc-notice" role="status" data-testid="collab-no-relay-notice">
                 <dc-icon name="info" [size]="12" tone="warning" />
@@ -137,7 +154,10 @@ import { CollabService } from './collab.service';
             type="submit"
             class="dc-btn-primary"
             data-testid="collab-start-host-btn"
-            [disabled]="collab.connectionMode() === 'relay' && !collab.configuredRelayUrl()"
+            [disabled]="
+              collab.connectionMode() === 'relay' &&
+              (!collab.configuredRelayUrl() || relayUrlError() !== null)
+            "
           >
             <dc-icon name="play" [size]="12" />
             <span>Start Encrypted Session</span>
@@ -398,6 +418,10 @@ export class CollabSessionSetupComponent implements OnInit {
   readonly guestName = signal<string>('Guest');
   readonly guestRole = signal<Exclude<CollabRole, 'host'>>('readWrite');
   readonly guestRelayToken = signal<string>('');
+  readonly relayUrlError = computed<string | null>(() => {
+    const url = this.collab.configuredRelayUrl();
+    return url ? validateCollabRelayUrl(url) : null;
+  });
 
   ngOnInit(): void {
     void this.collab.loadNetworkInterfaces();

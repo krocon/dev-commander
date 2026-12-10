@@ -79,6 +79,57 @@ export interface CollabSharedTerminal {
   readonly title: string;
   readonly shared: boolean;
   readonly readOnlyByDefault: boolean;
+  readonly writableParticipantIds?: readonly string[];
+}
+
+export interface CollabAvailableTerminal {
+  readonly id: string;
+  readonly title: string;
+}
+
+export interface CollabAvailableAgentSession {
+  readonly id: string;
+  readonly title: string;
+  readonly engine: string;
+  readonly status: string;
+}
+
+export function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[/, '').replace(/\]$/, '');
+  if (normalized === 'localhost' || normalized === '::1' || normalized === '0:0:0:0:0:0:0:1') {
+    return true;
+  }
+  return /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
+    normalized,
+  );
+}
+
+/**
+ * Validates a self-hosted collaboration relay URL.
+ * Non-loopback endpoints MUST use `wss://` so relay auth tokens and headers are never sent in
+ * plaintext over the network; `ws://` is permitted strictly for loopback development/tests.
+ */
+export function validateCollabRelayUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (!trimmed.startsWith('wss://') && !trimmed.startsWith('ws://')) {
+    return 'Relay URL must start with wss:// (or ws:// for localhost/loopback development only).';
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return 'Enter a valid WebSocket URL such as wss://relay.example.org:8787.';
+  }
+  if (!parsed.hostname) {
+    return 'Relay URL must include a valid host name.';
+  }
+  if (parsed.protocol === 'ws:' && !isLoopbackHostname(parsed.hostname)) {
+    return 'Unencrypted ws:// relays are only allowed for loopback hosts (localhost / 127.0.0.1 / [::1]). Use wss:// for remote relays.';
+  }
+  return null;
 }
 
 export interface CollabSharedAgentDiffFile {
@@ -290,7 +341,11 @@ export interface CollabBackendApi {
   ): Promise<readonly CollabSearchHit[]>;
   renameSharedFile(oldPath: string, newPath: string): Promise<void>;
   shareTerminal(terminalId: string, title: string, shared: boolean): Promise<void>;
-  setTerminalWrite(participantId: string, canWrite: boolean): Promise<CollabParticipant>;
+  setTerminalWrite(
+    participantId: string,
+    canWrite: boolean,
+    terminalId?: string | null,
+  ): Promise<CollabParticipant>;
   writeSharedTerminal(terminalId: string, data: string): Promise<void>;
   shareAgentSession(
     sessionId: string,

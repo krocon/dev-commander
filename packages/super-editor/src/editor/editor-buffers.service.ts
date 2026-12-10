@@ -595,6 +595,7 @@ export class EditorBuffersService {
 
   onResumeFollow(): void {
     this.se.followPaused.set(false);
+    this.se.followPausedChange.emit(false);
     this.se.resumeFollow.emit();
   }
 

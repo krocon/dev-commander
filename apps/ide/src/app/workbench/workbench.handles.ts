@@ -3,7 +3,15 @@ import type { DcIconName } from '@dev-commander/ui-kit';
 
 export type GitBrowserTabKind = GitBrowserTab;
 
+export interface ShellConsoleTabRef {
+  readonly id: string;
+  readonly title: string;
+  readonly primary: { readonly sessionId: string };
+  readonly secondary?: { readonly sessionId: string };
+}
+
 export interface ShellConsoleHandle {
+  readonly tabs?: () => readonly ShellConsoleTabRef[];
   completeTrustRequest(trusted: boolean): Promise<boolean>;
   retryBlockedStart(): Promise<boolean>;
   openCommandTab(

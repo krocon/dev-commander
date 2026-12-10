@@ -1,9 +1,13 @@
-import { Component, computed, inject, output, signal } from '@angular/core';
+import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
+  CollabAvailableAgentSession,
+  CollabAvailableTerminal,
   CollabOpenLocationEvent,
   CollabOpenSharedBufferEvent,
+  CollabParticipant,
   CollabSearchHit,
+  CollabSharedTerminal,
 } from './collab.models';
 import { CollabService } from './collab.service';
 
@@ -33,18 +37,57 @@ import { CollabService } from './collab.service';
             </span>
           }
           @for (file of collab.sharedFiles(); track file.relPath) {
-            <button
-              type="button"
-              class="dc-file-row"
-              [attr.data-testid]="'collab-shared-file-' + file.relPath"
-              (click)="openShared(file.relPath)"
-            >
-              <dc-icon name="file-code" [size]="12" tone="accent" />
-              <span class="dc-file-path">{{ file.relPath }}</span>
-              @if (file.dirty) {
-                <span class="dc-pill" title="Unsaved changes">modified</span>
+            <div class="dc-file-item">
+              <button
+                type="button"
+                class="dc-file-row dc-file-row-grow"
+                [attr.data-testid]="'collab-shared-file-' + file.relPath"
+                (click)="openShared(file.relPath)"
+              >
+                <dc-icon name="file-code" [size]="12" tone="accent" />
+                <span class="dc-file-path">{{ file.relPath }}</span>
+                @if (file.dirty) {
+                  <span class="dc-pill" title="Unsaved changes">modified</span>
+                }
+              </button>
+              @if (canRenameFiles()) {
+                <button
+                  type="button"
+                  class="dc-btn-subtle"
+                  title="Rename shared file on host"
+                  [attr.data-testid]="'collab-rename-file-btn-' + file.relPath"
+                  (click)="startRename(file.relPath)"
+                >
+                  Rename
+                </button>
               }
-            </button>
+            </div>
+            @if (renamingFilePath() === file.relPath) {
+              <form class="dc-inline-form" (submit)="submitRename(file.relPath, $event)">
+                <label class="dc-sr-only" [for]="'dc-rename-in-' + file.relPath">
+                  New relative path for {{ file.relPath }}
+                </label>
+                <input
+                  [id]="'dc-rename-in-' + file.relPath"
+                  type="text"
+                  class="dc-input"
+                  autocomplete="off"
+                  spellcheck="false"
+                  [attr.data-testid]="'collab-rename-input-' + file.relPath"
+                  [value]="renameDraft()"
+                  (input)="onRenameInput($event)"
+                />
+                <button
+                  type="submit"
+                  class="dc-btn"
+                  data-testid="collab-rename-submit-btn"
+                  [disabled]="!renameDraft().trim() || renameDraft().trim() === file.relPath"
+                >
+                  Save
+                </button>
+                <button type="button" class="dc-btn-subtle" (click)="cancelRename()">Cancel</button>
+              </form>
+            }
           }
           @for (rel of workspaceFiles(); track rel) {
             <button type="button" class="dc-file-row" (click)="openShared(rel)">
@@ -87,26 +130,91 @@ import { CollabService } from './collab.service';
         }
       </section>
 
-      @if (collab.sharedTerminals().length > 0) {
+      @if (collab.isHost() || collab.sharedTerminals().length > 0) {
         <section class="dc-section" aria-label="Shared terminal streams">
           <div class="dc-section-head">
             <strong>Shared Terminals ({{ collab.sharedTerminals().length }})</strong>
-            <span class="dc-pill">
-              {{ canWriteTerminal() ? 'Write Granted' : 'Read-Only Default' }}
-            </span>
+            <span class="dc-pill">Read-Only Default · Per-Terminal Grants</span>
           </div>
 
+          @if (collab.isHost()) {
+            @if (availableTerminals().length > 0) {
+              <div class="dc-list" aria-label="Local terminals available to share">
+                @for (localTerm of availableTerminals(); track localTerm.id) {
+                  <div class="dc-share-toggle-row">
+                    <dc-icon name="terminal" [size]="12" tone="muted" />
+                    <span class="dc-file-path dc-file-row-grow">{{ localTerm.title }}</span>
+                    <button
+                      type="button"
+                      class="dc-btn"
+                      [class.active]="isTerminalShared(localTerm.id)"
+                      [attr.aria-pressed]="isTerminalShared(localTerm.id)"
+                      [attr.data-testid]="'collab-share-terminal-btn-' + localTerm.id"
+                      (click)="toggleShareTerminal(localTerm)"
+                    >
+                      {{ isTerminalShared(localTerm.id) ? 'Unshare' : 'Share Terminal' }}
+                    </button>
+                  </div>
+                }
+              </div>
+            } @else if (collab.sharedTerminals().length === 0) {
+              <span class="dc-muted">
+                Open a terminal in the bottom dock to share its PTY stream (read-only by default,
+                with secret redaction).
+              </span>
+            }
+          }
+
           @for (term of collab.sharedTerminals(); track term.terminalId) {
-            <div class="dc-term-card">
+            <div
+              class="dc-term-card"
+              [attr.data-testid]="'collab-shared-terminal-' + term.terminalId"
+            >
               <div class="dc-term-head">
                 <dc-icon name="terminal" [size]="12" tone="accent" />
                 <strong>{{ term.title }}</strong>
                 <span class="dc-muted">Secret redaction active</span>
+                <span class="dc-pill">
+                  {{ canWriteSpecificTerminal(term) ? 'Write Granted' : 'Read-Only' }}
+                </span>
+                @if (collab.isHost()) {
+                  <button
+                    type="button"
+                    class="dc-btn-subtle"
+                    [attr.data-testid]="'collab-unshare-terminal-btn-' + term.terminalId"
+                    (click)="collab.shareTerminal(term.terminalId, term.title, false)"
+                  >
+                    Stop
+                  </button>
+                }
               </div>
+
+              @if (collab.isHost() && remoteGuests().length > 0) {
+                <div
+                  class="dc-grant-row"
+                  role="group"
+                  [attr.aria-label]="'Write grants for ' + term.title"
+                >
+                  <span class="dc-muted">Guest write access:</span>
+                  @for (guest of remoteGuests(); track guest.id) {
+                    <button
+                      type="button"
+                      class="dc-btn"
+                      [class.active]="hasGuestTerminalWrite(term, guest.id)"
+                      [attr.aria-pressed]="hasGuestTerminalWrite(term, guest.id)"
+                      [attr.data-testid]="'collab-term-write-' + term.terminalId + '-' + guest.id"
+                      (click)="toggleGuestTerminalWrite(term, guest.id)"
+                    >
+                      {{ guest.name }}: {{ hasGuestTerminalWrite(term, guest.id) ? 'RW' : 'RO' }}
+                    </button>
+                  }
+                </div>
+              }
+
               <pre class="dc-term-out">{{
                 collab.terminalOutputs()[term.terminalId] || 'Waiting for terminal output...'
               }}</pre>
-              @if (canWriteTerminal()) {
+              @if (canWriteSpecificTerminal(term)) {
                 <form class="dc-inline-form" (submit)="sendTerminalLine(term.terminalId, $event)">
                   <label class="dc-sr-only" [for]="'dc-term-in-' + term.terminalId">
                     Send input to shared terminal {{ term.title }}
@@ -117,16 +225,22 @@ import { CollabService } from './collab.service';
                     class="dc-input"
                     autocomplete="off"
                     placeholder="Send command to shared terminal..."
-                    [value]="termDraft()"
-                    (input)="onTermInput($event)"
+                    [attr.data-testid]="'collab-term-input-' + term.terminalId"
+                    [value]="termDraftFor(term.terminalId)"
+                    (input)="onTermInput(term.terminalId, $event)"
                   />
-                  <button type="submit" class="dc-btn" [disabled]="!termDraft().trim()">
+                  <button
+                    type="submit"
+                    class="dc-btn"
+                    [disabled]="!termDraftFor(term.terminalId).trim()"
+                  >
                     Send
                   </button>
                 </form>
               } @else {
                 <span class="dc-muted">
-                  Read-only terminal stream. Ask the host to grant terminal write permission.
+                  Read-only terminal stream. Ask the host to grant write permission for this
+                  terminal.
                 </span>
               }
             </div>
@@ -134,12 +248,53 @@ import { CollabService } from './collab.service';
         </section>
       }
 
-      @if (collab.sharedAgents().length > 0) {
+      @if (collab.isHost() || collab.sharedAgents().length > 0) {
         <section class="dc-section" aria-label="Shared AI Agent sessions">
           <div class="dc-section-head">
             <strong>Shared Agent Sessions ({{ collab.sharedAgents().length }})</strong>
-            <span class="dc-pill">Read-Only · Host Approval Only</span>
+            <div class="dc-head-actions">
+              <span class="dc-pill">Read-Only · Host Approval Only</span>
+              @if (collab.isHost()) {
+                <button
+                  type="button"
+                  class="dc-btn-subtle"
+                  data-testid="collab-refresh-agents-btn"
+                  (click)="refreshAgentSessionsRequested.emit()"
+                >
+                  Refresh
+                </button>
+              }
+            </div>
           </div>
+
+          @if (collab.isHost()) {
+            @if (availableAgentSessions().length > 0) {
+              <div class="dc-list" aria-label="Local AI Agent sessions available to share">
+                @for (session of availableAgentSessions(); track session.id) {
+                  <div class="dc-share-toggle-row">
+                    <dc-icon name="shield" [size]="12" tone="muted" />
+                    <span class="dc-file-path dc-file-row-grow">{{ session.title }}</span>
+                    <span class="dc-pill">{{ session.status }}</span>
+                    <button
+                      type="button"
+                      class="dc-btn"
+                      [class.active]="isAgentShared(session.id)"
+                      [attr.aria-pressed]="isAgentShared(session.id)"
+                      [attr.data-testid]="'collab-share-agent-btn-' + session.id"
+                      (click)="toggleShareAgent(session)"
+                    >
+                      {{ isAgentShared(session.id) ? 'Revoke Share' : 'Share Read-Only' }}
+                    </button>
+                  </div>
+                }
+              </div>
+            } @else if (collab.sharedAgents().length === 0) {
+              <span class="dc-muted">
+                No local AI Agent sessions found yet. Start an Agent session to share its filtered
+                transcript and diffs (approvals remain Host-only).
+              </span>
+            }
+          }
 
           @for (agent of collab.sharedAgents(); track agent.sessionId) {
             <div
@@ -151,6 +306,18 @@ import { CollabService } from './collab.service';
                 <strong>{{ agent.title }}</strong>
                 <span class="dc-pill">{{ agent.engine }}</span>
                 <span class="dc-pill">{{ agent.status }}</span>
+                @if (collab.isHost()) {
+                  <button
+                    type="button"
+                    class="dc-btn-subtle"
+                    [attr.data-testid]="'collab-unshare-agent-btn-' + agent.sessionId"
+                    (click)="
+                      collab.shareAgentSession(agent.sessionId, false, workspaceRoot() || null)
+                    "
+                  >
+                    Stop Sharing
+                  </button>
+                }
               </div>
               @if (agent.pendingApprovalsCount > 0) {
                 <span class="dc-muted">
@@ -229,6 +396,24 @@ import { CollabService } from './collab.service';
       gap: 4px;
     }
 
+    .dc-file-item,
+    .dc-share-toggle-row,
+    .dc-grant-row,
+    .dc-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .dc-share-toggle-row {
+      padding: 4px 6px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      font-size: 11px;
+    }
+
     .dc-file-row {
       display: flex;
       align-items: center;
@@ -242,6 +427,17 @@ import { CollabService } from './collab.service';
       font-size: 11px;
       text-align: left;
       cursor: pointer;
+    }
+
+    .dc-file-row-grow {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .dc-btn.active {
+      background: var(--dc-bg-selected);
+      border-color: var(--dc-accent);
+      font-weight: 600;
     }
 
     .dc-file-path {
@@ -360,20 +556,57 @@ import { CollabService } from './collab.service';
 })
 export class CollabSharedViewsComponent {
   readonly collab = inject(CollabService);
+  readonly availableTerminals = input<readonly CollabAvailableTerminal[]>([]);
+  readonly availableAgentSessions = input<readonly CollabAvailableAgentSession[]>([]);
+  readonly workspaceRoot = input<string>('');
   readonly openLocation = output<CollabOpenLocationEvent>();
   readonly openSharedBuffer = output<CollabOpenSharedBufferEvent>();
+  readonly refreshAgentSessionsRequested = output<void>();
 
   readonly workspaceFiles = signal<readonly string[]>([]);
   readonly searchQuery = signal<string>('');
   readonly searchHits = signal<readonly CollabSearchHit[]>([]);
-  readonly termDraft = signal<string>('');
+  readonly termDrafts = signal<Readonly<Record<string, string>>>({});
+  readonly renamingFilePath = signal<string | null>(null);
+  readonly renameDraft = signal<string>('');
 
-  readonly canWriteTerminal = computed<boolean>(() => {
+  readonly remoteGuests = computed<readonly CollabParticipant[]>(() =>
+    this.collab.participants().filter((p) => !p.isLocal && p.role !== 'host'),
+  );
+
+  readonly canRenameFiles = computed<boolean>(
+    () => this.collab.isHost() || this.collab.localParticipant()?.role === 'readWrite',
+  );
+
+  isTerminalShared(terminalId: string): boolean {
+    return this.collab.sharedTerminals().some((t) => t.terminalId === terminalId && t.shared);
+  }
+
+  isAgentShared(sessionId: string): boolean {
+    return this.collab.sharedAgents().some((a) => a.sessionId === sessionId);
+  }
+
+  hasGuestTerminalWrite(term: CollabSharedTerminal, participantId: string): boolean {
+    return (term.writableParticipantIds ?? []).includes(participantId);
+  }
+
+  canWriteSpecificTerminal(term: CollabSharedTerminal): boolean {
     if (this.collab.isHost()) {
       return true;
     }
-    return Boolean(this.collab.localParticipant()?.canRunTerminal);
-  });
+    const local = this.collab.localParticipant();
+    if (!local) {
+      return false;
+    }
+    if (term.writableParticipantIds !== undefined) {
+      return term.writableParticipantIds.includes(local.id);
+    }
+    return Boolean(local.canRunTerminal);
+  }
+
+  termDraftFor(terminalId: string): string {
+    return this.termDrafts()[terminalId] ?? '';
+  }
 
   async refreshWorkspaceFiles(): Promise<void> {
     const sharedSet = new Set(this.collab.sharedFiles().map((f) => f.relPath));
@@ -390,6 +623,43 @@ export class CollabSharedViewsComponent {
     this.openLocation.emit({ filePath: relPath, lineNumber });
   }
 
+  startRename(relPath: string): void {
+    this.renamingFilePath.set(relPath);
+    this.renameDraft.set(relPath);
+  }
+
+  cancelRename(): void {
+    this.renamingFilePath.set(null);
+    this.renameDraft.set('');
+  }
+
+  onRenameInput(event: Event): void {
+    this.renameDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  async submitRename(oldPath: string, event: Event): Promise<void> {
+    event.preventDefault();
+    const ok = await this.collab.renameSharedFile(oldPath, this.renameDraft());
+    if (ok) {
+      this.cancelRename();
+    }
+  }
+
+  async toggleShareTerminal(term: CollabAvailableTerminal): Promise<void> {
+    const nextShared = !this.isTerminalShared(term.id);
+    await this.collab.shareTerminal(term.id, term.title, nextShared);
+  }
+
+  async toggleGuestTerminalWrite(term: CollabSharedTerminal, participantId: string): Promise<void> {
+    const nextWrite = !this.hasGuestTerminalWrite(term, participantId);
+    await this.collab.setTerminalWrite(participantId, nextWrite, term.terminalId);
+  }
+
+  async toggleShareAgent(session: CollabAvailableAgentSession): Promise<void> {
+    const nextShared = !this.isAgentShared(session.id);
+    await this.collab.shareAgentSession(session.id, nextShared, this.workspaceRoot() || null);
+  }
+
   onSearchInput(event: Event): void {
     this.searchQuery.set((event.target as HTMLInputElement).value);
   }
@@ -400,19 +670,20 @@ export class CollabSharedViewsComponent {
     this.searchHits.set(hits.slice(0, 40));
   }
 
-  onTermInput(event: Event): void {
-    this.termDraft.set((event.target as HTMLInputElement).value);
+  onTermInput(terminalId: string, event: Event): void {
+    const value = (event.target as HTMLInputElement).value;
+    this.termDrafts.update((prev) => ({ ...prev, [terminalId]: value }));
   }
 
   async sendTerminalLine(terminalId: string, event: Event): Promise<void> {
     event.preventDefault();
-    const cmd = this.termDraft().trim();
+    const cmd = this.termDraftFor(terminalId).trim();
     if (!cmd) {
       return;
     }
     const ok = await this.collab.writeSharedTerminal(terminalId, `${cmd}\n`);
     if (ok) {
-      this.termDraft.set('');
+      this.termDrafts.update((prev) => ({ ...prev, [terminalId]: '' }));
     }
   }
 }

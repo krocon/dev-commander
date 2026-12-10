@@ -198,6 +198,14 @@ export class WorkbenchToolsService {
     }
   }
 
+  onEditorFollowPausedChange(paused: boolean): void {
+    if (paused) {
+      this.wb.collabService.pauseFollow();
+    } else {
+      this.wb.collabService.resumeFollow();
+    }
+  }
+
   onExtensionToggled(ev: {
     readonly extensionId: string;
     readonly enabled: boolean;
@@ -500,5 +508,9 @@ export class WorkbenchToolsService {
     if (ev.participantName) {
       this.wb.toastService.show(`Following ${ev.participantName}`, { severity: 'info' });
     }
+  }
+
+  onCollabRefreshAgentSessions(): void {
+    void this.wb.agentSessionsService.refresh();
   }
 }

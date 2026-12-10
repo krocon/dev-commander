@@ -1,6 +1,8 @@
 import { Injectable, computed } from '@angular/core';
 import type { CompareViewMode } from '@dev-commander/file-compare';
 import {
+  CollabAvailableAgentSession,
+  CollabAvailableTerminal,
   CreateGistDraft,
   CreateGistResult,
   InlineCompletionStatusKind,
@@ -523,6 +525,29 @@ export class WorkbenchComputedService {
 
   readonly followingUserName = computed<string | null>(
     () => this.wb.collabService.followingParticipant()?.name ?? null,
+  );
+
+  readonly availableCollabTerminals = computed<readonly CollabAvailableTerminal[]>(() => {
+    const tabs = this.wb.shellRef()?.tabs?.() ?? [];
+    const out: CollabAvailableTerminal[] = [];
+    for (const tab of tabs) {
+      if (tab.primary.sessionId) {
+        out.push({ id: tab.primary.sessionId, title: tab.title });
+      }
+      if (tab.secondary?.sessionId) {
+        out.push({ id: tab.secondary.sessionId, title: `${tab.title} (split)` });
+      }
+    }
+    return out;
+  });
+
+  readonly availableCollabAgentSessions = computed<readonly CollabAvailableAgentSession[]>(() =>
+    this.wb.agentSessionsService.sessions().map((s) => ({
+      id: s.id,
+      title: s.title,
+      engine: s.agentLabel || s.agentKind,
+      status: s.status,
+    })),
   );
 
   readonly activeTerminalSharedMode = computed<TerminalSharedMode>(() => {

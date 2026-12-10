@@ -329,6 +329,7 @@ export class SuperEditorComponent {
   readonly codeLensActivated = output<EditorCodeLens>();
   readonly tabActionRequested = output<EditorTabActionEvent>();
   readonly resumeFollow = output<void>();
+  readonly followPausedChange = output<boolean>();
   readonly workspaceEditRequested = output<EditorWorkspaceEditPayload>();
   readonly documentLinkActivated = output<EditorDocumentLink>();
   readonly aiCodeActionRequested = output<{

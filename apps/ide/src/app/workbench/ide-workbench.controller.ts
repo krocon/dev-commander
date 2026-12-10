@@ -329,6 +329,8 @@ export class IdeWorkbenchController {
   readonly activeEditorTestMarkers = this.computed.activeEditorTestMarkers;
   readonly activeEditorInlineDiagnostics = this.computed.activeEditorInlineDiagnostics;
   readonly followingUserName = this.computed.followingUserName;
+  readonly availableCollabTerminals = this.computed.availableCollabTerminals;
+  readonly availableCollabAgentSessions = this.computed.availableCollabAgentSessions;
   readonly activeTerminalSharedMode = this.computed.activeTerminalSharedMode;
   readonly activeBottomToolLabel = this.computed.activeBottomToolLabel;
   readonly switcherOpenTabs = this.computed.switcherOpenTabs;
@@ -534,6 +536,7 @@ export class IdeWorkbenchController {
   readonly confirmCreateIgnoreFile = bind(this.projFiles, 'confirmCreateIgnoreFile');
   readonly onEditorTabAction = bind(this.actions, 'onEditorTabAction');
   readonly onResumeFollow = bind(this.tools, 'onResumeFollow');
+  readonly onEditorFollowPausedChange = bind(this.tools, 'onEditorFollowPausedChange');
   readonly onExtensionToggled = bind(this.tools, 'onExtensionToggled');
   readonly onExtensionMigrationApplied = bind(this.tools, 'onExtensionMigrationApplied');
   readonly onShellExplainError = bind(this.ai, 'onShellExplainError');
@@ -576,6 +579,7 @@ export class IdeWorkbenchController {
   readonly onCollabOpenLocation = bind(this.tools, 'onCollabOpenLocation');
   readonly onCollabOpenSharedBuffer = bind(this.tools, 'onCollabOpenSharedBuffer');
   readonly onCollabFollowChanged = bind(this.tools, 'onCollabFollowChanged');
+  readonly onCollabRefreshAgentSessions = bind(this.tools, 'onCollabRefreshAgentSessions');
   readonly startDockResize = bind(this.nav, 'startDockResize');
   readonly onDockSashKeydown = bind(this.nav, 'onDockSashKeydown');
   readonly onBreadcrumbSelect = bind(this.tabs, 'onBreadcrumbSelect');

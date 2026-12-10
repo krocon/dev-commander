@@ -412,10 +412,15 @@ export class TauriCollabBackend implements CollabBackendApi {
     await invokeCommand<void>('collab_share_terminal', { terminalId, title, shared });
   }
 
-  async setTerminalWrite(participantId: string, canWrite: boolean): Promise<CollabParticipant> {
+  async setTerminalWrite(
+    participantId: string,
+    canWrite: boolean,
+    terminalId?: string | null,
+  ): Promise<CollabParticipant> {
     const p = await invokeCommand<RustCollabParticipant>('collab_set_terminal_write', {
       participantId,
       canWrite,
+      terminalId: terminalId ?? null,
     });
     return mapRustCollabParticipant(p, [], 'host');
   }

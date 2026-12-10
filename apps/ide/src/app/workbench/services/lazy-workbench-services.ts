@@ -532,6 +532,7 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
 
   readonly agentSessionsService = {
     runningCount: computed(() => this.agentSessionsRef()?.runningCount() ?? 0),
+    sessions: computed(() => this.agentSessionsRef()?.sessions() ?? []),
     activeSubView: {
       set: (v: AgentSessionsSubView): void =>
         this.dispatchOrLoad('agentSessions', this.agentSessionsRef, this.loadAgentSessions, (s) =>
@@ -541,6 +542,10 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
     bindWorkspace: async (root: string): Promise<void> => {
       this.pendingWorkspaceRoot = root;
       await this.getLoaded('agentSessions', this.agentSessionsRef)?.bindWorkspace(root);
+    },
+    refresh: async (): Promise<void> => {
+      const svc = await this.loadAgentSessions();
+      await svc.refresh();
     },
     openNewTaskComposer: (draft: NewAgentTaskDraft): void =>
       this.dispatchOrLoad('agentSessions', this.agentSessionsRef, this.loadAgentSessions, (s) =>

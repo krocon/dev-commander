@@ -77,10 +77,13 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           [workspaceRoot]="wb.activeProjectRoot()"
           [activeFilePath]="wb.activeFileDisplayPath()"
           [activeLine]="wb.activeEditorFrame()?.caret?.line ?? 1"
+          [availableTerminals]="wb.availableCollabTerminals()"
+          [availableAgentSessions]="wb.availableCollabAgentSessions()"
           (openLocation)="wb.onCollabOpenLocation($event)"
           (openSharedBuffer)="wb.onCollabOpenSharedBuffer($event)"
           (followParticipantChanged)="wb.onCollabFollowChanged($event)"
           (openSettingsRequested)="wb.openSettings('tools')"
+          (refreshAgentSessionsRequested)="wb.onCollabRefreshAgentSessions()"
         />
       } @placeholder {
         <p class="panel-hint">Loading Live Share Collaboration...</p>

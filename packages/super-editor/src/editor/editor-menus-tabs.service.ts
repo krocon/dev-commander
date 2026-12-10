@@ -259,6 +259,7 @@ export class EditorMenusTabsService {
   pauseFollowIfActive(): void {
     if (this.se.followingUser() !== null && !this.se.followPaused()) {
       this.se.followPaused.set(true);
+      this.se.followPausedChange.emit(true);
     }
   }
 

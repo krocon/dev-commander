@@ -1,4 +1,5 @@
 import { Component, computed, inject, input, signal } from '@angular/core';
+import { validateCollabRelayUrl } from '../../collab/collab.models';
 import { SettingsStoreService } from '../settings-store.service';
 import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-styles';
 
@@ -36,8 +37,9 @@ import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-sty
       <p id="dc-tools-collab-relay-hint" class="dc-hint">
         Dev Commander does not operate a public default relay. Leave empty for Localhost or LAN
         sessions, or self-host <code>dc-collab-relay</code> (included in this repository) and enter
-        your own <code>wss://</code> endpoint. All Live Share frames remain end-to-end encrypted;
-        the relay never sees plaintext or room keys.
+        your own <code>wss://</code> endpoint (<code>ws://</code> is restricted to loopback
+        development only). All Live Share frames remain end-to-end encrypted; the relay never sees
+        plaintext or room keys.
       </p>
     </div>
   `,
@@ -67,22 +69,7 @@ export class SettingsCollabSectionComponent {
     if (!this.touched()) {
       return null;
     }
-    const raw = (this.draft().languagesAndTools.collabRelayUrl ?? '').trim();
-    if (!raw) {
-      return null;
-    }
-    if (!raw.startsWith('ws://') && !raw.startsWith('wss://')) {
-      return 'Relay URL must start with wss:// (recommended) or ws://.';
-    }
-    try {
-      const parsed = new URL(raw);
-      if (!parsed.hostname) {
-        return 'Relay URL must include a valid host name.';
-      }
-    } catch {
-      return 'Enter a valid WebSocket URL such as wss://relay.example.org:8787.';
-    }
-    return null;
+    return validateCollabRelayUrl(this.draft().languagesAndTools.collabRelayUrl ?? '');
   });
 
   matches(keywords: string): boolean {
