@@ -1,15 +1,16 @@
 # Prompts - Dev Commander
 
-Dieser Ordner enthaelt drei Roadmaps:
+Dieser Ordner enthaelt vier Roadmaps:
 
 1. **Aktive Fokus-Roadmap "Git-Kontextmenue & VCS-Workflow-Paritaet" (`031` - `033`, offen)** - vollstaendiges WebStorm-/IntelliJ-`Git >`-Kontextmenue in Project Explorer, Editor-Tabs & Editor inkl. Ordner-Git-Status, sicherem Rollback, Revisions-/Branch-Vergleich, Push/Pull/Stash/Unstash-Dialogen & GitHub/GitLab-Untermenue.
-2. **Roadmap "Agenten-Werkbank & Kernqualitaet" (`009` - `030`, abgeschlossen)** - Ergebnis der Analyse vom 2026-12-08 ([`ANALYSE-2026-12.md`](ANALYSE-2026-12.md)), frisch auditiert am 2026-12-10 ([`ANALYSE-2026-12-10.md`](ANALYSE-2026-12-10.md)). Weitere Ausbauideen in [`docs/followup-roadmap.md`](../docs/followup-roadmap.md).
-3. **Code-Completion-Roadmap (`001` - `008`, abgeschlossen)** - siehe Abschnitt 5 und `done/`.
+2. **Roadmap "Clone Repository" (`034` - `035`, offen)** - Projekt per `Clone Repository...` neu anlegen: Dialog nach PyCharm-/WebStorm-Vorlage (Repository URL, Clone into, Shallow Clone, Fortschritt/Abbruch), danach Hosting-Accounts (GitHub / GitHub Enterprise / GitLab) mit Repository-Browser. Siehe Abschnitt 0.1.
+3. **Roadmap "Agenten-Werkbank & Kernqualitaet" (`009` - `030`, abgeschlossen)** - Ergebnis der Analyse vom 2026-12-08 ([`ANALYSE-2026-12.md`](ANALYSE-2026-12.md)), frisch auditiert am 2026-12-10 ([`ANALYSE-2026-12-10.md`](ANALYSE-2026-12-10.md)). Weitere Ausbauideen in [`docs/followup-roadmap.md`](../docs/followup-roadmap.md).
+4. **Code-Completion-Roadmap (`001` - `008`, abgeschlossen)** - siehe Abschnitt 5 und `done/`.
 
 > Vor dem Start jedes Prompts zuerst `AGENTS.md`, `.agents/rules/*`, `docs/architecture.md` und `.prompts/001-workflow-and-conventions.md` lesen!
 > Design-Notizen als `prompts/NNN-<slug>.design.md` anlegen. Erledigte Prompts samt Design-Notiz nach `prompts/done/` verschieben und den Status hier aktualisieren.
 > Die Befunde in den Prompts stammen aus Code-Lektuere. **Jeder Prompt beginnt damit, den Ist-Zustand im Code zu verifizieren**; weicht er ab, das Design-Dokument entsprechend anpassen.
-> Weiterhin offen in `.prompts/`: `087` (Clone-Repository-Dialog & VCS-Accounts - ergaenzt den `Clone...`-Eintrag aus Prompt `033`).
+> Das alte `.prompts/087` (Clone-Repository-Dialog & VCS-Accounts) ist durch `034` + `035` ersetzt und nicht mehr umzusetzen (entspricht Punkt `038` in `docs/followup-roadmap.md`).
 
 ---
 
@@ -22,6 +23,15 @@ Reihenfolge: **`031` -> `032` -> `033`** (nach `031` koennen `032` und `033` bei
 | 031 | `031-git-context-menu-core-add-commit-rollback-and-dir-status.md` | Gemeinsamer `Git >`-Menue-Builder (Explorer/Tab/Editor), Ordner-Git-Status-Aggregation, `stage_paths`/`unstage_paths`, sicheres `rollback_paths` + Rollback-Modal, `Add`, pfad-fokussiertes `Commit File/Directory...`, `Show Diff`, repariertes Inline-`Annotate with Git Blame` & `Show History`-Ordner-Fix (`--follow`) | P0 | `009` - `030` | M-L | Offen |
 | 032 | `032-git-context-menu-revisions-branches-and-current-revision.md` | `Compare with Revision...` (echter GuiExpert-Revisions-Picker statt HEAD-Stub), `Compare with Branch or Tag...` (Datei + neuer Ordner-Diff gegen Ref), `Show Current Revision` (schreibgeschuetzter `HEAD`-Tab) | P1 | `031` | M | Offen |
 | 033 | `033-git-context-menu-sync-branching-stash-and-hosting.md` | `Push...`-/ `Pull...`-/`Rebase...`-Dialoge, `Fetch`, `Merge...`, `Branches...`, `New Branch...`, `New Tag...`, `Reset HEAD...`, `Stash Changes...` & `Unstash Changes...`-Dialoge (dynamisch deaktiviert bei 0 Stashes), `GitHub >`/`GitLab >`-Untermenue (Open/Copy Link/PR/Gist), `Manage Remotes...`, `Clone...`, `menu.rs`-Sync & Real-Desktop-E2E | P1 | `031` (`032` empfohlen) | M-L | Offen |
+
+### 0.1 Offen: Clone Repository (`034` - `035`)
+
+Reihenfolge: **`034` -> `035`**. `034` hat keine harte Abhaengigkeit auf `031` - `033` und kann vorgezogen werden, aber nicht parallel zu `033` im selben Worktree (gemeinsame Dateien: `menu.rs`, `workbench-git.service.ts`, i18n-Kataloge). Der `Clone...`-Eintrag im `Git >`-Kontextmenue aus `033` delegiert an `git.clone` und oeffnet nach `034` automatisch den neuen Dialog.
+
+| Nr. | Prompt | Fokus / Ergebnis | Prio | Braucht | Groesse | Status |
+|---|---|---|---|---|---|---|
+| 034 | `034-clone-repository-dialog-url-shallow-clone-und-projekt-oeffnen.md` | `Clone Repository`-Dialog (Ansicht `Repository URL`: `Version control`, URL mit History, `Clone into` mit automatisch abgeleitetem Zielordner, Shallow Clone), Clone-Engine mit strukturiertem Fortschritt, Abbruch & Cleanup, Clone-Zielfreigabe als Trust-Modell (im `ipc:check`-Gate verankert), alle Einstiegspunkte (Welcome, Action, natives Menue, Projekt-Switcher, Git-Browser-App), geklontes Projekt oeffnen/anhaengen, Real-Desktop-E2E | P1 | `009` - `030` | M-L | Offen |
+| 035 | `035-clone-repository-hosting-accounts-und-repository-browser.md` | Sidebar-Quellen `GitHub` / `GitHub Enterprise` / `GitLab`, Accounts per `gh`/`glab`-Erkennung oder Token im OS-Keyring, durchsuchbarer Repository-Browser (GuiExpert Table), `HTTPS`/`SSH`-Umschalter, authentifizierter Clone ohne Token in URL, `argv` oder `.git/config`, Settings > Version Control > Hosting Accounts | P1 | `034` (`033` empfohlen) | L | Offen |
 
 ---
 

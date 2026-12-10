@@ -2,7 +2,7 @@
 
 > **Vorher lesen:** `.prompts/001-workflow-and-conventions.md`, `AGENTS.md`, `.agents/rules/angular-22.md`, `.agents/rules/rust-guidelines.md`, `.agents/rules/tauri-monorepo.md`, `docs/architecture.md`, `prompts/AUFTRAG.md`.
 > **Prioritaet:** P1 (Vollstaendige WebStorm-Paritaet im `Git >`-Kontextmenue & sichere Sync-/Stash-Dialoge)
-> **Abhaengigkeiten:** `031` (Pflicht, muss in `prompts/done/` liegen); `032` empfohlen fuer vollstaendige Menue-Reihenfolge (optional auch parallel integrierbar, dann Menue-Positionen sauber zusammenfuehren). Fuer den erweiterten Clone-Dialog mit VCS-Accounts siehe `.prompts/087-clone-repository-dialog-and-vcs-accounts.md`.
+> **Abhaengigkeiten:** `031` (Pflicht, muss in `prompts/done/` liegen); `032` empfohlen fuer vollstaendige Menue-Reihenfolge (optional auch parallel integrierbar, dann Menue-Positionen sauber zusammenfuehren). Der Clone-Repository-Dialog selbst ist Thema von `034` (Dialog, URL-Clone) und `035` (Hosting-Accounts).
 > **Groesse:** M-L
 > **Betroffene Bereiche:** `crates/dc-git`, `apps/tauri-bridge`, `apps/ide/src-tauri` (inkl. `menu.rs`), `packages/tauri-adapters`, `packages/ui-kit` (inkl. `icon-registry.ts` & `i18n`), `packages/git-browser`, `packages/ide-workbench`, `packages/super-editor`, `apps/ide`, `e2e/desktop`.
 
@@ -73,7 +73,7 @@ Nach Abschluss von `031` + `032` + `033` entspricht das `Git >`-Untermenue (in P
      - `View Pull Requests` / `View Merge Requests` (Icon: `git-pull-request`) - oeffnet den `prs`-Tab im Git-Browser.
      - `Create Gist...` (Icon: `share`, `separatorBefore: true`, deaktiviert bei Ordnern) - ruft bestehendes `openCreateGistModal(...)` auf.
    - `Manage Remotes...` (Icon: `network`, deaktiviert bei `!isGitRepo`)
-   - `Clone...` (Icon: `download`, **immer aktiv**, auch ohne offenes Git-Repository! Delegiert an `git.clone`, sodass nach Umsetzung von `.prompts/087` automatisch der volle Clone-Repository-Dialog aufgeht).
+   - `Clone...` (Icon: `download`, **immer aktiv**, auch ohne offenes Git-Repository! Delegiert an `git.clone`, sodass nach Umsetzung von `034` automatisch der Clone-Repository-Dialog aufgeht).
 
 ### B. Rust-Core & Tauri IPC (`crates/dc-git`, `apps/tauri-bridge`, `apps/ide/src-tauri`, `packages/tauri-adapters`)
 
