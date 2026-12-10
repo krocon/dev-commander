@@ -40,14 +40,10 @@ function normalizeEslintStylistics(tsSource) {
 }
 
 function runPrettier(filePath) {
-  const prettierBin = path.join(
-    REPO_ROOT,
-    'node_modules/.bin',
-    process.platform === 'win32' ? 'prettier.cmd' : 'prettier',
-  );
+  const prettierEntry = path.join(REPO_ROOT, 'node_modules', 'prettier', 'bin', 'prettier.cjs');
   execFileSync(
-    prettierBin,
-    ['--config', path.join(REPO_ROOT, '.prettierrc'), '--write', filePath],
+    process.execPath,
+    [prettierEntry, '--config', path.join(REPO_ROOT, '.prettierrc'), '--write', filePath],
     {
       cwd: REPO_ROOT,
       stdio: 'pipe',
@@ -103,7 +99,9 @@ function main() {
       ['ipc-contract-fixtures.ts', COMMITTED_FIXTURES, tmpFixtures],
     ]) {
       if (!fs.existsSync(committedPath)) {
-        drift.push(`${label}: committed file is missing (${path.relative(REPO_ROOT, committedPath)})`);
+        drift.push(
+          `${label}: committed file is missing (${path.relative(REPO_ROOT, committedPath)})`,
+        );
         continue;
       }
       const committed = fs.readFileSync(committedPath, 'utf8').replace(/\r\n/g, '\n');

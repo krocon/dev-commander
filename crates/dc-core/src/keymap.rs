@@ -46,6 +46,16 @@ pub struct KeymapConfig {
     pub overrides: BTreeMap<String, String>,
 }
 
+impl KeymapConfig {
+    /// Constructs a default-overrides keymap pinned to an explicit profile (platform-independent).
+    pub fn with_profile(active_profile: KeymapProfileId) -> Self {
+        Self {
+            active_profile,
+            overrides: BTreeMap::new(),
+        }
+    }
+}
+
 impl Default for KeymapConfig {
     fn default() -> Self {
         #[cfg(target_os = "macos")]

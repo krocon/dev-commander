@@ -641,7 +641,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         .next()
         .ok_or_else(|| "builtin_themes() returned empty list".to_string())?;
     let layout = dc_core::WorkspaceLayout::default();
-    let keymap = dc_core::KeymapConfig::default();
+    let keymap = dc_core::KeymapConfig::with_profile(dc_core::KeymapProfileId::WebstormMacos);
 
     // 2. Editor
     let editor_session = dc_editor_core::EditorSession::from_text(

@@ -178,9 +178,12 @@ while True:
 fn install_container_lsp_and_echo(container_name: &str) {
     let script = format!(
         r#"set -eu
-if ! command -v python3 >/dev/null 2>&1; then
+MISSING=""
+command -v python3 >/dev/null 2>&1 || MISSING="$MISSING python3"
+command -v git >/dev/null 2>&1 || MISSING="$MISSING git"
+if [ -n "$MISSING" ]; then
   apt-get update -qq >/dev/null
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 >/dev/null
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $MISSING >/dev/null
 fi
 cat <<'EOF' > /usr/local/bin/dc-test-lsp.py
 {CONTAINER_LSP_PY}
@@ -190,7 +193,7 @@ chmod +x /usr/local/bin/dc-test-lsp.py
     );
     run_checked(
         Command::new("docker").args(["exec", container_name, "sh", "-c", &script]),
-        "install container python3 LSP stub",
+        "install container python3/git and LSP stub",
     );
 }
 
