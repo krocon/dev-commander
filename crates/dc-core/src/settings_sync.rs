@@ -2,7 +2,7 @@
 //! and self-managed Git repository sync with 3-way conflict detection).
 
 use crate::error::{DcError, DcErrorCode, DcResult};
-use crate::fs::{atomic_write_bytes, atomic_write_json, read_json_optional};
+use crate::fs::{atomic_write_json, read_json_optional};
 use crate::keymap::{KeymapConfig, load_keymap_config, save_keymap_config};
 use crate::profiles::{ProfileStoreState, load_profile_store, save_profile_store};
 use crate::settings::{
@@ -10,7 +10,10 @@ use crate::settings::{
     load_code_completion_settings, save_appearance_settings, save_code_completion_settings,
 };
 use crate::settings_sync_secrets::{
-    SyncSecretStripReport, assert_no_secrets_in_serialized_json, strip_secrets_from_json,
+    SyncSecretStripReport, assert_no_secrets_in_serialized_json, atomic_write_no_symlink,
+    has_embedded_uri_password, has_secret_query_param, is_safe_env_var_name,
+    is_safe_https_or_loopback_url, read_regular_file_bounded, sanitize_ide_settings_doc,
+    strip_secrets_from_json, validate_sync_target_path,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,7 +31,7 @@ const IDE_SETTINGS_DOC_FILE: &str = "ide_settings.json";
 const LIVE_TEMPLATES_FILE: &str = "live-templates.json";
 const EXTENSIONS_STATE_FILE: &str = "extensions-state.json";
 const AI_PROVIDERS_FILE: &str = "ai_providers.json";
-const MAX_IMPORT_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_IMPORT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -108,25 +111,21 @@ pub struct SyncedExtensionsSnapshot {
     pub disabled_by_profile: BTreeMap<String, Vec<String>>,
 }
 
-/// Sanitized AI provider configuration metadata (STRICTLY WITHOUT API keys, tokens, or keychain refs).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+/// Sanitized AI provider configuration matching `dc_ai::ApiProviderConfig` 1:1
+/// (STRICTLY WITHOUT raw API keys, tokens, or keychain values; `api_key_env_var` is only
+/// preserved when it is a clean POSIX env-var identifier such as `OPENAI_API_KEY`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncedAiProviderEntry {
     pub id: String,
     pub kind: String,
-    pub display_name: String,
+    pub label: String,
+    pub model: String,
+    pub base_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
-    pub base_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub default_model: Option<String>,
+    pub api_key_env_var: Option<String>,
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub max_tokens: Option<u32>,
-    #[serde(default)]
-    pub prompt_caching: bool,
 }
 
 /// Complete portable, secret-free IDE profile bundle (`dev-commander-profile.json`, v2).
@@ -258,14 +257,27 @@ pub(crate) fn canonical_bundle_hash(bundle: &SyncProfileBundle) -> DcResult<Stri
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Validates a Git remote URL or local bare repository path against Option-Injection and unsafe schemes.
+/// Validates a Git remote URL or local bare repository path against Option-Injection,
+/// embedded credentials, SSH flag-injection hostnames, and unsafe schemes/paths.
 pub fn validate_sync_git_remote(raw: &str) -> DcResult<String> {
+    validate_sync_git_remote_with_config(raw, None)
+}
+
+pub(crate) fn validate_sync_git_remote_with_config(
+    raw: &str,
+    config_dir: Option<&Path>,
+) -> DcResult<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(DcError::localized(
+    let invalid = |msg: &str| {
+        DcError::localized(
             DcErrorCode::InvalidInput,
             "errors.syncInvalidRemote",
             BTreeMap::new(),
+            msg,
+        )
+    };
+    if trimmed.is_empty() {
+        return Err(invalid(
             "Git sync repository URL or path must not be empty.",
         ));
     }
@@ -273,12 +285,11 @@ pub fn validate_sync_git_remote(raw: &str) -> DcResult<String> {
         || trimmed.contains('\0')
         || trimmed.contains('\n')
         || trimmed.contains('\r')
+        || has_embedded_uri_password(trimmed)
+        || has_secret_query_param(trimmed)
     {
-        return Err(DcError::localized(
-            DcErrorCode::InvalidInput,
-            "errors.syncInvalidRemote",
-            BTreeMap::new(),
-            "Git remote must not start with '-' or contain control characters.",
+        return Err(invalid(
+            "Git remote must not contain credentials, option flags, or control characters.",
         ));
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -286,30 +297,78 @@ pub fn validate_sync_git_remote(raw: &str) -> DcResult<String> {
         || lower.starts_with("fd::")
         || lower.starts_with("http://")
         || lower.starts_with("git://")
+        || lower.starts_with("file://")
     {
-        return Err(DcError::localized(
-            DcErrorCode::InvalidInput,
-            "errors.syncInvalidRemote",
-            BTreeMap::new(),
-            "Only https://, ssh://, git@host:path, or local bare repository paths are allowed.",
+        return Err(invalid(
+            "Only https://, ssh://, git@host:path, or safe local bare repository paths are allowed.",
         ));
     }
-    let is_https = lower.starts_with("https://");
-    let is_ssh = lower.starts_with("ssh://");
+    if let Some(rest) = lower.strip_prefix("https://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') || authority.starts_with('-') {
+            return Err(invalid(
+                "HTTPS Git remote must not embed credentials or start with '-'.",
+            ));
+        }
+        return Ok(trimmed.to_string());
+    }
+    if let Some(rest) = lower.strip_prefix("ssh://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() {
+            return Err(invalid("SSH Git remote is missing a host."));
+        }
+        let host_part = if let Some((userinfo, host)) = authority.rsplit_once('@') {
+            if userinfo.is_empty() || userinfo.contains(':') || userinfo.starts_with('-') {
+                return Err(invalid(
+                    "SSH Git remote must not embed passwords or option flags in userinfo.",
+                ));
+            }
+            host
+        } else {
+            authority
+        };
+        if host_part.is_empty() || host_part.starts_with('-') {
+            return Err(invalid("SSH Git remote hostname must not start with '-'."));
+        }
+        return Ok(trimmed.to_string());
+    }
     let is_scp = !trimmed.contains("://")
         && trimmed.contains('@')
         && trimmed.contains(':')
         && !trimmed.starts_with('/');
-    let is_local_path = !trimmed.contains("://") && Path::new(trimmed).exists();
-    if !is_https && !is_ssh && !is_scp && !is_local_path {
-        return Err(DcError::localized(
-            DcErrorCode::InvalidInput,
-            "errors.syncInvalidRemote",
-            BTreeMap::new(),
-            "Git remote must be a valid https://, ssh://, git@host:repo URL, or an existing local bare repository path.",
-        ));
+    if is_scp {
+        let Some((user, after_at)) = trimmed.split_once('@') else {
+            return Err(invalid("Invalid SCP-style Git remote."));
+        };
+        let Some((host, repo_path)) = after_at.split_once(':') else {
+            return Err(invalid("Invalid SCP-style Git remote."));
+        };
+        if user.is_empty()
+            || user.contains(':')
+            || user.starts_with('-')
+            || host.is_empty()
+            || host.starts_with('-')
+            || repo_path.is_empty()
+            || repo_path.starts_with('-')
+        {
+            return Err(invalid(
+                "SCP-style Git remote must not embed passwords or leading '-' in host/user.",
+            ));
+        }
+        return Ok(trimmed.to_string());
     }
-    Ok(trimmed.to_string())
+    if !trimmed.contains("://") {
+        let local_path = Path::new(trimmed);
+        validate_sync_target_path(local_path, config_dir, true)?;
+        if local_path.is_dir()
+            && (local_path.join("HEAD").is_file() || local_path.join(".git").exists())
+        {
+            return Ok(trimmed.to_string());
+        }
+    }
+    Err(invalid(
+        "Git remote must be a valid https://, ssh://, git@host:repo URL, or an existing local bare Git repository path.",
+    ))
 }
 
 /// Validates a Git branch name against Option-Injection and invalid Git ref sequences.
@@ -366,18 +425,19 @@ pub fn save_settings_sync_config(
     match config.mode {
         SyncBackendMode::Disabled => {}
         SyncBackendMode::Folder => {
-            if config.folder_path.is_none() {
+            let Some(folder) = config.folder_path.as_deref() else {
                 return Err(DcError::localized(
                     DcErrorCode::InvalidInput,
                     "errors.syncFolderRequired",
                     BTreeMap::new(),
                     "Choose a sync folder path before enabling folder sync.",
                 ));
-            }
+            };
+            validate_sync_target_path(Path::new(folder), Some(config_dir), false)?;
         }
         SyncBackendMode::Git => {
             let url = config.git_repo_url.as_deref().unwrap_or("");
-            let valid = validate_sync_git_remote(url)?;
+            let valid = validate_sync_git_remote_with_config(url, Some(config_dir))?;
             config.git_repo_url = Some(valid);
         }
     }
@@ -394,7 +454,7 @@ fn load_sanitized_ide_settings_doc(
     let Some(mut doc) = read_json_optional::<Value>(&path)? else {
         return Ok(None);
     };
-    strip_secrets_from_json(&mut doc, "ideSettingsDoc", audit);
+    sanitize_ide_settings_doc(&mut doc, audit);
     Ok(Some(doc))
 }
 
@@ -468,7 +528,7 @@ fn load_sanitized_ai_providers(
     };
     let mut providers = Vec::new();
     for (idx, mut item) in raw_list.into_iter().enumerate() {
-        // Record any secret/keychain fields explicitly dropped from provider definitions.
+        // Strip any secret/keychain fields while preserving validated env-var name references.
         strip_secrets_from_json(&mut item, &format!("aiProviders[{idx}]"), audit);
         let Some(obj) = item.as_object() else {
             continue;
@@ -488,41 +548,46 @@ fn load_sanitized_ai_providers(
         if id.is_empty() || kind.is_empty() {
             continue;
         }
-        let display_name = obj
-            .get("displayName")
-            .and_then(Value::as_str)
-            .unwrap_or(&id)
-            .to_string();
-        let base_url = obj
-            .get("baseUrl")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.contains('@'))
-            .map(ToOwned::to_owned);
-        let default_model = obj
-            .get("defaultModel")
+        let label = obj
+            .get("label")
+            .or_else(|| obj.get("displayName"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .unwrap_or(&id)
+            .to_string();
+        let model = obj
+            .get("model")
+            .or_else(|| obj.get("defaultModel"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let raw_base_url = obj
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let base_url = if is_safe_https_or_loopback_url(raw_base_url) {
+            raw_base_url.to_string()
+        } else {
+            String::new()
+        };
+        let api_key_env_var = obj
+            .get("apiKeyEnvVar")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| is_safe_env_var_name(s))
             .map(ToOwned::to_owned);
         let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-        let max_tokens = obj
-            .get("maxTokens")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok());
-        let prompt_caching = obj
-            .get("promptCaching")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         providers.push(SyncedAiProviderEntry {
             id,
             kind,
-            display_name,
+            label,
+            model,
             base_url,
-            default_model,
+            api_key_env_var,
             enabled,
-            max_tokens,
-            prompt_caching,
         });
     }
     Ok(providers)
@@ -610,20 +675,15 @@ pub fn export_sync_profile_bundle(
     })
 }
 
-/// Exports the current IDE profile atomically to `target_path` (strictly secret-free).
+/// Exports the current IDE profile atomically to `target_path` (strictly secret-free and symlink-safe).
 pub fn export_sync_profile_to_file(
     config_dir: &Path,
     target_path: &Path,
     device_label: Option<&str>,
 ) -> DcResult<SyncExportResult> {
-    if target_path.as_os_str().is_empty() {
-        return Err(DcError::new(
-            DcErrorCode::InvalidPath,
-            "Export file path must not be empty.",
-        ));
-    }
+    validate_sync_target_path(target_path, Some(config_dir), false)?;
     let mut result = export_sync_profile_bundle(config_dir, device_label)?;
-    atomic_write_bytes(target_path, result.json.as_bytes())?;
+    atomic_write_no_symlink(target_path, result.json.as_bytes())?;
     result.written_path = Some(target_path.to_string_lossy().into_owned());
     Ok(result)
 }
@@ -663,6 +723,33 @@ pub(crate) fn parse_and_sanitize_incoming_bundle(
     }
     bundle.appearance = bundle.appearance.sanitized();
     bundle.code_completion = bundle.code_completion.sanitized();
+    if !is_safe_https_or_loopback_url(&bundle.code_completion.local_fim_base_url) {
+        bundle.code_completion.local_fim_base_url = "http://127.0.0.1:11434".to_string();
+    }
+    if let Some(doc) = bundle.ide_settings_doc.as_mut() {
+        sanitize_ide_settings_doc(doc, &mut audit);
+    }
+    for provider in &mut bundle.ai_providers {
+        let trimmed_url = provider.base_url.trim().to_string();
+        if !trimmed_url.is_empty() && !is_safe_https_or_loopback_url(&trimmed_url) {
+            return Err(DcError::localized(
+                DcErrorCode::InvalidInput,
+                "errors.syncInvalidProfileJson",
+                BTreeMap::new(),
+                format!(
+                    "AI provider '{}' has an unsafe baseUrl (only https:// or loopback http:// allowed).",
+                    provider.id
+                ),
+            ));
+        }
+        provider.base_url = trimmed_url;
+        provider.api_key_env_var = provider
+            .api_key_env_var
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| is_safe_env_var_name(s))
+            .map(ToOwned::to_owned);
+    }
     if bundle.locale != "en" && bundle.locale != "de" && bundle.locale != "auto" {
         bundle.locale = bundle.appearance.locale.clone();
     } else {
@@ -740,13 +827,27 @@ pub(crate) fn apply_sync_profile_bundle(
     save_appearance_settings(config_dir, appearance)?;
     save_keymap_config(config_dir, bundle.keymap.clone())?;
     save_code_completion_settings(config_dir, bundle.code_completion.clone())?;
-    save_profile_store(config_dir, bundle.profiles.clone())?;
+    // Preserve local machine-specific project_profiles while applying synced profile definitions.
+    let existing_profiles = load_profile_store(config_dir)?;
+    let mut merged_profiles = bundle.profiles.clone();
+    merged_profiles.project_profiles = existing_profiles.project_profiles;
+    save_profile_store(config_dir, merged_profiles)?;
 
     if let Some(doc) = &bundle.ide_settings_doc {
         let mut clean_doc = doc.clone();
         let mut audit = SyncSecretStripReport::default();
-        strip_secrets_from_json(&mut clean_doc, "ideSettingsDoc", &mut audit);
-        atomic_write_json(&config_dir.join(IDE_SETTINGS_DOC_FILE), &clean_doc)?;
+        sanitize_ide_settings_doc(&mut clean_doc, &mut audit);
+        // Merge sanitized synced settings on top of existing local ide_settings.json so local
+        // machine-specific executable paths and local consent flags remain untouched.
+        let ide_settings_path = config_dir.join(IDE_SETTINGS_DOC_FILE);
+        let merged_doc =
+            if let Some(mut existing) = read_json_optional::<Value>(&ide_settings_path)? {
+                merge_json_objects(&mut existing, &clean_doc);
+                existing
+            } else {
+                clean_doc
+            };
+        atomic_write_json(&ide_settings_path, &merged_doc)?;
     }
 
     atomic_write_json(&config_dir.join(LIVE_TEMPLATES_FILE), &bundle.snippets)?;
@@ -779,7 +880,8 @@ pub(crate) fn apply_sync_profile_bundle(
     }
     atomic_write_json(&ext_path, &ext_val)?;
 
-    // Merge sanitized AI provider metadata without ever touching OS keychain secrets.
+    // Merge sanitized AI provider configs matching `dc_ai::ApiProviderConfig` 1:1 without ever
+    // touching OS keychain secrets.
     let ai_path = config_dir.join(AI_PROVIDERS_FILE);
     if !bundle.ai_providers.is_empty() {
         let mut existing_list = read_json_optional::<Vec<Value>>(&ai_path)?.unwrap_or_default();
@@ -787,12 +889,11 @@ pub(crate) fn apply_sync_profile_bundle(
             let entry_val = serde_json::json!({
                 "id": incoming_p.id,
                 "kind": incoming_p.kind,
-                "displayName": incoming_p.display_name,
+                "label": incoming_p.label,
+                "model": incoming_p.model,
                 "baseUrl": incoming_p.base_url,
-                "defaultModel": incoming_p.default_model,
-                "enabled": incoming_p.enabled,
-                "maxTokens": incoming_p.max_tokens,
-                "promptCaching": incoming_p.prompt_caching
+                "apiKeyEnvVar": incoming_p.api_key_env_var,
+                "enabled": incoming_p.enabled
             });
             if let Some(existing) = existing_list
                 .iter_mut()
@@ -800,9 +901,7 @@ pub(crate) fn apply_sync_profile_bundle(
             {
                 if let (Some(dst), Some(src)) = (existing.as_object_mut(), entry_val.as_object()) {
                     for (k, v) in src {
-                        if !v.is_null() {
-                            dst.insert(k.clone(), v.clone());
-                        }
+                        dst.insert(k.clone(), v.clone());
                     }
                 }
             } else {
@@ -813,6 +912,21 @@ pub(crate) fn apply_sync_profile_bundle(
     }
 
     Ok(changed)
+}
+
+fn merge_json_objects(dst: &mut Value, src: &Value) {
+    if let (Some(dst_obj), Some(src_obj)) = (dst.as_object_mut(), src.as_object()) {
+        for (k, v) in src_obj {
+            if let Some(existing) = dst_obj.get_mut(k)
+                && existing.is_object()
+                && v.is_object()
+            {
+                merge_json_objects(existing, v);
+            } else {
+                dst_obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
 }
 
 /// Imports a profile JSON string into `config_dir` (strictly stripping any incoming secrets).
@@ -828,12 +942,11 @@ pub fn import_sync_profile_json(config_dir: &Path, raw_json: &str) -> DcResult<S
     })
 }
 
-/// Reads and imports a profile file from disk.
+/// Reads and imports a profile file from disk with strict symlink & 8 MiB size protection.
 pub fn import_sync_profile_from_file(
     config_dir: &Path,
     source_path: &Path,
 ) -> DcResult<SyncImportResult> {
-    let raw =
-        std::fs::read_to_string(source_path).map_err(|err| DcError::from_io(err, source_path))?;
+    let raw = read_regular_file_bounded(source_path, MAX_IMPORT_BYTES)?;
     import_sync_profile_json(config_dir, &raw)
 }

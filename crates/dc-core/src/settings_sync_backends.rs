@@ -1,27 +1,32 @@
 //! Folder/Cloud-Drive and hardened Git repository backends for Settings Sync,
-//! including 3-way hash conflict detection and Diff/Merge conflict resolution.
+//! including 3-way hash conflict detection, symlink-escape prevention, bounded reads,
+//! and Diff/Merge conflict resolution.
 
 use crate::error::{DcError, DcErrorCode, DcResult};
-use crate::fs::{atomic_write_bytes, resolve_confined_path};
+use crate::fs::resolve_confined_path;
 use crate::settings_sync::{
-    SETTINGS_SYNC_BASE_FILE, SETTINGS_SYNC_GIT_DIR, SYNC_PROFILE_FILE_NAME, SettingsSyncConfig,
-    SyncBackendMode, SyncConflictPayload, SyncConflictResolution, SyncOutcomeStatus,
-    SyncProfileBundle, SyncRunOutcome, apply_sync_profile_bundle, build_sync_profile_bundle,
-    canonical_bundle_hash, diff_bundle_sections, load_settings_sync_config, now_ms,
-    parse_and_sanitize_incoming_bundle, save_settings_sync_config, serialize_verified_bundle,
-    validate_sync_git_branch, validate_sync_git_remote,
+    MAX_IMPORT_BYTES, SETTINGS_SYNC_BASE_FILE, SETTINGS_SYNC_GIT_DIR, SYNC_PROFILE_FILE_NAME,
+    SettingsSyncConfig, SyncBackendMode, SyncConflictPayload, SyncConflictResolution,
+    SyncOutcomeStatus, SyncProfileBundle, SyncRunOutcome, apply_sync_profile_bundle,
+    build_sync_profile_bundle, canonical_bundle_hash, diff_bundle_sections,
+    load_settings_sync_config, now_ms, parse_and_sanitize_incoming_bundle,
+    save_settings_sync_config, serialize_verified_bundle, validate_sync_git_branch,
+    validate_sync_git_remote_with_config,
 };
-use crate::settings_sync_secrets::assert_no_secrets_in_serialized_json;
+use crate::settings_sync_secrets::{
+    assert_no_secrets_in_serialized_json, atomic_write_no_symlink, read_regular_file_bounded,
+    validate_sync_target_path,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn load_base_snapshot(config_dir: &Path) -> DcResult<Option<(SyncProfileBundle, String)>> {
     let path = config_dir.join(SETTINGS_SYNC_BASE_FILE);
-    let Some(raw) = (if path.exists() {
-        Some(std::fs::read_to_string(&path).map_err(|err| DcError::from_io(err, &path))?)
-    } else {
-        None
+    let Some(raw) = (match std::fs::symlink_metadata(&path) {
+        Ok(_) => Some(read_regular_file_bounded(&path, MAX_IMPORT_BYTES)?),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(DcError::from_io(err, &path)),
     }) else {
         return Ok(None);
     };
@@ -30,7 +35,7 @@ fn load_base_snapshot(config_dir: &Path) -> DcResult<Option<(SyncProfileBundle, 
 }
 
 fn save_base_snapshot(config_dir: &Path, json: &str) -> DcResult<()> {
-    atomic_write_bytes(&config_dir.join(SETTINGS_SYNC_BASE_FILE), json.as_bytes())
+    atomic_write_no_symlink(&config_dir.join(SETTINGS_SYNC_BASE_FILE), json.as_bytes())
 }
 
 fn hardened_git_command(cwd: &Path) -> Command {
@@ -39,7 +44,10 @@ fn hardened_git_command(cwd: &Path) -> Command {
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
         .args(["-c", "core.hooksPath=/dev/null"])
-        .args(["-c", "protocol.ext.allow=never"]);
+        .args(["-c", "protocol.ext.allow=never"])
+        .args(["-c", "core.symlinks=false"])
+        .args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "submodule.recurse=false"]);
     cmd
 }
 
@@ -55,12 +63,21 @@ fn run_git_checked(cwd: &Path, args: &[&str]) -> DcResult<String> {
         })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let verb = args.first().copied().unwrap_or("command");
         return Err(DcError::new(
             DcErrorCode::IoError,
-            format!("git {} failed: {stderr}", args.join(" ")),
+            format!("git {verb} failed: {stderr}"),
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn is_missing_remote_branch_stderr(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("couldn't find remote ref")
+        || lower.contains("could not find remote ref")
+        || lower.contains("remote ref does not exist")
+        || lower.contains("no such ref was fetched")
 }
 
 fn ensure_sync_git_clone(config_dir: &Path, remote_url: &str, branch: &str) -> DcResult<PathBuf> {
@@ -76,12 +93,14 @@ fn ensure_sync_git_clone(config_dir: &Path, remote_url: &str, branch: &str) -> D
             &clone_dir,
             &["config", "user.email", "sync@dev-commander.local"],
         )?;
+        run_git_checked(&clone_dir, &["config", "core.symlinks", "false"])?;
         run_git_checked(&clone_dir, &["remote", "add", "origin", "--", remote_url])?;
     } else {
-        let _ = run_git_checked(
+        run_git_checked(&clone_dir, &["config", "core.symlinks", "false"])?;
+        run_git_checked(
             &clone_dir,
             &["remote", "set-url", "origin", "--", remote_url],
-        );
+        )?;
     }
 
     let fetch = hardened_git_command(&clone_dir)
@@ -89,17 +108,58 @@ fn ensure_sync_git_clone(config_dir: &Path, remote_url: &str, branch: &str) -> D
         .output()
         .map_err(|err| DcError::new(DcErrorCode::IoError, format!("git fetch failed: {err}")))?;
     if fetch.status.success() {
-        let _ = run_git_checked(&clone_dir, &["checkout", "-B", branch, "FETCH_HEAD"]);
+        run_git_checked(&clone_dir, &["checkout", "-B", branch, "FETCH_HEAD"])?;
     } else {
-        let _ = run_git_checked(&clone_dir, &["checkout", "-B", branch]);
+        let stderr = String::from_utf8_lossy(&fetch.stderr).trim().to_string();
+        if is_missing_remote_branch_stderr(&stderr) {
+            run_git_checked(&clone_dir, &["checkout", "-B", branch])?;
+        } else {
+            return Err(DcError::new(
+                DcErrorCode::IoError,
+                format!("git fetch failed: {stderr}"),
+            ));
+        }
     }
     Ok(clone_dir)
 }
 
+/// Checks whether the Git index or working tree stores `SYNC_PROFILE_FILE_NAME` as a symlink
+/// (mode `120000` in Git index even when `core.symlinks=false`, OR an OS symlink in the worktree).
+fn reject_git_profile_symlink(clone_dir: &Path) -> DcResult<()> {
+    let target_file = clone_dir.join(SYNC_PROFILE_FILE_NAME);
+    if let Ok(meta) = std::fs::symlink_metadata(&target_file)
+        && meta.file_type().is_symlink()
+    {
+        return Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "Refusing to read or write symlink profile inside Git sync repository.",
+            &target_file,
+        ));
+    }
+    let ls = hardened_git_command(clone_dir)
+        .args(["ls-files", "--stage", "--", SYNC_PROFILE_FILE_NAME])
+        .output()
+        .map_err(|err| DcError::new(DcErrorCode::IoError, format!("git ls-files failed: {err}")))?;
+    if ls.status.success() {
+        let stdout = String::from_utf8_lossy(&ls.stdout);
+        for line in stdout.lines() {
+            if line.trim_start().starts_with("120000 ") {
+                return Err(DcError::with_path(
+                    DcErrorCode::PermissionDenied,
+                    "Refusing Git sync profile stored as a Git symlink (mode 120000).",
+                    &target_file,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn push_git_sync_profile(clone_dir: &Path, branch: &str, profile_json: &str) -> DcResult<()> {
     assert_no_secrets_in_serialized_json(profile_json)?;
+    reject_git_profile_symlink(clone_dir)?;
     let target_file = clone_dir.join(SYNC_PROFILE_FILE_NAME);
-    atomic_write_bytes(&target_file, profile_json.as_bytes())?;
+    atomic_write_no_symlink(&target_file, profile_json.as_bytes())?;
     run_git_checked(clone_dir, &["add", "--", SYNC_PROFILE_FILE_NAME])?;
     let diff = hardened_git_command(clone_dir)
         .args(["diff", "--cached", "--quiet", "--", SYNC_PROFILE_FILE_NAME])
@@ -143,31 +203,39 @@ fn read_remote_profile_for_config(
                 )
             })?;
             let root = PathBuf::from(folder);
+            validate_sync_target_path(&root, Some(config_dir), false)?;
             std::fs::create_dir_all(&root).map_err(|err| DcError::from_io(err, &root))?;
+            let direct_target = root.join(SYNC_PROFILE_FILE_NAME);
+            if let Ok(meta) = std::fs::symlink_metadata(&direct_target)
+                && meta.file_type().is_symlink()
+            {
+                return Err(DcError::with_path(
+                    DcErrorCode::PermissionDenied,
+                    "Refusing to read symlink profile in sync folder.",
+                    &direct_target,
+                ));
+            }
             let confined = resolve_confined_path(&root, Path::new(SYNC_PROFILE_FILE_NAME))?;
-            let content = if confined.exists() {
-                Some(
-                    std::fs::read_to_string(&confined)
-                        .map_err(|err| DcError::from_io(err, &confined))?,
-                )
-            } else {
-                None
+            let content = match std::fs::symlink_metadata(&confined) {
+                Ok(_) => Some(read_regular_file_bounded(&confined, MAX_IMPORT_BYTES)?),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => return Err(DcError::from_io(err, &confined)),
             };
             Ok((content, confined.to_string_lossy().into_owned(), None))
         }
         SyncBackendMode::Git => {
-            let remote_url =
-                validate_sync_git_remote(config.git_repo_url.as_deref().unwrap_or(""))?;
+            let remote_url = validate_sync_git_remote_with_config(
+                config.git_repo_url.as_deref().unwrap_or(""),
+                Some(config_dir),
+            )?;
             let branch = validate_sync_git_branch(&config.git_branch)?;
             let clone_dir = ensure_sync_git_clone(config_dir, &remote_url, &branch)?;
+            reject_git_profile_symlink(&clone_dir)?;
             let file_path = clone_dir.join(SYNC_PROFILE_FILE_NAME);
-            let content = if file_path.exists() {
-                Some(
-                    std::fs::read_to_string(&file_path)
-                        .map_err(|err| DcError::from_io(err, &file_path))?,
-                )
-            } else {
-                None
+            let content = match std::fs::symlink_metadata(&file_path) {
+                Ok(_) => Some(read_regular_file_bounded(&file_path, MAX_IMPORT_BYTES)?),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => return Err(DcError::from_io(err, &file_path)),
             };
             Ok((
                 content,
@@ -179,6 +247,7 @@ fn read_remote_profile_for_config(
 }
 
 fn write_remote_profile(
+    config_dir: &Path,
     config: &SettingsSyncConfig,
     git_clone_dir: Option<&Path>,
     profile_json: &str,
@@ -192,9 +261,20 @@ fn write_remote_profile(
         SyncBackendMode::Folder => {
             let folder = config.folder_path.as_deref().unwrap_or("");
             let root = PathBuf::from(folder);
+            validate_sync_target_path(&root, Some(config_dir), false)?;
             std::fs::create_dir_all(&root).map_err(|err| DcError::from_io(err, &root))?;
+            let direct_target = root.join(SYNC_PROFILE_FILE_NAME);
+            if let Ok(meta) = std::fs::symlink_metadata(&direct_target)
+                && meta.file_type().is_symlink()
+            {
+                return Err(DcError::with_path(
+                    DcErrorCode::PermissionDenied,
+                    "Refusing to write to symlink profile in sync folder.",
+                    &direct_target,
+                ));
+            }
             let confined = resolve_confined_path(&root, Path::new(SYNC_PROFILE_FILE_NAME))?;
-            atomic_write_bytes(&confined, profile_json.as_bytes())
+            atomic_write_no_symlink(&confined, profile_json.as_bytes())
         }
         SyncBackendMode::Git => {
             let clone_dir = git_clone_dir.ok_or_else(|| {
@@ -218,7 +298,7 @@ pub fn sync_settings_now(config_dir: &Path) -> DcResult<SyncRunOutcome> {
         read_remote_profile_for_config(config_dir, &config)?;
 
     let Some(remote_text) = remote_raw else {
-        write_remote_profile(&config, git_clone_dir.as_deref(), &local_json)?;
+        write_remote_profile(config_dir, &config, git_clone_dir.as_deref(), &local_json)?;
         save_base_snapshot(config_dir, &local_json)?;
         config.last_sync_at_ms = Some(now_ms());
         config.last_sync_hash = Some(local_hash);
@@ -260,7 +340,7 @@ pub fn sync_settings_now(config_dir: &Path) -> DcResult<SyncRunOutcome> {
     let changed_sections = diff_bundle_sections(&local_bundle, &remote_bundle);
 
     if base_hash.as_deref() == Some(remote_hash.as_str()) {
-        write_remote_profile(&config, git_clone_dir.as_deref(), &local_json)?;
+        write_remote_profile(config_dir, &config, git_clone_dir.as_deref(), &local_json)?;
         save_base_snapshot(config_dir, &local_json)?;
         config.last_sync_at_ms = Some(now_ms());
         config.last_sync_hash = Some(local_hash);
@@ -322,7 +402,7 @@ pub fn resolve_sync_conflict(
                 build_sync_profile_bundle(config_dir, config.device_label.as_deref())?;
             let local_json = serialize_verified_bundle(&local_bundle, &mut audit)?;
             let local_hash = canonical_bundle_hash(&local_bundle)?;
-            write_remote_profile(&config, git_clone_dir.as_deref(), &local_json)?;
+            write_remote_profile(config_dir, &config, git_clone_dir.as_deref(), &local_json)?;
             save_base_snapshot(config_dir, &local_json)?;
             config.last_sync_at_ms = Some(now_ms());
             config.last_sync_hash = Some(local_hash);
@@ -371,7 +451,7 @@ pub fn resolve_sync_conflict(
             let clean_json = serialize_verified_bundle(&merged_bundle, &mut audit)?;
             let applied = apply_sync_profile_bundle(config_dir, &merged_bundle)?;
             let merged_hash = canonical_bundle_hash(&merged_bundle)?;
-            write_remote_profile(&config, git_clone_dir.as_deref(), &clean_json)?;
+            write_remote_profile(config_dir, &config, git_clone_dir.as_deref(), &clean_json)?;
             save_base_snapshot(config_dir, &clean_json)?;
             config.last_sync_at_ms = Some(now_ms());
             config.last_sync_hash = Some(merged_hash);

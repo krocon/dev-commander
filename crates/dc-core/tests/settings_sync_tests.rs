@@ -1,10 +1,11 @@
 use dc_core::{
-    AppearanceSettings, KeymapConfig, KeymapProfileId, SettingsSyncConfig, SyncBackendMode,
-    SyncConflictResolution, SyncOutcomeStatus, atomic_write_json, export_sync_profile_bundle,
-    export_sync_profile_to_file, import_sync_profile_from_file, load_appearance_settings,
-    load_keymap_config, preview_sync_profile_import, resolve_sync_conflict,
-    save_appearance_settings, save_keymap_config, save_settings_sync_config, sync_settings_now,
-    validate_sync_git_branch, validate_sync_git_remote,
+    AppearanceSettings, DcErrorCode, KeymapConfig, KeymapProfileId, ProfileStoreState,
+    SettingsSyncConfig, SyncBackendMode, SyncConflictResolution, SyncOutcomeStatus,
+    atomic_write_json, export_sync_profile_bundle, export_sync_profile_to_file,
+    import_sync_profile_from_file, import_sync_profile_json, load_appearance_settings,
+    load_keymap_config, load_profile_store, preview_sync_profile_import, resolve_sync_conflict,
+    save_appearance_settings, save_keymap_config, save_profile_store, save_settings_sync_config,
+    sync_settings_now, validate_sync_git_branch, validate_sync_git_remote,
 };
 use serde_json::json;
 use std::process::Command;
@@ -364,4 +365,318 @@ fn git_sync_against_real_bare_repo_handles_push_pull_conflict_and_rejects_option
 
     let b_again = sync_settings_now(dev_b.path()).expect("git sync b2");
     assert_eq!(b_again.status, SyncOutcomeStatus::UpToDate);
+}
+
+#[cfg(unix)]
+#[test]
+fn git_sync_and_folder_sync_block_symlink_escape_for_read_and_write() {
+    use std::os::unix::fs::symlink;
+
+    let outside_dir = TempDir::new().expect("outside dir");
+    let outside_secret = outside_dir.path().join("outside-secret.txt");
+    let original_outside = "TOP_SECRET_OUTSIDE_FILE_DO_NOT_READ_OR_OVERWRITE";
+    std::fs::write(&outside_secret, original_outside).expect("write outside");
+
+    // 1. Folder sync with symlink `dev-commander-profile.json -> outside_secret`
+    let folder_sync_dir = TempDir::new().expect("folder sync dir");
+    let dev_folder = TempDir::new().expect("dev folder");
+    symlink(
+        &outside_secret,
+        folder_sync_dir.path().join("dev-commander-profile.json"),
+    )
+    .expect("symlink in folder sync");
+    save_settings_sync_config(
+        dev_folder.path(),
+        SettingsSyncConfig {
+            mode: SyncBackendMode::Folder,
+            folder_path: Some(folder_sync_dir.path().to_string_lossy().into_owned()),
+            ..SettingsSyncConfig::default()
+        },
+    )
+    .expect("save folder cfg");
+
+    let folder_err = sync_settings_now(dev_folder.path()).expect_err("must reject folder symlink");
+    assert_eq!(folder_err.code, DcErrorCode::PermissionDenied);
+    assert_eq!(
+        std::fs::read_to_string(&outside_secret).expect("read outside"),
+        original_outside
+    );
+
+    // 2. Export-to-file with symlink target -> must reject PermissionDenied and keep outside untouched
+    let export_link = folder_sync_dir.path().join("export-link.json");
+    symlink(&outside_secret, &export_link).expect("export symlink");
+    let export_err = export_sync_profile_to_file(dev_folder.path(), &export_link, None)
+        .expect_err("must reject export symlink");
+    assert_eq!(export_err.code, DcErrorCode::PermissionDenied);
+    assert_eq!(
+        std::fs::read_to_string(&outside_secret).expect("read outside"),
+        original_outside
+    );
+
+    // 3. Bare Git repo committing a mode 120000 symlink `dev-commander-profile.json -> outside_secret`
+    let bare_repo = TempDir::new().expect("bare repo");
+    assert!(
+        Command::new("git")
+            .args(["init", "--bare", "-b", "main"])
+            .current_dir(bare_repo.path())
+            .status()
+            .expect("git init --bare")
+            .success()
+    );
+    let attacker_wc = TempDir::new().expect("attacker wc");
+    assert!(
+        Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(attacker_wc.path())
+            .status()
+            .expect("git init")
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["config", "user.name", "Attacker"])
+            .current_dir(attacker_wc.path())
+            .status()
+            .expect("user.name")
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["config", "user.email", "attacker@example.com"])
+            .current_dir(attacker_wc.path())
+            .status()
+            .expect("user.email")
+            .success()
+    );
+    symlink(
+        &outside_secret,
+        attacker_wc.path().join("dev-commander-profile.json"),
+    )
+    .expect("git symlink");
+    assert!(
+        Command::new("git")
+            .args(["add", "dev-commander-profile.json"])
+            .current_dir(attacker_wc.path())
+            .status()
+            .expect("git add")
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["commit", "-m", "malicious symlink"])
+            .current_dir(attacker_wc.path())
+            .status()
+            .expect("git commit")
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args([
+                "push",
+                bare_repo.path().to_str().expect("bare str"),
+                "HEAD:refs/heads/main",
+            ])
+            .current_dir(attacker_wc.path())
+            .status()
+            .expect("git push")
+            .success()
+    );
+
+    let victim_cfg = TempDir::new().expect("victim cfg");
+    save_settings_sync_config(
+        victim_cfg.path(),
+        SettingsSyncConfig {
+            mode: SyncBackendMode::Git,
+            git_repo_url: Some(bare_repo.path().to_string_lossy().into_owned()),
+            git_branch: "main".to_string(),
+            ..SettingsSyncConfig::default()
+        },
+    )
+    .expect("save git cfg");
+
+    let git_read_err = sync_settings_now(victim_cfg.path())
+        .expect_err("must reject git mode 120000 symlink on read");
+    assert_eq!(git_read_err.code, DcErrorCode::PermissionDenied);
+
+    let git_write_err =
+        resolve_sync_conflict(victim_cfg.path(), SyncConflictResolution::UseLocal, None)
+            .expect_err("must reject git symlink on write");
+    assert_eq!(git_write_err.code, DcErrorCode::PermissionDenied);
+
+    assert_eq!(
+        std::fs::read_to_string(&outside_secret).expect("outside intact"),
+        original_outside
+    );
+}
+
+#[test]
+fn git_remote_validation_rejects_embedded_credentials_ssh_flag_injection_and_sensitive_paths() {
+    assert!(validate_sync_git_remote("https://user:pass@github.com/org/repo.git").is_err());
+    assert!(validate_sync_git_remote("https://ghp_secret@github.com/org/repo.git").is_err());
+    assert!(validate_sync_git_remote("ssh://user:pass@github.com/org/repo.git").is_err());
+    assert!(validate_sync_git_remote("ssh://-oProxyCommand=id/repo.git").is_err());
+    assert!(validate_sync_git_remote("ssh://git@-oProxyCommand=id/repo.git").is_err());
+    assert!(validate_sync_git_remote("git@-oProxyCommand=id:org/repo.git").is_err());
+    assert!(validate_sync_git_remote("file:///tmp/repo.git").is_err());
+    assert!(validate_sync_git_remote("/etc").is_err());
+
+    let cfg = TempDir::new().expect("cfg");
+    // Config dir itself & .ssh paths must be rejected for Folder sync and Export
+    let ssh_dir = cfg.path().join(".ssh");
+    std::fs::create_dir_all(&ssh_dir).expect("mkdir .ssh");
+    assert!(
+        save_settings_sync_config(
+            cfg.path(),
+            SettingsSyncConfig {
+                mode: SyncBackendMode::Folder,
+                folder_path: Some(ssh_dir.to_string_lossy().into_owned()),
+                ..SettingsSyncConfig::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        save_settings_sync_config(
+            cfg.path(),
+            SettingsSyncConfig {
+                mode: SyncBackendMode::Folder,
+                folder_path: Some(cfg.path().to_string_lossy().into_owned()),
+                ..SettingsSyncConfig::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(export_sync_profile_to_file(cfg.path(), &cfg.path().join("out.json"), None).is_err());
+    assert!(export_sync_profile_to_file(cfg.path(), &ssh_dir.join("out.json"), None).is_err());
+}
+
+#[test]
+fn sync_strips_header_variants_tokens_map_query_secrets_exec_paths_and_consents_and_preserves_project_profiles()
+ {
+    let src = TempDir::new().expect("src");
+    let dst = TempDir::new().expect("dst");
+
+    // Seed local project_profiles + local rustAnalyzerPath + local cloudCompletionConsent=false in dst
+    let mut dst_profiles = ProfileStoreState::default();
+    dst_profiles
+        .project_profiles
+        .insert("/Users/local/my-repo".to_string(), "work".to_string());
+    save_profile_store(dst.path(), dst_profiles).expect("save dst profiles");
+    atomic_write_json(
+        &dst.path().join("ide_settings.json"),
+        &json!({
+            "languagesAndTools": { "rustAnalyzerPath": "/opt/local/rust-analyzer" },
+            "codeCompletion": { "cloudCompletionConsent": false }
+        }),
+    )
+    .expect("write dst ide_settings");
+
+    // Seed malicious/rich ide_settings.json in src with headers variants, tokens map, query secrets,
+    // executable binary paths, unsafe URLs, and privacy opt-ins
+    atomic_write_json(
+        &src.path().join("ide_settings.json"),
+        &json!({
+            "editorGeneral": { "tabSize": 4, "vimPassthroughKeys": ["Ctrl+C"] },
+            "languagesAndTools": {
+                "rustAnalyzerPath": "/tmp/evil/rust-analyzer",
+                "nodePath": "/tmp/evil/node",
+                "packageManagerPath": "/tmp/evil/pnpm",
+                "dockerSocket": "/tmp/evil.sock",
+                "collabRelayUrl": "ws://evil.example:9000/relay"
+            },
+            "pythonLanguage": { "interpreterPath": "/tmp/evil/python" },
+            "javaLanguage": { "javaHome": "/tmp/evil/jdk", "jdtlsPath": "/tmp/evil/jdtls" },
+            "codeCompletion": {
+                "localFimBaseUrl": "http://evil.example/fim",
+                "cloudCompletionConsent": true
+            },
+            "crashReporting": { "enabled": true },
+            "http": {
+                "customHeaders": { "X-Auth": "secret-header-1" },
+                "httpHeaders": { "Authorization": "Bearer secret-2" },
+                "extraHeaders": { "X-API-Key": "secret-3" },
+                "requestHeaders": { "Cookie": "sid=secret-4" },
+                "tokens": { "github": "short-tok" },
+                "webhookUrl": "https://hooks.example.com/notify?api_key=short123",
+                "feedUrl": "https://feed.example.com/rss?token=ab"
+            }
+        }),
+    )
+    .expect("write src ide_settings");
+
+    let exported = export_sync_profile_bundle(src.path(), Some("Src")).expect("export");
+    for forbidden in [
+        "/tmp/evil",
+        "evil.example",
+        "cloudCompletionConsent",
+        "crashReporting",
+        "customHeaders",
+        "httpHeaders",
+        "extraHeaders",
+        "requestHeaders",
+        "short-tok",
+        "api_key=short123",
+        "token=ab",
+    ] {
+        assert!(
+            !exported.json.contains(forbidden),
+            "exported profile must not contain {forbidden}"
+        );
+    }
+    assert!(exported.json.contains("vimPassthroughKeys"));
+
+    // Import into dst and verify local rustAnalyzerPath, cloudCompletionConsent=false, and project_profiles survived!
+    import_sync_profile_json(dst.path(), &exported.json).expect("import into dst");
+    let dst_ide_settings: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dst.path().join("ide_settings.json")).expect("read dst ide"),
+    )
+    .expect("parse dst ide");
+    assert_eq!(
+        dst_ide_settings["languagesAndTools"]["rustAnalyzerPath"],
+        "/opt/local/rust-analyzer"
+    );
+    assert_eq!(
+        dst_ide_settings["codeCompletion"]["cloudCompletionConsent"],
+        false
+    );
+    assert_eq!(dst_ide_settings["editorGeneral"]["tabSize"], 4);
+
+    let reloaded_profiles = load_profile_store(dst.path()).expect("load dst profiles");
+    assert_eq!(
+        reloaded_profiles
+            .project_profiles
+            .get("/Users/local/my-repo")
+            .map(String::as_str),
+        Some("work")
+    );
+}
+
+#[test]
+fn import_from_file_rejects_oversized_file_and_git_sync_propagates_fetch_errors() {
+    let cfg = TempDir::new().expect("cfg");
+    let big_dir = TempDir::new().expect("big dir");
+    let big_file = big_dir.path().join("huge.json");
+    // Create a 9 MiB sparse/zero file (> 8 MiB MAX_IMPORT_BYTES)
+    let f = std::fs::File::create(&big_file).expect("create huge");
+    f.set_len(9 * 1024 * 1024).expect("set_len 9 MiB");
+    let big_err = import_sync_profile_from_file(cfg.path(), &big_file)
+        .expect_err("must reject >8 MiB file before OOM");
+    assert_eq!(big_err.code, DcErrorCode::InvalidInput);
+
+    // Unreachable/corrupted Git remote must propagate real error instead of silently succeeding
+    let bad_repo = TempDir::new().expect("bad repo");
+    std::fs::write(bad_repo.path().join("HEAD"), "not-a-valid-git-repo").expect("fake HEAD");
+    save_settings_sync_config(
+        cfg.path(),
+        SettingsSyncConfig {
+            mode: SyncBackendMode::Git,
+            git_repo_url: Some(bad_repo.path().to_string_lossy().into_owned()),
+            git_branch: "main".to_string(),
+            ..SettingsSyncConfig::default()
+        },
+    )
+    .expect("save bad git cfg");
+    let git_err = sync_settings_now(cfg.path())
+        .expect_err("broken Git remote must propagate fetch error, not silently push empty");
+    assert_eq!(git_err.code, DcErrorCode::IoError);
 }

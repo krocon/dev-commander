@@ -7,6 +7,7 @@ use std::time::Duration;
 
 const LOCAL_PROBE_TIMEOUT: Duration = Duration::from_millis(350);
 const MAX_LOCAL_MODELS_PER_RUNTIME: usize = 12;
+const MAX_LOCAL_PROBE_RESPONSE_BYTES: usize = 1024 * 1024; // 1 MiB hard cap
 
 /// A locally running AI model discovered on loopback (Ollama or LM Studio).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -17,8 +18,28 @@ pub struct LocalAiModelInfo {
     pub model_id: String,
 }
 
+async fn read_bounded_response_json(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Option<Value> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return None;
+    }
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return None;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice::<Value>(&buf).ok()
+}
+
 /// Probes local loopback runtimes (Ollama `127.0.0.1:11434` and LM Studio `127.0.0.1:1234`)
-/// with a tight 350 ms timeout. Returns an honest empty list if neither runtime is listening.
+/// with a tight 350 ms timeout and a 1 MiB response cap. Returns an honest empty list if neither
+/// runtime is listening.
 pub async fn probe_local_ai_runtimes(transport: &AiHttpTransport) -> Vec<LocalAiModelInfo> {
     let mut found = Vec::new();
     let client = transport.client();
@@ -30,7 +51,7 @@ pub async fn probe_local_ai_runtimes(transport: &AiHttpTransport) -> Vec<LocalAi
         .send()
         .await
         && resp.status().is_success()
-        && let Ok(val) = resp.json::<Value>().await
+        && let Some(val) = read_bounded_response_json(resp, MAX_LOCAL_PROBE_RESPONSE_BYTES).await
         && let Some(models) = val.get("models").and_then(Value::as_array)
     {
         for entry in models.iter().take(MAX_LOCAL_MODELS_PER_RUNTIME) {
@@ -51,7 +72,7 @@ pub async fn probe_local_ai_runtimes(transport: &AiHttpTransport) -> Vec<LocalAi
         .send()
         .await
         && resp.status().is_success()
-        && let Ok(val) = resp.json::<Value>().await
+        && let Some(val) = read_bounded_response_json(resp, MAX_LOCAL_PROBE_RESPONSE_BYTES).await
         && let Some(models) = val.get("data").and_then(Value::as_array)
     {
         for entry in models.iter().take(MAX_LOCAL_MODELS_PER_RUNTIME) {
