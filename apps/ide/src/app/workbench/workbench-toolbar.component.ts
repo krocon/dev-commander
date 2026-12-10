@@ -103,7 +103,9 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           <span class="tb-btn-label">{{ wb.i18n.t('tool.debug') }}</span>
         </button>
 
-        <label class="sr-only" for="quick-theme-select">IDE Theme</label>
+        <label class="sr-only" for="quick-theme-select">
+          {{ wb.i18n.t('toolbar.ideThemeAria') }}
+        </label>
         <select
           id="quick-theme-select"
           class="toolbar-select toolbar-theme-select"
@@ -117,14 +119,18 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           }
         </select>
 
-        <div class="layout-toggle-group" role="group" aria-label="Toggle workbench panels">
+        <div
+          class="layout-toggle-group"
+          role="group"
+          [attr.aria-label]="wb.i18n.t('toolbar.togglePanelsAria')"
+        >
           <button
             type="button"
             class="layout-toggle-btn"
             [class.active]="wb.layoutService.leftDock().open"
             [attr.aria-pressed]="wb.layoutService.leftDock().open"
-            aria-label="Toggle left sidebar"
-            dcTooltip="Toggle Left Sidebar (Cmd+1)"
+            [attr.aria-label]="wb.i18n.t('toolbar.toggleLeftSidebar')"
+            [dcTooltip]="wb.i18n.t('toolbar.toggleLeftSidebarTip')"
             (click)="wb.toggleLeftDock()"
           >
             <dc-icon name="panel-left" [size]="16" />
@@ -134,8 +140,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
             class="layout-toggle-btn"
             [class.active]="wb.layoutService.bottomDock().open"
             [attr.aria-pressed]="wb.layoutService.bottomDock().open"
-            aria-label="Toggle bottom panel"
-            dcTooltip="Toggle Bottom Panel (Shift+Esc)"
+            [attr.aria-label]="wb.i18n.t('toolbar.toggleBottomPanel')"
+            [dcTooltip]="wb.i18n.t('toolbar.toggleBottomPanelTip')"
             (click)="wb.toggleBottomPanel()"
           >
             <dc-icon name="panel-bottom" [size]="16" />
@@ -145,8 +151,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
             class="layout-toggle-btn"
             [class.active]="wb.layoutService.rightDock().open"
             [attr.aria-pressed]="wb.layoutService.rightDock().open"
-            aria-label="Toggle right sidebar"
-            dcTooltip="Toggle Right Sidebar"
+            [attr.aria-label]="wb.i18n.t('toolbar.toggleRightSidebar')"
+            [dcTooltip]="wb.i18n.t('toolbar.toggleRightSidebarTip')"
             (click)="wb.toggleRightDock()"
           >
             <dc-icon name="panel-right" [size]="16" />
@@ -172,7 +178,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           (click)="wb.openSettings()"
         >
           <dc-icon name="settings" [size]="16" />
-          <span class="tb-btn-label">{{ wb.i18n.t('toolbar.settings') }}</span>
+          <span class="tb-btn-label">{{ wb.i18n.t('settings.title') }}</span>
         </button>
       </div>
     </header>

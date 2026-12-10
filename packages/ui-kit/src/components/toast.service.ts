@@ -1,4 +1,5 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { I18nService } from '../i18n/i18n.service';
 
 export type ToastSeverity = 'info' | 'success' | 'warning' | 'error';
 
@@ -11,6 +12,7 @@ export interface ToastMessage {
 
 @Injectable({ providedIn: 'root' })
 export class ToastService {
+  private readonly i18n = inject(I18nService, { optional: true });
   private nextId = 1;
   private readonly items = signal<readonly ToastMessage[]>([]);
   private readonly timers = new Map<number, ReturnType<typeof setTimeout>>();
@@ -23,10 +25,14 @@ export class ToastService {
   ): number {
     const id = this.nextId++;
     const severity = options?.severity ?? 'info';
+    let detail = options?.detail;
+    if (detail && this.i18n && detail.trim().startsWith('{') && detail.trim().endsWith('}')) {
+      detail = this.i18n.formatBackendError(detail);
+    }
     const message: ToastMessage = {
       id,
       title,
-      detail: options?.detail,
+      detail,
       severity,
     };
     const prev = this.items();

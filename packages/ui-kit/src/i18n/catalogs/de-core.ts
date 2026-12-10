@@ -89,8 +89,6 @@ export const DE_CORE_CATALOG: I18nCatalog = {
   'errors.permissionDenied': 'Zugriff verweigert für {path}: {detail}',
   'errors.invalidInput': 'Ungültige Eingabe ({path}): {detail}',
   'errors.ioError': 'Ein-/Ausgabefehler bei {path}: {detail}',
-  'errors.syncConflict':
-    'Die Einstellungs-Synchronisierung hat widersprüchliche lokale und entfernte Änderungen erkannt.',
   'errors.noTrustedWorkspace':
     'Aktion im eingeschränkten Modus blockiert: Öffnen und vertrauen Sie zuerst einem Projektordner.',
   'errors.restrictedMode':

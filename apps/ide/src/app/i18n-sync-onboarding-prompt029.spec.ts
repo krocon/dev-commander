@@ -10,7 +10,9 @@ import { SyncOnboardingService } from '@dev-commander/ide-workbench/sync-onboard
 import {
   OnboardingImportPreviewDto,
   OnboardingStateDto,
+  SETTINGS_PERSISTENCE,
   SYNC_ONBOARDING_BACKEND_API,
+  SettingsPersistenceAdapter,
   SettingsSyncConfigDto,
   SyncConflictPayloadDto,
   SyncExportResultDto,
@@ -19,16 +21,22 @@ import {
 } from '@dev-commander/ide-workbench/tokens';
 import { ShellTabBarComponent } from '@dev-commander/shell-console';
 import {
+  APPEARANCE_PERSISTENCE,
   ActionCatalogService,
+  AppearancePersistenceAdapter,
   DESKTOP_RUNTIME,
   I18N_BACKEND_BRIDGE,
   I18nService,
   MenuBarComponent,
+  ThemeService,
+  ToastService,
+  formatGlobalBackendError,
   registerSyncLocaleCatalog,
 } from '@dev-commander/ui-kit';
 import { CommandPaletteComponent } from '@dev-commander/ui-kit/command-palette';
 import { DE_CATALOG } from '@dev-commander/ui-kit/i18n-de';
 import { EN_CATALOG } from '@dev-commander/ui-kit/i18n-en';
+import { IdeWorkbenchController } from './workbench/ide-workbench.controller';
 
 function createMockSyncOnboardingBackend(overrides?: {
   preview?: OnboardingImportPreviewDto;
@@ -287,17 +295,24 @@ class LiveI18nPanelsHostComponent {
 }
 
 describe('Prompt 029: Runtime i18n (EN/DE), ICU Plurals, Bilingual Search, Settings Sync & Onboarding', () => {
-  beforeEach(() => {
-    registerSyncLocaleCatalog('en', EN_CATALOG);
-    registerSyncLocaleCatalog('de', DE_CATALOG);
+  const clearTestStorage = () => {
     try {
       globalThis.localStorage?.removeItem('dev-commander.locale.v1');
+      globalThis.localStorage?.removeItem('dev-commander.appearance.v2');
+      globalThis.localStorage?.removeItem('dev-commander.ide-settings.v1');
     } catch {
       // ignore
     }
+  };
+
+  beforeEach(() => {
+    registerSyncLocaleCatalog('en', EN_CATALOG);
+    registerSyncLocaleCatalog('de', DE_CATALOG);
+    clearTestStorage();
   });
 
   afterEach(() => {
+    clearTestStorage();
     document.documentElement.setAttribute('lang', 'en');
     vi.restoreAllMocks();
   });
@@ -603,11 +618,31 @@ describe('Prompt 029: Runtime i18n (EN/DE), ICU Plurals, Bilingual Search, Setti
       expect(previewEl?.textContent).toContain('OPENAI_API_KEY');
 
       // Step 3: Keymap Preset (WebStorm / IntelliJ, VS Code, Dev Commander Standard)
+      // Verify single-active radio selection across all 4 cards (regression #10)
       nextBtn().click();
       fixture.detectChanges();
       expect(dialog!.textContent).toContain('WebStorm / IntelliJ');
       expect(dialog!.textContent).toContain('VS-Code');
       expect(dialog!.textContent).toContain('Dev Commander Standard');
+
+      const assertSingleActiveKeymap = (testId: string) => {
+        const radio = host.querySelector<HTMLInputElement>(`[data-testid="${testId}"]`);
+        expect(radio).not.toBeNull();
+        radio!.click();
+        radio!.dispatchEvent(new Event('change'));
+        fixture.detectChanges();
+        const checkedRadios = Array.from(
+          host.querySelectorAll<HTMLInputElement>('input[type="radio"][name="ob-keymap"]'),
+        ).filter((r) => r.checked);
+        const selectedCards = host.querySelectorAll('.dc-ob-card.selected');
+        expect(checkedRadios.length).toBe(1);
+        expect(selectedCards.length).toBe(1);
+        expect(checkedRadios[0].getAttribute('data-testid')).toBe(testId);
+      };
+      assertSingleActiveKeymap('dc-ob-keymap-dc-standard');
+      assertSingleActiveKeymap('dc-ob-keymap-webstorm-mac');
+      assertSingleActiveKeymap('dc-ob-keymap-vscode');
+      assertSingleActiveKeymap('dc-ob-keymap-dc-standard');
 
       // Step 4: AI Setup (honest empty local models + detected ACP agent + OS keychain notice)
       nextBtn().click();
@@ -635,5 +670,231 @@ describe('Prompt 029: Runtime i18n (EN/DE), ICU Plurals, Bilingual Search, Setti
       HTMLDialogElement.prototype.showModal = origShowModal;
       HTMLDialogElement.prototype.close = origClose;
     }
+  });
+
+  it('sends real 3-way mergeOutputText on UseMerged (not compareLeftContent) and live-reloads running UI services (regression #4)', async () => {
+    let persistedLocale: 'en' | 'de' = 'en';
+    let persistedTheme = 'islands-light';
+    const appearancePersistence: AppearancePersistenceAdapter = {
+      load: vi.fn(async () => ({ ideThemeId: persistedTheme, locale: persistedLocale })),
+      save: vi.fn(async () => undefined),
+    };
+    const settingsPersistence: SettingsPersistenceAdapter = {
+      load: vi.fn(
+        async () =>
+          ({
+            appearance: {
+              ideThemeId: persistedTheme,
+              editorSchemeId: persistedTheme,
+              locale: persistedLocale,
+            },
+          }) as never,
+      ),
+      save: vi.fn(async () => undefined),
+    };
+    const mockBackend = createMockSyncOnboardingBackend();
+    (mockBackend.resolveConflict as ReturnType<typeof vi.fn>).mockImplementation(
+      async (resolution, mergedJson) => {
+        // Simulate Rust backend applying merged JSON to disk
+        if (resolution === 'useMerged' && mergedJson) {
+          const parsed = JSON.parse(mergedJson) as { locale?: 'en' | 'de'; theme?: string };
+          if (parsed.locale) persistedLocale = parsed.locale;
+          if (parsed.theme) persistedTheme = parsed.theme;
+        }
+        return {
+          status: 'merged',
+          messageKey: 'settingsSync.status.resolvedMerged',
+          changedSections: ['appearance'],
+          secretAudit: { strippedCount: 0, strippedPaths: [] },
+          conflict: null,
+          config: { mode: 'folder', folderPath: '/tmp/sync', gitBranch: 'main' },
+        };
+      },
+    );
+
+    TestBed.configureTestingModule({
+      providers: [
+        IdeWorkbenchController,
+        { provide: DESKTOP_RUNTIME, useValue: true },
+        { provide: SYNC_ONBOARDING_BACKEND_API, useValue: mockBackend },
+        { provide: APPEARANCE_PERSISTENCE, useValue: appearancePersistence },
+        { provide: SETTINGS_PERSISTENCE, useValue: settingsPersistence },
+      ],
+    });
+
+    const i18n = TestBed.inject(I18nService);
+    const themeService = TestBed.inject(ThemeService);
+    const wb = TestBed.inject(IdeWorkbenchController);
+    await i18n.init('en');
+
+    const localJson = JSON.stringify({ version: 2, locale: 'en', theme: 'islands-light' }, null, 2);
+    const remoteJson = JSON.stringify({ version: 2, locale: 'de', theme: 'islands-dark' }, null, 2);
+    const baseJson = JSON.stringify({ version: 2, locale: 'en', theme: 'islands-light' }, null, 2);
+
+    wb.openSyncConflictInDiff({
+      localJson,
+      remoteJson,
+      baseJson,
+      changedSections: ['appearance'],
+      remoteLabel: 'Remote Profile',
+    });
+
+    // Mount FileCompareComponent in merge mode and capture live mergeOutputChange emissions
+    const compareFixture = TestBed.createComponent(FileCompareComponent);
+    compareFixture.componentRef.setInput('mode', 'merge');
+    compareFixture.componentRef.setInput('baseContent', baseJson);
+    compareFixture.componentRef.setInput('mergeLeftContent', localJson);
+    compareFixture.componentRef.setInput('mergeRightContent', remoteJson);
+    compareFixture.componentInstance.mergeOutputChange.subscribe((text) =>
+      wb.compareMergedContent.set(text),
+    );
+    compareFixture.detectChanges();
+    await compareFixture.whenStable();
+
+    // Wait for initial async 3-way merge computation before simulating user edit
+    await new Promise((r) => setTimeout(r, 0));
+    compareFixture.detectChanges();
+
+    // User produces a genuine merged JSON distinct from BOTH compareLeftContent and remoteJson
+    const customMerged = JSON.stringify({ version: 2, locale: 'de', theme: 'one-dark' }, null, 2);
+    compareFixture.componentInstance.mergeOutputText.set(customMerged);
+    compareFixture.detectChanges();
+    await compareFixture.whenStable();
+
+    expect(wb.compareMergedContent()).toBe(customMerged);
+    expect(wb.compareMergedContent()).not.toBe(wb.compareLeftContent());
+
+    await wb.resolveSyncConflictFromDiff('useMerged');
+
+    expect(mockBackend.resolveConflict).toHaveBeenCalledWith(
+      'useMerged',
+      customMerged,
+      expect.anything(),
+    );
+    // Running UI services reloaded live from disk without restart!
+    expect(themeService.ideThemeId()).toBe('one-dark');
+    expect(i18n.activeLocale()).toBe('de');
+    expect(document.documentElement.getAttribute('lang')).toBe('de');
+  });
+
+  it('routes Settings language selection through Draft/Live-Preview/Cancel/Apply and previews JSON import before applying (regressions #9, #12, #13)', async () => {
+    const mockBackend = createMockSyncOnboardingBackend();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: true },
+        { provide: SYNC_ONBOARDING_BACKEND_API, useValue: mockBackend },
+      ],
+    });
+
+    const i18n = TestBed.inject(I18nService);
+    const toast = TestBed.inject(ToastService);
+    await i18n.init('en');
+    expect(i18n.activeLocale()).toBe('en');
+
+    // Open Settings Dialog on Appearance page
+    const fixture = TestBed.createComponent(SettingsDialogComponent);
+    fixture.componentRef.setInput('open', true);
+    fixture.componentRef.setInput('initialPage', 'appearance');
+    fixture.componentRef.setInput('workspaceRoot', '/tmp/ws');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const langSelect = host.querySelector<HTMLSelectElement>(
+      '[data-testid="dc-settings-language-select"]',
+    );
+    expect(langSelect).not.toBeNull();
+
+    // Selecting 'de' live-previews German while dialog is open
+    langSelect!.value = 'de';
+    langSelect!.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+    expect(i18n.activeLocale()).toBe('de');
+    expect(document.documentElement.getAttribute('lang')).toBe('de');
+
+    // Global error formatter & ToastService auto-localize structured DcError in active German locale (#9)
+    const globalFormatted = formatGlobalBackendError({
+      code: 'permissionDenied',
+      message: 'Restricted mode',
+      messageKey: 'errors.restrictedMode',
+      params: { path: '/tmp/untrusted' },
+    });
+    expect(globalFormatted).toContain('eingeschränkten Modus');
+    toast.show('Sync', {
+      detail: JSON.stringify({
+        code: 'invalidInput',
+        messageKey: 'errors.syncSecretDetected',
+        params: {},
+      }),
+      severity: 'error',
+    });
+    expect(toast.toasts().at(-1)?.detail).toContain('Geheimnis');
+
+    // Clicking Cancel reverts language preview cleanly back to 'en' (#13)
+    fixture.componentInstance.onCancel();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+    expect(i18n.activeLocale()).toBe('en');
+    expect(document.documentElement.getAttribute('lang')).toBe('en');
+
+    // Re-open, select 'de', and click Apply -> commits 'de' cleanly!
+    fixture.componentRef.setInput('open', false);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('open', true);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+    const langSelectAgain = host.querySelector<HTMLSelectElement>(
+      '[data-testid="dc-settings-language-select"]',
+    )!;
+    langSelectAgain.value = 'de';
+    langSelectAgain.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.componentInstance.onApply();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.componentInstance.onCancel();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(i18n.activeLocale()).toBe('de');
+    expect(document.documentElement.getAttribute('lang')).toBe('de');
+
+    // Settings Sync JSON import shows preview card BEFORE applying (#12)
+    fixture.componentRef.setInput('open', false);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('initialPage', 'settings-sync');
+    fixture.componentRef.setInput('open', true);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    const profileAppliedSpy = vi.fn();
+    fixture.componentInstance.syncProfileApplied.subscribe(profileAppliedSpy);
+
+    const textarea = host.querySelector<HTMLTextAreaElement>(
+      '[data-testid="dc-sync-profile-textarea"]',
+    );
+    expect(textarea).not.toBeNull();
+    textarea!.value = JSON.stringify({ version: 2, locale: 'de' });
+    textarea!.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const importBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="dc-sync-import-json-btn"]',
+    )!;
+    // First click previews without overwriting settings
+    importBtn.click();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+    expect(mockBackend.previewImportJson).toHaveBeenCalledTimes(1);
+    expect(mockBackend.importProfileJson).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="dc-sync-import-preview-card"]')).not.toBeNull();
+
+    // Second click confirms and applies profile + emits syncProfileApplied for live reload
+    importBtn.click();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+    expect(mockBackend.importProfileJson).toHaveBeenCalledTimes(1);
+    expect(profileAppliedSpy).toHaveBeenCalledTimes(1);
   });
 });

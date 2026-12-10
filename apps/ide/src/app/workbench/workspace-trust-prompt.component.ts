@@ -23,27 +23,23 @@ import { WorkspaceTrustPromptService } from './workspace-trust-prompt.service';
         <code class="trust-prompt-path">{{ prompt.pendingRoot() }}</code>
         <div class="trust-prompt-columns">
           <section>
-            <h3>Restricted Mode</h3>
+            <h3>{{ i18n.t('trust.restrictedHeading') }}</h3>
             <ul>
-              <li>Browsing and reading files works.</li>
-              <li>The terminal and run buttons for scripts are blocked.</li>
-              <li>
-                Saving and creating files, Git push, language servers, and extensions are blocked.
-              </li>
+              <li>{{ i18n.t('trust.restrictedItem1') }}</li>
+              <li>{{ i18n.t('trust.restrictedItem2') }}</li>
+              <li>{{ i18n.t('trust.restrictedItem3') }}</li>
             </ul>
           </section>
           <section>
-            <h3>Trusted</h3>
+            <h3>{{ i18n.t('trust.trustedHeading') }}</h3>
             <ul>
-              <li>All features are enabled.</li>
-              <li>Scripts and tools from this folder can run code on your computer.</li>
-              <li>Choose this only if you know where the code comes from.</li>
+              <li>{{ i18n.t('trust.trustedItem1') }}</li>
+              <li>{{ i18n.t('trust.trustedItem2') }}</li>
+              <li>{{ i18n.t('trust.trustedItem3') }}</li>
             </ul>
           </section>
         </div>
-        <p class="trust-prompt-hint">
-          You can change this at any time via the shield in the status bar.
-        </p>
+        <p class="trust-prompt-hint">{{ i18n.t('trust.hint') }}</p>
       </div>
       <div dcModalFooter class="trust-prompt-actions">
         <button

@@ -34,6 +34,14 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
   'toolbar.debugSelected': 'Ausgewählte Konfiguration debuggen',
   'toolbar.settings': 'Erscheinungsbild-Einstellungen öffnen',
   'toolbar.noProject': 'Kein Projekt',
+  'toolbar.ideThemeAria': 'IDE-Theme',
+  'toolbar.togglePanelsAria': 'Arbeitsbereichs-Panels umschalten',
+  'toolbar.toggleLeftSidebar': 'Linke Seitenleiste umschalten',
+  'toolbar.toggleLeftSidebarTip': 'Linke Seitenleiste umschalten (Cmd+1)',
+  'toolbar.toggleBottomPanel': 'Unteres Panel umschalten',
+  'toolbar.toggleBottomPanelTip': 'Unteres Panel umschalten (Shift+Esc)',
+  'toolbar.toggleRightSidebar': 'Rechte Seitenleiste umschalten',
+  'toolbar.toggleRightSidebarTip': 'Rechte Seitenleiste umschalten',
 
   // Status Bar
   'statusbar.ariaLabel': 'IDE-Statusleiste',
@@ -41,6 +49,63 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
   'statusbar.language': 'Sprache: {locale}',
   'statusbar.trustTrusted': 'Vertrauenswürdig',
   'statusbar.trustRestricted': 'Eingeschränkter Modus',
+  'statusbar.toggleBottomAria': 'Unteres Werkzeugfenster umschalten',
+  'statusbar.toggleBottomTip': 'Unteres Panel ein- oder ausblenden (Shift+Esc)',
+  'statusbar.panelLabel': 'Panel: {name}',
+  'statusbar.remoteAria': 'Remote-Arbeitsbereich-Verbindung',
+  'statusbar.remoteTip':
+    'Aktiver Remote-Arbeitsbereich (SSH / Dev Container / WSL / Lokal) - klicken, um Ordner auf Host zu öffnen',
+  'statusbar.trustAria': 'Arbeitsbereich-Vertrauensstatus',
+  'statusbar.trustTip': 'Arbeitsbereich-Vertrauen & Sicherheitszentrum',
+  'statusbar.resourceMonitorAria': 'IDE-Ressourcenmonitor',
+  'statusbar.resourceMonitorTip': 'Prozessmonitor & Diagnose öffnen',
+  'statusbar.cpuRam': 'CPU {cpu}% | RAM {ram}',
+  'statusbar.indexerAria': 'Arbeitsbereich-Indexer-Status',
+  'statusbar.indexerTip': 'Hintergrund-Indexer & Code-Analyse öffnen',
+  'statusbar.indexedFiles':
+    '{count, plural, =0 {0 Dateien indiziert} one {# Datei indiziert} other {# Dateien indiziert}}',
+  'statusbar.collabAria': 'Aktive Live-Share-Sitzung',
+  'statusbar.collabTip': 'Live-Share-Zusammenarbeit öffnen',
+  'statusbar.collabCount': 'Live: {count}',
+  'statusbar.lspAria': 'Language-Server-Status',
+  'statusbar.mcpAria': 'IDE-MCP-Server-Status',
+  'statusbar.inlineCompletionAria': 'Status der Inline-Vervollständigung',
+  'statusbar.vimAria': 'Vim-Modus-Status',
+  'statusbar.vimTip': 'Vim-Modus aktiv (klicken für Vim-Einstellungen)',
+  'statusbar.tabFocusAria':
+    'Tab verschiebt Fokus aktiv (klicken oder Strg+Umschalt+M für Tab-Einrückung)',
+  'statusbar.tabFocusTip': 'Tab verschiebt Tastaturfokus statt einzurücken (Strg+Umschalt+M)',
+  'statusbar.tabFocusLabel': 'Tab: Fokus',
+  'statusbar.srModeAria': 'Screenreader-Modus umschalten',
+  'statusbar.srModeTip': 'Screenreader-optimierter Modus (Alt+F1 für Barrierefreiheitshilfe)',
+  'statusbar.srModeOn': 'SR-Modus: Ein',
+  'statusbar.srModeOff': 'SR-Modus',
+  'statusbar.lineEndingAria': 'Zeilenende umschalten',
+  'statusbar.lineEndingTip': 'Klicken zum Wechseln von LF / CRLF / CR',
+  'statusbar.encodingAria': 'Dateikodierung ändern',
+  'statusbar.encodingTip': 'Mit Kodierung erneut öffnen oder speichern',
+  'statusbar.indentAria': 'Einrückungsstil umschalten',
+  'statusbar.indentTip': 'Klicken zum Wechseln zwischen Leerzeichen und Tabs',
+  'statusbar.fileTypeAria': 'Dateityp überschreiben',
+  'statusbar.fileTypeTip': 'Klicken zum Überschreiben des Dateityps',
+
+  // Inline Completion Popover
+  'inlineCompletion.popoverAria': 'Status und Steuerung der Inline-Vervollständigung',
+  'inlineCompletion.title': 'Inline-Vervollständigung',
+  'inlineCompletion.closeAria': 'Inline-Vervollständigung-Popover schließen',
+  'inlineCompletion.modeGroupAria': 'Modus der Inline-Vervollständigung',
+  'inlineCompletion.modeLocal': 'Lokal (Ollama)',
+  'inlineCompletion.modeCloud': 'Cloud',
+  'inlineCompletion.modeOff': 'Aus',
+  'inlineCompletion.targetLatency': 'Ziel: < {ms} ms',
+  'inlineCompletion.telemetryStats':
+    'Letzte: {last} ms | p50: {p50} ms | p95: {p95} ms (n={count})',
+  'inlineCompletion.cloudOptInAria': 'Opt-in für Cloud-Inline-Vervollständigung',
+  'inlineCompletion.cloudOptInTitle': 'Cloud-Inline-Vervollständigung aktivieren (Opt-in)?',
+  'inlineCompletion.cloudOptInBody':
+    'Es läuft kein lokales Ollama-FIM-Modell, aber ein Cloud-Anbieter ist konfiguriert. Wenn Sie zustimmen, werden Code rund um den Cursor, Importe und offene Symbolsignaturen an Ihren Cloud-Anbieter gesendet (.dcaiignore und Geheimnis-Filter bleiben aktiv). Cloud-Vervollständigung wird niemals automatisch aktiviert.',
+  'inlineCompletion.cloudOptInAccept': 'Cloud-Vervollständigung aktivieren',
+  'inlineCompletion.cloudOptInDecline': 'Lokal / Aus belassen',
 
   // Workspace Trust Prompt
   'trust.title': 'Vertrauen Sie den Autoren dieses Ordners?',
@@ -48,6 +113,17 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
     'Vertrauen Sie den Autoren der Dateien in diesem Ordner? Nicht vertrauenswürdige Arbeitsbereiche öffnen im eingeschränkten Modus (keine Skripte, Terminals, LSP-Server oder Git-Ausführung).',
   'trust.trustButton': 'Ordner vertrauen',
   'trust.restrictedButton': 'Im eingeschränkten Modus bleiben',
+  'trust.restrictedHeading': 'Eingeschränkter Modus',
+  'trust.restrictedItem1': 'Dateien durchsuchen und lesen funktioniert.',
+  'trust.restrictedItem2': 'Das Terminal und Ausführungs-Schaltflächen für Skripte sind gesperrt.',
+  'trust.restrictedItem3':
+    'Speichern und Erstellen von Dateien, Git-Push, Language-Server und Erweiterungen sind gesperrt.',
+  'trust.trustedHeading': 'Vertrauenswürdig',
+  'trust.trustedItem1': 'Alle Funktionen sind aktiviert.',
+  'trust.trustedItem2':
+    'Skripte und Werkzeuge aus diesem Ordner können Code auf Ihrem Computer ausführen.',
+  'trust.trustedItem3': 'Wählen Sie dies nur, wenn Sie die Herkunft des Codes kennen.',
+  'trust.hint': 'Sie können dies jederzeit über das Schild-Symbol in der Statusleiste ändern.',
 
   // Open Panel Headers & Controls (Project Explorer, Git, File Compare, Terminal)
   'panel.explorer.title': 'Projekt',
@@ -59,6 +135,8 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
     '{count, plural, =0 {Keine Änderungen} one {# Änderung} other {# Änderungen}}',
   'panel.diff.sideBySide': 'Nebeneinander',
   'panel.diff.unified': 'Vereinheitlicht',
+  'panel.diff.leftFile': 'Linke Datei',
+  'panel.diff.rightFile': 'Rechte Datei',
   'panel.diff.syncConflictBanner':
     'Konflikt bei Einstellungs-Sync — Lokales und entferntes Profil vergleichen',
   'panel.diff.useLocal': 'Lokales Profil behalten',
@@ -72,6 +150,11 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
   'dock.leftStripeAria': 'Linke Werkzeugfenster',
   'dock.rightStripeAria': 'Rechte Werkzeugfenster',
   'dock.bottomTabsAria': 'Untere Werkzeugfenster',
+  'dock.moreToolsAria': 'Weitere untere Werkzeugfenster',
+  'dock.moreToolsTip': 'Weitere Werkzeugfenster (Web Studio, Profiler, Remote / K8s)',
+  'dock.openInEditorTabAria': 'Panel im Editor-Tab öffnen',
+  'dock.openInEditorTabTip': 'Im Editor-Tab für volle Arbeitsbereichshöhe öffnen',
+  'dock.loadingPanel': 'Lade {name}...',
 
   // Transient Overlays
   'overlay.dropTitle': 'Dateien oder Ordner ablegen, um sie in Dev Commander zu öffnen',

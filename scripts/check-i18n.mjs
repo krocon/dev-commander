@@ -40,6 +40,16 @@ const ENFORCED_TEMPLATES = [
   'packages/ui-kit/src/components/toast-host.component.ts',
   'packages/ui-kit/src/components/breadcrumbs.component.ts',
   'apps/ide/src/app/app.html',
+  'apps/ide/src/app/workbench/workbench-inline-completion-popover.component.ts',
+  'apps/ide/src/app/workbench/workbench-editor-banners.component.ts',
+  'apps/ide/src/app/workbench/workbench-sync-conflict-bar.component.ts',
+  'apps/ide/src/app/workbench/workbench-transient-overlays.component.ts',
+  'apps/ide/src/app/workbench/workbench-status-bar.component.ts',
+  'apps/ide/src/app/workbench/workbench-toolbar.component.ts',
+  'apps/ide/src/app/workbench/workbench-bottom-dock.component.ts',
+  'apps/ide/src/app/workbench/workspace-trust-prompt.component.ts',
+  'packages/ide-workbench/src/settings/settings-dialog.component.ts',
+  'packages/ide-workbench/src/settings/pages/settings-appearance-page.component.ts',
   'packages/ide-workbench/src/settings/pages/settings-sync-page.component.ts',
   'packages/ide-workbench/src/onboarding/onboarding-wizard.component.ts',
 ];
@@ -288,15 +298,43 @@ function auditTemplateForHardcodedStrings(relPath) {
   if (!tpl) return [];
 
   const issues = [];
+  const rawWithoutComments = tpl.replace(/<!--[\s\S]*?-->/g, '');
+
+  // Check for hardcoded UI string literals inside Angular `{{ ... }}` interpolations
+  // (ignoring i18n key arguments, equality comparisons `=== 'foo'`, and brand/proper nouns).
+  const interpRegex = /\{\{([\s\S]*?)\}\}/g;
+  let im;
+  while ((im = interpRegex.exec(rawWithoutComments)) !== null) {
+    const expr = im[1]
+      .replace(/\b(?:t|tEn)\(\s*['"][^'"]*['"](?:\s*\+\s*[^,)]+)?/g, '')
+      .replace(/['"][a-zA-Z0-9_.-]+['"]\s*\|\s*dcT\b/g, '')
+      .replace(/(?:===|!==|==|!=)\s*['"][^'"]*['"]/g, '')
+      .replace(/['"][^'"]*['"]\s*(?:===|!==|==|!=)/g, '')
+      .replace(/\b(?:name|editor|device|query|id)\s*:\s*['"][^'"]*['"]/g, '');
+    for (const sm of expr.matchAll(/(['"])((?:\\.|(?!\1).)*)\1/g)) {
+      const lit = sm[2].trim();
+      if (
+        !lit ||
+        /^(?:DC|Dev Commander|Super-Editor|Git|UTF-8|VS Code|Cursor|JetBrains|Zed|Ollama|LM Studio|JSON|MCP|ACP|HTTPS|SSH|Inter|Local|Remote SSH \/ Kubernetes)$/i.test(
+          lit,
+        )
+      ) {
+        continue;
+      }
+      if (/[a-zA-ZäöüÄÖÜß]{3,}/.test(lit)) {
+        issues.push(`${relPath}: hardcoded string literal in interpolation "{{ ... '${lit.slice(0, 50)}' ... }}"`);
+      }
+    }
+  }
+
   // Remove HTML comments, <kbd>...</kbd>, <code>...</code>, and Angular {{ ... }} interpolations
-  const cleaned = tpl
-    .replace(/<!--[\s\S]*?-->/g, '')
+  const cleaned = rawWithoutComments
     .replace(/<kbd\b[^>]*>[\s\S]*?<\/kbd>/gi, '')
     .replace(/<code\b[^>]*>[\s\S]*?<\/code>/gi, '')
     .replace(/\{\{[\s\S]*?\}\}/g, '');
 
-  // Check static (non-bound) placeholder / aria-label / title attributes containing >= 2 letters
-  const attrRegex = /\s(?<!\[)(placeholder|aria-label|title)="([^"]*)"/g;
+  // Check static (non-bound) placeholder / aria-label / title / dcTooltip attributes containing >= 2 letters
+  const attrRegex = /\s(?<!\[)(placeholder|aria-label|title|dcTooltip)="([^"]*)"/g;
   let am;
   while ((am = attrRegex.exec(cleaned)) !== null) {
     const attrName = am[1];
@@ -421,7 +459,10 @@ function main() {
   const rustFiles = [
     ...collectFiles(path.join(REPO_ROOT, 'crates'), ['.rs']),
     ...collectFiles(path.join(REPO_ROOT, 'apps/ide/src-tauri/src'), ['.rs']),
-  ];
+  ].filter((f) => {
+    const rel = path.relative(REPO_ROOT, f).replace(/\\/g, '/');
+    return !rel.includes('/tests/') && !rel.endsWith('_tests.rs');
+  });
 
   const referencedKeys = new Set();
   const missingKeyCalls = [];
@@ -433,16 +474,16 @@ function main() {
       ? rawSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(?<!:)\/\/[^\n]*/g, '')
       : rawSrc;
 
-    // Explicit static `.t('key')`, `.tEn('key')`, and `'key' | dcT` calls -> must exist in EN_CATALOG!
-    for (const m of src.matchAll(/\b(?:t|tEn)\(\s*'([a-zA-Z0-9_.-]+)'\s*[,)]/g)) {
-      const key = m[1];
+    // Explicit static `.t('key')` / `.t("key")`, `.tEn('key')` / `.tEn("key")`, and `'key' | dcT` calls -> must exist in EN_CATALOG!
+    for (const m of src.matchAll(/\b(?:t|tEn)\(\s*(['"])([a-zA-Z0-9_.-]+)\1\s*[,)]/g)) {
+      const key = m[2];
       referencedKeys.add(key);
       if (!en.combined.has(key)) {
         missingKeyCalls.push(`${rel}: missing i18n key "${key}"`);
       }
     }
-    for (const m of src.matchAll(/'([a-zA-Z0-9_.-]+)'\s*\|\s*dcT\b/g)) {
-      const key = m[1];
+    for (const m of src.matchAll(/(['"])([a-zA-Z0-9_.-]+)\1\s*\|\s*dcT\b/g)) {
+      const key = m[2];
       referencedKeys.add(key);
       if (!en.combined.has(key)) {
         missingKeyCalls.push(`${rel}: missing i18n key "${key}" in dcT pipe`);
@@ -457,8 +498,13 @@ function main() {
   }
 
   for (const file of rustFiles) {
-    const src = fs.readFileSync(file, 'utf8');
-    for (const m of src.matchAll(/"([a-zA-Z0-9_.-]+\.[a-zA-Z0-9_.-]+)"/g)) {
+    const rawRust = fs.readFileSync(file, 'utf8');
+    // Strip inline `#[cfg(test)]` modules and Rust comments so unused keys cannot hide in tests/comments.
+    const testIdx = rawRust.indexOf('#[cfg(test)]');
+    const prodRust = (testIdx === -1 ? rawRust : rawRust.slice(0, testIdx))
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(?<!:)\/\/[^\n]*/g, '');
+    for (const m of prodRust.matchAll(/"([a-zA-Z0-9_.-]+\.[a-zA-Z0-9_.-]+)"/g)) {
       if (en.combined.has(m[1])) {
         referencedKeys.add(m[1]);
       }

@@ -156,12 +156,12 @@ mod tests {
         params.insert("section".to_string(), "keymap".to_string());
         let loc = DcError::localized(
             DcErrorCode::InvalidInput,
-            "errors.syncConflict",
+            "errors.syncSecretDetected",
             params,
-            "Sync conflict in keymap",
+            "Sync secret detected",
         );
         let loc_json = serde_json::to_string(&loc).expect("serialize localized DcError");
-        assert!(loc_json.contains("\"messageKey\":\"errors.syncConflict\""));
+        assert!(loc_json.contains("\"messageKey\":\"errors.syncSecretDetected\""));
         assert!(loc_json.contains("\"section\":\"keymap\""));
     }
 }

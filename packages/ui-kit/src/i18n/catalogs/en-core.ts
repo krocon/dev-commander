@@ -89,7 +89,6 @@ export const EN_CORE_CATALOG: I18nCatalog = {
   'errors.permissionDenied': 'Permission denied for {path}: {detail}',
   'errors.invalidInput': 'Invalid input ({path}): {detail}',
   'errors.ioError': 'I/O error on {path}: {detail}',
-  'errors.syncConflict': 'Settings sync detected conflicting local and remote changes.',
   'errors.noTrustedWorkspace':
     'Action blocked in Restricted Mode: open and trust a workspace folder first.',
   'errors.restrictedMode': 'Action blocked in Restricted Mode for untrusted workspace: {path}',

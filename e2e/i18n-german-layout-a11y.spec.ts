@@ -123,10 +123,10 @@ test.describe('Prompt 029: German UI at 1024x768 Layout, Overflow/Clipping, Bili
     }
   });
 
-  test('renders German main workbench, Command Palette, Settings Sync, and Onboarding Wizard cleanly at 1024x768 with 0 clipping and 0 AXE violations', async ({
+  test('renders German main workbench across all 24 themes, Command Palette, Settings Sync, and Onboarding Wizard cleanly at 1024x768 with 0 clipping and 0 AXE violations', async ({
     page,
   }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(180_000);
     await page.setViewportSize({ width: 1024, height: 768 });
     await page.goto('/');
 
@@ -134,29 +134,48 @@ test.describe('Prompt 029: German UI at 1024x768 Layout, Overflow/Clipping, Bili
     await expect(page.locator('dc-workbench-toolbar')).toBeVisible();
     await expect(page.locator('[data-testid="dc-status-locale-pill"]')).toBeVisible();
 
-    // Switch live to German via Status Bar locale pill -> Appearance > Language select (NO restart!)
+    // Switch live to German via Status Bar locale pill -> verify Draft live-preview + Cancel revert (#13), then commit with OK!
     await page.locator('[data-testid="dc-status-locale-pill"]').click();
     const langSelect = page.locator('[data-testid="dc-settings-language-select"]');
     await expect(langSelect).toBeVisible();
     await langSelect.selectOption('de');
     await expect(page.locator('html')).toHaveAttribute('lang', 'de');
-    // Close Settings dialog via Escape and verify live German menus & status bar
+    // Pressing Escape (Cancel) cleanly reverts the previewed language back to 'en'
     await page.keyboard.press('Escape');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+
+    // Re-open Settings, select German, and commit via OK button (NO restart!)
+    await page.locator('[data-testid="dc-status-locale-pill"]').click();
+    await expect(langSelect).toBeVisible();
+    await langSelect.selectOption('de');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+    await page.locator('dc-settings-dialog').getByRole('button', { name: 'OK', exact: true }).click();
     await expect(page.locator('dc-menu-bar')).toContainText('Datei');
     await expect(page.locator('dc-menu-bar')).toContainText('Bearbeiten');
     await expect(page.locator('dc-menu-bar')).toContainText('Hilfe');
     await expect(page.locator('[data-testid="dc-status-locale-pill"]')).toContainText('DE');
+    // Verify short toolbar Settings label ('Einstellungen') while preserving full aria-label (#11)
+    const settingsBtn = page.locator(
+      'dc-workbench-toolbar button[aria-label="Erscheinungsbild-Einstellungen öffnen"]',
+    );
+    await expect(settingsBtn).toHaveText('Einstellungen');
 
-    // Verify 1024x768 layout & AXE in BOTH Islands Light and Islands Dark
-    for (const themeId of ['islands-light', 'islands-dark'] as const) {
+    // Verify 1024x768 German layout & 0 clipping across ALL 24 themes (10 Light + 14 Dark)
+    const allThemeIds = await page.locator('#quick-theme-select option').evaluateAll((opts) =>
+      opts.map((o) => (o as HTMLOptionElement).value),
+    );
+    expect(allThemeIds.length).toBeGreaterThanOrEqual(24);
+
+    const axeSampleThemes = new Set([
+      'islands-light',
+      'solarized-light',
+      'islands-dark',
+      'tokyo-night-storm',
+    ]);
+
+    for (const themeId of allThemeIds) {
       await page.locator('#quick-theme-select').selectOption(themeId);
       await expect(page.locator('html')).toHaveAttribute('data-dc-theme', themeId);
-      await page.waitForTimeout(150);
-
-      await page.screenshot({
-        path: path.join(screenshotDir, `workbench-de-${themeId}-1024x768.png`),
-        fullPage: false,
-      });
 
       const clipViolations = await auditViewport1024(page, [
         'dc-workbench-toolbar',
@@ -170,8 +189,15 @@ test.describe('Prompt 029: German UI at 1024x768 Layout, Overflow/Clipping, Bili
         `1024x768 German layout/clipping issues (${themeId}):\n${JSON.stringify(clipViolations, null, 2)}`,
       ).toEqual([]);
 
-      await assertAxeClean(page, `German Workbench 1024x768 (${themeId})`);
+      if (axeSampleThemes.has(themeId)) {
+        await page.screenshot({
+          path: path.join(screenshotDir, `workbench-de-${themeId}-1024x768.png`),
+          fullPage: false,
+        });
+        await assertAxeClean(page, `German Workbench 1024x768 (${themeId})`);
+      }
     }
+    await page.locator('#quick-theme-select').selectOption('islands-light');
 
     // Open Command Palette in German via localized toolbar button -> verify bilingual DE & EN search + screenshot + AXE
     await page.getByRole('button', { name: /Überall suchen/i }).click();
@@ -240,6 +266,9 @@ test.describe('Prompt 029: German UI at 1024x768 Layout, Overflow/Clipping, Bili
 
     await page.locator('[data-testid="dc-ob-next-btn"]').click();
     await expect(onboardingDialog).toContainText('Tastenkürzel-Vorlage');
+    await page.locator('[data-testid="dc-ob-keymap-dc-standard"]').click();
+    await expect(onboardingDialog.locator('input[name="ob-keymap"]:checked')).toHaveCount(1);
+    await expect(onboardingDialog.locator('.dc-ob-card.selected')).toHaveCount(1);
     await page.locator('[data-testid="dc-ob-next-btn"]').click();
     await expect(onboardingDialog).toContainText('Ollama');
     await page.locator('[data-testid="dc-ob-next-btn"]').click();

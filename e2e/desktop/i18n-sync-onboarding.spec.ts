@@ -355,7 +355,7 @@ test.describe('Prompt 029: Real Tauri Desktop E2E — Live i18n (DE/EN), Setting
     await app.waitFor(`return Boolean(document.querySelector('.dc-palette-input'));`, {}, 15_000, 150);
     await app.evalAsync(`
       const inp = document.querySelector('.dc-palette-input');
-      inp.value = 'Run Setup Wizard';
+      inp.value = 'Setup Wizard';
       inp.dispatchEvent(new Event('input', { bubbles: true }));
       await new Promise((r) => setTimeout(r, 120));
       inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
@@ -424,6 +424,13 @@ test.describe('Prompt 029: Real Tauri Desktop E2E — Live i18n (DE/EN), Setting
       `return (document.querySelector('dc-toast-host')?.textContent || '').includes('VS Code');`,
       {},
       20_000,
+      150,
+    );
+    // Live-reload verification (#4): imported VS Code theme ('One Dark Pro' -> 'one-dark') applies live without restart!
+    await app.waitFor(
+      `return document.documentElement.getAttribute('data-dc-theme') === 'one-dark';`,
+      {},
+      15_000,
       150,
     );
 

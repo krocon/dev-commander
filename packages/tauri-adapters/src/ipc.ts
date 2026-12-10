@@ -16,11 +16,53 @@ export function isDesktopRuntime(): boolean {
   }
 }
 
+let ipcErrorFormatter: ((err: unknown) => string) | null = null;
+
+export interface StructuredIpcError extends Error {
+  readonly code?: string;
+  readonly messageKey?: string | null;
+  readonly params?: Readonly<Record<string, string>> | null;
+}
+
+export function registerIpcErrorFormatter(formatter: ((err: unknown) => string) | null): void {
+  ipcErrorFormatter = formatter;
+}
+
+function wrapIpcError(err: unknown): unknown {
+  if (!ipcErrorFormatter) {
+    return err;
+  }
+  const formatted = ipcErrorFormatter(err);
+  if (!formatted) {
+    return err;
+  }
+  const wrapped = new Error(formatted) as StructuredIpcError & {
+    code?: string;
+    messageKey?: string | null;
+    params?: Readonly<Record<string, string>> | null;
+    cause?: unknown;
+  };
+  wrapped.cause = err;
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec['code'] === 'string') wrapped.code = rec['code'];
+    if (typeof rec['messageKey'] === 'string') wrapped.messageKey = rec['messageKey'];
+    if (rec['params'] && typeof rec['params'] === 'object') {
+      wrapped.params = rec['params'] as Readonly<Record<string, string>>;
+    }
+  }
+  return wrapped;
+}
+
 export async function invokeCommand<T>(
   command: string,
   args?: Record<string, unknown>,
 ): Promise<T> {
-  return invoke<T>(command, args);
+  try {
+    return await invoke<T>(command, args);
+  } catch (err) {
+    throw wrapIpcError(err);
+  }
 }
 
 export function createIpcChannel<T>(onMessage: (payload: T) => void): Channel<T> {

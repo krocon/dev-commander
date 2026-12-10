@@ -21,6 +21,21 @@ const LOCALE_STORAGE_KEY = 'dev-commander.locale.v1';
 
 const loadedCatalogs = new Map<UiLocale, I18nCatalog>();
 const pendingCatalogLoads = new Map<UiLocale, Promise<I18nCatalog>>();
+let activeI18nService: I18nService | null = null;
+
+/**
+ * Formats a Rust `DcError` or arbitrary backend error using the active `I18nService` instance,
+ * falling back to `Error.message` or string representation before bootstrap completes.
+ */
+export function formatGlobalBackendError(err: unknown): string {
+  if (activeI18nService) {
+    return activeI18nService.formatBackendError(err);
+  }
+  const structured = extractStructuredError(err);
+  if (structured?.message) return structured.message;
+  if (err instanceof Error && err.message) return err.message;
+  return typeof err === 'string' ? err : 'Unexpected error.';
+}
 
 /**
  * Allows synchronous Vitest setup (`test-setup.ts`) to pre-register a catalog without
@@ -147,6 +162,10 @@ export class I18nService {
 
   private initialized = false;
 
+  constructor() {
+    activeI18nService = this;
+  }
+
   /**
    * Initializes OS locale detection, loads the English baseline catalog (used for fallback
    * and bilingual English+active search) plus the active locale catalog, syncs `<html lang>`,
@@ -193,6 +212,26 @@ export class I18nService {
     if (this.bridge) {
       this.bridge.setNativeMenuLocale(effective).catch(() => undefined);
     }
+  }
+
+  /**
+   * Live-previews a UI language in memory (loads catalog, updates `<html lang>` and native menu)
+   * WITHOUT persisting to `localStorage` or `ThemeService`, allowing Settings Dialog Cancel to
+   * revert cleanly back to the previously committed preference.
+   */
+  async previewLocale(preference: LocalePreference): Promise<UiLocale> {
+    const normalized = normalizeLocalePreference(preference);
+    const targetEffective: UiLocale = normalized === 'auto' ? this.osLocaleSignal() : normalized;
+    await this.ensureCatalogsLoaded(targetEffective);
+
+    this.preferenceSignal.set(normalized);
+    this.syncDocumentLang(targetEffective);
+    this.catalogVersionSignal.update((v) => v + 1);
+
+    if (this.bridge) {
+      await this.bridge.setNativeMenuLocale(targetEffective).catch(() => undefined);
+    }
+    return targetEffective;
   }
 
   /**

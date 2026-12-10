@@ -16,13 +16,13 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
       id="dc-inline-completion-popover"
       class="ic-pop-panel"
       role="dialog"
-      aria-label="Inline Completion Status and Controls"
+      [attr.aria-label]="wb.i18n.t('inlineCompletion.popoverAria')"
       aria-modal="false"
     >
       <header class="ic-pop-header">
         <div class="ic-pop-title">
           <dc-icon name="sparkles" [size]="13" />
-          <strong>Inline Completion</strong>
+          <strong>{{ wb.i18n.t('inlineCompletion.title') }}</strong>
           <span class="ic-pop-badge" [attr.data-state]="wb.inlineCompletionStatusBarState()">
             {{ wb.inlineCompletionStatusBarLabel() }}
           </span>
@@ -30,7 +30,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         <button
           type="button"
           class="ic-pop-close"
-          aria-label="Close Inline Completion Popover"
+          [attr.aria-label]="wb.i18n.t('inlineCompletion.closeAria')"
           (click)="wb.inlineCompletionPopoverOpen.set(false)"
         >
           <dc-icon name="close" [size]="12" />
@@ -40,7 +40,11 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         <p class="ic-pop-detail">
           {{ wb.inlineCompletionStatusBarTooltip() }}
         </p>
-        <div class="ic-pop-modes" role="group" aria-label="Inline Completion Mode">
+        <div
+          class="ic-pop-modes"
+          role="group"
+          [attr.aria-label]="wb.i18n.t('inlineCompletion.modeGroupAria')"
+        >
           <button
             type="button"
             class="ic-pop-btn"
@@ -48,7 +52,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
             [class.primary]="wb.inlineCompletionStatusBarState() === 'local'"
             (click)="wb.setInlineCompletionModeFromStatusBar('local')"
           >
-            Local (Ollama)
+            {{ wb.i18n.t('inlineCompletion.modeLocal') }}
           </button>
           <button
             type="button"
@@ -61,7 +65,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
             "
             (click)="wb.setInlineCompletionModeFromStatusBar('cloud')"
           >
-            Cloud
+            {{ wb.i18n.t('inlineCompletion.modeCloud') }}
           </button>
           <button
             type="button"
@@ -70,19 +74,28 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
             [class.primary]="wb.inlineCompletionStatusBarState() === 'off'"
             (click)="wb.setInlineCompletionModeFromStatusBar('off')"
           >
-            Off
+            {{ wb.i18n.t('inlineCompletion.modeOff') }}
           </button>
         </div>
         @if (wb.aiAssistantService.inlineCompletionStatus(); as st) {
           <div class="ic-pop-meta">
             <span>
-              Target: &lt;
-              {{ st.state === 'cloud' ? st.telemetry.targetCloudMs : st.telemetry.targetLocalMs }}
-              ms
+              {{
+                wb.i18n.t('inlineCompletion.targetLatency', {
+                  ms:
+                    st.state === 'cloud' ? st.telemetry.targetCloudMs : st.telemetry.targetLocalMs,
+                })
+              }}
               @if (st.telemetry.sampleCount > 0) {
-                | Last: {{ st.telemetry.lastLatencyMs ?? 0 }} ms | p50:
-                {{ st.telemetry.p50LatencyMs ?? 0 }} ms | p95:
-                {{ st.telemetry.p95LatencyMs ?? 0 }} ms (n={{ st.telemetry.sampleCount }})
+                |
+                {{
+                  wb.i18n.t('inlineCompletion.telemetryStats', {
+                    last: st.telemetry.lastLatencyMs ?? 0,
+                    p50: st.telemetry.p50LatencyMs ?? 0,
+                    p95: st.telemetry.p95LatencyMs ?? 0,
+                    count: st.telemetry.sampleCount,
+                  })
+                }}
               }
             </span>
           </div>
@@ -96,14 +109,13 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
             class="ic-pop-onboarding"
             data-testid="cloud-completion-onboarding"
             role="region"
-            aria-label="Cloud Inline Completion Opt-In"
+            [attr.aria-label]="wb.i18n.t('inlineCompletion.cloudOptInAria')"
           >
-            <div class="ic-pop-onboarding-title">Enable Cloud Inline Completion (Opt-In)?</div>
+            <div class="ic-pop-onboarding-title">
+              {{ wb.i18n.t('inlineCompletion.cloudOptInTitle') }}
+            </div>
             <p class="ic-pop-onboarding-copy">
-              No local Ollama FIM model is running, but a cloud provider is configured. If you opt
-              in, code surrounding your caret, imports, and open symbol signatures will be sent to
-              your cloud provider (.dcaiignore and secret redaction stay active). Cloud completion
-              is never enabled automatically.
+              {{ wb.i18n.t('inlineCompletion.cloudOptInBody') }}
             </p>
             <div class="ic-pop-onboarding-actions">
               <button
@@ -112,14 +124,14 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
                 class="ic-pop-btn primary"
                 (click)="wb.acceptCloudCompletionOptIn()"
               >
-                Enable Cloud Completion
+                {{ wb.i18n.t('inlineCompletion.cloudOptInAccept') }}
               </button>
               <button
                 type="button"
                 class="ic-pop-btn"
                 (click)="wb.dismissCloudCompletionOnboarding()"
               >
-                Keep Local / Off
+                {{ wb.i18n.t('inlineCompletion.cloudOptInDecline') }}
               </button>
             </div>
           </div>

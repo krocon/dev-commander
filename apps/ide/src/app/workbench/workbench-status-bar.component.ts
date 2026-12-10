@@ -28,15 +28,15 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
           class="status-pill"
           [class.status-pill-active]="wb.layoutService.bottomDock().open"
           [attr.aria-expanded]="wb.layoutService.bottomDock().open"
-          aria-label="Toggle bottom tool window panel"
-          dcTooltip="Show or Hide Bottom Panel (Shift+Esc)"
+          [attr.aria-label]="wb.i18n.t('statusbar.toggleBottomAria')"
+          [dcTooltip]="wb.i18n.t('statusbar.toggleBottomTip')"
           (click)="wb.toggleBottomPanel()"
         >
           <dc-icon
             [name]="wb.layoutService.bottomDock().open ? 'chevron-down' : 'chevron-up'"
             [size]="11"
           />
-          <span>Panel: {{ wb.activeBottomToolLabel() }}</span>
+          <span>{{ wb.i18n.t('statusbar.panelLabel', { name: wb.activeBottomToolLabel() }) }}</span>
         </button>
         <button
           id="dc-remote-status-pill"
@@ -44,8 +44,8 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
           class="status-pill status-priority-med"
           [class.status-pill-remote]="wb.remoteStatusBarLabel() !== 'Local'"
           [class.status-pill-warn]="wb.backendConnection.isDisconnected()"
-          aria-label="Remote workspace transport"
-          dcTooltip="Active Remote Workspace (SSH / Dev Container / WSL / Local) — click to open folder on host"
+          [attr.aria-label]="wb.i18n.t('statusbar.remoteAria')"
+          [dcTooltip]="wb.i18n.t('statusbar.remoteTip')"
           (click)="wb.onRemoteStatusPillClick()"
         >
           <dc-icon name="cloud" [size]="11" />
@@ -55,8 +55,8 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
           type="button"
           class="status-pill"
           [class.status-pill-warn]="wb.securityService.restrictedMode()"
-          aria-label="Workspace Trust status"
-          dcTooltip="Workspace Trust & Security Center"
+          [attr.aria-label]="wb.i18n.t('statusbar.trustAria')"
+          [dcTooltip]="wb.i18n.t('statusbar.trustTip')"
           (click)="wb.openSecuritySection('trust-security')"
         >
           <dc-icon
@@ -109,14 +109,18 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
           <button
             type="button"
             class="status-pill status-priority-low"
-            aria-label="IDE resource monitor"
-            dcTooltip="Open Process Monitor & Diagnostics"
+            [attr.aria-label]="wb.i18n.t('statusbar.resourceMonitorAria')"
+            [dcTooltip]="wb.i18n.t('statusbar.resourceMonitorTip')"
             (click)="wb.openSecuritySection('processes-logs')"
           >
             <dc-icon name="cpu" [size]="11" />
             <span>
-              CPU {{ wb.securityService.totalCpuPct() }}% | RAM
-              {{ wb.securityService.formattedTotalRam() }}
+              {{
+                wb.i18n.t('statusbar.cpuRam', {
+                  cpu: wb.securityService.totalCpuPct(),
+                  ram: wb.securityService.formattedTotalRam(),
+                })
+              }}
             </span>
           </button>
         }
@@ -124,24 +128,36 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
           <button
             type="button"
             class="status-pill status-priority-low"
-            aria-label="Workspace indexer status"
-            dcTooltip="Open Background Indexer & Code Analysis"
+            [attr.aria-label]="wb.i18n.t('statusbar.indexerAria')"
+            [dcTooltip]="wb.i18n.t('statusbar.indexerTip')"
             (click)="wb.openAnalysisSection('indexer')"
           >
             <dc-icon name="activity" [size]="11" />
-            <span>Indexed {{ wb.codeAnalysisService.indexedFiles() }} files</span>
+            <span>
+              {{
+                wb.i18n.t('statusbar.indexedFiles', {
+                  count: wb.codeAnalysisService.indexedFiles(),
+                })
+              }}
+            </span>
           </button>
         }
         @if (wb.collabService.sessionActive()) {
           <button
             type="button"
             class="status-pill status-pill-collab"
-            aria-label="Live Share active session"
-            dcTooltip="Open Live Share Collaboration"
+            [attr.aria-label]="wb.i18n.t('statusbar.collabAria')"
+            [dcTooltip]="wb.i18n.t('statusbar.collabTip')"
             (click)="wb.selectRightTool('collab')"
           >
             <dc-icon name="users" [size]="11" />
-            <span>Live: {{ wb.collabService.participants().length }}</span>
+            <span>
+              {{
+                wb.i18n.t('statusbar.collabCount', {
+                  count: wb.collabService.participants().length,
+                })
+              }}
+            </span>
           </button>
         }
         <button
@@ -154,7 +170,7 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
           [class.status-pill-warn]="wb.lspService.statusBarSummary().tone === 'error'"
           [attr.aria-expanded]="wb.lspStatusPopoverOpen()"
           aria-haspopup="dialog"
-          aria-label="Language server status"
+          [attr.aria-label]="wb.i18n.t('statusbar.lspAria')"
           [dcTooltip]="wb.lspService.statusBarSummary().tooltip"
           (click)="wb.onLspStatusPillClick()"
         >
@@ -183,7 +199,7 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
           "
           [attr.aria-expanded]="wb.mcpStatusPopoverOpen()"
           aria-haspopup="dialog"
-          aria-label="IDE MCP Server status"
+          [attr.aria-label]="wb.i18n.t('statusbar.mcpAria')"
           [dcTooltip]="wb.mcpStatusBarTooltip()"
           (click)="wb.onMcpStatusPillClick()"
         >
@@ -212,7 +228,7 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
           [attr.data-state]="wb.inlineCompletionStatusBarState()"
           [attr.aria-expanded]="wb.inlineCompletionPopoverOpen()"
           aria-haspopup="dialog"
-          aria-label="Inline Completion Status"
+          [attr.aria-label]="wb.i18n.t('statusbar.inlineCompletionAria')"
           [dcTooltip]="wb.inlineCompletionStatusBarTooltip()"
           (click)="wb.onInlineCompletionPillClick()"
         >
@@ -242,8 +258,8 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
                 class="status-pill status-pill-active"
                 data-testid="ide-vim-status-pill"
                 [attr.data-vim-mode]="wb.activeVimStatus()?.mode ?? 'normal'"
-                aria-label="Vim mode status"
-                dcTooltip="Vim Mode active (click to open Vim settings)"
+                [attr.aria-label]="wb.i18n.t('statusbar.vimAria')"
+                [dcTooltip]="wb.i18n.t('statusbar.vimTip')"
                 (click)="wb.openSettings('editor-general')"
               >
                 <span>{{ wb.statusVimLabel() }}</span>
@@ -255,11 +271,11 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
                 type="button"
                 class="status-pill status-pill-active"
                 data-testid="ide-tab-focus-pill"
-                aria-label="Tab Moves Focus active (click or press Ctrl+Shift+M to restore Tab indentation)"
-                dcTooltip="Tab moves keyboard focus instead of indenting (Ctrl+Shift+M)"
+                [attr.aria-label]="wb.i18n.t('statusbar.tabFocusAria')"
+                [dcTooltip]="wb.i18n.t('statusbar.tabFocusTip')"
                 (click)="wb.toggleTabFocusMode()"
               >
-                <span>Tab Moves Focus</span>
+                <span>{{ wb.i18n.t('statusbar.tabFocusLabel') }}</span>
               </button>
             }
             <button
@@ -269,18 +285,22 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
               [class.status-pill-active]="wb.isScreenReaderModeActive()"
               [attr.aria-pressed]="wb.isScreenReaderModeActive()"
               data-testid="ide-sr-mode-pill"
-              aria-label="Toggle Screen Reader Mode"
-              dcTooltip="Screen Reader Optimized Mode (Alt+F1 for Accessibility Help)"
+              [attr.aria-label]="wb.i18n.t('statusbar.srModeAria')"
+              [dcTooltip]="wb.i18n.t('statusbar.srModeTip')"
               (click)="wb.toggleScreenReaderMode()"
             >
-              <span>{{ wb.isScreenReaderModeActive() ? 'SR Mode: On' : 'SR Mode' }}</span>
+              <span>{{
+                wb.isScreenReaderModeActive()
+                  ? wb.i18n.t('statusbar.srModeOn')
+                  : wb.i18n.t('statusbar.srModeOff')
+              }}</span>
             </button>
             <span class="status-meta">{{ wb.statusCaretLabel() }}</span>
             <button
               type="button"
               class="status-pill"
-              aria-label="Toggle line ending"
-              dcTooltip="Click to cycle LF / CRLF / CR"
+              [attr.aria-label]="wb.i18n.t('statusbar.lineEndingAria')"
+              [dcTooltip]="wb.i18n.t('statusbar.lineEndingTip')"
               (click)="wb.cycleEditorLineEnding()"
             >
               {{ wb.statusLineEndingLabel() }}
@@ -288,8 +308,8 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
             <button
               type="button"
               class="status-pill status-priority-med"
-              aria-label="Change file encoding"
-              dcTooltip="Reopen or Save with Encoding"
+              [attr.aria-label]="wb.i18n.t('statusbar.encodingAria')"
+              [dcTooltip]="wb.i18n.t('statusbar.encodingTip')"
               (click)="wb.toggleEditorEncoding()"
             >
               {{ wb.statusEncodingLabel() }}
@@ -297,8 +317,8 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
             <button
               type="button"
               class="status-pill status-priority-med"
-              aria-label="Toggle indentation style"
-              dcTooltip="Click to toggle spaces and tabs"
+              [attr.aria-label]="wb.i18n.t('statusbar.indentAria')"
+              [dcTooltip]="wb.i18n.t('statusbar.indentTip')"
               (click)="wb.toggleEditorIndentStyle()"
             >
               {{ wb.statusIndentLabel() }}
@@ -306,8 +326,8 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
             <button
               type="button"
               class="status-pill"
-              aria-label="Override file type"
-              dcTooltip="Click to override file type"
+              [attr.aria-label]="wb.i18n.t('statusbar.fileTypeAria')"
+              [dcTooltip]="wb.i18n.t('statusbar.fileTypeTip')"
               (click)="wb.openEditorFileTypePicker()"
             >
               {{ wb.activeFileDisplayLanguage() }}

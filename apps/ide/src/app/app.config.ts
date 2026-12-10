@@ -42,7 +42,7 @@ import { SHELL_BACKEND_API } from '@dev-commander/shell-console/token';
 import { EDITOR_INTELLIGENCE_PROVIDER } from '@dev-commander/super-editor/core';
 import { EDITOR_BACKEND_API } from '@dev-commander/super-editor/token';
 import { createEditorBackend } from '@dev-commander/tauri-adapters/editor';
-import { isDesktopRuntime } from '@dev-commander/tauri-adapters/ipc';
+import { isDesktopRuntime, registerIpcErrorFormatter } from '@dev-commander/tauri-adapters/ipc';
 import {
   APPEARANCE_PERSISTENCE,
   AppearancePersistenceAdapter,
@@ -89,6 +89,7 @@ export const appConfig: ApplicationConfig = {
       const store = inject(SettingsStoreService);
       const themeService = inject(ThemeService);
       const i18n = inject(I18nService);
+      registerIpcErrorFormatter((err) => i18n.formatBackendError(err));
       await Promise.all([
         store.hydrationComplete.catch(() => undefined),
         i18n.init().catch(() => undefined),
