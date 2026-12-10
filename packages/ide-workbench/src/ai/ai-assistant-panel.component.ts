@@ -10,6 +10,13 @@ import {
 } from '@angular/core';
 import { DcSafeHtmlDirective, renderMarkdownGfm } from '@dev-commander/super-editor';
 import { DcIconComponent } from '@dev-commander/ui-kit';
+import { ExtensionHostService } from '../extensions/extension-host.service';
+import {
+  enrichPromptWithExtensionContexts,
+  extensionSlashCommandToMcpPromptInfo,
+  parseMcpSlashPromptArgs,
+  tryExecuteExtensionChatSlash,
+} from './ai-extension-chat.helper';
 import {
   AiCodeApplyRequest,
   AiMarkdownSegment,
@@ -2207,6 +2214,7 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
 })
 export class AiAssistantPanelComponent {
   protected readonly ai = inject(AiAssistantService);
+  private readonly extensionHost = inject(ExtensionHostService, { optional: true });
   protected readonly mentionPickerRef = viewChild(MentionPickerComponent);
 
   readonly workspaceRoot = input<string>('/workspace/dev-commander');
@@ -2272,7 +2280,10 @@ export class AiAssistantPanelComponent {
       return [];
     }
     const query = draft.slice(1).toLowerCase();
-    const prompts = this.ai.allMcpPrompts();
+    const extPrompts = (this.extensionHost?.chatSlashCommands() ?? []).map(
+      extensionSlashCommandToMcpPromptInfo,
+    );
+    const prompts = [...extPrompts, ...this.ai.allMcpPrompts()];
     if (!query || query === 'mcp' || query === 'mcp:') {
       return prompts.slice(0, 10);
     }
@@ -2901,63 +2912,18 @@ export class AiAssistantPanelComponent {
   }
 
   protected async applyMcpPromptSlash(prompt: McpPromptInfo): Promise<void> {
-    const parsedArgs = this.parseSlashPromptArgs(this.draftPrompt(), prompt);
+    if (prompt.serverId.startsWith('ext:')) {
+      const md = await tryExecuteExtensionChatSlash(this.extensionHost, `/${prompt.name}`);
+      if (md) {
+        this.draftPrompt.set(md);
+      }
+      return;
+    }
+    const parsedArgs = parseMcpSlashPromptArgs(this.draftPrompt(), prompt);
     const result = await this.ai.executeMcpPrompt(prompt.serverId, prompt.name, parsedArgs);
     if (result && result.messages.length > 0) {
-      const rendered = result.messages.map((m) => m.text).join('\n\n');
-      this.draftPrompt.set(rendered);
+      this.draftPrompt.set(result.messages.map((m) => m.text).join('\n\n'));
     }
-  }
-
-  private parseSlashPromptArgs(rawDraft: string, prompt: McpPromptInfo): Record<string, unknown> {
-    const trimmed = rawDraft.trim();
-    if (!trimmed.startsWith('/')) {
-      return {};
-    }
-    const firstSpace = trimmed.search(/\s/);
-    if (firstSpace < 0) {
-      return {};
-    }
-    const rest = trimmed.slice(firstSpace).trim();
-    if (!rest) {
-      return {};
-    }
-    const args: Record<string, unknown> = {};
-    const positional: string[] = [];
-    const tokens = rest.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
-    for (const rawTok of tokens) {
-      const eqIdx = rawTok.indexOf('=');
-      if (eqIdx > 0) {
-        const key = rawTok.slice(0, eqIdx).trim();
-        let val = rawTok.slice(eqIdx + 1).trim();
-        if (
-          (val.startsWith('"') && val.endsWith('"')) ||
-          (val.startsWith("'") && val.endsWith("'"))
-        ) {
-          val = val.slice(1, -1);
-        }
-        if (key) {
-          args[key] = val;
-        }
-      } else {
-        let val = rawTok;
-        if (
-          (val.startsWith('"') && val.endsWith('"')) ||
-          (val.startsWith("'") && val.endsWith("'"))
-        ) {
-          val = val.slice(1, -1);
-        }
-        positional.push(val);
-      }
-    }
-    const declared = prompt.arguments ?? [];
-    for (let i = 0; i < positional.length && i < declared.length; i += 1) {
-      const argName = declared[i].name;
-      if (!(argName in args)) {
-        args[argName] = positional[i];
-      }
-    }
-    return args;
   }
 
   private async sendDraft(): Promise<void> {
@@ -2966,23 +2932,29 @@ export class AiAssistantPanelComponent {
       return;
     }
     if (prompt.startsWith('/')) {
+      const extMarkdown = await tryExecuteExtensionChatSlash(this.extensionHost, prompt);
+      if (extMarkdown) {
+        this.draftPrompt.set('');
+        await this.ai.sendMessage(extMarkdown);
+        return;
+      }
       const token = prompt.split(/\s+/)[0].slice(1);
       const matched = this.ai.allMcpPrompts().find((p) => {
         const qualified = `mcp:${p.serverId}:${p.name}`;
         return token === qualified || token === p.name;
       });
       if (matched) {
-        const parsedArgs = this.parseSlashPromptArgs(prompt, matched);
+        const parsedArgs = parseMcpSlashPromptArgs(prompt, matched);
         const result = await this.ai.executeMcpPrompt(matched.serverId, matched.name, parsedArgs);
         if (result && result.messages.length > 0) {
-          const expanded = result.messages.map((m) => m.text).join('\n\n');
           this.draftPrompt.set('');
-          await this.ai.sendMessage(expanded);
+          await this.ai.sendMessage(result.messages.map((m) => m.text).join('\n\n'));
           return;
         }
       }
     }
+    const enriched = await enrichPromptWithExtensionContexts(this.extensionHost, prompt);
     this.draftPrompt.set('');
-    await this.ai.sendMessage(prompt);
+    await this.ai.sendMessage(enriched);
   }
 }

@@ -548,6 +548,37 @@ export function registerWorkbenchEffects(wb: WorkbenchHost): void {
     });
   });
 
+  // Productive WASM Component Extension Host synchronization (Prompt 027).
+  wb.extensionHostService.setActiveDocumentProvider(() =>
+    import('./workbench-extension-host.lazy').then((m) => m.resolveWorkbenchActiveExtDoc(wb)),
+  );
+  let lastExtHostTrustKey = '';
+  effect(() => {
+    const wsRoot = wb.computed.activeProjectRoot() || null;
+    const restricted = wb.securityService.restrictedMode();
+    const key = `${wsRoot ?? ''}|${restricted}`;
+    if (key !== lastExtHostTrustKey) {
+      lastExtHostTrustKey = key;
+      untracked(() => void wb.extensionHostService.syncWorkspaceContext(wsRoot, !restricted));
+    }
+  });
+  let lastAnalyzedExtFileKey = '';
+  effect(() => {
+    const filePath = wb.computed.activeFileDisplayPath();
+    const loadedCount = wb.extensionHostService.loadedExtensions().length;
+    if (!filePath || loadedCount === 0 || wb.securityService.restrictedMode()) return;
+    const key = `${filePath}|${loadedCount}`;
+    if (key !== lastAnalyzedExtFileKey) {
+      lastAnalyzedExtFileKey = key;
+      untracked(
+        () =>
+          void import('./workbench-extension-host.lazy').then((m) =>
+            m.syncAndAnalyzeActiveExtDoc(wb),
+          ),
+      );
+    }
+  });
+
   // Global WebView error & unhandledrejection capture -> scrubbed local crash report + Error Log.
   if (typeof window !== 'undefined') {
     let destroyed = false;

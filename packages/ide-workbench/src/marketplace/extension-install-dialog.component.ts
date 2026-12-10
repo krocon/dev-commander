@@ -1,6 +1,6 @@
 import { Component, ElementRef, effect, inject, viewChild } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
-import { getExtensionPermissionMeta } from '../extensions/extension-host.models';
+import { getExtensionPermissionMeta } from '../extensions/extension-permissions.meta';
 import { ExtensionHostService } from '../extensions/extension-host.service';
 
 @Component({
@@ -33,7 +33,7 @@ import { ExtensionHostService } from '../extensions/extension-host.service';
             aria-label="Close install dialog"
             (click)="cancel()"
           >
-            <dc-icon name="x" [size]="15" />
+            <dc-icon name="close" [size]="15" />
           </button>
         </header>
 

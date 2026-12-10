@@ -18,7 +18,6 @@ import type {
   VsixCompatibilityReport,
   WorkspaceExtensionRecommendations,
 } from '@dev-commander/ide-workbench/tokens';
-import { BrowserExtensionHostFake } from '@dev-commander/ide-workbench/tokens';
 import { invokeCommand, isDesktopRuntime } from '../ipc';
 
 export class TauriExtensionHostBackend implements ExtensionHostBackendApi {
@@ -228,10 +227,7 @@ export class TauriExtensionHostBackend implements ExtensionHostBackendApi {
     });
   }
 
-  auditVsixPath(
-    packageId: string,
-    targetPath?: string | null,
-  ): Promise<VsixCompatibilityReport> {
+  auditVsixPath(packageId: string, targetPath?: string | null): Promise<VsixCompatibilityReport> {
     return invokeCommand<VsixCompatibilityReport>('ext_audit_vsix_path', {
       packageId,
       targetPath: targetPath ?? null,
@@ -239,6 +235,10 @@ export class TauriExtensionHostBackend implements ExtensionHostBackendApi {
   }
 }
 
-export function createExtensionHostBackend(): ExtensionHostBackendApi {
-  return isDesktopRuntime() ? new TauriExtensionHostBackend() : new BrowserExtensionHostFake();
+export async function createExtensionHostBackend(): Promise<ExtensionHostBackendApi> {
+  if (isDesktopRuntime()) {
+    return new TauriExtensionHostBackend();
+  }
+  const mod = await import('@dev-commander/ide-workbench/extension-host-service');
+  return new mod.BrowserExtensionHostFake();
 }

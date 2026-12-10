@@ -3,6 +3,13 @@ import { CODE_ANALYSIS_BACKEND_API } from '@dev-commander/ide-workbench/tokens';
 import { SettingsStoreService } from '@dev-commander/ide-workbench/settings-store';
 import { LazyWorkbenchServices } from '../../workbench/services/lazy-workbench-services';
 import {
+  extractDebugHoverExpression,
+  extractHoverSymbol,
+  hashTextContentFnv1a,
+} from './extension-intelligence.helper';
+
+export { hashTextContentFnv1a };
+import {
   LspCompletionContext,
   LspCompletionItem,
   LspCompletionTextEdit,
@@ -164,55 +171,6 @@ function mapSelectionRangeNode(node: LspSelectionRange): EditorSelectionRangeNod
   };
 }
 
-function extractHoverSymbol(text: string, pos: EditorPosition): string {
-  const line = text.split('\n')[pos.line - 1] ?? '';
-  const scalars = Array.from(line);
-  const idx = Math.max(0, Math.min(pos.column - 1, Math.max(0, scalars.length - 1)));
-  let start = idx;
-  let end = idx;
-  while (start > 0 && /[A-Za-z0-9_$]/.test(scalars[start - 1] ?? '')) start -= 1;
-  while (end < scalars.length && /[A-Za-z0-9_$]/.test(scalars[end] ?? '')) end += 1;
-  return scalars.slice(start, end).join('') || 'symbol';
-}
-
-function extractDebugHoverExpression(text: string, pos: EditorPosition): string | null {
-  const line = text.split('\n')[pos.line - 1] ?? '';
-  const scalars = Array.from(line);
-  if (scalars.length === 0) {
-    return null;
-  }
-  const idx = Math.max(0, Math.min(pos.column - 1, scalars.length - 1));
-  if (!/[A-Za-z0-9_$]/.test(scalars[idx] ?? '')) {
-    return null;
-  }
-  let start = idx;
-  let end = idx;
-  // Walk left through chained member access (`obj.prop.nested`) while stopping at operators/whitespace.
-  while (start > 0 && /[A-Za-z0-9_$.]/.test(scalars[start - 1] ?? '')) {
-    start -= 1;
-  }
-  while (end < scalars.length && /[A-Za-z0-9_$]/.test(scalars[end] ?? '')) {
-    end += 1;
-  }
-  const expr = scalars
-    .slice(start, end)
-    .join('')
-    .replace(/^\.+|\.+$/g, '');
-  if (!expr || /^\d/.test(expr)) {
-    return null;
-  }
-  return expr;
-}
-
-export function hashTextContentFnv1a(text: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return `${text.length}:${hash.toString(16).padStart(8, '0')}`;
-}
-
 /**
  * Live LSP-backed `EditorIntelligenceProvider` wired to `LspService` (`dc-lsp::LspOrchestrator`
  * over Tauri IPC on desktop). All coordinates are 1-based Unicode scalar editor coordinates;
@@ -222,6 +180,7 @@ export function hashTextContentFnv1a(text: string): string {
 export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider {
   private readonly lsp = inject(LspService);
   private readonly lazyServices = inject(LazyWorkbenchServices, { optional: true });
+  private readonly extensionHost = this.lazyServices?.extensionHostService ?? null;
   private readonly debugService = this.lazyServices?.debugService ?? null;
   private readonly aiService = this.lazyServices?.aiAssistantService ?? null;
   private readonly codeAnalysisBackend = inject(CODE_ANALYSIS_BACKEND_API, { optional: true });
@@ -432,7 +391,13 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     const localPrefixExtras: EditorCompletionItem[] = [...postfix, ...emmet, ...liveTemplateItems];
 
     let isIncomplete = false;
-    let combined: EditorCompletionItem[] = [...localPrefixExtras];
+    const extItems =
+      this.extensionHost && filePath && this.extensionHost.loadedExtensions().length > 0
+        ? await (
+            await import('./extension-intelligence.lazy')
+          ).collectExtensionCompletions(this.extensionHost, text, language, pos, filePath)
+        : [];
+    let combined: EditorCompletionItem[] = [...localPrefixExtras, ...extItems];
 
     if (this.isLanguageLspEnabled(language) && filePath) {
       try {
@@ -669,6 +634,14 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         // Fall back gracefully when server is unavailable.
       }
     }
+    if (this.extensionHost && filePath && this.extensionHost.loadedExtensions().length > 0) {
+      const extHover = await (
+        await import('./extension-intelligence.lazy')
+      ).collectExtensionHover(this.extensionHost, text, language, pos, filePath);
+      if (extHover) {
+        return extHover;
+      }
+    }
     return this.fallback.provideHover(text, language, pos);
   }
 
@@ -706,8 +679,14 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     filePath?: string,
   ): Promise<readonly EditorCodeActionItem[]> {
     const base = await this.fallback.provideCodeActions(text, language, pos);
+    const extActions =
+      this.extensionHost && filePath && this.extensionHost.loadedExtensions().length > 0
+        ? await (
+            await import('./extension-intelligence.lazy')
+          ).collectExtensionCodeActions(this.extensionHost, text, language, pos, filePath)
+        : [];
     if (!this.lsp.isDesktopLive() || !filePath) {
-      return base;
+      return [...extActions, ...base];
     }
 
     try {
@@ -725,9 +704,9 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
             : 'quickfix',
         workspaceEdit: act.edit ? fromLspWorkspaceEdit(act.edit, act.title) : undefined,
       }));
-      return [...mapped, ...base];
+      return [...extActions, ...mapped, ...base];
     } catch {
-      return base;
+      return [...extActions, ...base];
     }
   }
 

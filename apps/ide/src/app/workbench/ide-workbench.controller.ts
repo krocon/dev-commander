@@ -14,6 +14,7 @@ import {
   AiAgentPanelTab,
   AnalysisPanelTab,
   CopyReferenceOption,
+  ExtensionStatusBarItemDto,
   LocalHistoryDialogMode,
   LocalHistorySelectionRange,
   LspService,
@@ -149,6 +150,7 @@ export class IdeWorkbenchController {
   readonly webStudioService = this.lazyServices.webStudioService;
   readonly profilerService = this.lazyServices.profilerService;
   readonly marketplaceService = this.lazyServices.marketplaceService;
+  readonly extensionHostService = this.lazyServices.extensionHostService;
   readonly remoteService = this.lazyServices.remoteService;
   readonly backendConnection = inject(BackendConnectionService);
   readonly remoteFolderPickerOpen = signal<boolean>(false);
@@ -590,4 +592,10 @@ export class IdeWorkbenchController {
   readonly cancelCloseWindow = bind(this.projFiles, 'cancelCloseWindow');
   readonly saveAllAndCloseWindow = bind(this.projFiles, 'saveAllAndCloseWindow');
   readonly discardChangesAndCloseWindow = bind(this.projFiles, 'discardChangesAndCloseWindow');
+
+  onExtensionStatusBarClick(item: ExtensionStatusBarItemDto): void {
+    if (item.commandId) {
+      void this.extensionHostService.executeCommand(item.commandId);
+    }
+  }
 }

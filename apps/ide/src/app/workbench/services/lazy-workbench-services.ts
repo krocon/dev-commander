@@ -18,6 +18,9 @@ import type {
   CodeAnalysisService,
   CollabService,
   DebugService,
+  ExtensionDocumentSnapshot,
+  ExtensionHostService,
+  ExtensionPositionDto,
   HttpClientService,
   IdeMcpServerStatus,
   InlineCompletionMode,
@@ -76,6 +79,7 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
   private readonly webStudioRef = signal<WebStudioService | null>(null);
   private readonly profilerRef = signal<ProfilerService | null>(null);
   private readonly marketplaceRef = signal<MarketplaceService | null>(null);
+  private readonly extensionHostRef = signal<ExtensionHostService | null>(null);
   private readonly remoteRef = signal<RemoteWorkspaceService | null>(null);
   private readonly architectureRef = signal<ArchitectureGraphService | null>(null);
   private readonly collabRef = signal<CollabService | null>(null);
@@ -159,7 +163,22 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
       if (this.pendingWorkspaceRoot) svc.setWorkspaceRoot(this.pendingWorkspaceRoot);
       this.testRunnerRef.set(svc);
     });
+    this.registry.onRegister<ExtensionHostService>('extensionHost', (svc) => {
+      if (this.pendingExtDocProvider) svc.setActiveDocumentProvider(this.pendingExtDocProvider);
+      this.extensionHostRef.set(svc);
+    });
   }
+
+  private pendingExtDocProvider:
+    (() => ExtensionDocumentSnapshot | null | Promise<ExtensionDocumentSnapshot | null>) | null =
+    null;
+
+  private readonly loadExtensionHost = (): Promise<ExtensionHostService> =>
+    this.loadService('extensionHost', this.extensionHostRef, () =>
+      import('@dev-commander/ide-workbench/extension-host-service').then(
+        (m) => m.ExtensionHostService,
+      ),
+    );
 
   getWorkspaceRoot(): string {
     return this.pendingWorkspaceRoot;
@@ -525,5 +544,51 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
       ...args: Parameters<AgentSessionsService['loadReviewDiff']>
     ): ReturnType<AgentSessionsService['loadReviewDiff']> =>
       (await this.loadAgentSessions()).loadReviewDiff(...args),
+  };
+
+  readonly extensionHostService = {
+    statusBarItems: computed(
+      () => this.getLoaded('extensionHost', this.extensionHostRef)?.statusBarItems() ?? [],
+    ),
+    loadedExtensions: computed(
+      () => this.getLoaded('extensionHost', this.extensionHostRef)?.loadedExtensions() ?? [],
+    ),
+    restrictedMode: computed(
+      () => this.getLoaded('extensionHost', this.extensionHostRef)?.restrictedMode() ?? true,
+    ),
+    pendingInstallApproval: computed(
+      () =>
+        this.getLoaded('extensionHost', this.extensionHostRef)?.pendingInstallApproval() ?? null,
+    ),
+    setActiveDocumentProvider: (
+      provider:
+        (() => ExtensionDocumentSnapshot | null | Promise<ExtensionDocumentSnapshot | null>) | null,
+    ): void => {
+      this.pendingExtDocProvider = provider;
+      this.getLoaded('extensionHost', this.extensionHostRef)?.setActiveDocumentProvider(provider);
+    },
+    syncWorkspaceContext: async (workspaceRoot: string | null, trusted: boolean): Promise<void> => {
+      if (!trusted && !this.getLoaded('extensionHost', this.extensionHostRef)) {
+        return;
+      }
+      const svc = await this.loadExtensionHost();
+      await svc?.syncWorkspaceContext(workspaceRoot, trusted);
+    },
+    executeCommand: async (commandId: string): Promise<void> => {
+      const svc = await this.loadExtensionHost();
+      await svc?.executeCommand(commandId);
+    },
+    analyzeDocument: async (doc: ExtensionDocumentSnapshot): Promise<void> => {
+      const svc = this.getLoaded('extensionHost', this.extensionHostRef);
+      if (svc) {
+        await svc.analyzeDocument(doc);
+      }
+    },
+    provideCompletions: async (doc: ExtensionDocumentSnapshot, pos: ExtensionPositionDto) =>
+      this.getLoaded('extensionHost', this.extensionHostRef)?.provideCompletions(doc, pos) ?? [],
+    provideHover: async (doc: ExtensionDocumentSnapshot, pos: ExtensionPositionDto) =>
+      this.getLoaded('extensionHost', this.extensionHostRef)?.provideHover(doc, pos) ?? [],
+    provideCodeActions: async (doc: ExtensionDocumentSnapshot, line: number) =>
+      this.getLoaded('extensionHost', this.extensionHostRef)?.provideCodeActions(doc, line) ?? [],
   };
 }

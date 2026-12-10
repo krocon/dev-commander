@@ -128,3 +128,34 @@ export interface MarketplaceBackendApi {
 export const MARKETPLACE_BACKEND_API = new InjectionToken<MarketplaceBackendApi | null>(
   'DC_MARKETPLACE_BACKEND_API',
 );
+
+export const MARKETPLACE_PANEL_TABS: readonly {
+  readonly id: MarketplaceTabId;
+  readonly label: string;
+}[] = [
+  { id: 'discover', label: 'Discover' },
+  { id: 'installed', label: 'Installed' },
+  { id: 'updates', label: 'Updates' },
+  { id: 'recommended', label: 'Recommended' },
+  { id: 'devHost', label: 'WASM Host & Registries' },
+];
+
+export const MARKETPLACE_SORT_OPTIONS: readonly {
+  readonly id: MarketplaceSortKind;
+  readonly label: string;
+}[] = [
+  { id: 'relevance', label: 'Relevance' },
+  { id: 'downloads', label: 'Downloads' },
+  { id: 'rating', label: 'Rating' },
+  { id: 'updated', label: 'Recently Updated' },
+];
+
+export const MARKETPLACE_REGISTRY_OPTIONS: readonly {
+  readonly id: MarketplaceRegistryKind | 'all';
+  readonly label: string;
+}[] = [
+  { id: 'all', label: 'All Registries' },
+  { id: 'openVsx', label: 'Open VSX (Declarative VSIX)' },
+  { id: 'devCommander', label: 'Dev Commander' },
+  { id: 'private', label: 'Static / Private' },
+];

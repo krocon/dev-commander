@@ -59,13 +59,15 @@
   <div class="se-workspace">
     @if (isImageActiveBuffer() && !splitEnabled()) {
       <div class="se-pane se-pane-primary">
-        <dc-editor-image-viewer
-          [filePath]="activeBuffer()?.path ?? null"
-          [fileName]="activeBuffer()?.title ?? 'image'"
-          [assetLoader]="imageAssetLoader"
-          [previewLoader]="previewImageLoader"
-          (metricsChange)="onActiveImageMetricsChange($event)"
-        />
+        @defer (on immediate) {
+          <dc-editor-image-viewer
+            [filePath]="activeBuffer()?.path ?? null"
+            [fileName]="activeBuffer()?.title ?? 'image'"
+            [assetLoader]="imageAssetLoader"
+            [previewLoader]="previewImageLoader"
+            (metricsChange)="onActiveImageMetricsChange($event)"
+          />
+        }
       </div>
     } @else if (isSvgActiveBuffer() && svgViewMode() === 'preview') {
       <div class="se-pane se-pane-primary">
@@ -135,13 +137,15 @@
       >
         <div dcSplitFirst class="se-pane se-pane-primary">
           @if (isImageActiveBuffer()) {
-            <dc-editor-image-viewer
-              [filePath]="activeBuffer()?.path ?? null"
-              [fileName]="activeBuffer()?.title ?? 'image'"
-              [assetLoader]="imageAssetLoader"
-              [previewLoader]="previewImageLoader"
-              (metricsChange)="onActiveImageMetricsChange($event)"
-            />
+            @defer (on immediate) {
+              <dc-editor-image-viewer
+                [filePath]="activeBuffer()?.path ?? null"
+                [fileName]="activeBuffer()?.title ?? 'image'"
+                [assetLoader]="imageAssetLoader"
+                [previewLoader]="previewImageLoader"
+                (metricsChange)="onActiveImageMetricsChange($event)"
+              />
+            }
           } @else {
             <dc-editor-primary-pane />
           }

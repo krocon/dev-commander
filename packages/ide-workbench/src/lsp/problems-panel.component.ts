@@ -15,12 +15,14 @@ import {
   px90,
 } from '@guiexpert/table';
 import {
+  DiagnosticSeverity,
   LspCodeAction,
   LspDiagnostic,
   LspServerKind,
   ProblemsScope,
   ProblemsSeverityFilter,
 } from './lsp.models';
+import { ExtensionHostService } from '../extensions/extension-host.service';
 import {
   LspService,
   formatDiagnosticFileName,
@@ -56,16 +58,18 @@ const SEVERITY_CHIPS: readonly SeverityChipDescriptor[] = [
             class="dc-traffic-light"
             role="status"
             aria-live="polite"
-            [attr.data-health]="lsp.inspectionHealth()"
+            [attr.data-health]="combinedHealth()"
             [attr.aria-label]="inspectionSummaryAria()"
           >
             <span class="dc-traffic-dot" aria-hidden="true"></span>
-            @if (lsp.inspectionHealth() === 'clean') {
+            @if (combinedHealth() === 'clean') {
               <span class="dc-traffic-clean">No problems</span>
             } @else {
-              <span class="dc-traffic-metric dc-metric-error">{{ lsp.errorCount() }} E</span>
-              <span class="dc-traffic-metric dc-metric-warning">{{ lsp.warningCount() }} W</span>
-              <span class="dc-traffic-metric dc-metric-info">{{ lsp.infoCount() }} I</span>
+              <span class="dc-traffic-metric dc-metric-error">{{ combinedErrorCount() }} E</span>
+              <span class="dc-traffic-metric dc-metric-warning"
+                >{{ combinedWarningCount() }} W</span
+              >
+              <span class="dc-traffic-metric dc-metric-info">{{ combinedInfoCount() }} I</span>
             }
           </div>
         </div>
@@ -215,7 +219,7 @@ const SEVERITY_CHIPS: readonly SeverityChipDescriptor[] = [
       }
 
       <div class="dc-grid-wrapper">
-        @if (lsp.filteredDiagnostics().length === 0) {
+        @if (combinedDiagnostics().length === 0) {
           <div class="dc-empty-state">
             No diagnostics match the active scope and severity filters.
           </div>
@@ -704,6 +708,7 @@ const SEVERITY_CHIPS: readonly SeverityChipDescriptor[] = [
 })
 export class ProblemsPanelComponent implements OnInit {
   readonly lsp = inject(LspService);
+  readonly extensionHost = inject(ExtensionHostService);
 
   readonly activeFileUri = input<string | null>(null);
   readonly autoInitialize = input<boolean>(true);
@@ -713,16 +718,69 @@ export class ProblemsPanelComponent implements OnInit {
 
   readonly severityChips = SEVERITY_CHIPS;
 
+  readonly extensionDiagnostics = computed<readonly LspDiagnostic[]>(() =>
+    this.extensionHost.diagnostics().map((d) => ({
+      uri: d.filePath,
+      range: {
+        start: { line: d.range.start.line, column: d.range.start.column },
+        end: { line: d.range.end.line, column: d.range.end.column },
+      },
+      severity: (d.severity === 'error' ||
+      d.severity === 'warning' ||
+      d.severity === 'information' ||
+      d.severity === 'hint'
+        ? d.severity
+        : d.severity === 'info'
+          ? 'information'
+          : 'warning') as DiagnosticSeverity,
+      message: d.message,
+      code: d.code ?? undefined,
+      source: d.source || d.extensionId,
+      tags: [],
+    })),
+  );
+
+  readonly combinedDiagnostics = computed<readonly LspDiagnostic[]>(() => [
+    ...this.lsp.filteredDiagnostics(),
+    ...this.extensionDiagnostics(),
+  ]);
+
+  readonly combinedErrorCount = computed(
+    () =>
+      this.lsp.errorCount() +
+      this.extensionDiagnostics().filter((d) => d.severity === 'error').length,
+  );
+
+  readonly combinedWarningCount = computed(
+    () =>
+      this.lsp.warningCount() +
+      this.extensionDiagnostics().filter((d) => d.severity === 'warning').length,
+  );
+
+  readonly combinedInfoCount = computed(
+    () =>
+      this.lsp.infoCount() +
+      this.extensionDiagnostics().filter(
+        (d) => d.severity === 'information' || d.severity === 'hint',
+      ).length,
+  );
+
+  readonly combinedHealth = computed<'clean' | 'warnings' | 'errors'>(() => {
+    if (this.combinedErrorCount() > 0) return 'errors';
+    if (this.combinedWarningCount() > 0) return 'warnings';
+    return 'clean';
+  });
+
   readonly inspectionSummaryAria = computed(() => {
-    const errors = this.lsp.errorCount();
-    const warnings = this.lsp.warningCount();
-    const info = this.lsp.infoCount();
+    const errors = this.combinedErrorCount();
+    const warnings = this.combinedWarningCount();
+    const info = this.combinedInfoCount();
     return `Inspection summary: ${errors} errors, ${warnings} warnings, ${info} info`;
   });
 
   readonly problemsTableOptions: Partial<TableOptions> = this.createRowSelectionOptions(
     (rowIndex) => {
-      const diag = this.lsp.filteredDiagnostics()[rowIndex];
+      const diag = this.combinedDiagnostics()[rowIndex];
       if (diag) {
         void this.lsp.selectDiagnostic(diag);
         this.diagnosticSelected.emit(diag);
@@ -732,7 +790,7 @@ export class ProblemsPanelComponent implements OnInit {
 
   readonly problemsTableModel = computed<TableModelIf>(() => {
     const workspaceRoot = this.lsp.workspaceRoot();
-    const rows = this.lsp.filteredDiagnostics().map((diag) => ({
+    const rows = this.combinedDiagnostics().map((diag) => ({
       severity: formatSeverityLabel(diag.severity).toUpperCase(),
       file: formatDiagnosticFileName(diag.uri),
       location: `${diag.range.start.line}:${diag.range.start.column}`,
@@ -782,13 +840,13 @@ export class ProblemsPanelComponent implements OnInit {
   chipCount(filter: ProblemsSeverityFilter): number {
     switch (filter) {
       case 'all':
-        return this.lsp.totalScopedCount();
+        return this.lsp.totalScopedCount() + this.extensionDiagnostics().length;
       case 'error':
-        return this.lsp.errorCount();
+        return this.combinedErrorCount();
       case 'warning':
-        return this.lsp.warningCount();
+        return this.combinedWarningCount();
       case 'info':
-        return this.lsp.infoCount();
+        return this.combinedInfoCount();
     }
   }
 

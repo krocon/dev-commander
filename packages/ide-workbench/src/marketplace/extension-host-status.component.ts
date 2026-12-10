@@ -25,12 +25,7 @@ import { ExtensionsService } from '../extensions/extensions.service';
       <section class="card" aria-label="Install Unified Extension">
         <div class="card-head">
           <h3 class="card-title">Install Unified Extension (dc-extension.toml / .dc-ext)</h3>
-          <button
-            type="button"
-            class="btn-sm"
-            [disabled]="host.busy()"
-            (click)="refreshAll()"
-          >
+          <button type="button" class="btn-sm" [disabled]="host.busy()" (click)="refreshAll()">
             <dc-icon name="refresh" [size]="12" />
             <span>Refresh Host</span>
           </button>
@@ -82,9 +77,7 @@ import { ExtensionsService } from '../extensions/extensions.service';
                     <span class="meta-pill mono">Fuel: {{ ext.fuelConsumedTotal }}</span>
                   </div>
                   @if (ext.activationEvents.length > 0) {
-                    <div class="muted small">
-                      Triggers: {{ ext.activationEvents.join(', ') }}
-                    </div>
+                    <div class="muted small">Triggers: {{ ext.activationEvents.join(', ') }}</div>
                   }
                   @if (ext.lastError) {
                     <div class="err-text">{{ ext.lastError }}</div>
@@ -426,7 +419,8 @@ export class ExtensionHostStatusComponent {
       }
       const m = preview.manifest;
       const summary: string[] = [];
-      if (m.contributes.commands.length > 0) summary.push(`${m.contributes.commands.length} commands`);
+      if (m.contributes.commands.length > 0)
+        summary.push(`${m.contributes.commands.length} commands`);
       if (m.contributes.languagePacks?.length) {
         summary.push(`${m.contributes.languagePacks.length} language packs`);
       }

@@ -1,41 +1,20 @@
 import { Component, computed, inject, output } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
+import { ExtensionHostStatusComponent } from './extension-host-status.component';
 import {
+  MARKETPLACE_PANEL_TABS,
+  MARKETPLACE_REGISTRY_OPTIONS,
+  MARKETPLACE_SORT_OPTIONS,
   MarketplaceListingItem,
   MarketplaceRegistryKind,
   MarketplaceSortKind,
-  MarketplaceTabId,
 } from './marketplace.models';
 import { MARKETPLACE_CATEGORIES, MarketplaceService } from './marketplace.service';
-
-const MARKETPLACE_TABS: readonly { readonly id: MarketplaceTabId; readonly label: string }[] = [
-  { id: 'discover', label: 'Discover' },
-  { id: 'installed', label: 'Installed' },
-  { id: 'updates', label: 'Updates' },
-  { id: 'recommended', label: 'Recommended' },
-  { id: 'devHost', label: 'Dev Host' },
-];
-
-const SORT_OPTIONS: readonly { readonly id: MarketplaceSortKind; readonly label: string }[] = [
-  { id: 'relevance', label: 'Relevance' },
-  { id: 'downloads', label: 'Downloads' },
-  { id: 'rating', label: 'Rating' },
-  { id: 'updated', label: 'Recently Updated' },
-];
-
-const REGISTRY_OPTIONS: readonly {
-  readonly id: MarketplaceRegistryKind | 'all';
-  readonly label: string;
-}[] = [
-  { id: 'all', label: 'All Registries' },
-  { id: 'openVsx', label: 'Open VSX' },
-  { id: 'devCommander', label: 'Dev Commander' },
-  { id: 'private', label: 'Private' },
-];
+import { VsixCompatibilityBannerComponent } from './vsix-compatibility-banner.component';
 
 @Component({
   selector: 'dc-marketplace-panel',
-  imports: [DcIconComponent],
+  imports: [DcIconComponent, ExtensionHostStatusComponent, VsixCompatibilityBannerComponent],
   host: {
     class: 'dc-marketplace-panel-host',
   },
@@ -123,6 +102,9 @@ const REGISTRY_OPTIONS: readonly {
       >
         @if (marketplace.activeTab() === 'devHost') {
           <div class="dc-devhost">
+            @defer (on immediate) {
+              <dc-extension-host-status />
+            }
             <div class="dc-devhost-bar" role="toolbar" aria-label="Extension sandbox test actions">
               <button type="button" class="dc-btn-primary" (click)="runSampleExtension()">
                 <dc-icon name="play" [size]="13" />
@@ -395,6 +377,13 @@ const REGISTRY_OPTIONS: readonly {
                 </div>
 
                 <p class="dc-summary">{{ item.summary }}</p>
+
+                @if (item.registry === 'openVsx') {
+                  <dc-vsix-compatibility-banner
+                    [packageId]="item.id"
+                    [installed]="isInstalled(item.id)"
+                  />
+                }
 
                 @if (item.recommendedReason) {
                   <div class="dc-meta-note">
@@ -1047,10 +1036,10 @@ export class MarketplacePanelComponent {
   readonly extensionInstalled = output<{ readonly id: string; readonly version: string }>();
   readonly sampleCommandRegistered = output<string>();
 
-  readonly tabs = MARKETPLACE_TABS;
+  readonly tabs = MARKETPLACE_PANEL_TABS;
   readonly categories = MARKETPLACE_CATEGORIES;
-  readonly sortOptions = SORT_OPTIONS;
-  readonly registryOptions = REGISTRY_OPTIONS;
+  readonly sortOptions = MARKETPLACE_SORT_OPTIONS;
+  readonly registryOptions = MARKETPLACE_REGISTRY_OPTIONS;
 
   readonly selectedPermissions = computed(() => {
     const item = this.marketplace.selectedListing();

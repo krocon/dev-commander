@@ -49,12 +49,14 @@ import { SUPER_EDITOR_HOST } from './editor-host.token';
     </div>
     <div class="se-pane-body">
       @if (se.isImageSecondaryBuffer()) {
-        <dc-editor-image-viewer
-          [filePath]="se.secondaryBuffer()?.path ?? null"
-          [fileName]="se.secondaryBuffer()?.title ?? 'image'"
-          [assetLoader]="se.imageAssetLoader"
-          [previewLoader]="se.previewImageLoader"
-        />
+        @defer (on immediate) {
+          <dc-editor-image-viewer
+            [filePath]="se.secondaryBuffer()?.path ?? null"
+            [fileName]="se.secondaryBuffer()?.title ?? 'image'"
+            [assetLoader]="se.imageAssetLoader"
+            [previewLoader]="se.previewImageLoader"
+          />
+        }
       } @else {
         <div class="se-viewport-column">
           <div

@@ -71,8 +71,36 @@ fn check_local_workspace_trusted(workspace_root: Option<&str>, state: &BackendSt
 }
 
 // ---------------------------------------------------------------------------
-// 1. Unified Extension Install & Per-Workspace Disable
+// 1. Unified Extension Preview, Install, Uninstall & Per-Workspace Disable
 // ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn ext_preview_local_folder(folder_path: String) -> DcResult<dc_ext::InstalledExtension> {
+    let path = PathBuf::from(folder_path);
+    tokio::task::spawn_blocking(move || {
+        dc_ext::load_unified_extension_from_dir(&path, dc_ext::ExtensionSource::LocalDev, true)
+    })
+    .await
+    .map_err(join_err)
+}
+
+#[tauri::command]
+pub async fn ext_uninstall_extension(
+    extension_id: String,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
+) -> DcResult<bool> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
+    let cfg = app_config_dir();
+    let host = Arc::clone(&state.extension_host);
+    tokio::task::spawn_blocking(move || {
+        let removed = dc_ext::uninstall_unified_extension(&cfg, &extension_id, Some(&host))?;
+        let _ = sync_language_packs_into_registry(&cfg);
+        Ok(removed)
+    })
+    .await
+    .map_err(join_err)?
+}
 
 #[tauri::command]
 pub async fn ext_install_unified(

@@ -29,6 +29,8 @@
     "./http-client": "./src/entrypoints/http-client.ts",
     "./http-client-service": "./src/entrypoints/http-client-service.ts",
     "./extensions": "./src/entrypoints/extensions.ts",
+    "./extension-dialogs": "./src/entrypoints/extension-dialogs.ts",
+    "./extension-host-service": "./src/entrypoints/extension-host-service.ts",
     "./productivity": "./src/entrypoints/productivity.ts",
     "./productivity-service": "./src/entrypoints/productivity-service.ts",
     "./services-panel": "./src/entrypoints/services-panel.ts",

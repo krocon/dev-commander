@@ -1,6 +1,8 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import type { ThemeMode } from '@dev-commander/ui-kit';
-import { getExtensionPermissionMeta } from './extension-host.models';
+import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
+import { getExtensionPermissionMeta } from './extension-permissions.meta';
+import type { ExtensionHostService } from './extension-host.service';
 import {
   EXTENSIONS_BACKEND_API,
   ExtensionContributes,
@@ -1768,6 +1770,7 @@ export class BrowserExtensionsFake implements ExtensionsBackendApi {
 @Injectable({ providedIn: 'root' })
 export class ExtensionsService {
   private readonly injectedApi = inject(EXTENSIONS_BACKEND_API, { optional: true });
+  private readonly serviceRegistry = inject(WorkbenchServiceRegistry, { optional: true });
   private readonly api: ExtensionsBackendApi = this.injectedApi ?? new BrowserExtensionsFake();
 
   readonly usingBrowserFake = signal<boolean>(this.injectedApi === null);
@@ -1898,6 +1901,7 @@ export class ExtensionsService {
         this.activeProfileId(),
       );
       this.extensions.set(updated);
+      void this.serviceRegistry?.get<ExtensionHostService>('extensionHost')?.refreshSnapshot();
       const target = updated.find((e) => e.manifest.id === extensionId) ?? null;
       this.statusMessage.set(
         `${current.manifest.name} ${nextEnabled ? 'enabled' : 'disabled'} for profile "${this.activeProfileId()}".`,
@@ -1975,6 +1979,7 @@ export class ExtensionsService {
       const list = await this.api.uninstallExtension(extensionId, this.activeProfileId());
       this.extensions.set(list);
       this.ensureSelection(list);
+      void this.serviceRegistry?.get<ExtensionHostService>('extensionHost')?.refreshSnapshot();
       this.statusMessage.set(`Uninstalled extension "${extensionId}".`);
       return true;
     } catch (err) {

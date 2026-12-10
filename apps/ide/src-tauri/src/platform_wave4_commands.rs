@@ -17,9 +17,8 @@ use dc_ext::{
     MarketplaceSearchQuery, MarketplaceSearchResult, MigrationImportReport, OpenVsxClient,
     OpenVsxExtensionDetails, SAMPLE_TODO_LENS_WAT, SandboxHostState, SandboxLimits,
     SandboxedExtensionHost, VsixInstallRequest, install_extension_from_dir,
-    list_installed_marketplace_locks, load_unified_extension_from_dir,
-    pin_installed_marketplace_package, run_migration_import, run_wasm_security_probe,
-    uninstall_marketplace_package, uninstall_unified_extension,
+    list_installed_marketplace_locks, pin_installed_marketplace_package, run_migration_import,
+    run_wasm_security_probe, uninstall_marketplace_package,
 };
 use dc_k8s::{
     ActiveK8sPortForward, HelmReleaseInfo, K8sActionResult, K8sPodInfo, K8sResourceKind,
@@ -253,16 +252,6 @@ pub async fn marketplace_run_wasm_security_probe(
 }
 
 #[tauri::command]
-pub async fn ext_preview_local_folder(folder_path: String) -> DcResult<InstalledExtension> {
-    let path = PathBuf::from(folder_path);
-    tokio::task::spawn_blocking(move || {
-        load_unified_extension_from_dir(&path, dc_ext::ExtensionSource::LocalDev, true)
-    })
-    .await
-    .map_err(join_err)
-}
-
-#[tauri::command]
 pub async fn ext_install_from_folder(
     folder_path: String,
     workspace_root: Option<String>,
@@ -275,24 +264,6 @@ pub async fn ext_install_from_folder(
     tokio::task::spawn_blocking(move || install_extension_from_dir(&source, &global_dir))
         .await
         .map_err(join_err)?
-}
-
-#[tauri::command]
-pub async fn ext_uninstall_extension(
-    extension_id: String,
-    workspace_root: Option<String>,
-    state: tauri::State<'_, BackendState>,
-) -> DcResult<bool> {
-    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
-    let cfg = app_config_dir();
-    let host = Arc::clone(&state.extension_host);
-    tokio::task::spawn_blocking(move || {
-        let removed = uninstall_unified_extension(&cfg, &extension_id, Some(&host))?;
-        let _ = dc_ext::sync_language_packs_into_registry(&cfg);
-        Ok(removed)
-    })
-    .await
-    .map_err(join_err)?
 }
 
 #[tauri::command]

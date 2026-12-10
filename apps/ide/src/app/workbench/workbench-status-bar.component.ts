@@ -67,6 +67,19 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         }
       </div>
       <div class="status-right">
+        @for (extStatus of wb.extensionHostService.statusBarItems(); track extStatus.id) {
+          <button
+            type="button"
+            class="status-pill status-pill-active"
+            [attr.data-ext-status-id]="extStatus.id"
+            [attr.aria-label]="extStatus.text"
+            [dcTooltip]="extStatus.tooltip ?? extStatus.text"
+            (click)="wb.onExtensionStatusBarClick(extStatus)"
+          >
+            <dc-icon name="puzzle" [size]="11" />
+            <span>{{ extStatus.text }}</span>
+          </button>
+        }
         @if (wb.securityService.hasLiveTelemetry()) {
           <button
             type="button"

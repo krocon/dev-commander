@@ -3,6 +3,7 @@ import {
   InlineAiPromptComponent,
   McpApprovalElicitationModalsComponent,
 } from '@dev-commander/ide-workbench/ai';
+import { ExtensionInstallDialogComponent } from '@dev-commander/ide-workbench/extension-dialogs';
 import { FrameworkGeneratorComponent } from '@dev-commander/ide-workbench/frameworks';
 import { LocalHistoryDialogComponent } from '@dev-commander/ide-workbench/local-history';
 import { WorkspaceEditPreviewModalComponent } from '@dev-commander/ide-workbench/lsp';
@@ -33,6 +34,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     CopyPathDialogComponent,
     CreateGistDialogComponent,
     DcIconComponent,
+    ExtensionInstallDialogComponent,
     FrameworkGeneratorComponent,
     InlineAiPromptComponent,
     LocalHistoryDialogComponent,
@@ -117,6 +119,12 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     @if (wb.remoteFolderPickerOpen() || wb.remoteReconnectDialogOpen()) {
       @defer (when wb.remoteFolderPickerOpen() || wb.remoteReconnectDialogOpen()) {
         <dc-workbench-remote-dialogs />
+      }
+    }
+
+    @if (wb.extensionHostService.pendingInstallApproval() !== null) {
+      @defer (when wb.extensionHostService.pendingInstallApproval() !== null) {
+        <dc-extension-install-dialog />
       }
     }
 
