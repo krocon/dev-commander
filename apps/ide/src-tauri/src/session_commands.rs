@@ -15,7 +15,7 @@ use crate::commands::{BackendState, app_config_dir};
 use crate::trust::{is_workspace_trusted, require_trusted_workspace_or_active};
 use dc_acp::{
     AcpEvent, AcpHost, AcpPermissionDecision, AcpPermissionRequestDto, AcpSessionLaunchConfig,
-    HostFuture, discover_agents, load_user_registry_settings,
+    HostFuture, discover_agents_with_trust, load_user_registry_settings,
 };
 use dc_ai::{
     AgentBudgetDecision, AgentEvent, AgentLoopV2Context, AgentLoopV2Request, AgentPlanDecision,
@@ -1305,7 +1305,8 @@ async fn spawn_acp_background_task(
             let remote_cache_ref = Arc::clone(&remote_cache);
 
             let resolved = tokio::task::spawn_blocking(move || {
-                let agents = discover_agents(&cfg_clone, Some(&ws_for_disc))?;
+                let trusted = is_workspace_trusted(&ws_for_disc);
+                let agents = discover_agents_with_trust(&cfg_clone, Some(&ws_for_disc), trusted)?;
                 let user_settings = load_user_registry_settings(&cfg_clone)?;
                 let mcp_servers = load_mcp_servers(&cfg_clone).unwrap_or_default();
                 let desc =

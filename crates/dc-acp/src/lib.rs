@@ -26,8 +26,8 @@ pub use models::{
 };
 pub use process::{AcpChildProcess, StderrRingBuffer};
 pub use registry::{
-    ACP_CONFIG_FILE_NAME, detect_builtin_agents, discover_agents, fetch_public_registry,
-    find_executable_in_path, list_extension_acp_agents, load_project_agents,
+    ACP_CONFIG_FILE_NAME, detect_builtin_agents, discover_agents, discover_agents_with_trust,
+    fetch_public_registry, find_executable_in_path, list_extension_acp_agents, load_project_agents,
     load_user_registry_settings, parse_public_registry_json, resolve_command_path,
     resolve_command_path_in_workspace, save_user_registry_settings, sync_extension_acp_agents,
     validate_https_registry_url, validate_registry_settings,

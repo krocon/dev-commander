@@ -187,6 +187,16 @@ pub fn discover_agents(
     config_dir: &Path,
     workspace_root: Option<&Path>,
 ) -> DcResult<Vec<AcpAgentDescriptor>> {
+    discover_agents_with_trust(config_dir, workspace_root, true)
+}
+
+/// Trust-aware variant of [`discover_agents`]: only includes extension-contributed ACP agents
+/// when `workspace_trusted` is `true` (fail-closed in Restricted Mode).
+pub fn discover_agents_with_trust(
+    config_dir: &Path,
+    workspace_root: Option<&Path>,
+    workspace_trusted: bool,
+) -> DcResult<Vec<AcpAgentDescriptor>> {
     let mut out = Vec::new();
 
     // 1. Project-local `.dc/acp.json` agents first (highest visibility for workspace configs)
@@ -220,9 +230,11 @@ pub fn discover_agents(
     }
 
     // 3. Extension-contributed ACP agents (trusted mode only)
-    for ext_agent in list_extension_acp_agents() {
-        if !out.iter().any(|a| a.id == ext_agent.id) {
-            out.push(ext_agent);
+    if workspace_trusted {
+        for ext_agent in list_extension_acp_agents() {
+            if !out.iter().any(|a| a.id == ext_agent.id) {
+                out.push(ext_agent);
+            }
         }
     }
 

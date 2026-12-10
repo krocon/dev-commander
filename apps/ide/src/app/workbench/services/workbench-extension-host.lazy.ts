@@ -63,18 +63,81 @@ export async function syncAndAnalyzeActiveExtDoc(wb: WorkbenchHost): Promise<voi
   }
 }
 
-function resolveEditTargetPath(wsRoot: string, rawPath: string): string {
-  const trimmed = rawPath.trim();
-  if (
-    !trimmed ||
-    trimmed.startsWith('file://') ||
-    trimmed.startsWith('/') ||
-    /^[A-Za-z]:[\\/]/.test(trimmed)
-  ) {
-    return trimmed;
+const PROTECTED_WORKSPACE_SEGMENTS = new Set([
+  '.dc',
+  '.dev-commander',
+  '.git',
+  '.dcaiignore',
+  '.aiignore',
+]);
+
+function normalizePathForCompare(p: string): string {
+  const norm = p.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (norm.startsWith('/private/var/')) {
+    return norm.slice('/private'.length);
   }
-  const base = wsRoot.replace(/[\\/]+$/, '');
-  return base ? `${base}/${trimmed.replace(/^\.\/+/, '')}` : trimmed;
+  if (norm.startsWith('/private/tmp/')) {
+    return norm.slice('/private'.length);
+  }
+  return norm;
+}
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveExtensionEditTargetPath(wsRoot: string, rawPath: string): string | null {
+  if (hasControlChars(rawPath)) {
+    return null;
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('%')) {
+    return null;
+  }
+
+  const hasWinDrive = /^[A-Za-z]:[\\/]/.test(trimmed);
+  const colonCheck = hasWinDrive ? trimmed.slice(2) : trimmed;
+  if (trimmed.includes('://') || colonCheck.includes(':')) {
+    return null;
+  }
+
+  const normPath = trimmed.replace(/\\/g, '/');
+  const rawSegments = normPath.split('/').filter((seg) => seg.length > 0 && seg !== '.');
+  for (const seg of rawSegments) {
+    if (seg === '..' || PROTECTED_WORKSPACE_SEGMENTS.has(seg.toLowerCase())) {
+      return null;
+    }
+  }
+
+  const base = wsRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!base) {
+    return null;
+  }
+
+  const isAbsolute = normPath.startsWith('/') || hasWinDrive;
+  if (isAbsolute) {
+    const cmpBase = normalizePathForCompare(base);
+    const cmpTarget = normalizePathForCompare(normPath);
+    if (cmpTarget === cmpBase || !cmpTarget.startsWith(`${cmpBase}/`)) {
+      return null;
+    }
+    const rel = cmpTarget.slice(cmpBase.length + 1);
+    for (const seg of rel.split('/').filter((s) => s.length > 0 && s !== '.')) {
+      if (seg === '..' || PROTECTED_WORKSPACE_SEGMENTS.has(seg.toLowerCase())) {
+        return null;
+      }
+    }
+    return `${base}/${rel}`;
+  }
+
+  const cleanRel = rawSegments.join('/');
+  return cleanRel ? `${base}/${cleanRel}` : null;
 }
 
 export async function applyProposedExtensionEdits(
@@ -97,7 +160,7 @@ export async function applyProposedExtensionEdits(
   > = {};
 
   for (const edit of edits) {
-    const target = resolveEditTargetPath(wsRoot, edit.filePath || activeFallback);
+    const target = resolveExtensionEditTargetPath(wsRoot, edit.filePath || activeFallback);
     if (!target) {
       continue;
     }

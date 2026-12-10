@@ -69,6 +69,38 @@ export async function collectExtensionHover(
   };
 }
 
+function isSafeCodeActionEditPath(rawPath: string): boolean {
+  for (let i = 0; i < rawPath.length; i += 1) {
+    const c = rawPath.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) {
+      return false;
+    }
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('%') || trimmed.includes('://')) {
+    return false;
+  }
+  const hasWinDrive = /^[A-Za-z]:[\\/]/.test(trimmed);
+  if ((hasWinDrive ? trimmed.slice(2) : trimmed).includes(':')) {
+    return false;
+  }
+  const segs = trimmed.replace(/\\/g, '/').split('/');
+  for (const seg of segs) {
+    const low = seg.toLowerCase();
+    if (
+      seg === '..' ||
+      low === '.dc' ||
+      low === '.dev-commander' ||
+      low === '.git' ||
+      low === '.dcaiignore' ||
+      low === '.aiignore'
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function collectExtensionCodeActions(
   extHost: ExtensionIntelligenceHost | null,
   text: string,
@@ -93,7 +125,10 @@ export async function collectExtensionCodeActions(
       }[]
     > = {};
     for (const e of act.edits) {
-      const target = e.filePath || filePath;
+      const target = (e.filePath || filePath).trim();
+      if (!isSafeCodeActionEditPath(target)) {
+        continue;
+      }
       if (!changes[target]) {
         changes[target] = [];
       }
@@ -107,7 +142,7 @@ export async function collectExtensionCodeActions(
       id: `ext.${act.extensionId}.${idx}`,
       title: act.title,
       category: act.kind.startsWith('refactor') ? 'refactor' : 'quickfix',
-      workspaceEdit: act.edits.length > 0 ? { label: act.title, changes } : undefined,
+      workspaceEdit: Object.keys(changes).length > 0 ? { label: act.title, changes } : undefined,
     };
   });
 }

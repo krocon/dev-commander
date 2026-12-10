@@ -410,14 +410,25 @@ pub fn list_adapter_registry(
     workspace_root: &Path,
     adapters_dir: Option<&Path>,
 ) -> DcResult<Vec<DebugAdapterRegistryStatus>> {
+    list_adapter_registry_for_trust(workspace_root, adapters_dir, true)
+}
+
+/// Trust-aware variant of [`list_adapter_registry`]: excludes extension-contributed DAP adapters
+/// when `include_extensions` is `false` (Restricted Mode / untrusted workspace).
+pub fn list_adapter_registry_for_trust(
+    workspace_root: &Path,
+    adapters_dir: Option<&Path>,
+    include_extensions: bool,
+) -> DcResult<Vec<DebugAdapterRegistryStatus>> {
     let path_env = std::env::var_os("PATH");
     let ext_dirs = default_extension_search_dirs();
-    list_adapter_registry_with_env(
+    list_adapter_registry_with_env_and_trust(
         workspace_root,
         adapters_dir,
         path_env.as_deref(),
         &ext_dirs,
         current_target_platform(),
+        include_extensions,
     )
 }
 
@@ -428,6 +439,25 @@ pub fn list_adapter_registry_with_env(
     path_env: Option<&OsStr>,
     extension_dirs: &[PathBuf],
     platform: &str,
+) -> DcResult<Vec<DebugAdapterRegistryStatus>> {
+    list_adapter_registry_with_env_and_trust(
+        workspace_root,
+        adapters_dir,
+        path_env,
+        extension_dirs,
+        platform,
+        true,
+    )
+}
+
+/// Deterministic trust-aware variant of [`list_adapter_registry_with_env`].
+pub fn list_adapter_registry_with_env_and_trust(
+    workspace_root: &Path,
+    adapters_dir: Option<&Path>,
+    path_env: Option<&OsStr>,
+    extension_dirs: &[PathBuf],
+    platform: &str,
+    include_extensions: bool,
 ) -> DcResult<Vec<DebugAdapterRegistryStatus>> {
     let manifest = builtin_adapter_manifest()?;
     let detected =
@@ -492,51 +522,53 @@ pub fn list_adapter_registry_with_env(
         });
     }
 
-    for ext in list_extension_debug_adapters() {
-        if statuses.iter().any(|s| s.id == ext.id) {
-            continue;
-        }
-        let cmd_path = PathBuf::from(&ext.command);
-        let resolved = if cmd_path.is_file() {
-            Some(cmd_path)
-        } else {
-            path_env.and_then(|p| find_executable_in_path(p, &ext.command))
-        };
-        let installed = resolved.is_some();
-        let resolved_command = resolved.map(|p| {
-            if ext.args.is_empty() {
-                p.to_string_lossy().into_owned()
-            } else {
-                format!("{} {}", p.display(), ext.args.join(" "))
+    if include_extensions {
+        for ext in list_extension_debug_adapters() {
+            if statuses.iter().any(|s| s.id == ext.id) {
+                continue;
             }
-        });
-        let kind = DebugAdapterKind::from_launch_type(&ext.adapter_type)
-            .unwrap_or(DebugAdapterKind::LldbDap);
-        statuses.push(DebugAdapterRegistryStatus {
-            id: ext.id.clone(),
-            display_name: ext.display_name.clone(),
-            adapter_kinds: vec![kind],
-            languages: ext.languages.clone(),
-            version: "extension".to_string(),
-            installed_version: installed.then(|| "extension".to_string()),
-            license: "Extension".to_string(),
-            homepage: String::new(),
-            description: format!("Contributed by extension '{}'", ext.extension_id),
-            transport: AdapterTransportKind::Stdio,
-            installed,
-            managed_by_ide: false,
-            supports_auto_install: ext.download_url.is_some() && ext.download_sha256.is_some(),
-            download_url: ext.download_url,
-            download_sha256: ext.download_sha256,
-            requires_runtime: None,
-            runtime_available: true,
-            source: installed.then_some(AdapterDiscoverySource::VsCodeExtension),
-            resolved_command,
-            install_hint: format!(
-                "Provided by extension '{}' (command: {})",
-                ext.extension_id, ext.command
-            ),
-        });
+            let cmd_path = PathBuf::from(&ext.command);
+            let resolved = if cmd_path.is_file() {
+                Some(cmd_path)
+            } else {
+                path_env.and_then(|p| find_executable_in_path(p, &ext.command))
+            };
+            let installed = resolved.is_some();
+            let resolved_command = resolved.map(|p| {
+                if ext.args.is_empty() {
+                    p.to_string_lossy().into_owned()
+                } else {
+                    format!("{} {}", p.display(), ext.args.join(" "))
+                }
+            });
+            let kind = DebugAdapterKind::from_launch_type(&ext.adapter_type)
+                .unwrap_or(DebugAdapterKind::LldbDap);
+            statuses.push(DebugAdapterRegistryStatus {
+                id: ext.id.clone(),
+                display_name: ext.display_name.clone(),
+                adapter_kinds: vec![kind],
+                languages: ext.languages.clone(),
+                version: "extension".to_string(),
+                installed_version: installed.then(|| "extension".to_string()),
+                license: "Extension".to_string(),
+                homepage: String::new(),
+                description: format!("Contributed by extension '{}'", ext.extension_id),
+                transport: AdapterTransportKind::Stdio,
+                installed,
+                managed_by_ide: false,
+                supports_auto_install: ext.download_url.is_some() && ext.download_sha256.is_some(),
+                download_url: ext.download_url,
+                download_sha256: ext.download_sha256,
+                requires_runtime: None,
+                runtime_available: true,
+                source: installed.then_some(AdapterDiscoverySource::VsCodeExtension),
+                resolved_command,
+                install_hint: format!(
+                    "Provided by extension '{}' (command: {})",
+                    ext.extension_id, ext.command
+                ),
+            });
+        }
     }
 
     Ok(statuses)

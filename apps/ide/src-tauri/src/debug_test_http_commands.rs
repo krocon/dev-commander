@@ -11,7 +11,8 @@ use dc_debug::{
     VariableExpansionContext, WatchEvaluationResult, ZeroConfigLaunchRequest,
     build_zero_config_launch, default_extension_search_dirs,
     detect_debug_adapters_with_adapters_dir, expand_launch_configuration, extract_inline_values,
-    list_adapter_registry, resolve_cargo_launch_executable, resolve_java_debug_plugin_jar,
+    list_adapter_registry_for_trust, resolve_cargo_launch_executable,
+    resolve_java_debug_plugin_jar,
 };
 use dc_http::{
     HISTORY_FILE_NAME, HttpEnvConfig, HttpHistoryStore, current_iso8601_utc, load_env_config,
@@ -179,9 +180,79 @@ pub async fn debug_list_adapter_registry(
         .or_else(|| state.active_workspace_root())
         .unwrap_or_else(|| PathBuf::from("."));
     let adapters_dir = debug_adapters_dir();
-    tokio::task::spawn_blocking(move || list_adapter_registry(&root, Some(&adapters_dir)))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        let trusted = crate::trust::is_workspace_trusted(&root);
+        list_adapter_registry_for_trust(&root, Some(&adapters_dir), trusted)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+/// Resolves the [`DebugAdapterKind`] for a launch configuration, supporting both built-in
+/// launch types and extension-contributed DAP adapters (by `id` or `adapter_type`).
+pub(crate) fn resolve_launch_adapter_kind(
+    config: &LaunchConfiguration,
+    trusted: bool,
+) -> Option<DebugAdapterKind> {
+    if let Some(kind) = config.try_adapter_kind() {
+        return Some(kind);
+    }
+    if !trusted {
+        return None;
+    }
+    dc_debug::list_extension_debug_adapters()
+        .into_iter()
+        .find(|ext| {
+            ext.id.eq_ignore_ascii_case(&config.r#type)
+                || ext.adapter_type.eq_ignore_ascii_case(&config.r#type)
+        })
+        .map(|ext| {
+            DebugAdapterKind::from_launch_type(&ext.adapter_type)
+                .unwrap_or(DebugAdapterKind::LldbDap)
+        })
+}
+
+/// Resolves an available [`dc_debug::DetectedDebugAdapter`] for `debug_start_session`, including
+/// extension-contributed DAP adapters ONLY when `trusted` is `true`.
+pub(crate) fn resolve_launch_debug_adapter_with_env(
+    root: &Path,
+    adapters_dir: Option<&Path>,
+    launch_type: &str,
+    adapter_kind: DebugAdapterKind,
+    trusted: bool,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Option<dc_debug::DetectedDebugAdapter> {
+    let mut detected = detect_debug_adapters_with_adapters_dir(root, adapters_dir);
+    if trusted {
+        for ext in dc_debug::list_extension_detected_debug_adapters(path_env) {
+            if !detected.iter().any(|a| a.adapter_id == ext.adapter_id) {
+                detected.push(ext);
+            }
+        }
+    }
+    detected
+        .iter()
+        .find(|a| {
+            a.available
+                && a.adapter_id
+                    .as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(launch_type))
+        })
+        .or_else(|| {
+            detected
+                .iter()
+                .find(|a| a.kind == adapter_kind && a.available)
+        })
+        .or_else(|| {
+            if adapter_kind == DebugAdapterKind::CodeLldb {
+                detected
+                    .iter()
+                    .find(|a| a.kind == DebugAdapterKind::LldbDap && a.available)
+            } else {
+                None
+            }
+        })
+        .cloned()
 }
 
 #[tauri::command]
@@ -328,7 +399,7 @@ pub async fn debug_start_session(
         .or_else(|| state.active_workspace_root())
         .unwrap_or_default();
 
-    let adapter_kind = match config.try_adapter_kind() {
+    let adapter_kind = match resolve_launch_adapter_kind(&config, true) {
         Some(DebugAdapterKind::Mock) => {
             return Err(DcError::new(
                 DcErrorCode::InvalidInput,
@@ -340,7 +411,7 @@ pub async fn debug_start_session(
             return Err(DcError::new(
                 DcErrorCode::InvalidInput,
                 format!(
-                    "Unsupported debug adapter type '{}'. Use 'pwa-node'/'node', 'chrome', 'debugpy'/'python', 'lldb'/'codelldb', 'lldb-dap', 'gdb', 'go', or 'java'.",
+                    "Unsupported debug adapter type '{}'. Use 'pwa-node'/'node', 'chrome', 'debugpy'/'python', 'lldb'/'codelldb', 'lldb-dap', 'gdb', 'go', 'java', or an installed extension DAP adapter.",
                     config.r#type
                 ),
             ));
@@ -456,25 +527,20 @@ pub async fn debug_start_session(
     } else {
         let root_for_detect = root.clone();
         let adapters_dir = debug_adapters_dir();
-        let detected = tokio::task::spawn_blocking(move || {
-            detect_debug_adapters_with_adapters_dir(&root_for_detect, Some(&adapters_dir))
+        let launch_type = expanded.r#type.clone();
+        let matching = tokio::task::spawn_blocking(move || {
+            let path_env = std::env::var_os("PATH");
+            resolve_launch_debug_adapter_with_env(
+                &root_for_detect,
+                Some(&adapters_dir),
+                &launch_type,
+                adapter_kind,
+                true,
+                path_env.as_deref(),
+            )
         })
         .await
         .map_err(join_err)?;
-
-        let matching = detected
-            .iter()
-            .find(|a| a.kind == adapter_kind && a.available)
-            .or_else(|| {
-                if adapter_kind == DebugAdapterKind::CodeLldb {
-                    detected
-                        .iter()
-                        .find(|a| a.kind == DebugAdapterKind::LldbDap && a.available)
-                } else {
-                    None
-                }
-            })
-            .cloned();
 
         let Some(adapter) = matching else {
             return Err(DcError::new(

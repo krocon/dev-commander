@@ -59,11 +59,14 @@ pub async fn debug_detect_adapters(
         .unwrap_or_else(|| PathBuf::from("."));
     let adapters_dir = crate::debug_test_http_commands::debug_adapters_dir();
     tokio::task::spawn_blocking(move || {
+        let trusted = crate::trust::is_workspace_trusted(&root);
         let mut adapters = detect_debug_adapters_with_adapters_dir(&root, Some(&adapters_dir));
-        let path_env = std::env::var_os("PATH");
-        for ext in dc_debug::list_extension_detected_debug_adapters(path_env.as_deref()) {
-            if !adapters.iter().any(|a| a.adapter_id == ext.adapter_id) {
-                adapters.push(ext);
+        if trusted {
+            let path_env = std::env::var_os("PATH");
+            for ext in dc_debug::list_extension_detected_debug_adapters(path_env.as_deref()) {
+                if !adapters.iter().any(|a| a.adapter_id == ext.adapter_id) {
+                    adapters.push(ext);
+                }
             }
         }
         Ok(adapters)

@@ -10,8 +10,8 @@ use dc_acp::{
     AcpAgentDescriptor, AcpConfigOption, AcpEvent, AcpHost, AcpPermissionDecision,
     AcpPermissionRequestDto, AcpPromptAttachment, AcpPromptTurnResult, AcpRegistrySettings,
     AcpSessionInfo, AcpSessionLaunchConfig, AcpStartSessionRequest, HostFuture,
-    IdeMcpServerEndpoint, discover_agents, fetch_public_registry, load_user_registry_settings,
-    save_user_registry_settings,
+    IdeMcpServerEndpoint, discover_agents_with_trust, fetch_public_registry,
+    load_user_registry_settings, save_user_registry_settings,
 };
 use dc_ai::load_mcp_servers;
 use dc_core::{DcError, DcErrorCode, DcResult};
@@ -209,9 +209,12 @@ pub async fn acp_list_agents(
         .map(PathBuf::from)
         .or_else(|| state.active_workspace_root());
 
-    tokio::task::spawn_blocking(move || discover_agents(&cfg_dir, effective_ws.as_deref()))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::IoError, err.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        let trusted = effective_ws.as_deref().is_some_and(is_workspace_trusted);
+        discover_agents_with_trust(&cfg_dir, effective_ws.as_deref(), trusted)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::IoError, err.to_string()))?
 }
 
 #[tauri::command]
@@ -303,7 +306,8 @@ pub async fn acp_start_session(
                 &ws_for_io,
             ));
         }
-        let agents = discover_agents(&cfg_dir, Some(&ws_for_io))?;
+        let trusted = is_workspace_trusted(&ws_for_io);
+        let agents = discover_agents_with_trust(&cfg_dir, Some(&ws_for_io), trusted)?;
         let user_settings = load_user_registry_settings(&cfg_dir)?;
         let mcp_servers = load_mcp_servers(&cfg_dir).unwrap_or_default();
         Ok::<_, DcError>((agents, user_settings, mcp_servers))

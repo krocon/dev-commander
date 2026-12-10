@@ -84,7 +84,8 @@ pub use registry::{
     DebugAdapterRegistryStatus, ExtensionDebugAdapterEntry, InstalledAdaptersLockFile,
     InstalledDebugAdapterLock, builtin_adapter_manifest, current_target_platform,
     find_ide_managed_adapter, find_manifest_entry, installed_lockfile_path, list_adapter_registry,
-    list_adapter_registry_with_env, list_extension_debug_adapters,
+    list_adapter_registry_for_trust, list_adapter_registry_with_env,
+    list_adapter_registry_with_env_and_trust, list_extension_debug_adapters,
     list_extension_detected_debug_adapters, load_installed_adapters_lock,
     resolve_java_debug_plugin_jar, save_installed_adapters_lock, sync_extension_debug_adapters,
 };
