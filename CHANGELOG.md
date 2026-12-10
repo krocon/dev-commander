@@ -2,25 +2,34 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
-## [1.0.0] - 2026-12-07
+## [1.0.0] - 2026-12-10
 
-First major cross-platform release of **Dev Commander** — a fast, native IDE and standalone developer-tools suite built on **Tauri 2**, **Rust**, **Angular 22 (zoneless)**, **GuiExpert Table**, and a Rust-powered **Super-Editor**.
+First beta-ready cross-platform release of **Dev Commander** - a native AI agent workbench and software development IDE built on **Tauri 2**, **Rust (Edition 2024)**, **Angular 22 (zoneless)**, **GuiExpert Table**, and a Rust-backed **Super-Editor** (`crates/dc-editor-core`).
 
-### Highlights
+### Highlights (Roadmap Waves A-D & Code Completion, Prompts 001-030)
 
-- **Flagship Desktop IDE + 4 Standalone Apps + `dc` CLI**:
-  - **Dev Commander IDE** (`macos` Universal `.dmg`, `windows` `.msi`/`.exe`, `linux` `.AppImage`/`.deb`/`.rpm`)
-  - Standalone apps: **Super-Editor**, **File-Compare** (2-way diff, 3-way merge, directory compare), **Git-Browser** (Metro commit graph, branches, staging, worktrees, stash, blame, history), and **Shell Console** (multi-tab cross-platform PTY terminal)
-  - **`dc` CLI** (`dc --version`, workspace/file/diff/merge launcher)
-- **WebStorm-Grade Code Completion Across TypeScript, JavaScript, Rust, Python & Java**:
-  - Full **LSP 3.17** completion protocol (`InsertReplaceEdit`, `completionItem/resolve`, `CompletionContext`, `triggerCharacters`, `$/cancelRequest`) with synchronous `didChange` flush before completion queries
-  - Auto-popup as you type, sub-16 ms live filtering, persistent frecency ranking (`1.97 ms` for 2,000 candidates in release builds), `Enter` (Insert) vs. `Tab` (Replace), atomic `additionalTextEdits` auto-imports (single Undo), match highlighting, and sanitized Markdown documentation pane
-  - Full LSP/TextMate **Snippet Tabstop Engine** (`$1`, `${1:default}`, `${1|a,b|}`, mirrored tabstops, variables), **Live Templates** registry, **Emmet** in popup, and Tree-sitter AST **Postfix Completion**
-  - **Smart Type-Matching Completion** (`Ctrl+Shift+Space`), **Complete Current Statement** (`Cmd/Ctrl+Shift+Enter`), **Hippie / Cyclic Expand Word** (`Alt+/`), and workspace-confined **Import/Path Completion** (`tsconfig.json` `paths` support)
-  - **Python** (`tree-sitter-python`, `basedpyright`/`pyright`/`ruff` LSP, `.venv`/Poetry/PDM/uv/Conda discovery behind Workspace Trust, 14 postfix & 8 live templates)
-  - **Java** (`tree-sitter-java`, Eclipse `jdtls` LSP, JDK 17+ & Maven/Gradle discovery with isolated SHA-256 `-data` workspace caching & Workspace Trust gate, read-only `jdt://` classfiles, Javadoc tags, 19+ postfix & live templates)
-  - **Full-Line Offline FIM & Opt-In Cloud AI Ghost Text** (Ollama `/api/generate` & OpenAI `/v1/completions` FIM, `.dcaiignore` + secret redaction, 128-entry LRU prefix cache with 0 ms continuation slicing, per-buffer cancellation, `Tab` / word / line accept)
-  - Dedicated Settings pages (`Code Completion`, `Postfix Completion`, `Live Templates`, `Python`, `Java`) and interactive **LSP Status Popover** with copyable `install_hint`s and Restricted Mode `Trust Folder` controls
-- **Full Workbench & Developer Tooling**:
-  - 24 curated light, dark & high-contrast themes (WCAG AA / AXE audited) with independent UI Theme & Editor Color Scheme selection
-  - Multi-root Project Explorer, Structure Outline, Local History, Streaming SQLite FTS5 + Tree-sitter Workspace Index, Docker Explorer, Database Studio (SQL), HTTP Client, Debugger & Test Runner, Performance Profiler, Architecture Graph, Live Share Collaboration, and Security Center with Workspace Trust
+- **Honest Desktop UI, Security & Real Desktop E2E (Prompts 009, 010):**
+  - Removed all simulated desktop controls and mock debug presets from desktop runtime paths; zero caller-supplied `config_dir` parameters across all 804 Tauri commands.
+  - Comprehensive Workspace Trust / Restricted Mode gating 277 dangerous IPC commands fail-closed, plus OS-level agent command sandboxing (macOS Seatbelt `/usr/bin/sandbox-exec`, Linux `bwrap`/Landlock, honest fail-closed downgrade on Windows without AppContainer ACLs).
+  - Generated 691 Rust->TypeScript IPC types via `ts-rs` (`pnpm ipc:types:check`) and 20 real Tauri 2 Desktop E2E suites (`pnpm test:e2e:desktop`).
+- **AI Agent Workbench (Prompts 011-017):**
+  - Fixed Claude Code CLI routing (`HttpProviderConfig` type guard), OpenAI Responses API & `max_completion_tokens`, dynamic TTL-cached model discovery, Anthropic/OpenAI prompt caching, extended thinking, and streamed read-only chat tools.
+  - **Agent-Loop v2**: protocol-faithful streaming loop, exact string-replacement `edit_file`, Plan Mode with read-only enforcement, persistent sessions/checkpoints/rollback, and subagents.
+  - **ACP Host (`dc-acp`)**: run external agents (Claude Code, Codex, Gemini CLI) natively inside Dev Commander via `.dc/acp.json` with Diff Review Queue integration.
+  - **IDE MCP Server (`dc-mcp`) & MCP Client Upgrade**: reachable Streamable HTTP (`2025-11-25`) loopback MCP server (`ide_get_diagnostics`, `ide_open_file`, `ide_run_tests`, `ide_git_status`, etc.) with `0600` lockfile, Bearer auth, Origin guard, and `dc mcp` stdio bridge; upgraded MCP client with OAuth, Resources, and Prompts.
+  - **Parallel Agents in Git Worktrees**: concurrent Built-in + ACP sessions in isolated `agent/*` worktrees, Agent Sessions Center (GuiExpert Table), Diff Review, Tests/Lint/Build Gates, and Merge/Rebase/Cherry-Pick/PR integration (including Prompt 030 concurrency deadlock & `MultiSessionStore` race fixes).
+  - **Context Engine & AI Coding Workflows**: real `@file`/`@folder`/`@git`/`@symbol`/`@url`/`@mcp` mentions, nested rules (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`), SQLite semantic embeddings + hybrid search, project memory, Next-Edit prediction, streamed Inline-Edit, and live LLM Git commit messages / PR descriptions / reviews.
+- **Languages, Code Completion, Debugger & Test Runner (Prompts 001-008, 018-020, 025):**
+  - WebStorm-grade LSP 3.17 completion across TypeScript, JavaScript, Rust, Python, and Java (frecency ranking, snippets, live templates, Emmet, AST postfix, smart type, statement, hippie, path completion, offline FIM & opt-in cloud inline ghost text).
+  - Rust-side UTF-16/UTF-8/scalar LSP positioning (Emoji/CJK-safe), incremental Rope-to-LSP sync without full-text IPC, multi-server per file, multi-root, semantic tokens, pull diagnostics, 18+ Tree-sitter language packs, and auto-installable LSP Registry.
+  - Rebuilt DAP 1.60 Debugger with TCP + stdio transports, `startDebugging` child sessions, zero-config presets, and SHA-256 adapter registry (`vscode-js-debug`, `codelldb`/`lldb-dap`, `debugpy`, `delve`, `java-debug`).
+  - Polyglot Test Runner (`vitest`, `jest`, `playwright`, `node --test`, `cargo`, `pytest`, `JUnit`, `go test`) with coverage and structured `run_tests` agent test loop.
+- **Editor Performance, Accessibility, Vim & Modular Architecture (Prompts 021, 022, 024):**
+  - Enforced latency budget (`pnpm perf:gate` & `editor-performance.spec.ts`): 1.0 editor IPC/keystroke, 0 full-text IPCs, 4-tier Large-File mode (100 MB log edit+save in 81 ms, 50 MB single-line horizontal virtualization < 16 KiB/frame).
+  - Synchronized `<textarea>` screenreader model, debounced `aria-live` announcements, `Tab Moves Focus`, Accessibility Help `<dialog>`, Accessible Diff Navigator, configurable tab widths 2/4/8 + confined `.editorconfig`, Bidi/Trojan-Source warnings, spellcheck, and Rust-backed Vim mode.
+  - Modularized all 11 legacy God-Files, enforced 1,000-line ceiling on all new files (`pnpm boundaries:check`), kept `@dev-commander/ide` initial bundle at `1.48 MB` raw / `292.57 kB` transfer with 0 budget warnings across all 5 apps.
+- **Release Infrastructure, Remote Workspaces, WASM Extensions, Live Share & i18n (Prompts 023, 026-029):**
+  - Multi-OS release pipeline (macOS Universal + minimal entitlements, Windows x64/arm64, Linux x64/arm64), Minisign/Ed25519 Auto-Updater (`stable`/`beta` channels, dirty-buffer guard, enterprise policy disable), scrubbed Crash Reports (`PRIVACY.md`), CycloneDX 1.5 SBOM, and Homebrew/Winget/Flatpak/AUR manifests.
+  - Headless `dc-server` Remote Workspaces (SSH, Dev Containers, WSL) with dirty-buffer reconnect; `wasmtime` WASM Component Model Extension Host (WIT v1) + static SHA-256 registry + `dc ext` CLI; real Rust CRDT <-> Rope Live Share with ChaCha20-Poly1305 E2EE & self-hostable `dc-collab-relay`; runtime EN/DE i18n (621 keys + native OS menus), cloud-free Settings Sync (JSON/Folder/Git + 4-stage secret stripping), and honest 5-step Onboarding Wizard.
+- **Acceptance Gate & Comparison Benchmarks (Prompt 030):**
+  - Fresh code audit & B1-B12 evidence matrix (`prompts/ANALYSE-2026-12-10.md`), reproducible 3-project benchmark suite (`scripts/benchmark-comparison.mjs`, `docs/benchmarks-2026-12.md`), 4-scenario Desktop E2E Agent acceptance gate (`e2e/desktop/acceptance-gate-agents.spec.ts`), CI `cargo-audit` gate fix, honest Dogfooding Log (`docs/dogfooding-log.md`), and Follow-up Roadmap (`docs/followup-roadmap.md`).

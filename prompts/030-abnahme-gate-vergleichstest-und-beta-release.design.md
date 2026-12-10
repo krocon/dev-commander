@@ -53,10 +53,10 @@ Verbindliche Eigentuemer-Entscheidungen:
 3. **Echt gemessene Metriken fuer Dev Commander:**
    - **Kaltstart bis bedienbar:** Echte Starts des kompilierten Tauri-Binaries (`dev-commander-ide --features desktop-e2e`) mit isoliertem `configDir` je Referenzprojekt (`bridgeReadyMs`, `interactiveMs`, `loadEventEndMs`, `perfNowMs`), plus Release-Binary-Prozessstart-Probe (Prozessstart + RSS ohne E2E-Bridge).
    - **Projekt oeffnen bis erste Diagnose:** Echte Zeitmessung vom Oeffnen einer Datei mit realem Fehler im Projekt bis zur ersten angezeigten/empfangenen Diagnose (inkl. LSP-Verfuegbarkeitsstatus fuer TS, Rust, Python ehrlich protokolliert).
-   - **Speicherverbrauch (RSS in MB):** Reale Messung via `ps -o rss=` ueber den gesamten Prozessbaum (`dev-commander-ide` + WebKit-Child-Prozesse) im Leerlauf nach Projektöffnung. Zusaetzlich Option `--soak-minutes=30` im Skript implementiert; im automatisierten Lauf ehrlich als "noch nicht im 30-Minuten-Soak ausgefuehrt" dokumentiert.
+   - **Speicherverbrauch (RSS in MB):** Reale Messung via `ps -o rss=` ueber den gesamten Prozessbaum (`dev-commander-ide` + WebKit-Child-Prozesse) im Leerlauf nach Projektoeffnung. Zusaetzlich Option `--soak-minutes=30` im Skript implementiert; im automatisierten Lauf ehrlich als "noch nicht im 30-Minuten-Soak ausgefuehrt" dokumentiert.
    - **Tastendruck-bis-Frame, Scroll-Budget, 100-MB-Datei & 50-MB-Einzelzeile:** Echte Messwerte aus `pnpm perf:gate` (Rust-Release-/Core-Budget) und `e2e/desktop/editor-performance.spec.ts` (Desktop-WebView-Messung).
    - **Find in Files ueber das gesamte Repo & Go to Symbol:** Echt gemessen ueber die echte Desktop-IPC (`search_in_files` / `index_search_symbols`) gegen Projekt 1, 2 und 3 (Median aus mehreren Laeufen).
-   - **Funktionscheckliste:** Debug-Breakpoint je Sprache (JS/TS, Rust, Python, Java, Go), Rename ueber Dateien, Test-Lauf, Git-Rebase, Merge-Konflikt — jeweils mit konkretem Code-/Test-Nachweis und ehrlichem Hinweis auf externe Runtime-/Adapter-Voraussetzungen.
+   - **Funktionscheckliste:** Debug-Breakpoint je Sprache (JS/TS, Rust, Python, Java, Go), Rename ueber Dateien, Test-Lauf, Git-Rebase, Merge-Konflikt - jeweils mit konkretem Code-/Test-Nachweis und ehrlichem Hinweis auf externe Runtime-/Adapter-Voraussetzungen.
 4. **Konkurrenz-Zellen (VS Code, WebStorm/IntelliJ, Zed):**
    - Niemals geraten oder geschaetzt. Dokumentiert mit exakt erkannten installierten Versionen, reproduzierbarer Messanleitung (isolierte Profile via `--user-data-dir` / frische Configs) und ehrlichem Status `Offen (Manuelle Vergleichsmessung durch Eigentuemer)`.
 
@@ -86,7 +86,7 @@ Gemessene Wall-Clock-Dauern, Anzahl manueller Eingriffe, Tool-Aufrufe und Kosten
   - `trust::tests`, `remote_trust_tests`, `extension_trust_tests`, `collab_trust_tests`, `sync_onboarding_trust_tests`.
 - **Dependency-Audits real ausgefuehrt:**
   - `pnpm audit` (vollstaendige Ausgabe + ehrliche Einordnung etwaiger Advisories; keine riskanten Major-Upgrades).
-  - `cargo audit` (lokal nicht installiert -> ehrlich ausgewiesen; `.github/workflows/ci.yml` geprueft, dass CI `cargo-audit` / `pnpm audit` sauber faehrt — ggf. `taiki-e/install-action` fuer `cargo-audit` in `ci.yml` ergaenzen, damit `cargo audit` in CI nicht stillschweigend uebersprungen wird!).
+  - `cargo audit` (lokal nicht installiert -> ehrlich ausgewiesen; `.github/workflows/ci.yml` geprueft, dass CI `cargo-audit` / `pnpm audit` sauber faehrt - ggf. `taiki-e/install-action` fuer `cargo-audit` in `ci.yml` ergaenzen, damit `cargo audit` in CI nicht stillschweigend uebersprungen wird!).
 - **Barrierefreiheit & Screenreader:**
   - `e2e/a11y.spec.ts` (alle 24 Themes) + `e2e/i18n-german-layout-a11y.spec.ts` (25 Themes, 1024x768, Deutsch) real ausgefuehrt.
   - Manuelle VoiceOver- und NVDA-Pruefprotokolle aus Prompt `022` referenziert, mit aktuellem automatisiertem Gegenbeweis (`e2e/desktop/a11y-bidi-vim.spec.ts`) verknuepft und ehrlich als ausstehende akustische Eigentuemer-Abnahme markiert.
