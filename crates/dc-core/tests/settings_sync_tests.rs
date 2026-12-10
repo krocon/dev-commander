@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use dc_core::validate_sync_target_path;
 use dc_core::{
     AppearanceSettings, DcErrorCode, KeymapConfig, KeymapProfileId, ProfileStoreState,
     SettingsSyncConfig, SyncBackendMode, SyncConflictResolution, SyncOutcomeStatus,
@@ -6,7 +8,7 @@ use dc_core::{
     load_appearance_settings, load_keymap_config, load_profile_store, preview_sync_profile_import,
     resolve_sync_conflict, save_appearance_settings, save_keymap_config, save_profile_store,
     save_settings_sync_config, sync_settings_now, validate_sync_git_branch,
-    validate_sync_git_remote, validate_sync_target_path,
+    validate_sync_git_remote,
 };
 use serde_json::json;
 use std::process::Command;

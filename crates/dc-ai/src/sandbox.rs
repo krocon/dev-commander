@@ -451,24 +451,21 @@ async fn spawn_tokio_sandbox_child(
                 }
                 status = child.wait() => {
                     let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
-                    break (Some(code), false);
+                    break (Some(code), cancel_flag.load(Ordering::SeqCst));
                 }
             }
         };
 
-        let drain_timeout = Duration::from_secs(1);
-        if let Some(h) = out_handle {
-            let abort_h = h.abort_handle();
-            if tokio::time::timeout(drain_timeout, h).await.is_err() {
-                abort_h.abort();
+        let drain_timeout = Duration::from_millis(if killed { 150 } else { 1000 });
+        let drain = |opt: Option<tokio::task::JoinHandle<()>>| async move {
+            if let Some(h) = opt {
+                let abort_h = h.abort_handle();
+                if tokio::time::timeout(drain_timeout, h).await.is_err() {
+                    abort_h.abort();
+                }
             }
-        }
-        if let Some(h) = err_handle {
-            let abort_h = h.abort_handle();
-            if tokio::time::timeout(drain_timeout, h).await.is_err() {
-                abort_h.abort();
-            }
-        }
+        };
+        tokio::join!(drain(out_handle), drain(err_handle));
         if let Ok(mut g) = waiter_state.lock() {
             g.running = false;
             g.exit_code = exit_code;
@@ -778,6 +775,7 @@ mod platform {
                 "/",
                 "/",
                 "--unshare-net",
+                "--unshare-pid",
                 "--die-with-parent",
                 "--new-session",
                 "--",
@@ -1019,20 +1017,13 @@ mod platform {
 
         if let Some(bwrap) = find_verified_bwrap_binary() {
             let mut cmd = Command::new(&bwrap);
-            cmd.arg("--ro-bind")
-                .arg("/")
-                .arg("/")
-                .arg("--dev")
-                .arg("/dev")
-                .arg("--proc")
-                .arg("/proc")
+            cmd.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
                 .arg("--bind")
                 .arg(&canonical_root)
                 .arg(&canonical_root)
                 .arg("--chdir")
                 .arg(&canonical_root)
-                .arg("--die-with-parent")
-                .arg("--new-session");
+                .args(["--die-with-parent", "--unshare-pid", "--new-session"]);
             if !policy.allow_network {
                 cmd.arg("--unshare-net");
             }
@@ -1131,20 +1122,13 @@ mod platform {
 
         if let Some(bwrap) = find_verified_bwrap_binary() {
             let mut cmd = Command::new(&bwrap);
-            cmd.arg("--ro-bind")
-                .arg("/")
-                .arg("/")
-                .arg("--dev")
-                .arg("/dev")
-                .arg("--proc")
-                .arg("/proc")
+            cmd.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
                 .arg("--bind")
                 .arg(&canonical_root)
                 .arg(&canonical_root)
                 .arg("--chdir")
                 .arg(&canonical_root)
-                .arg("--die-with-parent")
-                .arg("--new-session");
+                .args(["--die-with-parent", "--unshare-pid", "--new-session"]);
             if !policy.allow_network {
                 cmd.arg("--unshare-net");
             }
