@@ -54,13 +54,17 @@ jobs:
       - name: Verify versions, third-party notices, and release scripts
         run: pnpm version:check && pnpm notices:check && pnpm release:scripts:test
 
+      - name: Install cargo-audit (Linux primary runner)
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
       - name: Security dependency audit (Linux primary runner)
         if: runner.os == 'Linux'
         run: |
           pnpm audit --audit-level=high
-          if command -v cargo-audit >/dev/null 2>&1; then
-            cargo audit --deny warnings
-          fi
+          cargo audit --deny warnings
 
       - name: Run full verification gate (IPC wiring, generated IPC type drift, all 5 apps, dc-cli, Rust workspace, perf budget & conformance gate)
         run: pnpm check
