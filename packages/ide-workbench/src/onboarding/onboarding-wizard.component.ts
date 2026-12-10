@@ -237,7 +237,12 @@ const TOTAL_STEPS = 5;
                         @for (skip of preview.willNotImport; track skip.category + skip.reasonKey) {
                           <li class="dc-ob-skip-item">
                             <dc-icon name="info" [size]="13" tone="warning" />
-                            <span>{{ i18n.t(skip.reasonKey) }}</span>
+                            <span>
+                              {{ i18n.t(skip.reasonKey) }}
+                              @if (skip.detail) {
+                                <span class="dc-ob-item-detail"> — {{ skip.detail }}</span>
+                              }
+                            </span>
                           </li>
                         }
                       </ul>

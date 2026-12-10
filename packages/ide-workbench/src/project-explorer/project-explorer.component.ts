@@ -41,10 +41,7 @@ import { SettingsStoreService } from '../settings/settings-store.service';
 const ROW_HEIGHT_PX = 24;
 const VIRTUAL_OVERSCAN = 8;
 
-/**
- * Scroll offset that brings a row into view, or null when it is fully visible.
- * A row outside the viewport is centered, so its neighbours stay readable.
- */
+// Returns the centered scroll offset to reveal a row, or null if already visible.
 export function scrollTopToRevealRow(
   rowIndex: number,
   scrollTop: number,

@@ -361,6 +361,7 @@
 .dc-gb-files-section {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   flex: 0 1 42%;
   overflow: hidden;

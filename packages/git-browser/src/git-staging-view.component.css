@@ -3,6 +3,10 @@
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  box-sizing: border-box;
   padding: 4px 6px;
   border: 0;
   border-radius: var(--dc-radius-sm);

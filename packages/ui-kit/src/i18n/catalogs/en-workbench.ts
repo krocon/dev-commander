@@ -23,7 +23,7 @@ export const EN_WORKBENCH_CATALOG: I18nCatalog = {
 
   // Workbench Toolbar
   'toolbar.mainAria': 'Main IDE toolbar',
-  'toolbar.searchEverywhere': 'Search Everywhere (Shift+Shift)',
+  'toolbar.searchEverywhere': 'Open Search Everywhere / Command Palette',
   'toolbar.searchShort': 'Search',
   'toolbar.switchProject': 'Switch or open project folder',
   'toolbar.noScripts': 'No scripts',
@@ -32,7 +32,7 @@ export const EN_WORKBENCH_CATALOG: I18nCatalog = {
   'toolbar.runConfigAria': 'Run configuration',
   'toolbar.runSelected': 'Run selected configuration',
   'toolbar.debugSelected': 'Debug selected configuration',
-  'toolbar.settings': 'Settings',
+  'toolbar.settings': 'Open Appearance Settings',
   'toolbar.noProject': 'No Project',
 
   // Status Bar
@@ -54,6 +54,7 @@ export const EN_WORKBENCH_CATALOG: I18nCatalog = {
   'panel.explorer.filterPlaceholder': 'Filter files...',
   'panel.explorer.noProject': 'No project folder open.',
   'panel.explorer.openFolder': 'Open Folder...',
+  'panel.git.changesTab': 'Changes',
   'panel.git.changes': '{count, plural, =0 {No changes} one {# change} other {# changes}}',
   'panel.diff.sideBySide': 'Side-by-Side',
   'panel.diff.unified': 'Unified',

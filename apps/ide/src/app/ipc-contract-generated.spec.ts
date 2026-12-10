@@ -175,6 +175,10 @@ import {
   TauriWorkspacePackagesBackend,
   TauriWorkspaceSearchBackend,
 } from './core/backend/tauri-domain-backends';
+import {
+  TauriSyncOnboardingBackend,
+  createI18nBackendBridge,
+} from './core/backend/domains/sync-onboarding-backend';
 
 interface TauriInternalsMock {
   invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -1739,5 +1743,51 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect((await backend.fetchStaticRegistryIndex('/tmp/registry')).registryId).toBe(
       'local-team-registry',
     );
+  });
+
+  it('39. TauriSyncOnboardingBackend and I18nBackendBridge deserialize real Rust Prompt 029 fixtures', async () => {
+    const so = RUST_IPC_CONTRACT_FIXTURES.syncOnboarding;
+    expect(so.syncConfig.mode).toBe('folder');
+    expect(so.syncConfig.gitBranch).toBe('main');
+    expect(so.syncRunOutcome.status).toBe('upToDate');
+    expect(so.syncRunOutcome.secretAudit.strippedCount).toBe(0);
+    expect(so.onboardingState.osLocale).toBe('de');
+    expect(so.onboardingState.effectiveLocale).toBe('de');
+    expect(so.onboardingPreview.editor).toBe('cursor');
+    expect(so.onboardingPreview.recommendedKeymapProfile).toBe('vscode');
+
+    const invokeSpy = mockTauri((cmd) => {
+      switch (cmd) {
+        case 'i18n_detect_os_locale':
+          return 'de-DE';
+        case 'i18n_set_native_menu_locale':
+          return 'de';
+        case 'settings_sync_get_config':
+          return so.syncConfig;
+        case 'settings_sync_run':
+          return so.syncRunOutcome;
+        case 'onboarding_get_state':
+          return so.onboardingState;
+        case 'onboarding_preview_editor_import':
+          return so.onboardingPreview;
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    const bridge = createI18nBackendBridge();
+    expect(await bridge.detectOsLocale()).toBe('de-DE');
+    await bridge.setNativeMenuLocale('de');
+    expect(
+      invokeSpy.mock.calls.some(
+        ([cmd, args]) => cmd === 'i18n_set_native_menu_locale' && args?.['locale'] === 'de',
+      ),
+    ).toBe(true);
+
+    const backend = new TauriSyncOnboardingBackend();
+    expect((await backend.getSyncConfig()).folderPath).toBe('/Users/dev/Sync/dev-commander');
+    expect((await backend.runSync('/workspace')).messageKey).toBe('settingsSync.status.upToDate');
+    expect((await backend.getOnboardingState('/workspace')).osLocale).toBe('de');
+    expect((await backend.previewEditorImport('cursor', '/tmp/cursor')).displayName).toBe('Cursor');
   });
 });

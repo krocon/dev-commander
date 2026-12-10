@@ -28,10 +28,14 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
           class="dc-gb-tab"
           [class.active]="!gb.activeHistoryTabId() && gb.activeTab() === 'commit'"
           [attr.aria-selected]="!gb.activeHistoryTabId() && gb.activeTab() === 'commit'"
+          [title]="i18n.t('panel.git.changes', { count: gb.dirtyCount() })"
           (click)="gb.setTab('commit')"
         >
           <dc-icon name="git-commit" [size]="14" />
-          <span>{{ i18n.t('panel.git.changes', { count: gb.dirtyCount() }) }}</span>
+          <span>{{ i18n.t('panel.git.changesTab') }}</span>
+          @if (gb.dirtyCount() > 0) {
+            <span class="dc-gb-badge">{{ gb.dirtyCount() }}</span>
+          }
         </button>
         <button
           type="button"

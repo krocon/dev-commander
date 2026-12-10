@@ -262,6 +262,7 @@
   --dc-text-muted: #534942;
   --dc-accent: #8f2e00;
   --dc-accent-fg: #ffffff;
+  --dc-warning: #754000;
 }
 
 :root[data-dc-theme='catppuccin-latte'] {
