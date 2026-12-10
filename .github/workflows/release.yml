@@ -449,7 +449,7 @@ jobs:
             FOUND_WIN=0
             for _ in $(seq 1 30); do
               kill -0 "$APP_PID"
-              if xwininfo -display :99 -root -tree 2>/dev/null | grep -qi "Dev Commander"; then
+              if xwininfo -display :99 -root -tree 2>/dev/null | grep -qiE "Dev Commander|dev-commander-ide"; then
                 FOUND_WIN=1
                 break
               fi

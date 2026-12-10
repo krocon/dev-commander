@@ -2,7 +2,7 @@
 
 **Dev Commander** is a native, fast, cross-platform AI agent workbench and software development IDE (modeled after WebStorm / IntelliJ Islands UI) built on **Tauri 2**, **Rust (Edition 2024)**, **Angular 22 (zoneless)**, **GuiExpert Table**, and a Rust-backed **Super-Editor** (`crates/dc-editor-core`).
 
-> **Release status (`v1.0.0`, Beta-ready):** All core roadmap prompts (`001`-`030`) are implemented and verified by automated unit, contract, AXE accessibility, and real Tauri 2 Desktop E2E tests. See [`docs/acceptance-gate-2026-12.md`](docs/acceptance-gate-2026-12.md), [`docs/benchmarks-2026-12.md`](docs/benchmarks-2026-12.md), and [`prompts/ANALYSE-2026-12-10.md`](prompts/ANALYSE-2026-12-10.md) for measured evidence and remaining pre-GA gates.
+> **Release status (`v1.1.0`, Beta-ready):** All core roadmap prompts (`001`-`030`) are implemented and verified by automated unit, contract, AXE accessibility, and real Tauri 2 Desktop E2E tests. See [`docs/acceptance-gate-2026-12.md`](docs/acceptance-gate-2026-12.md), [`docs/benchmarks-2026-12.md`](docs/benchmarks-2026-12.md), and [`prompts/ANALYSE-2026-12-10.md`](prompts/ANALYSE-2026-12-10.md) for measured evidence and remaining pre-GA gates.
 
 ---
 
@@ -108,7 +108,7 @@ docs/
 
 ## Installation, Signing, Auto-Updater & Privacy
 
-Dev Commander targets cross-platform desktop installers (`v1.0.0`) via **GitHub Releases** together with `SHA256SUMS.txt`, a **CycloneDX 1.5 SBOM**, and version-scoped release notes:
+Dev Commander targets cross-platform desktop installers (`v1.1.0`) via **GitHub Releases** together with `SHA256SUMS.txt`, a **CycloneDX 1.5 SBOM**, and version-scoped release notes:
 
 - **macOS (Universal Apple Silicon + Intel `.dmg` / `.app`):** Built with `hardenedRuntime: true` and minimal entitlements (`apps/ide/src-tauri/Entitlements.plist` for IDE & Super-Editor with `wasmtime` Tree-sitter JIT; `apps/ide/src-tauri/Entitlements-minimal.plist` without JIT for File-Compare, Git-Browser, and Shell Console; no `disable-library-validation`). Tagged releases (`v*`) enforce Apple Developer-ID signing, notarization, stapling, and `codesign`/`stapler validate`/`spctl --assess` verification across all `.app` and `.dmg` bundles (fail-closed if secrets are missing or the updater pubkey is a placeholder; unsigned dev builds continue via `workflow_dispatch`). Homebrew Cask manifest prepared in `packaging/homebrew/dev-commander.rb`.
 - **Windows (`x64` & `arm64` `.msi` / `-setup.exe`):** winget manifests prepared in `packaging/winget/`. **Signing status (open/optional):** `.github/workflows/release.yml` includes an optional Authenticode signing hook with RFC-3161 timestamping when `WINDOWS_CERTIFICATE` secrets are configured; without those secrets, Windows builds remain unsigned and SmartScreen may warn until a Windows signing certificate is provisioned.
