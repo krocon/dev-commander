@@ -27,6 +27,8 @@ const requiredAttributions = [
   'yaml_serde',
   'reqwest',
   'rustls',
+  'tokio-rustls',
+  'ring',
   'tokio-tungstenite',
   'wasmi',
   'wasmtime',

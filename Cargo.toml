@@ -23,6 +23,7 @@ members = [
     "crates/dc-k8s",
     "crates/dc-arch",
     "crates/dc-collab",
+    "crates/dc-collab-relay",
     "crates/dc-cli",
     "apps/tauri-bridge",
     "apps/ide/src-tauri",
@@ -68,6 +69,7 @@ dc-remote = { path = "crates/dc-remote" }
 dc-k8s = { path = "crates/dc-k8s" }
 dc-arch = { path = "crates/dc-arch" }
 dc-collab = { path = "crates/dc-collab" }
+dc-collab-relay = { path = "crates/dc-collab-relay" }
 dc-tauri-bridge = { path = "apps/tauri-bridge" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -110,6 +112,11 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 toml = "1"
 yaml_serde = "0.10"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-pki-types = { version = "1.16", features = ["std"] }
+webpki-roots = "0.26"
+libc = "0.2"
 futures-util = "0.3"
 wasmi = "2.0.5"
 wasmtime = { version = "29.0.1", default-features = false, features = ["runtime", "cranelift", "component-model", "std"] }

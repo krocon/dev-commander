@@ -1,14 +1,27 @@
 //! Real-time Live Share collaboration engine: RGA text CRDT, per-site local undo/redo, RBAC & secret exclusion.
 
 pub mod crdt;
+pub mod crypto;
+pub mod interfaces;
 pub mod network;
 pub mod session;
+pub mod tls;
 
 pub use crdt::{CrdtOp, DEFAULT_MAX_HISTORY_OPS, OpId, RgaDocument, SiteId};
+pub use crypto::{
+    COLLAB_CRYPTO_VERSION, CollabCipher, CollabInviteLink, CollabInviteMode,
+    EncryptedFrameEnvelope, ROOM_KEY_LEN, RoomKey,
+};
+pub use interfaces::{NetworkInterfaceInfo, list_network_interfaces};
 pub use network::{CollabLiveEvent, CollabWireMessage, CollabWsClient, CollabWsServer};
 pub use session::{
     COLLAB_COLOR_TOKENS, CollabChatMessage, CollabParticipant, CollabSecurityPolicy,
     CollabSessionHost, CollabSessionSnapshot, DEFAULT_INVITE_TTL_MS, LoopbackCollabNetwork,
     ParticipantPermissions, ParticipantRole, PendingJoinRequest, RemotePresence, SpotlightTarget,
     is_file_allowed_for_collab,
+};
+pub use tls::{
+    CollabTlsClientConfig, GeneratedTlsIdentity, build_tls_acceptor_from_identity,
+    build_tls_acceptor_from_pem_files, build_tls_connector, cert_sha256_hex,
+    ensure_rustls_provider, generate_ephemeral_ed25519_cert,
 };

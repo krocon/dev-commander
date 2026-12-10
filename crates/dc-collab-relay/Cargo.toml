@@ -1,0 +1,28 @@
+[package]
+name = "dc-collab-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Self-hostable zero-knowledge E2EE WebSocket relay server for Dev Commander Live Share"
+
+[[bin]]
+name = "dc-collab-relay"
+path = "src/main.rs"
+
+[dependencies]
+dc-core.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

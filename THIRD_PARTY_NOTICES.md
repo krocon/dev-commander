@@ -19,7 +19,8 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | `rusqlite` (bundled SQLite) | MIT / Public Domain | Native embedded SQLite engine |
 | `sqlx` | MIT / Apache-2.0 | Pure-Rust async PostgreSQL & MySQL drivers with `rustls` TLS in `crates/dc-sql` |
 | `yaml_serde` | MIT / Apache-2.0 | Full YAML 1.2 Serde parser with anchor/merge-key support for Docker Compose in `crates/dc-docker` |
-| `reqwest` & `rustls` | MIT / Apache-2.0 / ISC | Native Rust async HTTP/1.1, HTTP/2, TLS (`rustls`), gzip/brotli/deflate, streaming, and cookie-jar client |
+| `reqwest`, `rustls` & `tokio-rustls` | MIT / Apache-2.0 / ISC | Native Rust async HTTP/1.1, HTTP/2, TLS (`rustls`, `tokio-rustls`, `webpki-roots`), gzip/brotli/deflate, streaming, and cookie-jar client + Live Share TLS transport (`dc-collab`, `dc-collab-relay`) |
+| `ring` | ISC / OpenSSL / MIT | Constant-time cryptography (ChaCha20-Poly1305 AEAD, HKDF-SHA256, SHA-256, Ed25519) for Live Share end-to-end encryption and TLS pinning in `crates/dc-collab` and `crates/dc-collab-relay` |
 | `tokio`, `serde`, `serde_json`, `sha2` | MIT / Apache-2.0 | Async runtime, serialization, content hashing |
 | Playwright (`@playwright/test`) & `axe-core` (`@axe-core/playwright`) | Apache-2.0 / MPL-2.0 | End-to-end browser verification & automated WCAG AA accessibility auditing |
 | `toml` (Rust TOML parser) | MIT OR Apache-2.0 | Standards-compliant `Cargo.toml` manifest & dependency graph parsing in `dc-arch` |
