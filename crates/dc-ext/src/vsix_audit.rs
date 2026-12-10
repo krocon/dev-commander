@@ -429,6 +429,75 @@ pub fn resolve_installed_vsix_dir(
     None
 }
 
+/// Lists latest extracted VSIX package directories under `<config_dir>/marketplace/packages/<id>/<ver>/`
+/// that contain a synthesized declarative `dc-extension.json` bridge.
+pub fn list_vsix_declarative_bridge_dirs(config_dir: &Path) -> Vec<std::path::PathBuf> {
+    let storage = config_dir.join("marketplace");
+    let packages_root = storage.join("packages");
+    if !packages_root.is_dir() {
+        return Vec::new();
+    }
+
+    let mut locked_versions: BTreeMap<String, String> = BTreeMap::new();
+    if let Ok(locks) = crate::open_vsx::list_installed_marketplace_locks(&storage) {
+        for lock in locks {
+            locked_versions.insert(lock.id.to_ascii_lowercase(), lock.version);
+        }
+    }
+
+    let Ok(pkg_entries) = fs::read_dir(&packages_root) else {
+        return Vec::new();
+    };
+    let mut pkg_dirs: Vec<std::path::PathBuf> = pkg_entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    pkg_dirs.sort();
+
+    let mut result = Vec::new();
+    for pkg_dir in pkg_dirs {
+        let pkg_name = pkg_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let chosen = locked_versions
+            .get(&pkg_name)
+            .map(|ver| pkg_dir.join(ver))
+            .filter(|p| p.is_dir() && p.join(EXTENSION_MANIFEST_FILE_NAME).is_file())
+            .or_else(|| {
+                let mut versions: Vec<std::path::PathBuf> = fs::read_dir(&pkg_dir)
+                    .ok()?
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir() && p.join(EXTENSION_MANIFEST_FILE_NAME).is_file())
+                    .collect();
+                versions.sort();
+                versions.pop()
+            });
+        if let Some(dir) = chosen {
+            result.push(dir);
+        }
+    }
+    result
+}
+
+/// Ensures an Open VSX VSIX bridge manifest only carries declarative contributions (themes,
+/// icon themes, languages, snippets, keymaps) and zero executable code, servers, or permissions.
+pub fn is_declarative_only_vsix_manifest(manifest: &ExtensionManifest) -> bool {
+    manifest.wasm.is_none()
+        && manifest.permissions.is_empty()
+        && manifest.allowed_network_hosts.is_empty()
+        && manifest.allowed_processes.is_empty()
+        && manifest.contributes.commands.is_empty()
+        && manifest.contributes.language_servers.is_empty()
+        && manifest.contributes.debug_adapters.is_empty()
+        && manifest.contributes.mcp_servers.is_empty()
+        && manifest.contributes.acp_agents.is_empty()
+        && manifest.contributes.test_runners.is_empty()
+}
+
 fn has_code_entrypoint(parsed: &Value) -> bool {
     parsed
         .get("main")

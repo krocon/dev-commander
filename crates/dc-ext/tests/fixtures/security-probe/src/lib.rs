@@ -97,6 +97,27 @@ impl Guest for SecurityProbe {
                     proposed_edits: Vec::new(),
                 })
             }
+            "probe.rapidHttpAndSpin" => {
+                // Attempt many rapid HTTP calls followed by an infinite CPU loop to test that
+                // fast host I/O cannot amplify epoch credits or bypass the hard wall-clock cap.
+                let mut completed = 0u32;
+                for _ in 0..80 {
+                    match host::http_fetch(&HttpRequest {
+                        method: "GET".to_string(),
+                        url: args_json.clone(),
+                        headers: Vec::new(),
+                        body: None,
+                    }) {
+                        Ok(_) => completed += 1,
+                        Err(_) => break,
+                    }
+                }
+                let mut acc: u64 = completed as u64;
+                loop {
+                    acc = acc.wrapping_add(1);
+                    core::hint::black_box(acc);
+                }
+            }
             "probe.runProcess" => {
                 let mut parts = args_json.split('|');
                 let program = parts.next().unwrap_or("").to_string();

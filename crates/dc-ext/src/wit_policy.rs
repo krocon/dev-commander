@@ -12,7 +12,7 @@ use dc_core::{DcError, DcErrorCode, DcResult};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wasmtime::component::Component;
 use wasmtime::{Config, Engine};
 
@@ -192,5 +192,143 @@ pub fn build_execution_policy(
         max_memory_bytes,
         max_execution_ms,
         allow_loopback_http_for_tests: false,
+    }
+}
+
+/// Shared CPU + Host-I/O wall-clock budget for a single WASM component invocation.
+///
+/// Enforces:
+/// - Hard total wall-clock cap `min(cpu_budget_ms * 2, 10_000)` across CPU + `http_fetch` + `run_process`.
+/// - Every host I/O call charges at least 1 ms against the shared I/O budget so rapid sub-ms calls
+///   cannot execute unbounded host operations.
+/// - CPU elapsed time subtracts only exact actual I/O durations (clamped to the I/O budget),
+///   preventing 25x epoch-tick amplification and preventing double CPU execution time.
+#[derive(Debug, Clone)]
+pub(crate) struct InvocationTimeBudget {
+    started_at: Instant,
+    cpu_budget_ms: u64,
+    hard_wallclock_cap_ms: u64,
+    max_host_io_ms: u64,
+    remaining_host_io_ms: u64,
+    total_host_io_actual: Duration,
+}
+
+impl InvocationTimeBudget {
+    pub(crate) fn new(cpu_budget_ms: u64) -> Self {
+        Self::new_at(cpu_budget_ms, Instant::now())
+    }
+
+    pub(crate) fn new_at(cpu_budget_ms: u64, started_at: Instant) -> Self {
+        let clamped_cpu = cpu_budget_ms.clamp(50, MAX_WASM_TIMEOUT_MS);
+        let hard_wallclock_cap_ms = clamped_cpu.saturating_mul(2).min(10_000);
+        let max_host_io_ms = hard_wallclock_cap_ms.saturating_sub(clamped_cpu);
+        Self {
+            started_at,
+            cpu_budget_ms: clamped_cpu,
+            hard_wallclock_cap_ms,
+            max_host_io_ms,
+            remaining_host_io_ms: max_host_io_ms,
+            total_host_io_actual: Duration::ZERO,
+        }
+    }
+
+    pub(crate) fn available_host_io_ms(&self) -> u64 {
+        self.available_host_io_ms_at(Instant::now())
+    }
+
+    pub(crate) fn available_host_io_ms_at(&self, now: Instant) -> u64 {
+        let wall_elapsed_ms = now.saturating_duration_since(self.started_at).as_millis() as u64;
+        let wall_remaining = self.hard_wallclock_cap_ms.saturating_sub(wall_elapsed_ms);
+        self.remaining_host_io_ms.min(wall_remaining)
+    }
+
+    pub(crate) fn record_host_io(&mut self, elapsed: Duration) {
+        let charged_ms = (elapsed.as_millis() as u64).max(1);
+        self.remaining_host_io_ms = self.remaining_host_io_ms.saturating_sub(charged_ms);
+        let max_dur = Duration::from_millis(self.max_host_io_ms);
+        self.total_host_io_actual = self
+            .total_host_io_actual
+            .saturating_add(elapsed)
+            .min(max_dur);
+    }
+
+    pub(crate) fn next_epoch_deadline_ticks(&self) -> Option<u64> {
+        self.next_epoch_deadline_ticks_at(Instant::now())
+    }
+
+    pub(crate) fn next_epoch_deadline_ticks_at(&self, now: Instant) -> Option<u64> {
+        let total_elapsed = now.saturating_duration_since(self.started_at);
+        let total_elapsed_ms = total_elapsed.as_millis() as u64;
+        if total_elapsed_ms >= self.hard_wallclock_cap_ms {
+            return None;
+        }
+        let cpu_elapsed_ms = total_elapsed
+            .saturating_sub(self.total_host_io_actual)
+            .as_millis() as u64;
+        if cpu_elapsed_ms >= self.cpu_budget_ms {
+            return None;
+        }
+        let remaining_wall_ms = self.hard_wallclock_cap_ms.saturating_sub(total_elapsed_ms);
+        let remaining_cpu_ms = self.cpu_budget_ms.saturating_sub(cpu_elapsed_ms);
+        let remaining_ms = remaining_wall_ms.min(remaining_cpu_ms);
+        if remaining_ms == 0 {
+            return None;
+        }
+        Some((remaining_ms / EPOCH_TICK_MS).max(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mittel_b_rapid_sub_ms_io_calls_cannot_amplify_epoch_or_exceed_wallclock() {
+        let start = Instant::now();
+        let mut budget = InvocationTimeBudget::new_at(200, start);
+
+        // 150 rapid 200-microsecond host I/O calls (30 ms real time, 150 ms charged against I/O cap).
+        for _ in 0..150 {
+            budget.record_host_io(Duration::from_micros(200));
+        }
+        assert_eq!(
+            budget.available_host_io_ms_at(start + Duration::from_millis(30)),
+            50
+        );
+
+        // After 200 ms of pure CPU + 30 ms of real I/O (230 ms total), CPU budget is exhausted -> None!
+        assert_eq!(
+            budget.next_epoch_deadline_ticks_at(start + Duration::from_millis(230)),
+            None
+        );
+
+        // Even at 229 ms, only 1 tick (NOT 25x amplified ticks!) may be granted.
+        assert_eq!(
+            budget.next_epoch_deadline_ticks_at(start + Duration::from_millis(229)),
+            Some(1)
+        );
+
+        // At 199 ms with 0 host I/O, only 1 tick is granted (prevents double CPU time!).
+        let pure_cpu = InvocationTimeBudget::new_at(200, start);
+        assert_eq!(
+            pure_cpu.next_epoch_deadline_ticks_at(start + Duration::from_millis(199)),
+            Some(1)
+        );
+        assert_eq!(
+            pure_cpu.next_epoch_deadline_ticks_at(start + Duration::from_millis(200)),
+            None
+        );
+
+        // Hard wall-clock cap (400 ms for 200 ms timeout) interrupts regardless of I/O time!
+        let mut slow_io = InvocationTimeBudget::new_at(200, start);
+        slow_io.record_host_io(Duration::from_millis(200));
+        assert_eq!(
+            slow_io.available_host_io_ms_at(start + Duration::from_millis(200)),
+            0
+        );
+        assert_eq!(
+            slow_io.next_epoch_deadline_ticks_at(start + Duration::from_millis(400)),
+            None
+        );
     }
 }

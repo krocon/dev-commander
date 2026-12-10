@@ -1,7 +1,12 @@
 //! Unified extension manifest v2 contribution structs, WASM Component Model specs,
 //! runtime host DTOs, static registry models, and VSIX compatibility audit DTOs (`crates/dc-ext`).
 
-use crate::models::{ExtensionPermission, InstalledExtension};
+use crate::models::{
+    ExtensionManifest, ExtensionPermission, ExtensionValidationIssue, InstalledExtension,
+    ValidationSeverity,
+};
+use crate::net_security::is_valid_declared_network_host;
+use crate::process_sandbox::validate_extension_process_program;
 use dc_editor_core::{
     LanguageEditorConfig, LanguageFileAssociations, LanguageGrammarSpec, LanguageQueryPaths,
 };
@@ -413,4 +418,128 @@ pub struct UnifiedExtensionInstallResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub vsix_report: Option<VsixCompatibilityReport>,
+}
+
+pub(crate) fn is_valid_sha256_hex(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub(crate) fn validate_server_command_issue(
+    ext_id: &str,
+    field: &str,
+    item_id: &str,
+    command: &str,
+    issues: &mut Vec<ExtensionValidationIssue>,
+) {
+    if command.trim().is_empty() {
+        return;
+    }
+    if let Err(err) = validate_extension_process_program(command) {
+        issues.push(ExtensionValidationIssue {
+            extension_id: ext_id.to_string(),
+            severity: ValidationSeverity::Error,
+            code: "unsafeProcessProgram".to_string(),
+            message: format!(
+                "Contribution '{item_id}' uses unsafe command '{command}': {}",
+                err.message
+            ),
+            field: Some(field.to_string()),
+        });
+    }
+}
+
+pub(crate) fn validate_binary_download_spec(
+    ext_id: &str,
+    field: &str,
+    item_id: &str,
+    dl: &BinaryDownloadSpec,
+    issues: &mut Vec<ExtensionValidationIssue>,
+) {
+    let check_entry = |url: &str, sha: &str, issues: &mut Vec<ExtensionValidationIssue>| {
+        if !url.trim().starts_with("https://") {
+            issues.push(ExtensionValidationIssue {
+                extension_id: ext_id.to_string(),
+                severity: ValidationSeverity::Error,
+                code: "unsafeDownloadUrl".to_string(),
+                message: format!(
+                    "Binary download URL for '{item_id}' must use https:// (got '{url}')"
+                ),
+                field: Some(field.to_string()),
+            });
+        }
+        if !is_valid_sha256_hex(sha) {
+            issues.push(ExtensionValidationIssue {
+                extension_id: ext_id.to_string(),
+                severity: ValidationSeverity::Error,
+                code: "invalidSha256".to_string(),
+                message: format!(
+                    "Binary download for '{item_id}' requires a 64-character hex SHA-256 checksum"
+                ),
+                field: Some(field.to_string()),
+            });
+        }
+    };
+
+    if let Some(ref url) = dl.url {
+        let sha = dl.sha256.as_deref().unwrap_or("");
+        check_entry(url, sha, issues);
+    }
+    for plat in &dl.platforms {
+        check_entry(&plat.url, &plat.sha256, issues);
+    }
+    if let Some(ref bin) = dl.binary_name
+        && !bin.trim().is_empty()
+        && let Err(err) = validate_extension_process_program(bin)
+    {
+        issues.push(ExtensionValidationIssue {
+            extension_id: ext_id.to_string(),
+            severity: ValidationSeverity::Error,
+            code: "unsafeProcessProgram".to_string(),
+            message: format!(
+                "Binary download binaryName '{bin}' for '{item_id}' is unsafe: {}",
+                err.message
+            ),
+            field: Some(field.to_string()),
+        });
+    }
+    for host in &dl.allowed_redirect_hosts {
+        if !is_valid_declared_network_host(host) {
+            issues.push(ExtensionValidationIssue {
+                extension_id: ext_id.to_string(),
+                severity: ValidationSeverity::Error,
+                code: "invalidNetworkHost".to_string(),
+                message: format!(
+                    "Binary download allowedRedirectHosts entry '{host}' for '{item_id}' must be a valid bare hostname"
+                ),
+                field: Some(field.to_string()),
+            });
+        }
+    }
+}
+
+/// Returns true if an extension manifest declares executable code, external servers/adapters,
+/// or process-spawning capabilities that MUST stay disabled in Restricted Mode.
+pub fn manifest_requires_workspace_trust(manifest: &ExtensionManifest) -> bool {
+    if manifest.wasm.is_some()
+        || !manifest.contributes.language_servers.is_empty()
+        || !manifest.contributes.debug_adapters.is_empty()
+        || !manifest.contributes.mcp_servers.is_empty()
+        || !manifest.contributes.acp_agents.is_empty()
+        || !manifest.contributes.test_runners.is_empty()
+    {
+        return true;
+    }
+    manifest.permissions.iter().any(|p| {
+        matches!(
+            p,
+            ExtensionPermission::WasmExecution
+                | ExtensionPermission::SpawnLanguageServer
+                | ExtensionPermission::DebugAdapter
+                | ExtensionPermission::McpServer
+                | ExtensionPermission::AcpAgent
+                | ExtensionPermission::TestRunner
+                | ExtensionPermission::ProcessSpawn
+        )
+    })
 }

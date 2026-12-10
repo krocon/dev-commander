@@ -17,7 +17,7 @@ maxFuel = 200000
 maxMemoryMb = 4
 maxExecutionMs = 1500
 
-sha256 = "bb2a03995df8cc7228ad05a337728223aa2993c943be4ff66001adfa699ef217"
+sha256 = "6c69161f434bb212864839ecd4df2bdb968778d78c642cd6d833adbde390f2b2"
 [[contributes.commands]]
 id = "probe.infiniteLoop"
 title = "Probe Infinite Loop"

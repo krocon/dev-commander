@@ -301,23 +301,15 @@ pub fn read_extension_fs_file(
 
 /// Returns `true` if `rel_path` targets a security-critical workspace config or VCS path
 /// that extensions must never overwrite or edit (`.dcaiignore`, `.aiignore`, `.dc/`,
-/// `.dev-commander/`, `.git/`).
+/// `.dev-commander/`, `.git/` — matched across ALL path segments).
 pub fn is_protected_workspace_write_path(rel_path: &str) -> bool {
     let norm = normalize_rel_path(rel_path);
-    let mut parts = norm.split('/').filter(|seg| !seg.is_empty() && *seg != ".");
-    let Some(first) = parts.next() else {
-        return false;
-    };
-    let first_lower = first.to_ascii_lowercase();
-    if matches!(
-        first_lower.as_str(),
-        ".dc" | ".dev-commander" | ".git" | ".dcaiignore" | ".aiignore"
-    ) {
-        return true;
-    }
-    for seg in parts {
+    for seg in norm.split('/').filter(|seg| !seg.is_empty() && *seg != ".") {
         let lower = seg.to_ascii_lowercase();
-        if matches!(lower.as_str(), ".git" | ".dcaiignore" | ".aiignore") {
+        if matches!(
+            lower.as_str(),
+            ".dc" | ".dev-commander" | ".git" | ".dcaiignore" | ".aiignore"
+        ) {
             return true;
         }
     }
@@ -326,20 +318,51 @@ pub fn is_protected_workspace_write_path(rel_path: &str) -> bool {
 
 /// Validates a file path referenced by a WASM extension's proposed `TextEdit` (accepting either
 /// a workspace-relative path or an absolute path confined inside `workspace_root`).
-/// Enforces workspace confinement, symlink safety, `.dcaiignore`/`.aiignore`, and protected-path
-/// write restrictions.
+/// Rejects URI schemes (`file://`, etc.), percent-encoding (`%`), control characters, path escapes,
+/// `.dcaiignore`/`.aiignore` matches, and protected config/VCS segments.
+/// Returns the canonical, workspace-confined path to be used by callers.
 pub fn validate_extension_text_edit_path(
     workspace_root: &Path,
     extension_data_dir: &Path,
     file_path: &str,
 ) -> DcResult<PathBuf> {
-    if file_path.contains('\0') || file_path.trim().is_empty() {
+    if file_path.bytes().any(|b| b < 0x20 || b == 0x7f) || file_path.trim().is_empty() {
         return Err(DcError::new(
             DcErrorCode::PermissionDenied,
-            "Extension TextEdit file path must be non-empty and contain no null bytes",
+            "Extension TextEdit file path must be non-empty and contain no control characters",
         ));
     }
-    let path = Path::new(file_path);
+    let trimmed = file_path.trim();
+    if trimmed.contains('%') {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!(
+                "Percent-encoded characters are not permitted in extension TextEdit path '{file_path}'"
+            ),
+        ));
+    }
+    let has_win_drive = {
+        let b = trimmed.as_bytes();
+        b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'/' || b[2] == b'\\')
+    };
+    let path = Path::new(trimmed);
+    let colon_slice = if cfg!(windows) && has_win_drive && path.is_absolute() {
+        &trimmed[2..]
+    } else {
+        trimmed
+    };
+    if trimmed.contains("://") || colon_slice.contains(':') {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!(
+                "URI schemes and colon prefixes are not permitted in extension TextEdit path '{file_path}'"
+            ),
+        ));
+    }
+
     let resolved = if path.is_absolute() {
         resolve_confined_path(workspace_root, path).map_err(|_| {
             DcError::new(
@@ -354,7 +377,7 @@ pub fn validate_extension_text_edit_path(
             ExtensionFsScope::Workspace,
             workspace_root,
             extension_data_dir,
-            file_path,
+            trimmed,
         )?
     };
 
@@ -364,10 +387,10 @@ pub fn validate_extension_text_edit_path(
         .strip_prefix(&canonical_root)
         .ok()
         .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|| normalize_rel_path(file_path));
+        .unwrap_or_else(|| normalize_rel_path(trimmed));
 
     let rules = ExtensionIgnoreRules::load_from_workspace(workspace_root)?;
-    if rules.is_ignored(&rel) || (!path.is_absolute() && rules.is_ignored(file_path)) {
+    if rules.is_ignored(&rel) || (!path.is_absolute() && rules.is_ignored(trimmed)) {
         return Err(DcError::new(
             DcErrorCode::PermissionDenied,
             format!(
@@ -376,7 +399,7 @@ pub fn validate_extension_text_edit_path(
         ));
     }
     if is_protected_workspace_write_path(&rel)
-        || (!path.is_absolute() && is_protected_workspace_write_path(file_path))
+        || (!path.is_absolute() && is_protected_workspace_write_path(trimmed))
     {
         return Err(DcError::new(
             DcErrorCode::PermissionDenied,

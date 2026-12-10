@@ -22,13 +22,15 @@ use crate::manifest_ext::{
 };
 use crate::models::ExtensionPermission;
 use crate::net_security::{ExtensionNetworkPolicy, GuardedHttpRequest, http_fetch_guarded};
-use crate::process_sandbox::{ExtensionProcessPolicy, run_extension_process_guarded};
-use crate::wit_policy::EPOCH_TICK_MS;
+use crate::process_sandbox::{
+    ExtensionProcessPolicy, run_extension_process_guarded, validate_extension_process_program,
+};
 pub use crate::wit_policy::{
     ComponentExecutionPolicy, ComponentInvocationEffects, DEFAULT_WASM_FUEL,
     DEFAULT_WASM_MEMORY_BYTES, DEFAULT_WASM_TIMEOUT_MS, MAX_WASM_FUEL, MAX_WASM_MEMORY_BYTES,
     MAX_WASM_TIMEOUT_MS, SharedComponentEngine,
 };
+use crate::wit_policy::{EPOCH_TICK_MS, InvocationTimeBudget};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -51,8 +53,7 @@ struct ComponentHostState {
     store_limits: StoreLimits,
     effects: ComponentInvocationEffects,
     denied_error: Option<DcError>,
-    remaining_http_io_ms: u64,
-    host_io_epoch_credit: u64,
+    time_budget: InvocationTimeBudget,
 }
 
 impl ComponentHostState {
@@ -64,14 +65,13 @@ impl ComponentHostState {
             .tables(4)
             .memories(2)
             .build();
-        let remaining_http_io_ms = policy.clamped_timeout_ms();
+        let time_budget = InvocationTimeBudget::new(policy.clamped_timeout_ms());
         Self {
             policy,
             store_limits,
             effects: ComponentInvocationEffects::default(),
             denied_error: None,
-            remaining_http_io_ms,
-            host_io_epoch_credit: 0,
+            time_budget,
         }
     }
 
@@ -239,14 +239,17 @@ impl WitHost for ComponentHostState {
         self.require_permission(ExtensionPermission::EditorIntelligence, "propose_edits")?;
         let mut validated = Vec::with_capacity(edits.len().min(MAX_HOST_ITEMS_PER_CALL));
         for edit in edits.into_iter().take(MAX_HOST_ITEMS_PER_CALL) {
-            if let Err(err) = validate_extension_text_edit_path(
+            let resolved = match validate_extension_text_edit_path(
                 &self.policy.workspace_root,
                 &self.policy.extension_data_dir,
                 &edit.file_path,
             ) {
-                return Err(self.record_denied(err));
-            }
-            validated.push(from_wit_edit(edit));
+                Ok(p) => p,
+                Err(err) => return Err(self.record_denied(err)),
+            };
+            let mut dto = from_wit_edit(edit);
+            dto.file_path = resolved.to_string_lossy().into_owned();
+            validated.push(dto);
         }
         self.effects.proposed_edits.push((label, validated));
         Ok(())
@@ -261,6 +264,9 @@ impl WitHost for ComponentHostState {
         self.require_permission(required_perm, &format!("configure_server('{}')", cfg.id))?;
         if cfg.id.trim().is_empty() || cfg.command.trim().is_empty() {
             return Err("Server config requires non-empty id and command".to_string());
+        }
+        if let Err(err) = validate_extension_process_program(&cfg.command) {
+            return Err(self.record_denied(err));
         }
         if let Some(ref sha) = cfg.sha256 {
             let trimmed = sha.trim();
@@ -400,14 +406,15 @@ impl WitHost for ComponentHostState {
                 "Extension network requests are blocked in Restricted Mode",
             )));
         }
-        if self.remaining_http_io_ms < 50 {
+        let avail_io_ms = self.time_budget.available_host_io_ms();
+        if avail_io_ms < 10 {
             return Err(self.record_denied(DcError::new(
                 DcErrorCode::PermissionDenied,
-                "Extension HTTP I/O time budget exhausted for this invocation",
+                "Extension host I/O time budget exhausted for this invocation",
             )));
         }
-        let io_budget = Duration::from_millis(self.remaining_http_io_ms);
-        let connect_timeout = Duration::from_millis(self.remaining_http_io_ms.min(2_500));
+        let io_budget = Duration::from_millis(avail_io_ms);
+        let connect_timeout = Duration::from_millis(avail_io_ms.min(2_500));
         let net_policy =
             ExtensionNetworkPolicy::for_hosts(self.policy.allowed_network_hosts.clone())
                 .with_loopback_for_tests(self.policy.allow_loopback_http_for_tests)
@@ -444,11 +451,7 @@ impl WitHost for ComponentHostState {
                     )),
                 }
             });
-        let elapsed_ms = (started.elapsed().as_millis() as u64).min(self.remaining_http_io_ms);
-        self.remaining_http_io_ms = self.remaining_http_io_ms.saturating_sub(elapsed_ms);
-        self.host_io_epoch_credit = self
-            .host_io_epoch_credit
-            .saturating_add(elapsed_ms.div_ceil(EPOCH_TICK_MS));
+        self.time_budget.record_host_io(started.elapsed());
 
         match fetch_res {
             Ok(resp) => Ok(wit_types::HttpResponse {
@@ -468,18 +471,28 @@ impl WitHost for ComponentHostState {
             ExtensionPermission::ProcessSpawn,
             &format!("run_process('{}')", req.program),
         )?;
+        let avail_io_ms = self.time_budget.available_host_io_ms();
+        if avail_io_ms < 10 {
+            return Err(self.record_denied(DcError::new(
+                DcErrorCode::PermissionDenied,
+                "Extension host I/O time budget exhausted for this invocation",
+            )));
+        }
         let proc_policy = ExtensionProcessPolicy {
             workspace_trusted: self.policy.workspace_trusted,
             allowed_processes: self.policy.allowed_processes.clone(),
-            timeout: Duration::from_millis(self.policy.clamped_timeout_ms()),
+            timeout: Duration::from_millis(avail_io_ms),
         };
-        match run_extension_process_guarded(
+        let started = Instant::now();
+        let run_res = run_extension_process_guarded(
             &self.policy.workspace_root,
             &req.program,
             &req.args,
             req.cwd_relative.as_deref(),
             &proc_policy,
-        ) {
+        );
+        self.time_budget.record_host_io(started.elapsed());
+        match run_res {
             Ok(out) => Ok(wit_types::ProcessOutput {
                 exit_code: out.exit_code,
                 stdout: out.stdout,
@@ -531,14 +544,12 @@ fn prepare_store_and_instance(
         )
     })?;
     store.set_epoch_deadline(epoch_ticks);
-    store.epoch_deadline_callback(|mut ctx| {
-        let credit = std::mem::take(&mut ctx.data_mut().host_io_epoch_credit);
-        if credit > 0 {
-            Ok(UpdateDeadline::Continue(credit))
-        } else {
-            Err(wasmtime::Error::from(Trap::Interrupt))
-        }
-    });
+    store.epoch_deadline_callback(
+        |ctx| match ctx.data().time_budget.next_epoch_deadline_ticks() {
+            Some(ticks) => Ok(UpdateDeadline::Continue(ticks)),
+            None => Err(wasmtime::Error::from(Trap::Interrupt)),
+        },
+    );
 
     let mut linker: Linker<ComponentHostState> = Linker::new(engine.engine());
     dev_commander::extension::host::add_to_linker(&mut linker, |s| s).map_err(|err| {
@@ -689,18 +700,40 @@ fn require_editor_intelligence(policy: &ComponentExecutionPolicy, op: &str) -> D
     }
 }
 
+fn require_edit_proposal_permission(policy: &ComponentExecutionPolicy, op: &str) -> DcResult<()> {
+    if policy
+        .permissions
+        .contains(&ExtensionPermission::EditorIntelligence)
+        || policy
+            .permissions
+            .contains(&ExtensionPermission::WorkspaceWrite)
+    {
+        Ok(())
+    } else {
+        Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!(
+                "PermissionDenied: extension '{}' lacks EditorIntelligence or WorkspaceWrite permission for {op}",
+                policy.extension_id
+            ),
+        ))
+    }
+}
+
 fn validate_and_convert_edits(
     policy: &ComponentExecutionPolicy,
     edits: Vec<wit_types::TextEdit>,
 ) -> DcResult<Vec<ExtensionTextEditDto>> {
     let mut out = Vec::with_capacity(edits.len().min(MAX_HOST_ITEMS_PER_CALL));
     for edit in edits.into_iter().take(MAX_HOST_ITEMS_PER_CALL) {
-        validate_extension_text_edit_path(
+        let resolved = validate_extension_text_edit_path(
             &policy.workspace_root,
             &policy.extension_data_dir,
             &edit.file_path,
         )?;
-        out.push(from_wit_edit(edit));
+        let mut dto = from_wit_edit(edit);
+        dto.file_path = resolved.to_string_lossy().into_owned();
+        out.push(dto);
     }
     Ok(out)
 }
@@ -724,6 +757,9 @@ pub fn call_component_execute_command(
         Ok(val) => val,
         Err(guest_err) => return Err(map_guest_err(&store, guest_err)),
     };
+    if !cmd_res.proposed_edits.is_empty() {
+        require_edit_proposal_permission(&store.data().policy, "execute_command")?;
+    }
     let mut proposed_edits =
         validate_and_convert_edits(&store.data().policy, cmd_res.proposed_edits)?;
     let effects = finalize_effects(store, fuel);
@@ -894,6 +930,9 @@ pub fn call_component_chat_slash_command(
         Ok(val) => val,
         Err(guest_err) => return Err(map_guest_err(&store, guest_err)),
     };
+    if !chat_res.proposed_edits.is_empty() {
+        require_edit_proposal_permission(&store.data().policy, "handle_chat_slash_command")?;
+    }
     let proposed_edits = validate_and_convert_edits(&store.data().policy, chat_res.proposed_edits)?;
     let effects = finalize_effects(store, fuel);
     let dto = ExtensionChatResponseDto {

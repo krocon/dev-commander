@@ -54,38 +54,95 @@ pub fn detect_binary_archive_kind(url: &str, bytes: &[u8]) -> BinaryArchiveKind 
 }
 
 /// Persists a verified binary payload into `dest_dir`: safely extracts `.zip`/`.tar.gz` archives
-/// and locates `binary_name`, or atomically writes standalone executables. Sets `0o755` on Unix.
+/// into an isolated staging directory first and atomically swaps into `dest_dir` only after full
+/// validation + `locate_extracted_binary`, or atomically writes standalone executables.
+/// Sets `0o755` on Unix.
 pub fn materialize_verified_binary(
     url: &str,
     bytes: &[u8],
     dest_dir: &Path,
     binary_name: &str,
 ) -> DcResult<PathBuf> {
-    fs::create_dir_all(dest_dir).map_err(|err| DcError::from_io(err, dest_dir))?;
-    let target = match detect_binary_archive_kind(url, bytes) {
-        BinaryArchiveKind::Zip => {
-            let extracted = extract_zip_safely_for_binary(bytes, dest_dir)?;
-            locate_extracted_binary(dest_dir, &extracted, binary_name)?
+    let kind = detect_binary_archive_kind(url, bytes);
+    if kind == BinaryArchiveKind::None {
+        fs::create_dir_all(dest_dir).map_err(|err| DcError::from_io(err, dest_dir))?;
+        let direct = dest_dir.join(binary_name);
+        atomic_write_bytes(&direct, bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&direct, fs::Permissions::from_mode(0o755))
+                .map_err(|err| DcError::from_io(err, &direct))?;
         }
-        BinaryArchiveKind::TarGz => {
-            let extracted = extract_tar_gz_safely_for_binary(bytes, dest_dir)?;
-            locate_extracted_binary(dest_dir, &extracted, binary_name)?
+        return Ok(direct);
+    }
+
+    let parent = dest_dir.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging_dir = parent.join(format!(".staging-bin-{}-{nonce}", std::process::id()));
+    fs::create_dir_all(&staging_dir).map_err(|err| DcError::from_io(err, &staging_dir))?;
+
+    let staged_res = (|| -> DcResult<PathBuf> {
+        let extracted = match kind {
+            BinaryArchiveKind::Zip => extract_zip_safely_for_binary(bytes, &staging_dir)?,
+            BinaryArchiveKind::TarGz => extract_tar_gz_safely_for_binary(bytes, &staging_dir)?,
+            BinaryArchiveKind::None => unreachable!(),
+        };
+        let staged_target = locate_extracted_binary(&staging_dir, &extracted, binary_name)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&staged_target, fs::Permissions::from_mode(0o755))
+                .map_err(|err| DcError::from_io(err, &staged_target))?;
         }
-        BinaryArchiveKind::None => {
-            let direct = dest_dir.join(binary_name);
-            atomic_write_bytes(&direct, bytes)?;
-            direct
+        let rel_target = staged_target
+            .strip_prefix(&staging_dir)
+            .map(Path::to_path_buf)
+            .map_err(|_| {
+                DcError::with_path(
+                    DcErrorCode::PermissionDenied,
+                    "Extracted binary resolved outside staging directory",
+                    &staged_target,
+                )
+            })?;
+        Ok(rel_target)
+    })();
+
+    let rel_target = match staged_res {
+        Ok(rel) => rel,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(err);
         }
     };
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o755))
-            .map_err(|err| DcError::from_io(err, &target))?;
+    let backup_dir = if dest_dir.exists() {
+        let backup = parent.join(format!(".backup-bin-{}-{nonce}", std::process::id()));
+        fs::rename(dest_dir, &backup).map_err(|err| {
+            let _ = fs::remove_dir_all(&staging_dir);
+            DcError::from_io(err, dest_dir)
+        })?;
+        Some(backup)
+    } else {
+        None
+    };
+
+    if let Err(err) = fs::rename(&staging_dir, dest_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        if let Some(backup) = backup_dir {
+            let _ = fs::rename(&backup, dest_dir);
+        }
+        return Err(DcError::from_io(err, dest_dir));
+    }
+    if let Some(backup) = backup_dir {
+        let _ = fs::remove_dir_all(&backup);
     }
 
-    Ok(target)
+    Ok(dest_dir.join(rel_target))
 }
 
 fn validate_safe_archive_rel_path(raw: &str) -> DcResult<PathBuf> {
@@ -359,6 +416,15 @@ pub fn preview_unified_extension_source(source_path: &Path) -> DcResult<Installe
             source_path,
         )
     })?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!(
+                "Extension archive contains {} entries (limit {MAX_ARCHIVE_ENTRIES})",
+                archive.len()
+            ),
+        ));
+    }
 
     let mut manifest_entry: Option<(bool, String)> = None;
     let mut readme_entry: Option<String> = None;

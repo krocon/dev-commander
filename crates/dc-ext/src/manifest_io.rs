@@ -5,8 +5,10 @@ use crate::host_manager::ExtensionHostManager;
 use crate::language_packs::{
     LANGUAGE_PACK_MANIFEST_FILE, install_language_pack_extension, uninstall_language_pack_extension,
 };
+pub use crate::manifest_ext::manifest_requires_workspace_trust;
 use crate::manifest_ext::{
-    BinaryDownloadSpec, EXTENSION_TOML_MANIFEST_FILE_NAME, UnifiedExtensionInstallResult,
+    EXTENSION_TOML_MANIFEST_FILE_NAME, UnifiedExtensionInstallResult, is_valid_sha256_hex,
+    validate_binary_download_spec, validate_server_command_issue,
 };
 use crate::marketplace::{compute_sha256_hex, verify_package_sha256};
 use crate::models::{
@@ -50,11 +52,6 @@ fn is_safe_rel(raw: &str) -> bool {
         }
     }
     true
-}
-
-fn is_valid_sha256_hex(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Parses either `dc-extension.toml` (preferred) or `dc-extension.json` from `dir`.
@@ -192,6 +189,13 @@ pub fn validate_unified_manifest(manifest: &ExtensionManifest) -> Vec<ExtensionV
     }
 
     for lsp in &manifest.contributes.language_servers {
+        validate_server_command_issue(
+            &ext_id,
+            "contributes.languageServers",
+            &lsp.id,
+            &lsp.command,
+            &mut issues,
+        );
         if let Some(ref dl) = lsp.download {
             validate_binary_download_spec(
                 &ext_id,
@@ -227,6 +231,14 @@ pub fn validate_unified_manifest(manifest: &ExtensionManifest) -> Vec<ExtensionV
                 ),
                 field: Some("contributes.debugAdapters".to_string()),
             });
+        } else {
+            validate_server_command_issue(
+                &ext_id,
+                "contributes.debugAdapters",
+                &dap.id,
+                &dap.command,
+                &mut issues,
+            );
         }
         if let Some(ref dl) = dap.download {
             validate_binary_download_spec(
@@ -234,6 +246,18 @@ pub fn validate_unified_manifest(manifest: &ExtensionManifest) -> Vec<ExtensionV
                 "contributes.debugAdapters",
                 &dap.id,
                 dl,
+                &mut issues,
+            );
+        }
+    }
+
+    for mcp in &manifest.contributes.mcp_servers {
+        if !mcp.command.trim().is_empty() {
+            validate_server_command_issue(
+                &ext_id,
+                "contributes.mcpServers",
+                &mcp.id,
+                &mcp.command,
                 &mut issues,
             );
         }
@@ -282,6 +306,14 @@ pub fn validate_unified_manifest(manifest: &ExtensionManifest) -> Vec<ExtensionV
                 message: format!("ACP agent '{}' requires non-empty id and command", agent.id),
                 field: Some("contributes.acpAgents".to_string()),
             });
+        } else {
+            validate_server_command_issue(
+                &ext_id,
+                "contributes.acpAgents",
+                &agent.id,
+                &agent.command,
+                &mut issues,
+            );
         }
     }
 
@@ -329,87 +361,7 @@ pub fn validate_unified_manifest(manifest: &ExtensionManifest) -> Vec<ExtensionV
     issues
 }
 
-fn validate_binary_download_spec(
-    ext_id: &str,
-    field: &str,
-    item_id: &str,
-    dl: &BinaryDownloadSpec,
-    issues: &mut Vec<ExtensionValidationIssue>,
-) {
-    let check_entry = |url: &str, sha: &str, issues: &mut Vec<ExtensionValidationIssue>| {
-        if !url.trim().starts_with("https://") {
-            issues.push(ExtensionValidationIssue {
-                extension_id: ext_id.to_string(),
-                severity: ValidationSeverity::Error,
-                code: "unsafeDownloadUrl".to_string(),
-                message: format!(
-                    "Binary download URL for '{item_id}' must use https:// (got '{url}')"
-                ),
-                field: Some(field.to_string()),
-            });
-        }
-        if !is_valid_sha256_hex(sha) {
-            issues.push(ExtensionValidationIssue {
-                extension_id: ext_id.to_string(),
-                severity: ValidationSeverity::Error,
-                code: "invalidSha256".to_string(),
-                message: format!(
-                    "Binary download for '{item_id}' requires a 64-character hex SHA-256 checksum"
-                ),
-                field: Some(field.to_string()),
-            });
-        }
-    };
-
-    if let Some(ref url) = dl.url {
-        let sha = dl.sha256.as_deref().unwrap_or("");
-        check_entry(url, sha, issues);
-    }
-    for plat in &dl.platforms {
-        check_entry(&plat.url, &plat.sha256, issues);
-    }
-    for host in &dl.allowed_redirect_hosts {
-        if !is_valid_declared_network_host(host) {
-            issues.push(ExtensionValidationIssue {
-                extension_id: ext_id.to_string(),
-                severity: ValidationSeverity::Error,
-                code: "invalidNetworkHost".to_string(),
-                message: format!(
-                    "Binary download allowedRedirectHosts entry '{host}' for '{item_id}' must be a valid bare hostname"
-                ),
-                field: Some(field.to_string()),
-            });
-        }
-    }
-}
-
 pub use crate::archive_extract::preview_unified_extension_source;
-
-/// Returns true if an extension manifest declares executable code, external servers/adapters,
-/// or process-spawning capabilities that MUST stay disabled in Restricted Mode.
-pub fn manifest_requires_workspace_trust(manifest: &ExtensionManifest) -> bool {
-    if manifest.wasm.is_some()
-        || !manifest.contributes.language_servers.is_empty()
-        || !manifest.contributes.debug_adapters.is_empty()
-        || !manifest.contributes.mcp_servers.is_empty()
-        || !manifest.contributes.acp_agents.is_empty()
-        || !manifest.contributes.test_runners.is_empty()
-    {
-        return true;
-    }
-    manifest.permissions.iter().any(|p| {
-        matches!(
-            p,
-            ExtensionPermission::WasmExecution
-                | ExtensionPermission::SpawnLanguageServer
-                | ExtensionPermission::DebugAdapter
-                | ExtensionPermission::McpServer
-                | ExtensionPermission::AcpAgent
-                | ExtensionPermission::TestRunner
-                | ExtensionPermission::ProcessSpawn
-        )
-    })
-}
 
 /// Returns extension IDs disabled specifically for `workspace_root` using the canonical workspace key.
 pub fn workspace_disabled_extension_ids(
@@ -554,6 +506,24 @@ pub fn discover_extensions_unified(
         &mut seen_ids,
         &mut result,
     );
+
+    // Load synthesized declarative-only Open VSX VSIX bridges (`dc-extension.json`).
+    for vsix_dir in crate::vsix_audit::list_vsix_declarative_bridge_dirs(config_dir) {
+        let mut ext = load_unified_extension_from_dir(&vsix_dir, ExtensionSource::Global, true);
+        if !crate::vsix_audit::is_declarative_only_vsix_manifest(&ext.manifest)
+            || !seen_ids.insert(ext.manifest.id.clone())
+        {
+            continue;
+        }
+        ext.enabled = ext.valid
+            && is_extension_enabled_for_workspace(
+                &state,
+                profile,
+                workspace_root,
+                &ext.manifest.id,
+            );
+        result.push(ext);
+    }
 
     if let Some(ws) = workspace_root {
         for sub in [
@@ -850,6 +820,11 @@ pub fn uninstall_unified_extension(
     let data_dir = global_dir.join("data").join(extension_id);
     if data_dir.exists() {
         let _ = fs::remove_dir_all(&data_dir);
+    }
+    let safe_ext = extension_id.replace(['/', '\\', '.'], "_");
+    let bin_dir = global_dir.join("binaries").join(safe_ext);
+    if bin_dir.exists() {
+        let _ = fs::remove_dir_all(&bin_dir);
     }
 
     let mut state = load_registry_state(config_dir)?;
