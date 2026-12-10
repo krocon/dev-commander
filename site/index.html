@@ -1,0 +1,408 @@
+<!doctype html>
+<!--
+  Dev Commander – Super-Promo-Page for https://krocon.de/products/dev-commander/
+  Zero external dependencies, 6 languages (EN/DE/FR/ES/PL/RU), Light/Dark theme,
+  scroll-driven progress, interactive choreographed IDE stage, 4 companion apps,
+  and full prefers-reduced-motion compliance.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#101219" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)" />
+    <title>Dev Commander — Native Rust &amp; Angular Cross-Platform IDE &amp; AI Workbench</title>
+    <meta
+      name="description"
+      content="Native cross-platform IDE modeled after WebStorm/IntelliJ Islands UI on Tauri 2, Rust, and Angular 22. Rust Rope Super-Editor, LSP 3.17, Git-Browser Metro graph, parallel AI agents in Git worktrees, DAP debugger, and 4 standalone companion apps."
+    />
+    <link rel="canonical" href="https://krocon.de/products/dev-commander/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Dev Commander — Native Cross-Platform IDE &amp; AI Agent Workbench" />
+    <meta
+      property="og:description"
+      content="25 Rust crates, Super-Editor for 100 MB files, LSP 3.17, MCP/ACP AI agents in isolated Git worktrees, 24 WCAG-AA themes, and 4 standalone companion apps."
+    />
+    <meta property="og:url" content="https://krocon.de/products/dev-commander/" />
+    <meta property="og:image" content="https://krocon.de/products/dev-commander/img/ide-dark.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="alternate icon" href="favicon.png" type="image/png" />
+    <link rel="stylesheet" href="styles.css" />
+    <script src="i18n.js" defer></script>
+    <script src="motion.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link visually-hidden" href="#main-heading" data-i18n="skipLink">Skip to main content</a>
+    <div class="scroll-progress" aria-hidden="true"></div>
+
+    <header class="site-header" id="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#top">
+          <img src="icon.svg" alt="" width="30" height="30" />
+          <span>Dev Commander</span>
+          <span class="brand-badge">v1.0</span>
+        </a>
+
+        <div class="header-controls">
+          <nav aria-label="Primary" data-i18n-aria-label="navAria">
+            <a href="#workbench" data-i18n="navWorkbench">Workbench</a>
+            <a href="#companions" data-i18n="navCompanions">4 Companions</a>
+            <a href="#architecture" data-i18n="navArch">Capabilities</a>
+            <a href="#security" data-i18n="navSecurity">Security</a>
+            <a href="#faq" data-i18n="navFaq">FAQ</a>
+            <a href="https://github.com/krocon/dev-commander" rel="noopener noreferrer">GitHub</a>
+            <span class="nav-pill" aria-hidden="true"></span>
+          </nav>
+
+          <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme" data-i18n-aria-label="themeToggleAria">
+            <svg class="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+          </button>
+
+          <label for="site-lang-select" class="visually-hidden" data-i18n="langLabel">Language</label>
+          <select id="site-lang-select" class="lang-select">
+            <option value="en" lang="en">English</option>
+            <option value="de" lang="de">Deutsch</option>
+            <option value="fr" lang="fr">Français</option>
+            <option value="es" lang="es">Español</option>
+            <option value="pl" lang="pl">Polski</option>
+            <option value="ru" lang="ru">Русский</option>
+          </select>
+
+          <a class="btn btn-primary btn-sm" href="https://github.com/krocon/dev-commander/releases" rel="noopener noreferrer" data-i18n="navDownload">
+            Download
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- HERO & INTERACTIVE IDE WORKBENCH STAGE -->
+      <section class="hero" id="workbench">
+        <div class="hero-backdrop" aria-hidden="true">
+          <div class="code-mesh"></div>
+          <div class="aura aura-indigo"></div>
+          <div class="aura aura-cyan"></div>
+        </div>
+
+        <div class="container hero-inner">
+          <p class="eyebrow hero-stagger" style="--stagger: 0">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span data-i18n="heroEyebrow">Tauri 2 · Rust 2024 · Angular 22 · macOS, Windows &amp; Linux</span>
+          </p>
+          <h1 id="main-heading" tabindex="-1" class="hero-stagger" style="--stagger: 1" data-i18n="heroTitle">
+            Native speed meets full-stack IDE &amp; AI agent craft.
+          </h1>
+          <p class="lead hero-stagger" style="--stagger: 2" data-i18n="heroLead">
+            Islands UI precision backed by 25 Rust crates: a Rope Super-Editor that eats 100 MB logs for breakfast,
+            LSP 3.17 + Tree-sitter, Metro Git graph, parallel AI agents in isolated Git worktrees, and zero telemetry.
+          </p>
+
+          <div class="hero-actions hero-stagger" style="--stagger: 3">
+            <a class="btn btn-primary btn-glow" href="https://github.com/krocon/dev-commander/releases" rel="noopener noreferrer" data-i18n="heroDownload">
+              Download Dev Commander
+            </a>
+            <a class="btn btn-secondary" href="/products/tool-commander/" data-i18n="heroViaTc">
+              Install via Tool Commander
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/krocon/dev-commander" rel="noopener noreferrer" data-i18n="heroGithub">
+              Source on GitHub
+            </a>
+          </div>
+
+          <dl class="stats-bar hero-stagger" style="--stagger: 4">
+            <div class="stat"><dt data-i18n="statCrates">Rust Crates</dt><dd>25</dd></div>
+            <div class="stat"><dt data-i18n="statThemes">WCAG-AA Themes</dt><dd>24+</dd></div>
+            <div class="stat"><dt data-i18n="statIpc">Editor IPC / Key</dt><dd>1 frame</dd></div>
+            <div class="stat"><dt data-i18n="statApps">Desktop Apps</dt><dd>1 + 4</dd></div>
+          </dl>
+
+          <!-- INTERACTIVE IDE STAGE -->
+          <div class="stage-wrap hero-stagger" style="--stagger: 5">
+            <div class="stage-top">
+              <div class="mode-pills" role="tablist" aria-label="IDE Views" data-i18n-aria-label="stageTabsAria">
+                <button type="button" class="mode-pill is-active" role="tab" aria-selected="true" data-ide-step="0" data-i18n="tabEditor">Super-Editor &amp; Git</button>
+                <button type="button" class="mode-pill" role="tab" aria-selected="false" data-ide-step="1" data-i18n="tabAi">AI Agent Workbench</button>
+                <button type="button" class="mode-pill" role="tab" aria-selected="false" data-ide-step="2" data-i18n="tabLight">Islands Light Theme</button>
+                <button type="button" class="mode-pill" role="tab" aria-selected="false" data-ide-step="3" data-i18n="tabGit">Metro Git Graph</button>
+              </div>
+              <button type="button" class="play-btn" id="ide-play-toggle" aria-label="Pause showcase" data-i18n-aria-label="demoPauseAria">
+                <svg class="icon-pause" viewBox="0 0 18 18" width="13" height="13" fill="currentColor" aria-hidden="true">
+                  <rect x="3.5" y="2.5" width="4" height="13" rx="1.2" /><rect x="10.5" y="2.5" width="4" height="13" rx="1.2" />
+                </svg>
+                <svg class="icon-play" viewBox="0 0 18 18" width="13" height="13" fill="currentColor" aria-hidden="true" hidden>
+                  <path d="M5 2.6v12.8a.8.8 0 0 0 1.2.7l10-6.4a.8.8 0 0 0 0-1.4l-10-6.4A.8.8 0 0 0 5 2.6z" />
+                </svg>
+                <span class="play-label" data-i18n="demoPause">Pause</span>
+              </button>
+            </div>
+
+            <figure class="ide-frame" id="ide-frame">
+              <div class="ide-viewport">
+                <img class="ide-shot is-active" data-shot="0" src="img/ide-dark.png" alt="Dev Commander Islands Dark showing TypeScript Super-Editor and Metro Git Log" data-i18n-alt="shotEditorAlt" fetchpriority="high" width="1440" height="900" />
+                <img class="ide-shot" data-shot="1" src="img/ide-ai.png" alt="Dev Commander AI Assistant sidebar with Claude Code, Gemini CLI, Codex CLI, and MCP tools" data-i18n-alt="shotAiAlt" loading="lazy" width="1440" height="900" />
+                <img class="ide-shot" data-shot="2" src="img/ide-light.png" alt="Dev Commander in Islands Light WCAG-AA theme" data-i18n-alt="shotLightAlt" loading="lazy" width="1440" height="900" />
+                <img class="ide-shot" data-shot="3" src="img/ide-git.png" alt="Dev Commander Git-Browser with O(N) Metro branch graph and commit inspector" data-i18n-alt="shotGitAlt" loading="lazy" width="1440" height="900" />
+
+                <!-- Animated focus callout ribbon synchronized with active step -->
+                <div class="ide-callout" id="ide-callout" aria-live="polite">
+                  <span class="callout-dot" aria-hidden="true"></span>
+                  <span class="callout-badge" id="callout-badge">dc-editor-core</span>
+                  <span class="callout-text" id="callout-text" data-i18n="callout0">Rust Rope · 1 IPC/keystroke · Tree-sitter &amp; LSP 3.17</span>
+                </div>
+
+                <!-- Animated spotlight frame tracing the relevant region -->
+                <div class="ide-focus-box" id="ide-focus-box" aria-hidden="true"></div>
+              </div>
+            </figure>
+
+            <ol class="timeline-rail" id="ide-rail">
+              <li class="rail-item is-active" data-step="0">
+                <button type="button">
+                  <span class="rail-bar"><span class="rail-fill"></span></span>
+                  <strong data-i18n="rail0Title">Rust Rope Super-Editor</strong>
+                  <span data-i18n="rail0Desc">Viewport-frame streaming, multi-cursor, folding, Vim mode, 100 MB edit+save.</span>
+                </button>
+              </li>
+              <li class="rail-item" data-step="1">
+                <button type="button">
+                  <span class="rail-bar"><span class="rail-fill"></span></span>
+                  <strong data-i18n="rail1Title">Parallel AI Agents</strong>
+                  <span data-i18n="rail1Desc">Claude, OpenAI, Gemini, Ollama, ACP CLI host &amp; MCP 2025-11-25 in Git worktrees.</span>
+                </button>
+              </li>
+              <li class="rail-item" data-step="2">
+                <button type="button">
+                  <span class="rail-bar"><span class="rail-fill"></span></span>
+                  <strong data-i18n="rail2Title">24+ Islands Themes</strong>
+                  <span data-i18n="rail2Desc">10 Light &amp; 14 Dark themes verified with zero critical AXE accessibility violations.</span>
+                </button>
+              </li>
+              <li class="rail-item" data-step="3">
+                <button type="button">
+                  <span class="rail-bar"><span class="rail-fill"></span></span>
+                  <strong data-i18n="rail3Title">Metro Git &amp; 3-Way Diff</strong>
+                  <span data-i18n="rail3Desc">O(N) branch graph, hunk/line staging, interactive rebase, worktrees &amp; PR review.</span>
+                </button>
+              </li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4 STANDALONE COMPANION APPS -->
+      <section id="companions" class="section alt">
+        <div class="container">
+          <div class="reveal">
+            <p class="section-eyebrow" data-i18n="compEyebrow">Monorepo Suite · Included in Tool Commander</p>
+            <h2 data-i18n="compHeading">One flagship IDE — plus 4 lean standalone companion apps.</h2>
+            <p class="section-lead" data-i18n="compLead">
+              Need just a lightning-fast code editor, a 3-way <code>git mergetool</code>, a visual Git browser, or a native PTY terminal?
+              Every module ships both inside Dev Commander and as its own standalone desktop binary.
+            </p>
+          </div>
+
+          <div class="companion-grid">
+            <article class="companion-card reveal" style="--delay: 0s">
+              <div class="comp-head">
+                <span class="comp-icon">{ }</span>
+                <code class="comp-cli">super-editor</code>
+              </div>
+              <h3>Super-Editor</h3>
+              <p data-i18n="comp1Desc">Standalone Rust Rope code editor with Tree-sitter highlighting, multi-cursor, and 50 MB single-line horizontal virtualization.</p>
+            </article>
+
+            <article class="companion-card reveal" style="--delay: 0.08s">
+              <div class="comp-head">
+                <span class="comp-icon">⇄</span>
+                <code class="comp-cli">file-compare</code>
+              </div>
+              <h3>File-Compare</h3>
+              <p data-i18n="comp2Desc">2-way &amp; 3-way Histogram/Myers/Patience diff and merge engine — drop-in <code>git mergetool</code> compatible for files and folders.</p>
+            </article>
+
+            <article class="companion-card reveal" style="--delay: 0.16s">
+              <div class="comp-head">
+                <span class="comp-icon">⎇</span>
+                <code class="comp-cli">git-browser</code>
+              </div>
+              <h3>Git-Browser</h3>
+              <p data-i18n="comp3Desc">Dedicated visual Git client with Metro commit graph, hunk/line staging, changelists, stash, worktrees, blame, and PR reviews.</p>
+            </article>
+
+            <article class="companion-card reveal" style="--delay: 0.24s">
+              <div class="comp-head">
+                <span class="comp-icon">&gt;_</span>
+                <code class="comp-cli">dc-shell</code>
+              </div>
+              <h3>Shell Console</h3>
+              <p data-i18n="comp4Desc">Native PTY terminal with selectable shell &amp; AI CLI profiles (<code>--profile</code>), fast scrollback, and crisp theme sync.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- INTERACTIVE CAPABILITY PILLARS -->
+      <section id="architecture" class="section">
+        <div class="container">
+          <div class="reveal">
+            <p class="section-eyebrow" data-i18n="archEyebrow">Full-Stack Rust Architecture</p>
+            <h2 data-i18n="archHeading">Everything a serious engineering workbench needs.</h2>
+          </div>
+
+          <div class="pillar-tabs reveal" role="tablist" aria-label="Capability categories" data-i18n-aria-label="pillarTabsAria">
+            <button type="button" class="pillar-tab is-active" role="tab" aria-selected="true" data-pillar="editor" data-i18n="pEditor">Editor &amp; LSP</button>
+            <button type="button" class="pillar-tab" role="tab" aria-selected="false" data-pillar="ai" data-i18n="pAi">AI Agents &amp; MCP</button>
+            <button type="button" class="pillar-tab" role="tab" aria-selected="false" data-pillar="devtools" data-i18n="pDevtools">Debug, SQL &amp; Ops</button>
+            <button type="button" class="pillar-tab" role="tab" aria-selected="false" data-pillar="remote" data-i18n="pRemote">Remote, WASM &amp; Collab</button>
+          </div>
+
+          <div class="pillar-panels">
+            <div class="pillar-grid is-active" data-panel="editor">
+              <article class="cap-card">
+                <span class="crate-tag">dc-editor-core</span>
+                <h3 data-i18n="cRopeTitle">Rust Rope &amp; Viewport Streaming</h3>
+                <p data-i18n="cRopeDesc">1 IPC per keystroke, zero full-text transfers. Smooth editing on 100 MB logs and 50 MB single-line JSON files with sticky scroll and folding.</p>
+              </article>
+              <article class="cap-card">
+                <span class="crate-tag">dc-lsp</span>
+                <h3 data-i18n="cLspTitle">UTF-16 LSP 3.17 &amp; 18+ Grammars</h3>
+                <p data-i18n="cLspDesc">Multi-server per file, semantic tokens, pull diagnostics, frecency-ranked completion, Emmet, AST postfix, and Tree-sitter WASM language packs.</p>
+              </article>
+              <article class="cap-card">
+                <span class="crate-tag">dc-index</span>
+                <h3 data-i18n="cIdxTitle">SQLite WAL + FTS5 Background Indexer</h3>
+                <p data-i18n="cIdxDesc">Instant symbol jump, semantic embeddings, clone &amp; dead-code analysis, plus Tarjan SCC architecture dependency graphs exported to SVG/Mermaid.</p>
+              </article>
+            </div>
+
+            <div class="pillar-grid" data-panel="ai" hidden>
+              <article class="cap-card">
+                <span class="crate-tag">dc-ai</span>
+                <h3 data-i18n="cAiTitle">Multi-Provider Agent-Loop v2</h3>
+                <p data-i18n="cAiDesc">Claude, OpenAI, Gemini, Ollama/vLLM &amp; Claude Code CLI with Plan Mode, exact edit_file diffs, structured test runs, checkpoints, and rollback.</p>
+              </article>
+              <article class="cap-card">
+                <span class="crate-tag">dc-acp + dc-mcp</span>
+                <h3 data-i18n="cMcpTitle">ACP Host &amp; Streamable HTTP MCP</h3>
+                <p data-i18n="cMcpDesc">Run external CLI agents (Claude Code, Codex, Gemini CLI) via <code>.dc/acp.json</code>, expose your live IDE over MCP <code>2025-11-25</code>, or connect OAuth MCP servers.</p>
+              </article>
+              <article class="cap-card">
+                <span class="crate-tag">agent/* worktrees</span>
+                <h3 data-i18n="cWtTitle">Parallel Agents in Git Worktrees</h3>
+                <p data-i18n="cWtDesc">Spawn concurrent agent tasks in isolated Git worktrees, monitor sessions in GuiExpert Table, run lint/test gates, and merge or cherry-pick cleanly.</p>
+              </article>
+            </div>
+
+            <div class="pillar-grid" data-panel="devtools" hidden>
+              <article class="cap-card">
+                <span class="crate-tag">dc-debug + dc-test</span>
+                <h3 data-i18n="cDbgTitle">DAP 1.60 Debugger &amp; Polyglot Tests</h3>
+                <p data-i18n="cDbgDesc">Debug JS/TS, Rust, Python, Go &amp; Java with child sessions and hex memory view. Stream Vitest, Playwright, Cargo, pytest, JUnit &amp; Go test coverage.</p>
+              </article>
+              <article class="cap-card">
+                <span class="crate-tag">dc-sql + dc-http</span>
+                <h3 data-i18n="cSqlTitle">SQL Studio &amp; REST/GraphQL Client</h3>
+                <p data-i18n="cSqlDesc">Query SQLite, PostgreSQL, and MySQL with EXPLAIN plans. Test HTTP/GraphQL endpoints with native rustls transport and OpenAPI schema explorer.</p>
+              </article>
+              <article class="cap-card">
+                <span class="crate-tag">dc-docker + dc-k8s</span>
+                <h3 data-i18n="cOpsTitle">Docker, Kubernetes &amp; V8 Profiler</h3>
+                <p data-i18n="cOpsDesc">Inspect Docker Compose &amp; OCI registries, stream K8s pod logs with masked secrets, attach CDP Web Studio, and diff V8 CPU/heap flamegraphs.</p>
+              </article>
+            </div>
+
+            <div class="pillar-grid" data-panel="remote" hidden>
+              <article class="cap-card">
+                <span class="crate-tag">dc-remote-server</span>
+                <h3 data-i18n="cRemTitle">SSH, Dev Containers &amp; WSL</h3>
+                <p data-i18n="cRemDesc">Bootstrap headless <code>dc-server</code> with SHA-256 verification for remote FS, Git, LSP, PTY shell, tests, and agents with dirty-buffer reconnect.</p>
+              </article>
+              <article class="cap-card">
+                <span class="crate-tag">dc-ext (wasmtime)</span>
+                <h3 data-i18n="cWasmTitle">Sandboxed WASM WIT Extensions</h3>
+                <p data-i18n="cWasmDesc">WebAssembly Component Model host with capability-scoped FS/Net/Process permissions, static SHA-256 registry, and honest Open VSX theme/grammar import.</p>
+              </article>
+              <article class="cap-card">
+                <span class="crate-tag">dc-collab</span>
+                <h3 data-i18n="cColTitle">E2EE Live Share &amp; Local Sync</h3>
+                <p data-i18n="cColDesc">Rust RGA CRDT co-editing encrypted with ChaCha20-Poly1305 over LAN TLS or self-hosted relay, plus cloud-free Git/Folder Settings Sync.</p>
+              </article>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECURITY & TRUST -->
+      <section id="security" class="section alt">
+        <div class="container">
+          <div class="reveal">
+            <p class="section-eyebrow" data-i18n="secEyebrow">Privacy &amp; Sandbox First</p>
+            <h2 data-i18n="secHeading">Zero telemetry. OS-level agent sandboxing.</h2>
+          </div>
+
+          <div class="trust-grid">
+            <article class="trust-card reveal" style="--delay: 0s">
+              <h3 data-i18n="t1Title">Workspace Trust (Fail-Closed)</h3>
+              <p data-i18n="t1Desc">277 dangerous commands blocked by default in Restricted Mode until you explicitly trust a repository.</p>
+            </article>
+            <article class="trust-card reveal" style="--delay: 0.08s">
+              <h3 data-i18n="t2Title">Seatbelt &amp; Landlock Sandboxes</h3>
+              <p data-i18n="t2Desc">AI agent shell commands run inside macOS Seatbelt or Linux bwrap/Landlock isolation with <code>.dcaiignore</code> secret redaction.</p>
+            </article>
+            <article class="trust-card reveal" style="--delay: 0.16s">
+              <h3 data-i18n="t3Title">Scrubbed Crash Reports</h3>
+              <p data-i18n="t3Desc">Zero usage telemetry by default. Crash dumps strip home paths, usernames, API keys, and source code before local export.</p>
+            </article>
+            <article class="trust-card reveal" style="--delay: 0.24s">
+              <h3 data-i18n="t4Title">5-Step Importer</h3>
+              <p data-i18n="t4Desc">Bring keymaps, themes, and settings from VS Code, Cursor, JetBrains, or Zed in minutes — with 100% cloud-free Git sync.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- FAQ -->
+      <section id="faq" class="section">
+        <div class="container">
+          <div class="reveal">
+            <p class="section-eyebrow" data-i18n="faqEyebrow">Questions &amp; Answers</p>
+            <h2 data-i18n="faqHeading">Good to Know</h2>
+          </div>
+          <div class="faq-list">
+            <details class="reveal">
+              <summary data-i18n="faq1Q">Why Tauri 2 + Rust + Angular instead of Electron?</summary>
+              <p data-i18n="faq1A">All heavy work — Rope text buffers, Tree-sitter parsing, LSP orchestration, Git graph computation, SQL/Docker/HTTP clients, and WASM extensions — executes natively in 25 Rust crates while the WebView focuses solely on crisp UI rendering.</p>
+            </details>
+            <details class="reveal">
+              <summary data-i18n="faq2Q">Do I need a cloud account to use AI features or Settings Sync?</summary>
+              <p data-i18n="faq2A">No. Connect your own API keys, local Ollama/vLLM models, or existing CLI subscriptions (Claude Code, Gemini CLI, Codex). Settings Sync runs purely over local folders or your own Git repo.</p>
+            </details>
+            <details class="reveal">
+              <summary data-i18n="faq3Q">How do I install Dev Commander and its 4 companion apps?</summary>
+              <p data-i18n="faq3A">Download installers from GitHub Releases (macOS Universal, Windows x64/ARM64, Linux AppImage/.deb/.rpm) or manage Dev Commander and all 4 companions with SHA-256 checks inside Tool Commander.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span data-i18n="footerLicense">MIT License © 2026 Marc Kronberg</span>
+        <div class="footer-links">
+          <a href="/products/tool-commander/" data-i18n="footerTc">Tool Commander</a>
+          <a href="/products/" data-i18n="footerAll">All Products</a>
+          <a href="https://github.com/krocon/dev-commander" rel="noopener noreferrer">github.com/krocon/dev-commander</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -1,14 +1,27 @@
 # Prompts - Dev Commander
 
-Dieser Ordner enthaelt zwei Roadmaps:
+Dieser Ordner enthaelt drei Roadmaps:
 
-1. **Roadmap "Agenten-Werkbank & Kernqualitaet" (`009` - `030`, abgeschlossen)** - Ergebnis der Analyse vom 2026-12-08 ([`ANALYSE-2026-12.md`](ANALYSE-2026-12.md)), frisch auditiert am 2026-12-10 ([`ANALYSE-2026-12-10.md`](ANALYSE-2026-12-10.md)). Priorisierte Folge-Roadmap (`031+`): [`docs/followup-roadmap.md`](../docs/followup-roadmap.md).
-2. **Code-Completion-Roadmap (`001` - `008`, abgeschlossen)** - siehe Abschnitt 5 und `done/`.
+1. **Aktive Fokus-Roadmap "Git-Kontextmenue & VCS-Workflow-Paritaet" (`031` - `033`, offen)** - vollstaendiges WebStorm-/IntelliJ-`Git >`-Kontextmenue in Project Explorer, Editor-Tabs & Editor inkl. Ordner-Git-Status, sicherem Rollback, Revisions-/Branch-Vergleich, Push/Pull/Stash/Unstash-Dialogen & GitHub/GitLab-Untermenue.
+2. **Roadmap "Agenten-Werkbank & Kernqualitaet" (`009` - `030`, abgeschlossen)** - Ergebnis der Analyse vom 2026-12-08 ([`ANALYSE-2026-12.md`](ANALYSE-2026-12.md)), frisch auditiert am 2026-12-10 ([`ANALYSE-2026-12-10.md`](ANALYSE-2026-12-10.md)). Weitere Ausbauideen in [`docs/followup-roadmap.md`](../docs/followup-roadmap.md).
+3. **Code-Completion-Roadmap (`001` - `008`, abgeschlossen)** - siehe Abschnitt 5 und `done/`.
 
 > Vor dem Start jedes Prompts zuerst `AGENTS.md`, `.agents/rules/*`, `docs/architecture.md` und `.prompts/001-workflow-and-conventions.md` lesen!
 > Design-Notizen als `prompts/NNN-<slug>.design.md` anlegen. Erledigte Prompts samt Design-Notiz nach `prompts/done/` verschieben und den Status hier aktualisieren.
 > Die Befunde in den Prompts stammen aus Code-Lektuere. **Jeder Prompt beginnt damit, den Ist-Zustand im Code zu verifizieren**; weicht er ab, das Design-Dokument entsprechend anpassen.
-> Weiterhin offen in `.prompts/`: `087` (Clone-Repository-Dialog). Im Working Tree liegt uncommittet "Git: Add to .gitignore" - vor Start von `009` abschliessen oder committen.
+> Weiterhin offen in `.prompts/`: `087` (Clone-Repository-Dialog & VCS-Accounts - ergaenzt den `Clone...`-Eintrag aus Prompt `033`).
+
+---
+
+## 0. Aktiv: Git-Kontextmenue & VCS-Workflow-Paritaet (`031` - `033`)
+
+Reihenfolge: **`031` -> `032` -> `033`** (nach `031` koennen `032` und `033` bei Bedarf auch in getrennten Worktrees parallelisiert werden; empfohlen ist jedoch sequenziell fuer eine saubere Menue-Reihenfolge).
+
+| Nr. | Prompt | Fokus / Ergebnis | Prio | Braucht | Groesse | Status |
+|---|---|---|---|---|---|---|
+| 031 | `031-git-context-menu-core-add-commit-rollback-and-dir-status.md` | Gemeinsamer `Git >`-Menue-Builder (Explorer/Tab/Editor), Ordner-Git-Status-Aggregation, `stage_paths`/`unstage_paths`, sicheres `rollback_paths` + Rollback-Modal, `Add`, pfad-fokussiertes `Commit File/Directory...`, `Show Diff`, repariertes Inline-`Annotate with Git Blame` & `Show History`-Ordner-Fix (`--follow`) | P0 | `009` - `030` | M-L | Offen |
+| 032 | `032-git-context-menu-revisions-branches-and-current-revision.md` | `Compare with Revision...` (echter GuiExpert-Revisions-Picker statt HEAD-Stub), `Compare with Branch or Tag...` (Datei + neuer Ordner-Diff gegen Ref), `Show Current Revision` (schreibgeschuetzter `HEAD`-Tab) | P1 | `031` | M | Offen |
+| 033 | `033-git-context-menu-sync-branching-stash-and-hosting.md` | `Push...`-/ `Pull...`-/`Rebase...`-Dialoge, `Fetch`, `Merge...`, `Branches...`, `New Branch...`, `New Tag...`, `Reset HEAD...`, `Stash Changes...` & `Unstash Changes...`-Dialoge (dynamisch deaktiviert bei 0 Stashes), `GitHub >`/`GitLab >`-Untermenue (Open/Copy Link/PR/Gist), `Manage Remotes...`, `Clone...`, `menu.rs`-Sync & Real-Desktop-E2E | P1 | `031` (`032` empfohlen) | M-L | Offen |
 
 ---
 
