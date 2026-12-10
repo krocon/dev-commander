@@ -675,6 +675,7 @@ export function createToolDomainFacades(
     participants: computed(() => refs.collab()?.participants() ?? []),
     sharedResources: computed(() => refs.collab()?.sharedResources() ?? []),
     followingParticipant: computed(() => refs.collab()?.followingParticipant() ?? null),
+    followPaused: computed(() => refs.collab()?.followPaused() ?? false),
     pendingFollowNavigation: computed(() => refs.collab()?.pendingFollowNavigation() ?? null),
     editorRemotePresences: computed(() => refs.collab()?.editorRemotePresences() ?? []),
     setActiveEditorLocation: (filePath: string, line: number): void =>

@@ -634,6 +634,14 @@ describe('Prompt 028: Live Share E2EE, self-hosted relay settings, Follow mode &
     expect(collab.pendingFollowNavigation()?.filePath).toBe('src/resumed.ts');
     expect(collab.pendingFollowNavigation()?.lineNumber).toBe(21);
 
+    // [NEU-N-1] Reverse sync: CollabPanel pausing/resuming updates SuperEditor banner via followPausedExternal
+    fixture.componentRef.setInput('followPausedExternal', true);
+    fixture.detectChanges();
+    expect(comp.followPaused()).toBe(true);
+    fixture.componentRef.setInput('followPausedExternal', false);
+    fixture.detectChanges();
+    expect(comp.followPaused()).toBe(false);
+
     sub.unsubscribe();
   });
 });

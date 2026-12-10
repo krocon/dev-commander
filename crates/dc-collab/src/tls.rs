@@ -321,7 +321,7 @@ impl ServerCertVerifier for PinnedSha256CertVerifier {
         _now: UnixTime,
     ) -> Result<ServerCertVerified, TlsError> {
         let actual = digest(&SHA256, end_entity.as_ref());
-        if constant_time_eq_32(actual.as_ref(), &self.expected) {
+        if crate::crypto::constant_time_eq(actual.as_ref(), &self.expected) {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(TlsError::InvalidCertificate(
@@ -363,17 +363,6 @@ impl ServerCertVerifier for PinnedSha256CertVerifier {
             .signature_verification_algorithms
             .supported_schemes()
     }
-}
-
-fn constant_time_eq_32(a: &[u8], b: &[u8; 32]) -> bool {
-    if a.len() != 32 {
-        return false;
-    }
-    let mut diff = 0u8;
-    for i in 0..32 {
-        diff |= a[i] ^ b[i];
-    }
-    diff == 0
 }
 
 fn encode_hex(bytes: &[u8]) -> String {

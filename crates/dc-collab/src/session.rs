@@ -2,6 +2,7 @@
 //! remote presence & Follow/Spotlight state, and deterministic in-memory loopback network.
 
 use crate::crdt::{CrdtOp, RgaDocument, SiteId};
+use crate::crypto::constant_time_eq;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -268,21 +269,23 @@ fn normalize_collab_path(raw: &str) -> String {
     while let Some(rest) = s.strip_prefix("./") {
         s = rest;
     }
-    s.trim_start_matches('/').to_string()
+    s.trim_matches('/').to_string()
 }
 
 fn collab_glob_matches(pattern: &str, normalized_path: &str) -> bool {
-    let pat = normalize_collab_path(pattern).to_ascii_lowercase();
+    let raw_posix = pattern.trim().replace('\\', "/");
+    let is_dir_prefix = raw_posix.ends_with('/');
+    let pat = normalize_collab_path(&raw_posix).to_ascii_lowercase();
     if pat.is_empty() {
         return false;
     }
     let path_lower = normalized_path.to_ascii_lowercase();
 
     // Directory prefix pattern like `secrets/` or `infra/certs/`.
-    if let Some(dir_prefix) = pat.strip_suffix('/') {
-        return path_lower == dir_prefix
-            || path_lower.starts_with(&format!("{dir_prefix}/"))
-            || path_lower.contains(&format!("/{dir_prefix}/"));
+    if is_dir_prefix {
+        return path_lower == pat
+            || path_lower.starts_with(&format!("{pat}/"))
+            || path_lower.contains(&format!("/{pat}/"));
     }
 
     // Basename/segment pattern when no `/` is present.
@@ -375,19 +378,6 @@ fn encode_hex(bytes: &[u8]) -> String {
         let _ = write!(&mut out, "{byte:02x}");
     }
     out
-}
-
-/// Constant-time byte slice equality to prevent timing side-channels on invite tokens.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let len_diff = a.len() ^ b.len();
-    let max_len = a.len().max(b.len());
-    let mut diff: u8 = if len_diff == 0 { 0 } else { 1 };
-    for i in 0..max_len {
-        let ba = a.get(i).copied().unwrap_or(0);
-        let bb = b.get(i).copied().unwrap_or(0);
-        diff |= ba ^ bb;
-    }
-    diff == 0
 }
 
 /// Authoritative host controller for a Dev Commander Live Share session.

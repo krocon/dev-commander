@@ -1044,6 +1044,270 @@ async fn audit_regressions_dc_dirs_tls_redaction_and_per_terminal_write_grants()
             .is_err()
     );
 
+    // [NEU-N-2]: Trailing slashes on blocked secret/ignore paths are rejected while dir prefix globs still match.
+    assert!(!dc_collab::is_file_allowed_for_collab(".env/", &[]));
+    assert!(!dc_collab::is_file_allowed_for_collab(
+        ".dccollabignore/",
+        &[]
+    ));
+    assert!(!dc_collab::is_file_allowed_for_collab(".dc/", &[]));
+    assert!(!dc_collab::is_file_allowed_for_collab(
+        "secrets/token.txt",
+        &["secrets/".to_string()]
+    ));
+    assert!(guard.validate_read_path(".env/").is_err());
+    assert!(guard.validate_read_path(".dccollabignore/").is_err());
+
+    guest.disconnect();
+    host.shutdown();
+}
+
+/// Regression test [NEU-H-1]:
+/// A `ReadOnly` peer in the same room (who knows the room key, valid `invite_token`, and a
+/// disconnected `ReadWrite` guest's `participant_id`, `name`, and `fingerprint`) MUST NOT be able
+/// to hijack the `ReadWrite` guest's identity/role/terminal grants via `ResumeSession` with
+/// `resume_token: ""` (or any wrong token). Additionally, once a guest is kicked, resuming fails.
+#[tokio::test]
+async fn resume_session_rejects_empty_resume_token_hijack_and_kicked_guest() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    std::fs::write(dir.path().join("src/app.ts"), "export const v = 1;\n").expect("write");
+
+    let host = CollabEncryptedHost::start(
+        CollabHostStartConfig {
+            host_name: "Host".to_string(),
+            mode: CollabConnectionMode::Localhost,
+            workspace_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        },
+        Arc::new(DefaultHostCallbacks),
+    )
+    .await
+    .expect("start host");
+    host.share_file_from_rope("src/app.ts", "export const v = 1;\n", false)
+        .expect("share");
+    host.share_terminal("term-1", "zsh", true)
+        .expect("share term");
+
+    let invite = CollabInviteLink::parse_uri(host.invite_link()).expect("parse invite");
+
+    // Admit Alice as ReadWrite with terminal write access, and Mallory as ReadOnly.
+    let (alice, alice_req) = CollabEncryptedClient::connect_and_request_join(
+        CollabGuestJoinConfig::from_invite_link(
+            host.invite_link(),
+            "AliceRW",
+            "fp-alice",
+            ParticipantRole::ReadWrite,
+            None,
+            None,
+        )
+        .expect("alice cfg"),
+        Arc::new(DefaultGuestCallbacks),
+    )
+    .await
+    .expect("alice join");
+    let alice_p = host
+        .approve_guest(&alice_req, ParticipantRole::ReadWrite, None)
+        .expect("approve alice");
+    host.set_terminal_write_access(&alice_p.id, "term-1", true)
+        .expect("grant alice term");
+    assert!(wait_until(Duration::from_secs(3), || alice.participant().is_some()).await);
+
+    let (mallory, mallory_req) = CollabEncryptedClient::connect_and_request_join(
+        CollabGuestJoinConfig::from_invite_link(
+            host.invite_link(),
+            "MalloryRO",
+            "fp-mallory",
+            ParticipantRole::ReadOnly,
+            None,
+            None,
+        )
+        .expect("mallory cfg"),
+        Arc::new(DefaultGuestCallbacks),
+    )
+    .await
+    .expect("mallory join");
+    host.approve_guest(&mallory_req, ParticipantRole::ReadOnly, None)
+        .expect("approve mallory");
+    assert!(wait_until(Duration::from_secs(3), || mallory.participant().is_some()).await);
+
+    // Alice disconnects -> sits in `disconnected_participants` awaiting legitimate resume.
+    alice.drop_transport_for_reconnect();
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            host.snapshot()
+                .map(|s| !s.participants.iter().any(|p| p.id == alice_p.id))
+                .unwrap_or(false)
+        })
+        .await
+    );
+
+    // Mallory opens a raw E2EE WS connection and attempts to hijack AliceRW using
+    // `resume_token: ""` + valid `invite_token` (and also tries a guessed token).
+    for forged_resume_token in ["", "wrong-guessed-token"] {
+        let req = invite
+            .endpoint_url
+            .clone()
+            .into_client_request()
+            .expect("ws req");
+        let (mut ws, _) = tokio_tungstenite::connect_async(req)
+            .await
+            .expect("connect raw ws");
+        let attacker_id = format!("attacker-{forged_resume_token}");
+        let mut cipher =
+            dc_collab::CollabCipher::new(invite.room_id.clone(), invite.room_key.clone())
+                .expect("cipher");
+        let env = cipher
+            .seal_json(
+                &attacker_id,
+                Some("host"),
+                &dc_collab::CollabWireV2::ResumeSession {
+                    invite_token: invite.invite_token.clone(),
+                    resume_token: forged_resume_token.to_string(),
+                    participant_id: alice_p.id.clone(),
+                    guest_name: "AliceRW".to_string(),
+                    fingerprint: "fp-alice".to_string(),
+                    pending_ops: std::collections::BTreeMap::new(),
+                },
+            )
+            .expect("seal forged resume");
+        ws.send(Message::Text(
+            serde_json::to_string(&env).expect("json").into(),
+        ))
+        .await
+        .expect("send forged resume");
+
+        let reply_raw = tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .expect("reply timeout")
+            .expect("reply frame")
+            .expect("ws ok");
+        let Message::Text(reply_text) = reply_raw else {
+            panic!("expected encrypted text reply");
+        };
+        let reply_env: EncryptedFrameEnvelope =
+            serde_json::from_str(&reply_text).expect("parse reply env");
+        let reply_msg: dc_collab::CollabWireV2 = cipher
+            .open_json(Some("host"), &reply_env)
+            .expect("decrypt reply");
+        assert!(
+            matches!(reply_msg, dc_collab::CollabWireV2::JoinRejected { .. }),
+            "Forged ResumeSession with resume_token='{forged_resume_token}' MUST be rejected, got {reply_msg:?}"
+        );
+    }
+
+    // Host kicks disconnected Alice -> even Alice's real `reconnect_and_resync` with her real
+    // `resume_token` MUST be rejected!
+    host.kick_participant(&alice_p.id)
+        .expect("kick disconnected alice");
+    assert!(
+        alice.reconnect_and_resync().await.is_err(),
+        "Kicked guest MUST NOT be able to resume even with original resume_token"
+    );
+
+    mallory.disconnect();
+    alice.disconnect();
+    host.shutdown();
+}
+
+/// Regression test [NEU-M-2]:
+/// When the Host revokes the last shared Agent session and stops the last shared Terminal while a
+/// guest is disconnected, `reconnect_and_resync` MUST replace `shared_agents` and
+/// `shared_terminals` authoritatively with empty vectors `[]` instead of retaining stale entries.
+#[tokio::test]
+async fn reconnect_clears_revoked_agent_sessions_and_stopped_terminals() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    std::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").expect("write");
+
+    let host = CollabEncryptedHost::start(
+        CollabHostStartConfig {
+            host_name: "Host".to_string(),
+            mode: CollabConnectionMode::Localhost,
+            workspace_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        },
+        Arc::new(DefaultHostCallbacks),
+    )
+    .await
+    .expect("start host");
+
+    host.share_terminal("term-only", "zsh", true)
+        .expect("share terminal");
+    let agent_snapshot = CollabSharedAgentSession {
+        session_id: "agent-only".to_string(),
+        title: "Build Agent".to_string(),
+        engine: "builtIn".to_string(),
+        status: "running".to_string(),
+        pending_approvals_count: 1,
+        host_approval_only: true,
+        transcript: vec![CollabSharedAgentTranscriptItem {
+            id: "m1".to_string(),
+            kind: "assistant".to_string(),
+            text: "Checking src/main.rs".to_string(),
+            timestamp_ms: 1,
+        }],
+        diffs: vec![],
+        updated_at_ms: 1,
+    };
+    host.upsert_shared_agent_session(agent_snapshot.clone(), true)
+        .expect("share agent");
+
+    let (guest, req) = CollabEncryptedClient::connect_and_request_join(
+        CollabGuestJoinConfig::from_invite_link(
+            host.invite_link(),
+            "GuestReconnect",
+            "fp-reconn",
+            ParticipantRole::ReadOnly,
+            None,
+            None,
+        )
+        .expect("cfg"),
+        Arc::new(DefaultGuestCallbacks),
+    )
+    .await
+    .expect("join");
+    let guest_p = host
+        .approve_guest(&req, ParticipantRole::ReadOnly, None)
+        .expect("approve");
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            guest.participant().is_some()
+                && guest.shared_terminals().len() == 1
+                && guest.shared_agents().len() == 1
+        })
+        .await,
+        "Guest should initially see 1 shared terminal and 1 shared agent"
+    );
+
+    // Disconnect guest, then revoke the ONLY shared terminal & ONLY shared agent on the Host.
+    guest.drop_transport_for_reconnect();
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            host.snapshot()
+                .map(|s| !s.participants.iter().any(|p| p.id == guest_p.id))
+                .unwrap_or(false)
+        })
+        .await
+    );
+    host.share_terminal("term-only", "zsh", false)
+        .expect("stop terminal");
+    host.upsert_shared_agent_session(agent_snapshot, false)
+        .expect("revoke agent");
+
+    // Guest reconnects -> BOTH shared_terminals and shared_agents MUST now be empty!
+    guest.reconnect_and_resync().await.expect("reconnect guest");
+    assert!(
+        guest.shared_terminals().is_empty(),
+        "Stopped terminal MUST be cleared on reconnect, got {:?}",
+        guest.shared_terminals()
+    );
+    assert!(
+        guest.shared_agents().is_empty(),
+        "Revoked agent session MUST be cleared on reconnect, got {:?}",
+        guest.shared_agents()
+    );
+
     guest.disconnect();
     host.shutdown();
 }

@@ -242,9 +242,9 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     for i in 0..max_len {
         let ba = a.get(i).copied().unwrap_or(0);
         let bb = b.get(i).copied().unwrap_or(0);
-        diff |= ba ^ bb;
+        diff |= std::hint::black_box(ba ^ bb);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 fn validate_room_id(room_id: &str) -> bool {

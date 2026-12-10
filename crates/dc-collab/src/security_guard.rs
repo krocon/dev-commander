@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Default)]
 pub struct CollabPathGuard {
     workspace_root: Option<PathBuf>,
+    canonical_workspace_root: Option<PathBuf>,
     policy: CollabSecurityPolicy,
 }
 
@@ -21,6 +22,7 @@ impl CollabPathGuard {
     pub fn policy_only(policy: CollabSecurityPolicy) -> Self {
         Self {
             workspace_root: None,
+            canonical_workspace_root: None,
             policy,
         }
     }
@@ -40,14 +42,20 @@ impl CollabPathGuard {
                 patterns.push(trimmed.to_string());
             }
         }
+        let canonical_workspace_root = std::fs::canonicalize(&workspace_root).ok();
         Self {
             workspace_root: Some(workspace_root),
+            canonical_workspace_root,
             policy: CollabSecurityPolicy::new(patterns),
         }
     }
 
     pub fn workspace_root(&self) -> Option<&Path> {
         self.workspace_root.as_deref()
+    }
+
+    pub fn canonical_workspace_root(&self) -> Option<&Path> {
+        self.canonical_workspace_root.as_deref()
     }
 
     pub fn policy(&self) -> &CollabSecurityPolicy {
@@ -203,21 +211,34 @@ impl CollabPathGuard {
     }
 }
 
-/// Normalizes a workspace-relative path to clean POSIX slashes.
+/// Normalizes a workspace-relative path to clean POSIX slashes (trimming leading & trailing `/`).
 pub fn normalize_rel_path(raw: &str) -> String {
     let replaced = raw.trim().replace('\\', "/");
     let mut s = replaced.as_str();
     while let Some(rest) = s.strip_prefix("./") {
         s = rest;
     }
-    s.trim_start_matches('/').to_string()
+    s.trim_matches('/').to_string()
 }
 
 fn path_to_posix(path: &Path) -> String {
-    path.components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
+    let mut out = String::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::RootDir => {
+                if !out.ends_with('/') {
+                    out.push('/');
+                }
+            }
+            other => {
+                if !out.is_empty() && !out.ends_with('/') {
+                    out.push('/');
+                }
+                out.push_str(&other.as_os_str().to_string_lossy());
+            }
+        }
+    }
+    out
 }
 
 /// Sensitive environment/config assignment key fragments redacted in shared terminal & agent streams.
@@ -424,18 +445,20 @@ fn looks_like_blocked_file_ref(guard: &CollabPathGuard, token: &str) -> bool {
     }
 
     // 1. If the token is an absolute path inside the host workspace, strip the workspace root
-    //    (both lexical and canonical) so workspace-relative `.dccollabignore` globs match accurately.
+    //    (both lexical and pre-canonicalized) so workspace-relative `.dccollabignore` globs match.
     let posix = clean.replace('\\', "/");
     if let Some(root) = guard.workspace_root() {
         let root_posix = path_to_posix(root);
-        if let Some(rel) = posix.strip_prefix(&format!("{root_posix}/"))
+        let root_prefix = format!("{}/", root_posix.trim_end_matches('/'));
+        if let Some(rel) = posix.strip_prefix(&root_prefix)
             && is_candidate_path_blocked(guard, rel)
         {
             return true;
         }
-        if let Ok(canon_root) = std::fs::canonicalize(root) {
-            let cp = path_to_posix(&canon_root);
-            if let Some(rel) = posix.strip_prefix(&format!("{cp}/"))
+        if let Some(canon_root) = guard.canonical_workspace_root() {
+            let cp = path_to_posix(canon_root);
+            let canon_prefix = format!("{}/", cp.trim_end_matches('/'));
+            if let Some(rel) = posix.strip_prefix(&canon_prefix)
                 && is_candidate_path_blocked(guard, rel)
             {
                 return true;

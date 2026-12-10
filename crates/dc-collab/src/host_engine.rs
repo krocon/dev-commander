@@ -619,8 +619,19 @@ impl CollabEncryptedHost {
 
     pub fn kick_participant(&self, participant_id: &str) -> DcResult<CollabParticipant> {
         let mut guard = self.lock_shared()?;
-        let removed = guard.host.kick_participant(participant_id)?;
-        guard.disconnected_participants.remove(participant_id);
+        let removed = match guard.host.kick_participant(participant_id) {
+            Ok(p) => {
+                guard.disconnected_participants.remove(participant_id);
+                p
+            }
+            Err(err) => {
+                if let Some(disconnected) = guard.disconnected_participants.remove(participant_id) {
+                    disconnected
+                } else {
+                    return Err(err);
+                }
+            }
+        };
         guard.resume_tokens.remove(participant_id);
         for set in guard.terminal_write_grants.values_mut() {
             set.remove(participant_id);

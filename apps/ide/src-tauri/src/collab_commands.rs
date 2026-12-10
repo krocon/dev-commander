@@ -388,7 +388,9 @@ pub async fn collab_approve_guest(
 ) -> DcResult<CollabParticipant> {
     require_trusted_workspace_or_active(None, &state)?;
     let host = state.collab_registry.current_host()?;
-    host.approve_guest(&request_id, role, None)
+    tokio::task::spawn_blocking(move || host.approve_guest(&request_id, role, None))
+        .await
+        .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -505,11 +507,15 @@ pub async fn collab_update_ignore_pattern(
 ) -> DcResult<()> {
     require_trusted_workspace_or_active(None, &state)?;
     let host = state.collab_registry.current_host()?;
-    if remove {
-        host.remove_ignore_pattern(&pattern)
-    } else {
-        host.add_ignore_pattern(pattern)
-    }
+    tokio::task::spawn_blocking(move || {
+        if remove {
+            host.remove_ignore_pattern(&pattern)
+        } else {
+            host.add_ignore_pattern(pattern)
+        }
+    })
+    .await
+    .map_err(join_err)?
 }
 
 // ---------------------------------------------------------------------------

@@ -162,7 +162,7 @@ async fn handle_resume_session(
     shared: &Arc<Mutex<HostSharedState>>,
     conn_id: &str,
     out_tx: &OutboundWireTx,
-    invite_token: &str,
+    _invite_token: &str,
     resume_token: &str,
     participant_id: &str,
     guest_name: &str,
@@ -192,20 +192,17 @@ async fn handle_resume_session(
         .unwrap_or_default()
     };
 
-    let (cb, remote_callbacks) = {
+    let resume_context = {
         let Ok(mut guard) = shared.lock() else { return };
-        // Authenticate previously admitted guest via per-guest `resume_token` using constant-time
-        // comparison (independent of the 15-minute `invite_token` TTL!).
+        // Authenticate previously admitted guest EXCLUSIVELY via per-guest `resume_token` using
+        // constant-time comparison (independent of the 15-minute `invite_token` TTL, with NO
+        // invite-token fallback that could let another room peer hijack a disconnected guest!).
         let expected_resume = guard.resume_tokens.get(participant_id).cloned();
         let token_ok = match expected_resume {
-            Some(ref expected) if !resume_token.is_empty() => {
+            Some(ref expected) if !resume_token.is_empty() && !expected.is_empty() => {
                 constant_time_eq(resume_token.as_bytes(), expected.as_bytes())
             }
-            Some(_) => constant_time_eq(
-                invite_token.as_bytes(),
-                guard.host.invite_token().as_bytes(),
-            ),
-            None => false,
+            _ => false,
         };
         if !token_ok {
             enqueue_wire(
@@ -297,11 +294,46 @@ async fn handle_resume_session(
             .participant_to_conn
             .insert(admitted.id.clone(), conn_id.to_string());
 
+        let doc_paths: Vec<String> = guard.docs.keys().cloned().collect();
+        let doc_path_guard = guard.path_guard.clone();
+        (
+            admitted,
+            doc_paths,
+            doc_path_guard,
+            Arc::clone(&guard.callbacks),
+            remote_callbacks,
+        )
+    };
+
+    let (admitted, doc_paths, doc_path_guard, cb, remote_callbacks) = resume_context;
+
+    // Validate shared document paths against `.dccollabignore` & symlink confinement off the async
+    // worker thread before assembling `ResumeAccepted`.
+    let allowed_paths: std::collections::HashSet<String> = if doc_paths.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        tokio::task::spawn_blocking(move || {
+            doc_paths
+                .into_iter()
+                .filter(|p| doc_path_guard.validate_read_path(p).is_ok())
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    };
+
+    {
+        let Ok(guard) = shared.lock() else { return };
         let snapshot = guard.host.snapshot();
         let shared_files = guard.shared_files_vec();
         let shared_terminals = guard.shared_terminals_vec();
         let shared_agents = guard.shared_agents_vec();
-        let documents = guard.all_doc_histories();
+        let documents: BTreeMap<String, Vec<CrdtOp>> = guard
+            .docs
+            .iter()
+            .filter(|(p, _)| allowed_paths.contains(*p))
+            .map(|(p, d)| (p.clone(), d.history_ops().to_vec()))
+            .collect();
         enqueue_wire(
             out_tx,
             CollabWireV2::ResumeAccepted {
@@ -314,8 +346,7 @@ async fn handle_resume_session(
             },
         );
         guard.emit_snapshot();
-        (Arc::clone(&guard.callbacks), remote_callbacks)
-    };
+    }
 
     for (path, patches) in remote_callbacks {
         cb.on_remote_deltas(&path, patches);

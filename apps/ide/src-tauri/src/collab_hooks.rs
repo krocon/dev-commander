@@ -256,7 +256,7 @@ pub(crate) async fn on_editor_opened_for_collab(buffer_id: &str, state: &Backend
                     insert_text: live_text,
                 };
                 if let Ok(frame) = editors.with_session(&buf_id, |session| {
-                    session.apply_collab_patches(&[patch], live_dirty);
+                    session.apply_collab_patches(&[patch], true);
                     let _ = session.drain_pending_changes();
                     if !live_dirty {
                         session.mark_collab_saved();

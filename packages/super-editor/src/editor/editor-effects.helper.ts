@@ -219,6 +219,12 @@ export function registerSuperEditorEffects(se: SuperEditorHost): void {
     se.followPaused.set(false);
   });
   effect(() => {
+    const ext = se.followPausedExternal();
+    if (ext !== null && se.followingUser() !== null && se.followPaused() !== ext) {
+      se.followPaused.set(ext);
+    }
+  });
+  effect(() => {
     const id = se.activeBufferId();
     const frame = se.primaryFrame();
     const profile = se.render.largeFileProfile();

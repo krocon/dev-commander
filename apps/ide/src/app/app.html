@@ -281,6 +281,7 @@
               [inlineDiagnostics]="wb.activeEditorInlineDiagnostics()"
               [remotePresences]="wb.collabService.editorRemotePresences()"
               [followingUser]="wb.followingUserName()"
+              [followPausedExternal]="wb.collabService.followPaused()"
               (activeBufferChange)="wb.onActiveEditorBufferChange($event)"
               (activeFrameChange)="wb.onActiveEditorFrameChange($event)"
               (activeImageMetricsChange)="wb.onActiveImageMetricsChange($event)"

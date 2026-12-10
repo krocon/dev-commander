@@ -229,6 +229,7 @@ export class SuperEditorComponent {
   readonly inlineDiagnostics = input<readonly EditorInlineDiagnostic[]>([]);
   readonly remotePresences = input<readonly EditorRemotePresence[]>([]);
   readonly followingUser = input<string | null>(null);
+  readonly followPausedExternal = input<boolean | null>(null);
   readonly ignoredPaths = input<readonly string[]>([]);
   readonly unmodifiedPaths = input<readonly string[] | null>(null);
   readonly largeFileLineThreshold = input<number>(ELEVATED_FILE_MAX_LINES);

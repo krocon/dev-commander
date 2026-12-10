@@ -551,12 +551,8 @@ impl CollabEncryptedClient {
                 guard.participant = Some(new_p.clone());
                 guard.snapshot = Some(snapshot.clone());
                 guard.shared_files = shared_files.clone();
-                if !shared_terminals.is_empty() {
-                    guard.shared_terminals = shared_terminals;
-                }
-                if !shared_agents.is_empty() {
-                    guard.shared_agents = shared_agents;
-                }
+                guard.shared_terminals = shared_terminals;
+                guard.shared_agents = shared_agents;
                 // Ensure every already-open local RGA document has `site_id == new_p.site_id`.
                 for doc in guard.docs.values_mut() {
                     doc.set_site_id(site_id);
