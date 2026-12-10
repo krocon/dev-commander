@@ -684,6 +684,11 @@ function main() {
     }
   }
 
+  const WELCOME_SAFE_ONBOARDING_COMMANDS = new Set([
+    'onboarding_apply_editor_import',
+    'onboarding_save_provider_key',
+  ]);
+
   for (const dangerousCmd of DANGEROUS_COMMANDS) {
     const defs = defsByCommand.get(dangerousCmd) ?? [];
     if (defs.length === 0) {
@@ -693,7 +698,11 @@ function main() {
       continue;
     }
     for (const def of defs) {
-      if (!/\brequire_trusted_workspace(?:_or_active)?\s*\(/.test(def.body)) {
+      const hasStandardGuard = /\brequire_trusted_workspace(?:_or_active)?\s*\(/.test(def.body);
+      const hasWelcomeGuard =
+        WELCOME_SAFE_ONBOARDING_COMMANDS.has(dangerousCmd) &&
+        /\brequire_welcome_or_trusted_local_workspace\s*\(/.test(def.body);
+      if (!hasStandardGuard && !hasWelcomeGuard) {
         trustViolations.push(
           `${def.file}: dangerous command "${def.name}" is missing require_trusted_workspace(_or_active) guard`,
         );

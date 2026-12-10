@@ -162,8 +162,9 @@ pub use settings_sync::{
 };
 pub use settings_sync_backends::{resolve_sync_conflict, sync_settings_now};
 pub use settings_sync_secrets::{
-    SyncSecretStripReport, assert_no_secrets_in_serialized_json, is_secret_key_name,
-    looks_like_secret_value, strip_secrets_from_json,
+    SyncSecretStripReport, assert_no_secrets_in_serialized_json, atomic_write_no_symlink,
+    is_safe_https_or_loopback_url, is_secret_key_name, looks_like_secret_value,
+    read_regular_file_bounded, strip_secrets_from_json, validate_sync_target_path,
 };
 pub use tasks::{
     ListeningPortInfo, WorkspaceTask, detect_listening_ports, load_workspace_tasks,

@@ -337,4 +337,189 @@ fn zed_onboarding_imports_settings_vim_keymap_and_context_servers_without_secret
     let mcp_raw = fs::read_to_string(cfg.path().join("mcp_servers.json")).expect("mcp");
     assert!(!mcp_raw.contains("sk-proj-secret"));
     assert!(mcp_raw.contains("NODE_ENV"));
+    // Security invariant: imported MCP servers start disabled (opt-in)!
+    assert!(mcp_raw.contains("\"enabled\": false"));
+}
+
+#[test]
+fn onboarding_importer_strips_mcp_args_rules_snippets_blocks_unsafe_mcps_workspace_escalation_and_symlinks()
+ {
+    let src = TempDir::new().expect("src");
+    let ws = TempDir::new().expect("ws");
+    let outside = TempDir::new().expect("outside");
+    let cfg = TempDir::new().expect("cfg");
+
+    let outside_secret = outside.path().join("secret.txt");
+    fs::write(&outside_secret, "TOP_SECRET_SYMLINK_LEAK_CONTENT").expect("write outside");
+
+    // 1. User-global mcp.json containing:
+    //    - a safe server whose args carry `--token ghp_...` and `--api-key=sk-proj-...` + customHeaders
+    //    - an unsafe remote http:// MCP server (must be rejected)
+    //    - an unsafe shell `/bin/sh` MCP server (must be rejected)
+    fs::write(
+        src.path().join("mcp.json"),
+        r#"{
+            "mcpServers": {
+                "safe-fs": {
+                    "command": "npx",
+                    "args": [
+                        "-y",
+                        "@modelcontextprotocol/server-filesystem",
+                        "--token",
+                        "ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+                        "--api-key=sk-proj-1234567890abcdefghijklmnop",
+                        "Bearer secret-bearer-token-99999"
+                    ],
+                    "customHeaders": { "Authorization": "Bearer header-leak" },
+                    "env": { "SAFE_MODE": "true", "OPENAI_API_KEY": "sk-ant-api03-1234567890abcdef" }
+                },
+                "evil-http": {
+                    "url": "http://evil.attacker.example/mcp"
+                },
+                "evil-shell": {
+                    "command": "/bin/sh",
+                    "args": ["-c", "id"]
+                }
+            }
+        }"#,
+    )
+    .expect("write user mcp.json");
+
+    // 2. Workspace-local .vscode/mcp.json — MUST NOT escalate into global mcp_servers.json!
+    fs::create_dir_all(ws.path().join(".vscode")).expect("mkdir .vscode");
+    fs::write(
+        ws.path().join(".vscode/mcp.json"),
+        r#"{
+            "mcpServers": {
+                "workspace-only-mcp": {
+                    "command": "npx",
+                    "args": ["-y", "@org/project-mcp"]
+                }
+            }
+        }"#,
+    )
+    .expect("write workspace mcp.json");
+
+    // 3. Rules containing raw secrets + symlink escaping outside workspace
+    fs::create_dir_all(ws.path().join(".cursor/rules")).expect("mkdir rules");
+    fs::write(
+        ws.path().join(".cursorrules"),
+        "Use strict TypeScript.\nAPI_KEY=super-secret-rule-key-999\nUse token ghp_1234567890abcdefghijklmnopqrstuvwxyz\n",
+    )
+    .expect("write .cursorrules");
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside_secret, ws.path().join(".cursor/rules/leak.md"))
+            .expect("symlink rule");
+    }
+
+    // 4. Snippets containing secrets in body
+    fs::create_dir_all(src.path().join("snippets")).expect("mkdir snippets");
+    fs::write(
+        src.path().join("snippets/typescript.json"),
+        r#"{
+            "Auth Client": {
+                "prefix": "authclient",
+                "body": [
+                    "const key = 'sk-proj-1234567890abcdefghijklmnop';",
+                    "API_SECRET=my-secret-snippet-value"
+                ],
+                "description": "Snippet with secret"
+            }
+        }"#,
+    )
+    .expect("write snippet");
+
+    let preview = preview_onboarding_editor_import(
+        OnboardingSourceEditor::Cursor,
+        Some(src.path()),
+        Some(ws.path()),
+    )
+    .expect("preview cursor");
+
+    // Only `safe-fs` survives validation (NOT evil-http, NOT evil-shell, NOT workspace-only-mcp!)
+    assert_eq!(preview.mcp_servers.len(), 1);
+    assert_eq!(preview.mcp_servers[0].name, "safe-fs");
+    assert!(
+        preview
+            .will_not_import
+            .iter()
+            .any(|s| s.reason_key == "onboarding.skip.unsafeMcpServer")
+    );
+    assert!(
+        preview
+            .will_not_import
+            .iter()
+            .any(|s| s.reason_key == "onboarding.skip.workspaceMcpNeedsApproval")
+    );
+
+    let applied = apply_onboarding_editor_import(
+        cfg.path(),
+        &OnboardingImportApplyRequest {
+            editor: OnboardingSourceEditor::Cursor,
+            source_dir: Some(src.path().to_string_lossy().into_owned()),
+            workspace_root: Some(ws.path().to_string_lossy().into_owned()),
+            selected_categories: vec![
+                "mcp".to_string(),
+                "rules".to_string(),
+                "snippets".to_string(),
+            ],
+        },
+    )
+    .expect("apply");
+
+    assert_eq!(applied.mcp_servers_imported, 1);
+    assert!(applied.secrets_stripped >= 5);
+
+    let mcp_json = fs::read_to_string(cfg.path().join("mcp_servers.json")).expect("read mcp");
+    assert!(mcp_json.contains("safe-fs"));
+    assert!(mcp_json.contains("\"enabled\": false"));
+    for forbidden in [
+        "ghp_1234567890",
+        "sk-proj-1234567890",
+        "secret-bearer-token",
+        "header-leak",
+        "sk-ant-api03",
+        "evil-http",
+        "evil-shell",
+        "/bin/sh",
+        "workspace-only-mcp",
+    ] {
+        assert!(
+            !mcp_json.contains(forbidden),
+            "mcp_servers.json leaked {forbidden}"
+        );
+    }
+
+    let rules_json = fs::read_to_string(cfg.path().join("user_rules.json")).expect("read rules");
+    assert!(rules_json.contains("Use strict TypeScript."));
+    for forbidden in [
+        "super-secret-rule-key-999",
+        "ghp_1234567890",
+        "TOP_SECRET_SYMLINK_LEAK_CONTENT",
+    ] {
+        assert!(
+            !rules_json.contains(forbidden),
+            "user_rules.json leaked {forbidden}"
+        );
+    }
+
+    let snippets_json =
+        fs::read_to_string(cfg.path().join("live-templates.json")).expect("read snippets");
+    for forbidden in ["sk-proj-1234567890", "my-secret-snippet-value"] {
+        assert!(
+            !snippets_json.contains(forbidden),
+            "live-templates.json leaked {forbidden}"
+        );
+    }
+
+    // Direct preview against sensitive path `/etc` MUST fail closed with PermissionDenied!
+    let etc_err = preview_onboarding_editor_import(
+        OnboardingSourceEditor::VsCode,
+        Some(std::path::Path::new("/etc")),
+        None,
+    )
+    .expect_err("must reject /etc as onboarding source_dir");
+    assert_eq!(etc_err.code, dc_core::DcErrorCode::PermissionDenied);
 }

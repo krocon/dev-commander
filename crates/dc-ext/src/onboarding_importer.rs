@@ -10,6 +10,7 @@ use crate::onboarding_parsers::parse_editor_bundle;
 use dc_core::{
     DcError, DcErrorCode, DcResult, KeymapProfileId, atomic_write_json, load_appearance_settings,
     load_keymap_config, read_json_optional, save_appearance_settings, save_keymap_config,
+    validate_sync_target_path,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -353,6 +354,22 @@ pub fn map_external_theme_to_dc_theme(raw_name: &str) -> String {
     .to_string()
 }
 
+/// Returns `true` when `candidate` resolves to the canonical auto-detected configuration directory
+/// of `editor`.
+#[must_use]
+pub fn is_known_editor_config_dir(editor: OnboardingSourceEditor, candidate: &Path) -> bool {
+    let Some(known) = default_editor_config_dir(editor) else {
+        return false;
+    };
+    let Ok(canon_known) = std::fs::canonicalize(&known) else {
+        return false;
+    };
+    let Ok(canon_cand) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    canon_cand == canon_known
+}
+
 /// Scans an external editor's real configuration directory and produces an honest preview
 /// listing what WILL be imported vs. what WILL NOT be imported.
 pub fn preview_onboarding_editor_import(
@@ -362,6 +379,7 @@ pub fn preview_onboarding_editor_import(
 ) -> DcResult<OnboardingImportPreview> {
     let resolved_dir = match source_dir_override {
         Some(explicit) if !explicit.as_os_str().is_empty() => {
+            validate_sync_target_path(explicit, None, false)?;
             if !explicit.is_dir() {
                 let mut params = BTreeMap::new();
                 params.insert("path".to_string(), explicit.to_string_lossy().into_owned());
@@ -508,7 +526,10 @@ pub fn apply_onboarding_editor_import(
     let source_override = request.source_dir.as_deref().map(Path::new);
     let ws_root = request.workspace_root.as_deref().map(Path::new);
     let resolved_dir = match source_override {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        Some(p) if !p.as_os_str().is_empty() => {
+            validate_sync_target_path(p, Some(config_dir), false)?;
+            p.to_path_buf()
+        }
         _ => default_editor_config_dir(request.editor).ok_or_else(|| {
             DcError::localized(
                 DcErrorCode::NotFound,

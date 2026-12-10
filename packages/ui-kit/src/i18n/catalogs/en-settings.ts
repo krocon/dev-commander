@@ -172,6 +172,10 @@ export const EN_SETTINGS_CATALOG: I18nCatalog = {
     'API keys, auth tokens, and passwords are never imported automatically for your security.',
   'onboarding.skip.unmappedSettings':
     'Editor-specific internal settings without a Dev Commander equivalent are skipped.',
+  'onboarding.skip.unsafeMcpServer':
+    'MCP servers using shell interpreters or non-HTTPS/non-loopback URLs were skipped for safety.',
+  'onboarding.skip.workspaceMcpNeedsApproval':
+    'Workspace-local MCP servers are never escalated globally and require explicit project approval.',
 
   'onboarding.keymap.heading': 'Choose Your Keymap Preset',
   'onboarding.keymap.subtitle':

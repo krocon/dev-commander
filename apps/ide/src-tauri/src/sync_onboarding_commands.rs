@@ -20,16 +20,18 @@ use dc_core::{
     import_sync_profile_json, load_appearance_settings, load_keymap_config,
     load_settings_sync_config, normalize_locale_tag, preview_sync_profile_import,
     resolve_effective_locale, resolve_sync_conflict, save_appearance_settings, save_keymap_config,
-    save_settings_sync_config, sync_settings_now,
+    save_settings_sync_config, sync_settings_now, validate_sync_target_path,
 };
 use dc_ext::{
     DetectedExternalEditor, OnboardingImportApplyRequest, OnboardingImportApplyResult,
     OnboardingImportPreview, OnboardingMappedSettings, OnboardingMcpServerPreview,
     OnboardingPreviewItem, OnboardingRulePreview, OnboardingSkippedItem, OnboardingSourceEditor,
-    apply_onboarding_editor_import, detect_installed_editors, preview_onboarding_editor_import,
+    apply_onboarding_editor_import, detect_installed_editors, is_known_editor_config_dir,
+    preview_onboarding_editor_import,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
@@ -300,6 +302,44 @@ pub async fn onboarding_complete(
     Ok(effective)
 }
 
+/// Trust guard for first-run Welcome-Screen onboarding commands:
+/// - Blocks whenever connected to a remote workspace (`state.connection.is_remote()` or `remote://`).
+/// - Whenever ANY local workspace is open (`active_workspace_root().is_some()`) OR `explicit_root`
+///   is supplied, strictly enforces `require_trusted_workspace_or_active` (Restricted Mode stays
+///   100% locked!).
+/// - Only when NO workspace is open AND no `explicit_root` is supplied (genuine Welcome Screen
+///   first-start!) allows global user-config onboarding actions (never writing workspace files).
+pub(crate) fn require_welcome_or_trusted_local_workspace(
+    explicit_root: Option<&str>,
+    state: &BackendState,
+) -> DcResult<bool> {
+    if state.connection.is_remote() {
+        return Err(DcError::localized(
+            DcErrorCode::PermissionDenied,
+            "errors.restrictedMode",
+            BTreeMap::new(),
+            "Local onboarding mutations are blocked while connected to a remote workspace.",
+        ));
+    }
+    let active = state.active_workspace_root();
+    if let Some(ref active_root) = active
+        && active_root.to_string_lossy().starts_with("remote://")
+    {
+        return Err(DcError::localized(
+            DcErrorCode::PermissionDenied,
+            "errors.restrictedMode",
+            BTreeMap::new(),
+            "Trusted remote workspace cannot authorize local onboarding mutations.",
+        ));
+    }
+    let explicit = explicit_root.map(str::trim).filter(|s| !s.is_empty());
+    if active.is_some() || explicit.is_some() {
+        require_trusted_workspace_or_active(explicit_root, state)?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 #[tauri::command]
 pub async fn onboarding_preview_editor_import(
     editor: OnboardingSourceEditor,
@@ -307,6 +347,7 @@ pub async fn onboarding_preview_editor_import(
     workspace_root: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<OnboardingImportPreview> {
+    let dir = app_config_dir();
     let ws_path = workspace_root
         .as_deref()
         .map(str::trim)
@@ -318,8 +359,16 @@ pub async fn onboarding_preview_editor_import(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
+    if let Some(ref custom) = src_override {
+        validate_sync_target_path(custom, Some(&dir), false)?;
+        if !is_known_editor_config_dir(editor, custom) {
+            require_welcome_or_trusted_local_workspace(workspace_root.as_deref(), &state)?;
+        }
+    }
+    // Never read workspace rules/metadata while in Restricted Mode (only when trusted).
+    let trusted_ws = ws_path.filter(|ws| crate::trust::is_workspace_trusted(ws));
     tokio::task::spawn_blocking(move || {
-        preview_onboarding_editor_import(editor, src_override.as_deref(), ws_path.as_deref())
+        preview_onboarding_editor_import(editor, src_override.as_deref(), trusted_ws.as_deref())
     })
     .await
     .map_err(join_err)?
@@ -327,27 +376,36 @@ pub async fn onboarding_preview_editor_import(
 
 #[tauri::command]
 pub async fn onboarding_apply_editor_import(
-    request: OnboardingImportApplyRequest,
+    mut request: OnboardingImportApplyRequest,
     state: State<'_, BackendState>,
 ) -> DcResult<OnboardingImportApplyResult> {
-    require_trusted_workspace_or_active(request.workspace_root.as_deref(), &state)?;
+    let is_welcome_mode =
+        require_welcome_or_trusted_local_workspace(request.workspace_root.as_deref(), &state)?;
     let dir = app_config_dir();
+    if let Some(ref src) = request.source_dir
+        && !src.trim().is_empty()
+    {
+        validate_sync_target_path(std::path::Path::new(src.trim()), Some(&dir), false)?;
+    }
+    if is_welcome_mode {
+        // On Welcome Screen (no open workspace), guarantee zero workspace files are read or written.
+        request.workspace_root = None;
+    }
     tokio::task::spawn_blocking(move || apply_onboarding_editor_import(&dir, &request))
         .await
         .map_err(join_err)?
 }
 
-#[tauri::command]
-pub async fn onboarding_save_provider_key(
+pub(crate) async fn save_onboarding_provider_key_with_store(
     provider_id: String,
     api_key: String,
     workspace_root: Option<String>,
-    state: State<'_, BackendState>,
+    state: &BackendState,
+    secret_store: Arc<dyn SecretStore>,
 ) -> DcResult<Vec<ProviderCredentialStatus>> {
-    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
+    require_welcome_or_trusted_local_workspace(workspace_root.as_deref(), state)?;
     validate_secret_value(&api_key)?;
     let dir = app_config_dir();
-    let secret_store = Arc::clone(&state.ai_registry.secret_store);
     tokio::task::spawn_blocking(move || {
         let providers = load_api_providers(&dir)?;
         let target = providers
@@ -380,6 +438,26 @@ pub async fn onboarding_save_provider_key(
     })
     .await
     .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn onboarding_save_provider_key(
+    provider_id: String,
+    api_key: String,
+    workspace_root: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<ProviderCredentialStatus>> {
+    require_welcome_or_trusted_local_workspace(workspace_root.as_deref(), &state)?;
+    let secret_store: Arc<dyn SecretStore> =
+        Arc::clone(&state.ai_registry.secret_store) as Arc<dyn SecretStore>;
+    save_onboarding_provider_key_with_store(
+        provider_id,
+        api_key,
+        workspace_root,
+        &state,
+        secret_store,
+    )
+    .await
 }
 
 pub fn sync_onboarding_ipc_ts_declarations() -> Vec<(String, String)> {

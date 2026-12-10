@@ -3,17 +3,19 @@
 
 use crate::commands::BackendState;
 use crate::sync_onboarding_commands::{
-    onboarding_apply_editor_import, onboarding_save_provider_key,
-    settings_sync_export_profile_file, settings_sync_import_profile_file,
-    settings_sync_import_profile_json, settings_sync_resolve_conflict, settings_sync_run,
-    settings_sync_save_config,
+    onboarding_apply_editor_import, onboarding_preview_editor_import, onboarding_save_provider_key,
+    save_onboarding_provider_key_with_store, settings_sync_export_profile_file,
+    settings_sync_import_profile_file, settings_sync_import_profile_json,
+    settings_sync_resolve_conflict, settings_sync_run, settings_sync_save_config,
 };
 use crate::trust::TestTrustDirGuard;
+use dc_ai::{InMemorySecretStore, SecretStore};
 use dc_core::{
     DcErrorCode, SettingsSyncConfig, SyncBackendMode, SyncConflictResolution, trust_folder,
 };
 use dc_ext::{OnboardingImportApplyRequest, OnboardingSourceEditor};
 use std::path::Path;
+use std::sync::Arc;
 use tauri::Manager;
 use tempfile::TempDir;
 
@@ -143,4 +145,98 @@ async fn prompt_029_local_remote_trust_isolation_blocks_untrusted_local_paths() 
     .await
     .expect_err("trusted remote URI must not bypass trust for onboarding import on local path");
     assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+    // Also prove remote workspace active WITHOUT explicit workspace_root still blocks onboarding!
+    let err_remote_apply = onboarding_apply_editor_import(
+        OnboardingImportApplyRequest {
+            editor: OnboardingSourceEditor::Cursor,
+            source_dir: None,
+            workspace_root: None,
+            selected_categories: vec!["settings".to_string()],
+        },
+        state.clone(),
+    )
+    .await
+    .expect_err("active remote workspace must block local onboarding apply");
+    assert_eq!(err_remote_apply.code, DcErrorCode::PermissionDenied);
+
+    let err_remote_key = onboarding_save_provider_key(
+        "openai".to_string(),
+        "sk-test-1234567890abcdef".to_string(),
+        None,
+        state.clone(),
+    )
+    .await
+    .expect_err("active remote workspace must block local provider key save");
+    assert_eq!(err_remote_key.code, DcErrorCode::PermissionDenied);
+}
+
+#[tokio::test]
+async fn welcome_screen_first_run_onboarding_works_without_open_workspace_while_blocking_sensitive_dirs()
+ {
+    let cfg_dir = TempDir::new().expect("cfg_dir");
+    let _guard = TestTrustDirGuard::new(cfg_dir.path());
+    let editor_src = TempDir::new().expect("editor_src");
+    std::fs::write(
+        editor_src.path().join("settings.json"),
+        r#"{ "workbench.colorTheme": "One Dark Pro", "editor.tabSize": 4 }"#,
+    )
+    .expect("write fixture settings");
+
+    let app = tauri::test::mock_app();
+    let backend = BackendState::default();
+    // Genuine Welcome Screen: NO active workspace open (`active_workspace_root == None`)!
+    backend.set_active_workspace_root(None);
+    app.manage(backend);
+    let state = app.state::<BackendState>();
+
+    // 1. Sensitive system paths like /etc MUST still be rejected on Welcome Screen!
+    let etc_err = onboarding_preview_editor_import(
+        OnboardingSourceEditor::VsCode,
+        Some("/etc".to_string()),
+        None,
+        state.clone(),
+    )
+    .await
+    .expect_err("preview against /etc must fail closed");
+    assert_eq!(etc_err.code, DcErrorCode::PermissionDenied);
+
+    // 2. User-global editor import works on Welcome Screen without an open workspace!
+    let applied = onboarding_apply_editor_import(
+        OnboardingImportApplyRequest {
+            editor: OnboardingSourceEditor::VsCode,
+            source_dir: Some(editor_src.path().to_string_lossy().into_owned()),
+            workspace_root: None,
+            selected_categories: vec!["theme".to_string(), "settings".to_string()],
+        },
+        state.clone(),
+    )
+    .await
+    .expect("Welcome Screen user-settings onboarding import must succeed");
+    assert!(applied.applied_categories.contains(&"theme".to_string()));
+    assert!(applied.applied_categories.contains(&"settings".to_string()));
+
+    // 3. Provider key save works on Welcome Screen (tested with isolated InMemorySecretStore)!
+    let mem_store = Arc::new(InMemorySecretStore::default());
+    let statuses = save_onboarding_provider_key_with_store(
+        "anthropic-claude".to_string(),
+        "sk-ant-welcome-screen-1234567890".to_string(),
+        None,
+        &state,
+        Arc::clone(&mem_store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .expect("Welcome Screen provider key save must succeed");
+    assert!(
+        statuses
+            .iter()
+            .any(|s| s.id == "anthropic-claude" && s.has_credentials)
+    );
+    assert_eq!(
+        mem_store
+            .get_secret("ANTHROPIC_API_KEY")
+            .expect("get secret")
+            .as_deref(),
+        Some("sk-ant-welcome-screen-1234567890")
+    );
 }

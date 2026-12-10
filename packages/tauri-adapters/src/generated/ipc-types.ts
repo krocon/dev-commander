@@ -6366,12 +6366,11 @@ export interface SyncSecretStripReport {
 export interface SyncedAiProviderEntry {
   id: string;
   kind: string;
-  displayName: string;
-  baseUrl?: string | null;
-  defaultModel?: string | null;
+  label: string;
+  model: string;
+  baseUrl: string;
+  apiKeyEnvVar?: string | null;
   enabled: boolean;
-  maxTokens?: number | null;
-  promptCaching: boolean;
 }
 
 export interface SyncedExtensionsSnapshot {

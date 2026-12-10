@@ -16,6 +16,7 @@ pub mod models;
 pub mod net_security;
 pub mod onboarding_importer;
 mod onboarding_parsers;
+mod onboarding_security;
 pub mod open_vsx;
 pub mod process_sandbox;
 pub mod registry;
@@ -110,7 +111,7 @@ pub use onboarding_importer::{
     OnboardingImportPreview, OnboardingMappedSettings, OnboardingMcpServerPreview,
     OnboardingPreviewItem, OnboardingRulePreview, OnboardingSkippedItem, OnboardingSourceEditor,
     apply_onboarding_editor_import, default_editor_config_dir, detect_installed_editors,
-    map_external_theme_to_dc_theme, preview_onboarding_editor_import,
+    is_known_editor_config_dir, map_external_theme_to_dc_theme, preview_onboarding_editor_import,
 };
 pub use open_vsx::{
     DEFAULT_OPEN_VSX_BASE_URL, InstalledVsixResult, MAX_VSIX_DOWNLOAD_BYTES,

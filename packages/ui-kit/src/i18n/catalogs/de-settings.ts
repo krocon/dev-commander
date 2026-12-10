@@ -175,6 +175,10 @@ export const DE_SETTINGS_CATALOG: I18nCatalog = {
     'API-Schlüssel, Auth-Tokens und Passwörter werden aus Sicherheitsgründen niemals automatisch importiert.',
   'onboarding.skip.unmappedSettings':
     'Editorspezifische interne Einstellungen ohne Entsprechung in Dev Commander werden übersprungen.',
+  'onboarding.skip.unsafeMcpServer':
+    'MCP-Server mit Shell-Interpretern oder unsicheren Nicht-HTTPS-URLs wurden aus Sicherheitsgründen übersprungen.',
+  'onboarding.skip.workspaceMcpNeedsApproval':
+    'Arbeitsbereichs-lokale MCP-Server werden niemals global übernommen und erfordern eine separate Projekt-Freigabe.',
 
   'onboarding.keymap.heading': 'Tastenkürzel-Vorlage wählen',
   'onboarding.keymap.subtitle':
