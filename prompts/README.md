@@ -2,7 +2,7 @@
 
 Dieser Ordner enthaelt zwei Roadmaps:
 
-1. **Roadmap "Agenten-Werkbank & Kernqualitaet" (`009` - `030`, 009-029 erledigt, 030 in Abnahme)** - Ergebnis der Analyse vom 2026-12-08 ([`ANALYSE-2026-12.md`](ANALYSE-2026-12.md)), frisch auditiert am 2026-12-10 ([`ANALYSE-2026-12-10.md`](ANALYSE-2026-12-10.md)). Priorisierte Folge-Roadmap (`031+`): [`docs/followup-roadmap.md`](../docs/followup-roadmap.md).
+1. **Roadmap "Agenten-Werkbank & Kernqualitaet" (`009` - `030`, abgeschlossen)** - Ergebnis der Analyse vom 2026-12-08 ([`ANALYSE-2026-12.md`](ANALYSE-2026-12.md)), frisch auditiert am 2026-12-10 ([`ANALYSE-2026-12-10.md`](ANALYSE-2026-12-10.md)). Priorisierte Folge-Roadmap (`031+`): [`docs/followup-roadmap.md`](../docs/followup-roadmap.md).
 2. **Code-Completion-Roadmap (`001` - `008`, abgeschlossen)** - siehe Abschnitt 5 und `done/`.
 
 > Vor dem Start jedes Prompts zuerst `AGENTS.md`, `.agents/rules/*`, `docs/architecture.md` und `.prompts/001-workflow-and-conventions.md` lesen!
@@ -85,7 +85,7 @@ Schnellster sichtbarer Gewinn: `011` (behebt den Claude-Code-Routing-Bug) und `0
 | 027 | `done/027-extension-plattform-wasm-host-und-erweiterungspunkte.md` | Protokolle als Erweiterungspunkte, produktiver WASM-Host mit kleiner API, eigene Registry | P2 | 009, 014, 019, 020 | L | Erledigt |
 | 028 | `done/028-collab-echte-textsynchronisation-und-relay.md` | CRDT-Kopplung in Rust, LAN/Relay, Ende-zu-Ende-Verschluesselung | P2 | 009, 021 | L | Erledigt |
 | 029 | `done/029-i18n-deutsch-settings-sync-und-onboarding.md` | Laufzeit-i18n mit Deutsch, Profil-Sync ueber Git/Ordner, Import-Assistent fuer Umsteiger | P2 | 024 | L | Erledigt |
-| 030 | `030-abnahme-gate-vergleichstest-und-beta-release.md` | Befund-Nachweis B1-B12, frisches Audit (`ANALYSE-2026-12-10.md`), Vergleichs-Benchmarks (`docs/benchmarks-2026-12.md`), 4 Agenten-E2E-Szenarien, Security/A11y/Release-Readiness (`docs/acceptance-gate-2026-12.md`), Folge-Roadmap (`docs/followup-roadmap.md`) | P1 | 009 - 024 | M-L | In Abnahme |
+| 030 | `done/030-abnahme-gate-vergleichstest-und-beta-release.md` | Befund-Nachweis B1-B12, frisches Audit (`ANALYSE-2026-12-10.md`), Vergleichs-Benchmarks (`docs/benchmarks-2026-12.md`), 4 Agenten-E2E-Szenarien, Security/A11y/Release-Readiness (`docs/acceptance-gate-2026-12.md`), Folge-Roadmap (`docs/followup-roadmap.md`) | P1 | 009 - 024 | M-L | Erledigt |
 
 ## 4. Bewusst nicht in dieser Roadmap
 
