@@ -663,7 +663,6 @@ pub fn scaffold_extension_template(
                 engines: ExtensionEngines {
                     dev_commander: ">=0.1.0".to_string(),
                 },
-                permissions: Vec::new(),
                 contributes: ExtensionContributes {
                     themes: vec![ThemeContribution {
                         id: slug.clone(),
@@ -675,6 +674,7 @@ pub fn scaffold_extension_template(
                     }],
                     ..ExtensionContributes::default()
                 },
+                ..ExtensionManifest::default()
             }
         }
         "language" => {
@@ -703,7 +703,6 @@ pub fn scaffold_extension_template(
                 engines: ExtensionEngines {
                     dev_commander: ">=0.1.0".to_string(),
                 },
-                permissions: Vec::new(),
                 contributes: ExtensionContributes {
                     languages: vec![LanguageContribution {
                         id: slug.clone(),
@@ -732,6 +731,7 @@ pub fn scaffold_extension_template(
                     }],
                     ..ExtensionContributes::default()
                 },
+                ..ExtensionManifest::default()
             }
         }
         _ => {
@@ -775,7 +775,7 @@ pub fn scaffold_extension_template(
                     dev_commander: ">=0.1.0".to_string(),
                 },
                 permissions: vec![ExtensionPermission::WorkspaceRead],
-                contributes: ExtensionContributes::default(),
+                ..ExtensionManifest::default()
             }
         }
     };

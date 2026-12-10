@@ -1,0 +1,48 @@
+id = "dev-commander.reference-todo-linter"
+name = "Reference TODO Linter (WASM)"
+version = "1.0.0"
+publisher = "dev-commander"
+description = "Reference WebAssembly Component Model (WIT v1) extension providing TODO/FIXME diagnostics, Command Palette actions, status bar metrics, completions, hover, code actions, and AI chat slash commands."
+license = "MIT"
+icon = "check-circle"
+readmePath = "README.md"
+categories = ["Linters", "Tools", "AI"]
+activationEvents = [
+  "onStartup",
+  "onLanguage:*",
+  "onCommand:referenceTodo.scanSummary",
+  "onChatSlashCommand:todo-audit",
+]
+permissions = [
+  "workspaceRead",
+  "wasmExecution",
+  "editorIntelligence",
+  "chatProvider",
+]
+
+[engines]
+devCommander = ">=0.1.0"
+
+[wasm]
+entry = "wasm/reference_todo_linter.wasm"
+witWorld = "dev-commander:extension/extension@1.0.0"
+sha256 = "cd9211aaa47598fc97b81a0cfb419f6c301d2aec6e9f04bb47dd19857f72c8ec"
+maxFuel = 2000000
+maxMemoryMb = 16
+maxExecutionMs = 2000
+
+[[contributes.commands]]
+id = "referenceTodo.scanSummary"
+title = "TODO Linter: Summarize Open TODOs"
+category = "TODO Linter"
+icon = "check-circle"
+
+[[contributes.chatSlashCommands]]
+name = "todo-audit"
+description = "Summarize and prioritize all TODO/FIXME items in the active file"
+argumentHint = "[filter]"
+
+[[contributes.chatContextProviders]]
+id = "todo-list"
+label = "Active File TODOs"
+description = "Provides structured TODO and FIXME annotations from the active file"

@@ -1,0 +1,20 @@
+[package]
+name = "reference-todo-linter"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "Reference WebAssembly Component Model (WIT v1) extension for Dev Commander"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.36"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

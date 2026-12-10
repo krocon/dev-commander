@@ -1,0 +1,201 @@
+package dev-commander:extension@1.0.0;
+
+interface types {
+  enum severity {
+    error,
+    warning,
+    info,
+    hint,
+  }
+
+  record position {
+    line: u32,
+    column: u32,
+  }
+
+  record text-range {
+    start: position,
+    end: position,
+  }
+
+  record text-edit {
+    file-path: string,
+    range: text-range,
+    new-text: string,
+  }
+
+  record command-spec {
+    id: string,
+    title: string,
+    category: option<string>,
+  }
+
+  record status-bar-item {
+    id: string,
+    text: string,
+    tooltip: option<string>,
+    command-id: option<string>,
+  }
+
+  record notification {
+    level: severity,
+    title: string,
+    detail: option<string>,
+  }
+
+  record diagnostic {
+    file-path: string,
+    range: text-range,
+    severity: severity,
+    code: option<string>,
+    source: string,
+    message: string,
+  }
+
+  record completion-item {
+    label: string,
+    kind: string,
+    detail: option<string>,
+    documentation: option<string>,
+    insert-text: string,
+  }
+
+  record hover-result {
+    contents-markdown: string,
+    range: option<text-range>,
+  }
+
+  record code-action {
+    title: string,
+    kind: string,
+    is-preferred: bool,
+    edits: list<text-edit>,
+    command-id: option<string>,
+  }
+
+  record document-snapshot {
+    file-path: string,
+    language-id: string,
+    text: string,
+  }
+
+  record server-launch-config {
+    id: string,
+    kind: string,
+    command: string,
+    args: list<string>,
+    env: list<tuple<string, string>>,
+    download-url: option<string>,
+    sha256: option<string>,
+  }
+
+  record chat-slash-command {
+    name: string,
+    description: string,
+    argument-hint: option<string>,
+  }
+
+  record chat-context-provider {
+    id: string,
+    label: string,
+    description: string,
+  }
+
+  record chat-response {
+    markdown: string,
+    proposed-edits: list<text-edit>,
+  }
+
+  record command-result {
+    ok: bool,
+    message: string,
+    proposed-edits: list<text-edit>,
+  }
+
+  enum fs-scope {
+    workspace,
+    extension-data,
+  }
+
+  record http-request {
+    method: string,
+    url: string,
+    headers: list<tuple<string, string>>,
+    body: option<string>,
+  }
+
+  record http-response {
+    status: u16,
+    headers: list<tuple<string, string>>,
+    body: string,
+  }
+
+  record process-request {
+    program: string,
+    args: list<string>,
+    cwd-relative: option<string>,
+  }
+
+  record process-output {
+    exit-code: s32,
+    stdout: string,
+    stderr: string,
+  }
+}
+
+interface host {
+  use types.{
+    command-spec,
+    status-bar-item,
+    notification,
+    diagnostic,
+    text-edit,
+    server-launch-config,
+    chat-slash-command,
+    chat-context-provider,
+    fs-scope,
+    http-request,
+    http-response,
+    process-request,
+    process-output,
+  };
+
+  register-command: func(cmd: command-spec) -> result<_, string>;
+  set-status-bar: func(item: status-bar-item) -> result<_, string>;
+  show-notification: func(note: notification) -> result<_, string>;
+  publish-diagnostics: func(file-path: string, items: list<diagnostic>) -> result<_, string>;
+  propose-edits: func(label: string, edits: list<text-edit>) -> result<_, string>;
+  configure-server: func(cfg: server-launch-config) -> result<_, string>;
+  register-chat-slash-command: func(cmd: chat-slash-command) -> result<_, string>;
+  register-chat-context-provider: func(provider: chat-context-provider) -> result<_, string>;
+
+  read-file: func(scope: fs-scope, relative-path: string) -> result<string, string>;
+  write-file: func(scope: fs-scope, relative-path: string, content: string) -> result<_, string>;
+  http-fetch: func(req: http-request) -> result<http-response, string>;
+  run-process: func(req: process-request) -> result<process-output, string>;
+  log: func(level: string, message: string);
+}
+
+world extension {
+  use types.{
+    document-snapshot,
+    position,
+    diagnostic,
+    completion-item,
+    hover-result,
+    code-action,
+    command-result,
+    chat-response,
+  };
+
+  import host;
+
+  export activate: func(activation-event: string) -> result<_, string>;
+  export execute-command: func(command-id: string, args-json: string, active-doc: option<document-snapshot>) -> result<command-result, string>;
+  export analyze-document: func(doc: document-snapshot) -> result<list<diagnostic>, string>;
+  export provide-completions: func(doc: document-snapshot, pos: position) -> result<list<completion-item>, string>;
+  export provide-hover: func(doc: document-snapshot, pos: position) -> result<option<hover-result>, string>;
+  export provide-code-actions: func(doc: document-snapshot, line: u32) -> result<list<code-action>, string>;
+  export handle-chat-slash-command: func(name: string, prompt: string, active-doc: option<document-snapshot>) -> result<chat-response, string>;
+  export resolve-chat-context: func(provider-id: string, query: string, active-doc: option<document-snapshot>) -> result<string, string>;
+}

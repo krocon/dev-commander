@@ -702,8 +702,9 @@ pub fn builtin_extensions() -> Vec<InstalledExtension> {
                 default_shortcut: None,
                 when: Some("editor".to_string()),
             }],
-            panels: Vec::new(),
+            ..ExtensionContributes::default()
         },
+        ..ExtensionManifest::default()
     };
 
     let issues = validate_manifest(&manifest);
@@ -835,8 +836,7 @@ pub fn load_extension_from_dir(
                 engines: ExtensionEngines {
                     dev_commander: "*".to_string(),
                 },
-                permissions: Vec::new(),
-                contributes: ExtensionContributes::default(),
+                ..ExtensionManifest::default()
             };
             InstalledExtension {
                 manifest: placeholder,

@@ -1269,7 +1269,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
                 dev_commander: ">=1.0.0".to_string(),
             },
             permissions: vec![dc_ext::ExtensionPermission::WorkspaceRead],
-            contributes: dc_ext::ExtensionContributes::default(),
+            ..dc_ext::ExtensionManifest::default()
         },
         source: dc_ext::ExtensionSource::BuiltIn,
         enabled: true,

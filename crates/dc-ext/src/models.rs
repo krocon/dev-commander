@@ -1,4 +1,10 @@
+use crate::manifest_ext::{
+    AcpAgentContribution, BinaryDownloadSpec, ChatContextProviderContribution,
+    ChatSlashCommandContribution, DebugAdapterContribution, ExtensionLanguagePackContribution,
+    WasmExtensionSpec,
+};
 use dc_core::{KeymapConflict, ThemeMode};
+use dc_editor_core::LanguagePackTestRunnerSpec;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -28,6 +34,13 @@ pub enum ExtensionPermission {
     Network,
     Clipboard,
     SettingsWrite,
+    ProcessSpawn,
+    DebugAdapter,
+    TestRunner,
+    AcpAgent,
+    WasmExecution,
+    ChatProvider,
+    EditorIntelligence,
 }
 
 /// Origin category of a discovered extension.
@@ -61,11 +74,19 @@ pub struct ExtensionValidationIssue {
     pub field: Option<String>,
 }
 
-/// Host engine compatibility declaration in `dc-extension.json`.
+/// Host engine compatibility declaration in `dc-extension.toml` / `dc-extension.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionEngines {
     pub dev_commander: String,
+}
+
+impl Default for ExtensionEngines {
+    fn default() -> Self {
+        Self {
+            dev_commander: ">=0.1.0".to_string(),
+        }
+    }
 }
 
 /// IDE UI theme or editor color scheme contribution.
@@ -199,6 +220,9 @@ pub struct LanguageServerContribution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub initialization_options: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub download: Option<BinaryDownloadSpec>,
 }
 
 /// Preconfigured MCP tool server contribution for `dc-ai`.
@@ -272,14 +296,20 @@ pub struct ExtensionContributes {
     pub snippets: Vec<SnippetContribution>,
     pub live_templates: Vec<SnippetContribution>,
     pub languages: Vec<LanguageContribution>,
+    pub language_packs: Vec<ExtensionLanguagePackContribution>,
     pub language_servers: Vec<LanguageServerContribution>,
+    pub debug_adapters: Vec<DebugAdapterContribution>,
+    pub test_runners: Vec<LanguagePackTestRunnerSpec>,
     pub mcp_servers: Vec<McpServerContribution>,
+    pub acp_agents: Vec<AcpAgentContribution>,
     pub commands: Vec<CommandContribution>,
     pub panels: Vec<PanelContribution>,
+    pub chat_slash_commands: Vec<ChatSlashCommandContribution>,
+    pub chat_context_providers: Vec<ChatContextProviderContribution>,
 }
 
-/// Versioned declarative extension manifest (`dc-extension.json`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+/// Versioned declarative & programmatic extension manifest (`dc-extension.toml` / `dc-extension.json`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionManifest {
     pub id: String,
@@ -300,7 +330,16 @@ pub struct ExtensionManifest {
     pub categories: Vec<String>,
     pub engines: ExtensionEngines,
     #[serde(default)]
+    pub activation_events: Vec<String>,
+    #[serde(default)]
     pub permissions: Vec<ExtensionPermission>,
+    #[serde(default)]
+    pub allowed_network_hosts: Vec<String>,
+    #[serde(default)]
+    pub allowed_processes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub wasm: Option<WasmExtensionSpec>,
     #[serde(default)]
     pub contributes: ExtensionContributes,
 }
@@ -333,6 +372,9 @@ pub struct ExtensionRegistryState {
     pub disabled_by_profile: BTreeMap<String, Vec<String>>,
     /// Map of `profileId` -> sorted list of explicitly enabled extension IDs.
     pub enabled_by_profile: BTreeMap<String, Vec<String>>,
+    /// Map of canonical workspace root path -> sorted list of extension IDs disabled for that project.
+    #[serde(default)]
+    pub disabled_by_workspace: BTreeMap<String, Vec<String>>,
     /// Optional local developer extension directories registered for hot-reload.
     pub local_dev_paths: Vec<String>,
 }
@@ -344,6 +386,7 @@ impl Default for ExtensionRegistryState {
             active_profile_id: DEFAULT_PROFILE_ID.to_string(),
             disabled_by_profile: BTreeMap::new(),
             enabled_by_profile: BTreeMap::new(),
+            disabled_by_workspace: BTreeMap::new(),
             local_dev_paths: Vec::new(),
         }
     }

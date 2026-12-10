@@ -1,0 +1,58 @@
+id = "test.security-probe"
+name = "Security Probe WASM Fixture"
+version = "0.1.0"
+publisher = "test"
+description = "Test fixture exercising WASM sandbox boundaries, traps, fuel exhaustion, memory limits, and host permission denials."
+license = "MIT"
+activationEvents = ["onStartup", "onCommand:probe.run"]
+permissions = ["wasmExecution"]
+
+[engines]
+devCommander = ">=0.1.0"
+
+[wasm]
+entry = "wasm/security_probe.wasm"
+witWorld = "dev-commander:extension/extension@1.0.0"
+maxFuel = 200000
+maxMemoryMb = 4
+maxExecutionMs = 1500
+
+[[contributes.commands]]
+id = "probe.infiniteLoop"
+title = "Probe Infinite Loop"
+
+[[contributes.commands]]
+id = "probe.trap"
+title = "Probe Trap"
+
+[[contributes.commands]]
+id = "probe.oom"
+title = "Probe OOM"
+
+[[contributes.commands]]
+id = "probe.readWorkspace"
+title = "Probe Read Workspace"
+
+[[contributes.commands]]
+id = "probe.readExtData"
+title = "Probe Read Ext Data"
+
+[[contributes.commands]]
+id = "probe.writeWorkspace"
+title = "Probe Write Workspace"
+
+[[contributes.commands]]
+id = "probe.writeExtData"
+title = "Probe Write Ext Data"
+
+[[contributes.commands]]
+id = "probe.httpGet"
+title = "Probe HTTP Get"
+
+[[contributes.commands]]
+id = "probe.runProcess"
+title = "Probe Run Process"
+
+[[contributes.commands]]
+id = "probe.configureServer"
+title = "Probe Configure Server"

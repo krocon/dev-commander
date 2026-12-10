@@ -12,7 +12,7 @@ pub struct CliFileTarget {
     pub column: Option<usize>,
 }
 
-/// Extension authoring CLI subcommand (`dc ext init` / `dc ext pack`).
+/// Extension authoring CLI subcommand (`dc ext new|init|build|test|publish|pack`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "subcommand", rename_all = "camelCase")]
 pub enum CliExtSubcommand {
@@ -21,6 +21,26 @@ pub enum CliExtSubcommand {
         template: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         dir: Option<String>,
+    },
+    New {
+        name: String,
+        template: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dir: Option<String>,
+    },
+    Build {
+        source_dir: String,
+        release: bool,
+    },
+    Test {
+        source_dir: String,
+    },
+    Publish {
+        source_dir: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output_file: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        registry_dir: Option<String>,
     },
     Pack {
         source_dir: String,
@@ -403,13 +423,17 @@ fn parse_ext_subcommand(args: &[String]) -> DcResult<ParsedCliInvocation> {
     let Some(sub) = args.first().map(String::as_str) else {
         return Err(DcError::new(
             DcErrorCode::InvalidInput,
-            "Usage: dc ext <init|pack> ...",
+            "Usage: dc ext <new|init|build|test|publish|pack> ...",
         ));
     };
     match sub {
-        "init" => {
+        "init" | "new" => {
             let mut name: Option<String> = None;
-            let mut template = "wasm-plugin".to_string();
+            let mut template = if sub == "new" {
+                "wasm".to_string()
+            } else {
+                "wasm-plugin".to_string()
+            };
             let mut dir: Option<String> = None;
             let mut i = 1usize;
             while i < args.len() {
@@ -418,7 +442,7 @@ fn parse_ext_subcommand(args: &[String]) -> DcResult<ParsedCliInvocation> {
                         let Some(val) = args.get(i + 1) else {
                             return Err(DcError::new(
                                 DcErrorCode::InvalidInput,
-                                "--template requires one of: theme, language, wasm-plugin",
+                                "--template requires one of: wasm, language-pack, theme, language, wasm-plugin",
                             ));
                         };
                         template = val.clone();
@@ -437,7 +461,7 @@ fn parse_ext_subcommand(args: &[String]) -> DcResult<ParsedCliInvocation> {
                     flag if flag.starts_with('-') => {
                         return Err(DcError::new(
                             DcErrorCode::InvalidInput,
-                            format!("Unknown flag for `dc ext init`: '{flag}'"),
+                            format!("Unknown flag for `dc ext {sub}`: '{flag}'"),
                         ));
                     }
                     pos => {
@@ -446,7 +470,7 @@ fn parse_ext_subcommand(args: &[String]) -> DcResult<ParsedCliInvocation> {
                         } else {
                             return Err(DcError::new(
                                 DcErrorCode::InvalidInput,
-                                format!("Unexpected argument for `dc ext init`: '{pos}'"),
+                                format!("Unexpected argument for `dc ext {sub}`: '{pos}'"),
                             ));
                         }
                         i += 1;
@@ -456,14 +480,150 @@ fn parse_ext_subcommand(args: &[String]) -> DcResult<ParsedCliInvocation> {
             let name = name.ok_or_else(|| {
                 DcError::new(
                     DcErrorCode::InvalidInput,
-                    "Usage: dc ext init <name> [--template theme|language|wasm-plugin] [--dir <path>]",
+                    "Usage: dc ext new <name> [--template wasm|language-pack|theme] [--dir <path>]",
                 )
             })?;
-            Ok(ParsedCliInvocation {
-                action: CliLaunchAction::Ext(CliExtSubcommand::Init {
+            let ext_cmd = if sub == "new" {
+                CliExtSubcommand::New {
                     name,
                     template,
                     dir,
+                }
+            } else {
+                CliExtSubcommand::Init {
+                    name,
+                    template,
+                    dir,
+                }
+            };
+            Ok(ParsedCliInvocation {
+                action: CliLaunchAction::Ext(ext_cmd),
+                wait: false,
+                new_window: false,
+                print_plan: false,
+            })
+        }
+        "build" => {
+            let mut source_dir: Option<String> = None;
+            let mut release = true;
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--release" => {
+                        release = true;
+                        i += 1;
+                    }
+                    "--debug" => {
+                        release = false;
+                        i += 1;
+                    }
+                    flag if flag.starts_with('-') => {
+                        return Err(DcError::new(
+                            DcErrorCode::InvalidInput,
+                            format!("Unknown flag for `dc ext build`: '{flag}'"),
+                        ));
+                    }
+                    pos => {
+                        if source_dir.is_none() {
+                            source_dir = Some(pos.to_string());
+                        } else {
+                            return Err(DcError::new(
+                                DcErrorCode::InvalidInput,
+                                format!("Unexpected argument for `dc ext build`: '{pos}'"),
+                            ));
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            Ok(ParsedCliInvocation {
+                action: CliLaunchAction::Ext(CliExtSubcommand::Build {
+                    source_dir: source_dir.unwrap_or_else(|| ".".to_string()),
+                    release,
+                }),
+                wait: false,
+                new_window: false,
+                print_plan: false,
+            })
+        }
+        "test" => {
+            let mut source_dir: Option<String> = None;
+            for arg in &args[1..] {
+                if arg.starts_with('-') {
+                    return Err(DcError::new(
+                        DcErrorCode::InvalidInput,
+                        format!("Unknown flag for `dc ext test`: '{arg}'"),
+                    ));
+                }
+                if source_dir.is_none() {
+                    source_dir = Some(arg.clone());
+                } else {
+                    return Err(DcError::new(
+                        DcErrorCode::InvalidInput,
+                        format!("Unexpected argument for `dc ext test`: '{arg}'"),
+                    ));
+                }
+            }
+            Ok(ParsedCliInvocation {
+                action: CliLaunchAction::Ext(CliExtSubcommand::Test {
+                    source_dir: source_dir.unwrap_or_else(|| ".".to_string()),
+                }),
+                wait: false,
+                new_window: false,
+                print_plan: false,
+            })
+        }
+        "publish" => {
+            let mut source_dir: Option<String> = None;
+            let mut output_file: Option<String> = None;
+            let mut registry_dir: Option<String> = None;
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" | "--out" | "--output" => {
+                        let Some(val) = args.get(i + 1) else {
+                            return Err(DcError::new(
+                                DcErrorCode::InvalidInput,
+                                "--out requires an archive file path",
+                            ));
+                        };
+                        output_file = Some(val.clone());
+                        i += 2;
+                    }
+                    "--registry-dir" => {
+                        let Some(val) = args.get(i + 1) else {
+                            return Err(DcError::new(
+                                DcErrorCode::InvalidInput,
+                                "--registry-dir requires a directory path",
+                            ));
+                        };
+                        registry_dir = Some(val.clone());
+                        i += 2;
+                    }
+                    flag if flag.starts_with('-') => {
+                        return Err(DcError::new(
+                            DcErrorCode::InvalidInput,
+                            format!("Unknown flag for `dc ext publish`: '{flag}'"),
+                        ));
+                    }
+                    pos => {
+                        if source_dir.is_none() {
+                            source_dir = Some(pos.to_string());
+                        } else {
+                            return Err(DcError::new(
+                                DcErrorCode::InvalidInput,
+                                format!("Unexpected argument for `dc ext publish`: '{pos}'"),
+                            ));
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            Ok(ParsedCliInvocation {
+                action: CliLaunchAction::Ext(CliExtSubcommand::Publish {
+                    source_dir: source_dir.unwrap_or_else(|| ".".to_string()),
+                    output_file,
+                    registry_dir,
                 }),
                 wait: false,
                 new_window: false,
@@ -517,7 +677,9 @@ fn parse_ext_subcommand(args: &[String]) -> DcResult<ParsedCliInvocation> {
         }
         other => Err(DcError::new(
             DcErrorCode::InvalidInput,
-            format!("Unknown `dc ext` subcommand '{other}'; expected 'init' or 'pack'"),
+            format!(
+                "Unknown `dc ext` subcommand '{other}'; expected new, init, build, test, publish, or pack"
+            ),
         )),
     }
 }

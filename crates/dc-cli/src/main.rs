@@ -1,7 +1,10 @@
 //! `dc` — Cross-platform command-line launcher & extension authoring CLI for Dev Commander.
 
 use dc_core::{CliExtSubcommand, CliLaunchAction, ParsedCliInvocation, parse_cli_args_strict};
-use dc_ext::{pack_extension_manifest_archive, scaffold_extension_template};
+use dc_ext::{
+    build_extension_project, pack_extension_manifest_archive, publish_extension_to_registry,
+    scaffold_extension_template, scaffold_wit_extension, test_extension_project,
+};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -15,6 +18,10 @@ USAGE:
   dc --merge <BASE> <LEFT> <RIGHT> [-o <OUTPUT>]
   dc --light-edit <FILE>
   dc mcp [--lockfile <PATH>]
+  dc ext new <NAME> [--template wasm|language-pack|theme] [--dir <DIR>]
+  dc ext build [<DIR>] [--release|--debug]
+  dc ext test [<DIR>]
+  dc ext publish [<DIR>] [--registry-dir <DIR>] [-o <ARCHIVE.dc-ext>]
   dc ext init <NAME> [--template theme|language|wasm-plugin] [--dir <DIR>]
   dc ext pack <DIR> [-o <ARCHIVE.dc-ext>]
 
@@ -160,6 +167,77 @@ fn run_ext_command(cmd: &CliExtSubcommand) -> Result<String, String> {
                 name,
                 target_dir.display(),
                 created.len()
+            ))
+        }
+        CliExtSubcommand::New {
+            name,
+            template,
+            dir,
+        } => {
+            let target_dir = dir.as_deref().map(PathBuf::from).unwrap_or_else(|| {
+                PathBuf::from(name.trim().to_ascii_lowercase().replace(' ', "-"))
+            });
+            let created =
+                scaffold_wit_extension(&target_dir, name, template).map_err(|err| err.message)?;
+            Ok(format!(
+                "Created extension '{}' ({template}) in {} ({} files).",
+                name,
+                target_dir.display(),
+                created.len()
+            ))
+        }
+        CliExtSubcommand::Build {
+            source_dir,
+            release,
+        } => {
+            let report = build_extension_project(Path::new(source_dir), *release)
+                .map_err(|err| err.message)?;
+            match (report.wasm_output_path, report.wasm_sha256) {
+                (Some(path), Some(sha)) => Ok(format!(
+                    "Built {} v{} -> {} ({} bytes, sha256: {}).",
+                    report.extension_id,
+                    report.version,
+                    path.display(),
+                    report.wasm_bytes_len,
+                    sha
+                )),
+                _ => Ok(format!(
+                    "Validated declarative extension {} v{}.",
+                    report.extension_id, report.version
+                )),
+            }
+        }
+        CliExtSubcommand::Test { source_dir } => {
+            let report =
+                test_extension_project(Path::new(source_dir)).map_err(|err| err.message)?;
+            Ok(format!(
+                "Tested {} (manifestValid={}, wasmActivated={}, commands={}, diagnostics={}, fuel={}).",
+                report.extension_id,
+                report.manifest_valid,
+                report.wasm_activated,
+                report.registered_commands.len(),
+                report.diagnostics_count,
+                report.fuel_consumed
+            ))
+        }
+        CliExtSubcommand::Publish {
+            source_dir,
+            output_file,
+            registry_dir,
+        } => {
+            let report = publish_extension_to_registry(
+                Path::new(source_dir),
+                output_file.as_deref().map(Path::new),
+                registry_dir.as_deref().map(Path::new),
+            )
+            .map_err(|err| err.message)?;
+            Ok(format!(
+                "Published {} v{} -> {} (sha256: {}, {} bytes).",
+                report.extension_id,
+                report.version,
+                report.archive_path.display(),
+                report.sha256,
+                report.archive_bytes
             ))
         }
         CliExtSubcommand::Pack {

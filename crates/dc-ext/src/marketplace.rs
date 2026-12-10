@@ -1,7 +1,6 @@
 //! Plugin Marketplace registry client, SHA-256 integrity verifier, lifecycle manager,
 //! and workspace extension recommendations parser (`crates/dc-ext`, Prompt 041).
 
-use crate::importer::strip_jsonc;
 use crate::models::{CURRENT_ENGINE_VERSION, ExtensionPermission};
 use crate::registry::{parse_semver, version_satisfies_requirement};
 use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_json, read_json_optional};
@@ -9,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Persisted marketplace package lockfile name inside an extensions directory.
@@ -358,6 +356,11 @@ pub fn is_elevated_permission(permission: ExtensionPermission) -> bool {
             | ExtensionPermission::McpServer
             | ExtensionPermission::Network
             | ExtensionPermission::SettingsWrite
+            | ExtensionPermission::ProcessSpawn
+            | ExtensionPermission::DebugAdapter
+            | ExtensionPermission::TestRunner
+            | ExtensionPermission::AcpAgent
+            | ExtensionPermission::WasmExecution
     )
 }
 
@@ -415,10 +418,10 @@ impl MarketplaceClient {
     pub fn new_offline_mock() -> Self {
         let sources = vec![
             RegistrySourceConfig {
-                id: "dev-commander-official".to_string(),
-                name: "Dev Commander Extension Registry".to_string(),
+                id: "static-test-registry".to_string(),
+                name: "Static Test Registry".to_string(),
                 kind: RegistryKind::DevCommander,
-                base_url: "https://registry.devcommander.dev/v1".to_string(),
+                base_url: "https://static-registry.example.invalid/v1".to_string(),
                 enabled: true,
                 auth_keyring_key: None,
             },
@@ -1153,81 +1156,13 @@ pub fn parse_workspace_recommendations(
             workspace_root,
         ));
     }
-
-    let candidates = [
-        (
-            workspace_root
-                .join(".dev-commander")
-                .join("extensions.json"),
-            ".dev-commander/extensions.json",
-        ),
-        (
-            workspace_root.join(".vscode").join("extensions.json"),
-            ".vscode/extensions.json",
-        ),
-    ];
-
-    let mut raw_recommended: Vec<String> = Vec::new();
-    let mut unwanted_set: BTreeSet<String> = BTreeSet::new();
-    let mut sources: Vec<String> = Vec::new();
-
-    for (path, label) in candidates {
-        if !path.is_file() {
-            continue;
-        }
-        let content = fs::read_to_string(&path).map_err(|err| DcError::from_io(err, &path))?;
-        let cleaned = strip_jsonc(&content);
-        let parsed: serde_json::Value = serde_json::from_str(&cleaned).map_err(|err| {
-            DcError::with_path(
-                DcErrorCode::InvalidInput,
-                format!("Invalid JSONC in {label}: {err}"),
-                &path,
-            )
-        })?;
-
-        sources.push(label.to_string());
-
-        if let Some(arr) = parsed.get("recommendations").and_then(|v| v.as_array()) {
-            for item in arr.iter().filter_map(|v| v.as_str()) {
-                let id = item.trim();
-                if !id.is_empty() {
-                    raw_recommended.push(id.to_string());
-                }
-            }
-        }
-        if let Some(arr) = parsed
-            .get("unwantedRecommendations")
-            .and_then(|v| v.as_array())
-        {
-            for item in arr.iter().filter_map(|v| v.as_str()) {
-                let id = item.trim();
-                if !id.is_empty() {
-                    unwanted_set.insert(id.to_string());
-                }
-            }
-        }
-    }
-
-    let mut seen = BTreeSet::new();
-    let mut recommendations = Vec::new();
-    for id in raw_recommended {
-        let lower = id.to_ascii_lowercase();
-        let is_unwanted = unwanted_set.iter().any(|u| u.eq_ignore_ascii_case(&id));
-        if !is_unwanted && seen.insert(lower) {
-            recommendations.push(id);
-        }
-    }
-
-    Ok(WorkspaceRecommendations {
-        recommendations,
-        unwanted_recommendations: unwanted_set.into_iter().collect(),
-        sources,
-    })
+    crate::static_registry::parse_workspace_recommendations_unified(workspace_root)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::TempDir;
 
     #[test]

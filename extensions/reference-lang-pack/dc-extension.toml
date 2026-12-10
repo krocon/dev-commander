@@ -1,0 +1,94 @@
+id = "dev-commander.reference-lang-pack"
+name = "Reference Language Pack (DC Manifest)"
+version = "1.0.0"
+publisher = "dev-commander"
+description = "Reference declarative language pack extension bundling a Tree-sitter WASM grammar, highlight/outline queries, SHA-256-verified LSP binary download spec, and declarative test runner."
+license = "MIT"
+icon = "code"
+readmePath = "README.md"
+categories = ["Languages", "Testing"]
+activationEvents = [
+  "onLanguage:dc-manifest",
+  "onFilePattern:*.dcm",
+]
+permissions = [
+  "spawnLanguageServer",
+  "testRunner",
+]
+
+[engines]
+devCommander = ">=0.1.0"
+
+[[contributes.languagePacks]]
+id = "dc-manifest"
+name = "Dev Commander Manifest (.dcm)"
+lspServerIds = ["dcm-lsp"]
+
+[contributes.languagePacks.fileAssociations]
+extensions = ["dcm"]
+filenames = ["DcManifest.toml"]
+shebangs = []
+
+[contributes.languagePacks.grammar]
+kind = "wasm"
+symbolName = "toml"
+wasmPath = "grammars/tree-sitter-toml.wasm.gz"
+sha256 = "2c3205cdd7a9e8d85547a2a9ad13fa760cc1012f7a6e65f898a5ae5d919c7175"
+
+[contributes.languagePacks.queries]
+highlights = "queries/highlights.scm"
+outline = "queries/outline.scm"
+
+[contributes.languagePacks.editorConfig]
+lineComment = "#"
+brackets = [["[", "]"], ["{", "}"]]
+autoClosingPairs = [["[", "]"], ["{", "}"], ["\"", "\""], ["'", "'"]]
+tabSize = 2
+useTabs = false
+
+[[contributes.languageServers]]
+id = "dcm-lsp"
+name = "DC Manifest Language Server (Reference Download Spec)"
+languages = ["dc-manifest"]
+command = "clangd"
+args = ["--stdio"]
+
+[contributes.languageServers.download]
+binaryName = "clangd"
+
+[[contributes.languageServers.download.platforms]]
+platform = "macos-aarch64"
+url = "https://github.com/clangd/clangd/releases/download/19.1.2/clangd-mac-19.1.2.zip"
+sha256 = "d3b329b3f58602c57ca6501d255147af1bccad3691b1cb0c12c258fcd2da1be3"
+binaryName = "clangd"
+
+[[contributes.languageServers.download.platforms]]
+platform = "macos-x86_64"
+url = "https://github.com/clangd/clangd/releases/download/19.1.2/clangd-mac-19.1.2.zip"
+sha256 = "d3b329b3f58602c57ca6501d255147af1bccad3691b1cb0c12c258fcd2da1be3"
+binaryName = "clangd"
+
+[[contributes.languageServers.download.platforms]]
+platform = "linux-x86_64"
+url = "https://github.com/clangd/clangd/releases/download/19.1.2/clangd-linux-19.1.2.zip"
+sha256 = "7c09614eff857d590e4502ef516f035ff94cfb8b795de14ece5afbc53a206caf"
+binaryName = "clangd"
+
+[[contributes.languageServers.download.platforms]]
+platform = "windows-x86_64"
+url = "https://github.com/clangd/clangd/releases/download/19.1.2/clangd-windows-19.1.2.zip"
+sha256 = "5b6ceb0f85d63fa0c2c9aab31c29bebd41dc11da1f160ef21bc2fea93270a20d"
+binaryName = "clangd.exe"
+
+[[contributes.testRunners]]
+id = "dcm-schema-check"
+displayName = "DC Manifest Validator"
+configMarkers = ["DcManifest.toml"]
+filePatterns = ["**/*.dcm"]
+program = "cargo"
+runArgs = ["test", "--", "--nocapture"]
+discoverArgs = ["test", "--", "--list"]
+singleTestArgs = ["test", "{test}"]
+failedOnlyArgs = ["test"]
+outputFormat = "genericLine"
+testFnRegex = "^\\s*\\[([a-zA-Z0-9_.-]+)\\]\\s*$"

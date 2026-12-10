@@ -60,7 +60,6 @@
     "crates/dc-editor-core/src/web_studio.rs": 1195,
     "crates/dc-ext/src/host.rs": 1250,
     "crates/dc-ext/src/importer.rs": 1997,
-    "crates/dc-ext/src/lib.rs": 1020,
     "crates/dc-ext/src/marketplace.rs": 1527,
     "crates/dc-ext/src/open_vsx.rs": 1040,
     "crates/dc-ext/src/registry.rs": 1315,
