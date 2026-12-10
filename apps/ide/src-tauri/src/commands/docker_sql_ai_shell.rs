@@ -218,6 +218,7 @@ pub async fn shell_spawn_session(
     let pty = Arc::clone(&state.pty);
     let term_buf = Arc::clone(&state.recent_terminal_output);
     let last_sid = Arc::clone(&state.last_terminal_session_id);
+    let collab = Arc::clone(&state.collab_registry);
     let req_cwd = request.cwd.clone();
     tokio::task::spawn_blocking(move || {
         pty.spawn_session(request, move |chunk| {
@@ -231,6 +232,7 @@ pub async fn shell_spawn_session(
                 chunk.raw.clone()
             };
             if !text.is_empty() {
+                collab.publish_pty_output(&chunk.session_id, &text);
                 if let Ok(mut guard) = term_buf.lock() {
                     let entry = guard
                         .entry(chunk.session_id.clone())

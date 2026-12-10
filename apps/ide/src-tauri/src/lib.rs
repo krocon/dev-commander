@@ -8,6 +8,11 @@ mod acp_commands;
 mod ai_agent_tool_host;
 mod ai_commands;
 mod backend_connection;
+mod collab_bridge;
+mod collab_commands;
+mod collab_hooks;
+#[cfg(test)]
+mod collab_trust_tests;
 #[cfg(test)]
 mod command_manifest;
 mod commands;
@@ -45,6 +50,7 @@ mod webview_windows;
 
 /// Public re-exports of command-layer IPC DTO structs for `export_ipc_types` (`ts-rs`).
 pub mod ipc_dtos {
+    pub use crate::collab_hooks::{collab_ipc_golden_fixtures, collab_ipc_ts_declarations};
     pub use crate::commands::StaticServerInfo;
     pub use crate::editor_commands::BufferSummaryDto;
     pub use crate::extension_host_commands::{
@@ -660,21 +666,30 @@ pub fn run() {
             wave3_commands::arch_extract_workspace_graph,
             wave3_commands::arch_export_graph,
             wave3_commands::collab_check_file_allowed,
-            platform_wave4_commands::collab_host_start,
-            platform_wave4_commands::collab_host_stop,
-            platform_wave4_commands::collab_get_snapshot,
-            platform_wave4_commands::collab_share_file,
-            platform_wave4_commands::collab_approve_guest,
-            platform_wave4_commands::collab_reject_guest,
-            platform_wave4_commands::collab_set_participant_role,
-            platform_wave4_commands::collab_kick_participant,
-            platform_wave4_commands::collab_send_chat,
-            platform_wave4_commands::collab_send_ops,
-            platform_wave4_commands::collab_update_presence,
-            platform_wave4_commands::collab_spotlight_all,
-            platform_wave4_commands::collab_update_ignore_pattern,
-            platform_wave4_commands::collab_guest_join,
-            platform_wave4_commands::collab_guest_leave,
+            collab_commands::collab_list_network_interfaces,
+            collab_commands::collab_host_start,
+            collab_commands::collab_host_stop,
+            collab_commands::collab_get_snapshot,
+            collab_commands::collab_share_file,
+            collab_commands::collab_approve_guest,
+            collab_commands::collab_reject_guest,
+            collab_commands::collab_set_participant_role,
+            collab_commands::collab_kick_participant,
+            collab_commands::collab_send_chat,
+            collab_commands::collab_update_presence,
+            collab_commands::collab_spotlight_all,
+            collab_commands::collab_update_ignore_pattern,
+            collab_commands::collab_guest_join,
+            collab_commands::collab_guest_leave,
+            collab_commands::collab_open_shared_file,
+            collab_commands::collab_list_shared_workspace_files,
+            collab_commands::collab_search_shared_workspace,
+            collab_commands::collab_rename_shared_file,
+            collab_commands::collab_share_terminal,
+            collab_commands::collab_set_terminal_write,
+            collab_commands::collab_terminal_write,
+            collab_commands::collab_share_agent_session,
+            collab_commands::collab_list_shared_agent_sessions,
             session_commands::agent_session_get_settings,
             session_commands::agent_session_save_settings,
             session_commands::agent_session_list,

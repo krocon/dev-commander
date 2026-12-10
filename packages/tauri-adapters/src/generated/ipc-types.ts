@@ -534,6 +534,7 @@ export const IDE_IPC_COMMANDS = [
   'arch_extract_workspace_graph',
   'arch_export_graph',
   'collab_check_file_allowed',
+  'collab_list_network_interfaces',
   'collab_host_start',
   'collab_host_stop',
   'collab_get_snapshot',
@@ -543,12 +544,20 @@ export const IDE_IPC_COMMANDS = [
   'collab_set_participant_role',
   'collab_kick_participant',
   'collab_send_chat',
-  'collab_send_ops',
   'collab_update_presence',
   'collab_spotlight_all',
   'collab_update_ignore_pattern',
   'collab_guest_join',
   'collab_guest_leave',
+  'collab_open_shared_file',
+  'collab_list_shared_workspace_files',
+  'collab_search_shared_workspace',
+  'collab_rename_shared_file',
+  'collab_share_terminal',
+  'collab_set_terminal_write',
+  'collab_terminal_write',
+  'collab_share_agent_session',
+  'collab_list_shared_agent_sessions',
   'agent_session_get_settings',
   'agent_session_save_settings',
   'agent_session_list',
@@ -1622,6 +1631,49 @@ export interface CollabChatMessage {
   timestampMs: number;
 }
 
+export type CollabConnectionMode = 'localhost' | 'lan' | 'relay';
+
+export interface CollabGuestJoinRequest {
+  inviteLink: string;
+  guestName: string;
+  fingerprint: string;
+  requestedRole: ParticipantRole;
+  relayAuthToken?: string | null;
+  tlsCaCertPath?: string | null;
+  workspaceRoot?: string | null;
+}
+
+export interface CollabGuestJoinResult {
+  requestId: string;
+  roomId: string;
+  mode: CollabConnectionMode;
+}
+
+export interface CollabHostStartRequest {
+  hostName: string;
+  mode: CollabConnectionMode;
+  bindInterface?: string | null;
+  relayUrl?: string | null;
+  relayAuthToken?: string | null;
+  tlsCertPath?: string | null;
+  tlsKeyPath?: string | null;
+  tlsCaCertPath?: string | null;
+  pinnedRelayCertSha256?: string | null;
+  enableEphemeralLanTls: boolean | null;
+  ignorePatterns: string[];
+  workspaceRoot?: string | null;
+}
+
+export interface CollabHostStartResult {
+  mode: CollabConnectionMode;
+  endpointUrl: string;
+  roomId: string;
+  inviteLink: string;
+  tlsFingerprint?: string | null;
+  snapshot: CollabSessionSnapshot;
+  sharedFiles: CollabSharedFileInfo[];
+}
+
 export type CollabLiveEvent =
   | { event: 'snapshot'; snapshot: CollabSessionSnapshot }
   | { event: 'ops'; file_path: string; sender_id: string; ops: CrdtOp[] }
@@ -1642,6 +1694,34 @@ export interface CollabParticipant {
   followingId?: string | null;
 }
 
+export interface CollabSearchHitDto {
+  filePath: string;
+  lineNumber: number;
+  column: number;
+  lineText: string;
+}
+
+export type CollabSessionEvent =
+  | {
+      event: 'snapshot';
+      snapshot: CollabSessionSnapshot;
+      sharedFiles: CollabSharedFileInfo[];
+      sharedTerminals: CollabSharedTerminalInfo[];
+      sharedAgents: CollabSharedAgentSession[];
+      localParticipantId: string;
+    }
+  | { event: 'presence'; presence: RemotePresence }
+  | { event: 'chat'; message: CollabChatMessage }
+  | { event: 'spotlight'; target: SpotlightTarget }
+  | { event: 'fileOpened'; filePath: string; dirty: boolean }
+  | { event: 'fileClosed'; filePath: string }
+  | { event: 'fileSaved'; filePath: string; savedBy: string }
+  | { event: 'fileRenamed'; oldPath: string; newPath: string }
+  | { event: 'terminalOutput'; terminalId: string; chunk: string }
+  | { event: 'agentSessionsUpdated'; sessions: CollabSharedAgentSession[] }
+  | { event: 'error'; message: string }
+  | { event: 'ended'; reason: string };
+
 export interface CollabSessionSnapshot {
   sessionId: string;
   inviteToken: string;
@@ -1654,6 +1734,60 @@ export interface CollabSessionSnapshot {
   chat: CollabChatMessage[];
   spotlight?: SpotlightTarget | null;
   sharedFiles: string[];
+}
+
+export interface CollabSessionStateDto {
+  role: string;
+  localParticipantId: string;
+  mode?: CollabConnectionMode | null;
+  endpointUrl?: string | null;
+  inviteLink?: string | null;
+  tlsFingerprint?: string | null;
+  snapshot: CollabSessionSnapshot;
+  sharedFiles: CollabSharedFileInfo[];
+  sharedTerminals: CollabSharedTerminalInfo[];
+  sharedAgents: CollabSharedAgentSession[];
+}
+
+export interface CollabSharedAgentDiffFile {
+  path: string;
+  status: string;
+  unifiedDiff: string;
+}
+
+export interface CollabSharedAgentSession {
+  sessionId: string;
+  title: string;
+  engine: string;
+  status: string;
+  pendingApprovalsCount: number;
+  hostApprovalOnly: boolean;
+  transcript: CollabSharedAgentTranscriptItem[];
+  diffs: CollabSharedAgentDiffFile[];
+  updatedAtMs: bigint;
+}
+
+export interface CollabSharedAgentTranscriptItem {
+  id: string;
+  kind: string;
+  text: string;
+  timestampMs: bigint;
+}
+
+export interface CollabSharedFileInfo {
+  relPath: string;
+  dirty: boolean;
+  openOnHost: boolean;
+}
+
+export interface CollabSharedTerminalInfo {
+  terminalId: string;
+  title: string;
+  shared: boolean;
+  /**
+   * Always `true` by default; individual guests only gain write access when explicitly granted by host.
+   */
+  readOnlyByDefault: boolean;
 }
 
 export interface ColumnSchema {
@@ -2516,7 +2650,8 @@ export type EditorDerivedEvent =
       documentRevision: number;
       firstLine: number;
       spans: FrameSpan[][];
-    };
+    }
+  | { kind: 'frameUpdated'; bufferId: string; frame: ViewportFrame };
 
 export interface EditorFrameBudgetSummary {
   sampleCount: number;
@@ -4924,6 +5059,13 @@ export interface NamedLayoutPreset {
   description: string;
   builtin: boolean;
   layout: WorkspaceLayout;
+}
+
+export interface NetworkInterfaceInfo {
+  name: string;
+  ip: string;
+  isIpv6: boolean;
+  isLoopback: boolean;
 }
 
 export interface NetworkRequestEntry {

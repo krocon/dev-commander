@@ -1084,11 +1084,13 @@ mod tests {
                 .expect_err("git_commit must fail in Restricted Mode");
         assert_eq!(git_commit_err.code, DcErrorCode::PermissionDenied);
 
-        let collab_err = crate::platform_wave4_commands::collab_host_start(
-            "Host".to_string(),
-            None,
-            Vec::new(),
-            Some(ws_str.clone()),
+        let collab_req = crate::collab_commands::CollabHostStartRequest {
+            host_name: "Host".to_string(),
+            workspace_root: Some(ws_str.clone()),
+            ..Default::default()
+        };
+        let collab_err = crate::collab_commands::collab_host_start(
+            collab_req,
             Channel::new(|_| Ok(())),
             state.clone(),
         )

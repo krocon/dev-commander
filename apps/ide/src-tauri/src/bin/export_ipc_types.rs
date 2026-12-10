@@ -3,8 +3,9 @@
 
 use dev_commander_ide_lib::ipc_dtos::{
     ArchRulesCheckResult, BufferSummaryDto, StaticServerInfo, WasmSecurityProbeResult,
-    WorkspaceSsrMatch, build_release_ipc_fixture, extension_ipc_golden_fixtures,
-    extension_ipc_ts_declarations, remote_ipc_golden_fixtures, remote_ipc_ts_declarations,
+    WorkspaceSsrMatch, build_release_ipc_fixture, collab_ipc_golden_fixtures,
+    collab_ipc_ts_declarations, extension_ipc_golden_fixtures, extension_ipc_ts_declarations,
+    remote_ipc_golden_fixtures, remote_ipc_ts_declarations,
 };
 use dev_commander_ide_lib::test_runner_helpers::build_prompt025_test_fixtures;
 use serde_json::{Value, json};
@@ -502,6 +503,7 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     let mut out: BTreeMap<String, String> = c.decls.into_iter().map(|(k, (_, v))| (k, v)).collect();
     out.extend(remote_ipc_ts_declarations());
     out.extend(extension_ipc_ts_declarations());
+    out.extend(collab_ipc_ts_declarations());
     Ok(out)
 }
 
@@ -2572,7 +2574,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         },
         "releaseTrust": build_release_ipc_fixture(), "polyglotTests": build_prompt025_test_fixtures()?,
         "remoteWorkspace": remote_ipc_golden_fixtures(),
-        "extensionPlatform": extension_ipc_golden_fixtures(),
+        "extensionPlatform": extension_ipc_golden_fixtures(), "collabV2": collab_ipc_golden_fixtures(),
         "requests": {
             "launchConfiguration": ser(&req_launch_config)?,
             "breakpoint": ser(&debug_breakpoint)?,
@@ -2665,10 +2667,7 @@ fn run() -> Result<(), String> {
                VimKeyResponse,\n\
                CdpStreamMessage,\n\
                CodeCloneGroup,\n\
-               CollabChatMessage,\n\
-               CollabLiveEvent,\n\
-               CollabParticipant,\n\
-               CollabSessionSnapshot,\n\
+               CollabChatMessage, CollabGuestJoinResult, CollabLiveEvent, CollabParticipant, CollabSessionSnapshot, CollabSharedAgentSession, CollabSharedFileInfo, CollabSharedTerminalInfo, NetworkInterfaceInfo,\n\
                ConnectionTestResult,\n\
                ContainerInfo,\n\
                ContainerRunRequest,\n\
@@ -2923,6 +2922,7 @@ fn run() -> Result<(), String> {
                polyglotTests: {{ runners: TestRunnerDescriptor[]; structuredReport: StructuredTestRunReport; }};\n\
                remoteWorkspace: {{ remoteConnectionStatus: RemoteConnectionStatusDto; remoteBootstrapReport: RemoteBootstrapReport; remoteReconnectResult: RemoteReconnectResult; wslDistro: WslDistroInfo; }};\n\
                extensionPlatform: {{ extensionHostSnapshot: ExtensionHostSnapshot; vsixCompatibilityReport: VsixCompatibilityReport; staticRegistryIndex: StaticRegistryIndex; }};\n\
+               collabV2: {{ networkInterface: NetworkInterfaceInfo; sharedFile: CollabSharedFileInfo; sharedTerminal: CollabSharedTerminalInfo; sharedAgent: CollabSharedAgentSession; guestJoinResult: CollabGuestJoinResult; }};\n\
                requests: {{ launchConfiguration: LaunchConfiguration; breakpoint: BreakpointSpec; spawnShell: SpawnShellRequest; testRun: TestRunRequest; containerRun: ContainerRunRequest; workspaceSearch: WorkspaceSearchOptions; createGist: CreateGistRequest; thinkingConfig: ThinkingConfig; acpStartSession: AcpStartSessionRequest; createAgentSession: CreateAgentSessionRequest; }};\n\
              }}\n\n\
              export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {pretty};\n"

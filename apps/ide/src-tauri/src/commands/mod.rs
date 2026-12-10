@@ -15,10 +15,10 @@ pub use os_server_watch::*;
 pub use workspace_fs::*;
 
 use crate::ai_commands::AiRuntimeRegistry;
+use crate::collab_bridge::CollabRuntimeRegistry;
 use crate::debug_test_http_commands::{DebugSessionRegistry, TestRuntimeRegistry};
 use crate::devtools_profiler_commands::DevToolsRuntimeRegistry;
 use crate::indexer_arch_commands::IndexRuntimeRegistry;
-use crate::platform_wave4_commands::CollabRuntimeRegistry;
 use crate::sql_docker_commands::{DockerStreamRegistry, SqlRuntimeRegistry};
 use crate::trust::{
     is_workspace_trusted, require_trusted_workspace, require_trusted_workspace_or_active,
@@ -165,7 +165,7 @@ pub struct BackendState {
     pub ssh_tunnel_manager: dc_remote::SshTunnelManager,
     pub connection: Arc<crate::backend_connection::BackendConnectionManager>,
     pub k8s_runtime_manager: dc_k8s::K8sRuntimeManager,
-    pub collab_registry: CollabRuntimeRegistry,
+    pub collab_registry: Arc<CollabRuntimeRegistry>,
     pub self_profiler: Arc<Mutex<dc_profile::IdeSelfProfiler>>,
     pub extension_host: Arc<dc_ext::ExtensionHostManager>,
     pub updater_runtime: crate::release_commands::UpdaterRuntimeState,
@@ -213,7 +213,7 @@ impl Default for BackendState {
             ssh_tunnel_manager: dc_remote::SshTunnelManager::new(),
             connection,
             k8s_runtime_manager: dc_k8s::K8sRuntimeManager::new(),
-            collab_registry: CollabRuntimeRegistry::default(),
+            collab_registry: Arc::new(CollabRuntimeRegistry::default()),
             self_profiler: Arc::new(Mutex::new(dc_profile::IdeSelfProfiler::new())),
             extension_host: Arc::new(dc_ext::ExtensionHostManager::new()),
             updater_runtime: crate::release_commands::UpdaterRuntimeState::default(),

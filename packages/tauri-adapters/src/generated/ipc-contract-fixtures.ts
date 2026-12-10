@@ -37,9 +37,14 @@ import type {
   CdpStreamMessage,
   CodeCloneGroup,
   CollabChatMessage,
+  CollabGuestJoinResult,
   CollabLiveEvent,
   CollabParticipant,
   CollabSessionSnapshot,
+  CollabSharedAgentSession,
+  CollabSharedFileInfo,
+  CollabSharedTerminalInfo,
+  NetworkInterfaceInfo,
   ConnectionTestResult,
   ContainerInfo,
   ContainerRunRequest,
@@ -341,6 +346,13 @@ export interface RustIpcContractFixtures {
     extensionHostSnapshot: ExtensionHostSnapshot;
     vsixCompatibilityReport: VsixCompatibilityReport;
     staticRegistryIndex: StaticRegistryIndex;
+  };
+  collabV2: {
+    networkInterface: NetworkInterfaceInfo;
+    sharedFile: CollabSharedFileInfo;
+    sharedTerminal: CollabSharedTerminalInfo;
+    sharedAgent: CollabSharedAgentSession;
+    guestJoinResult: CollabGuestJoinResult;
   };
   requests: {
     launchConfiguration: LaunchConfiguration;
@@ -3489,6 +3501,54 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       name: 'Team Static Registry',
       updatedAt: '2026-12-10T00:00:00Z',
       packages: [],
+    },
+  },
+  collabV2: {
+    networkInterface: {
+      name: 'en0',
+      ip: '192.168.1.42',
+      isIpv6: false,
+      isLoopback: false,
+    },
+    sharedFile: {
+      relPath: 'src/main.ts',
+      dirty: false,
+      openOnHost: true,
+    },
+    sharedTerminal: {
+      terminalId: 'term-1',
+      title: 'zsh',
+      shared: true,
+      readOnlyByDefault: true,
+    },
+    sharedAgent: {
+      sessionId: 'agent-1',
+      title: 'Code Review',
+      engine: 'Claude Code',
+      status: 'running',
+      pendingApprovalsCount: 1,
+      hostApprovalOnly: true,
+      transcript: [
+        {
+          id: 't1',
+          kind: 'assistant',
+          text: 'Reviewing src/main.ts',
+          timestampMs: 1700000000000,
+        },
+      ],
+      diffs: [
+        {
+          path: 'src/main.ts',
+          status: 'pending',
+          unifiedDiff: '+export const ok = true;\n',
+        },
+      ],
+      updatedAtMs: 1700000000000,
+    },
+    guestJoinResult: {
+      requestId: 'req-1',
+      roomId: 'dc-room-001',
+      mode: 'relay',
     },
   },
   requests: {

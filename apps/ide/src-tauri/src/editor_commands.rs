@@ -844,7 +844,11 @@ pub struct DecorationInputDto {
     pub whole_line: bool,
 }
 
-fn summarize_session(id: &str, title: &str, session: &EditorSession) -> BufferSummaryDto {
+pub(crate) fn summarize_session(
+    id: &str,
+    title: &str,
+    session: &EditorSession,
+) -> BufferSummaryDto {
     let path_str = session
         .document()
         .path()
@@ -868,7 +872,7 @@ fn summarize_session(id: &str, title: &str, session: &EditorSession) -> BufferSu
     }
 }
 
-fn title_for_path(path: &std::path::Path) -> String {
+pub(crate) fn title_for_path(path: &std::path::Path) -> String {
     path.file_name()
         .and_then(|n| n.to_str())
         .filter(|s| !s.is_empty())
@@ -1103,6 +1107,7 @@ pub async fn editor_open_file(
         summary.id.clone(),
         true,
     );
+    crate::collab_hooks::on_editor_opened_for_collab(&summary.id, &state);
 
     // Auto-start primary + supplementary language servers ONLY when workspace is trusted and LSP sync is active.
     if should_auto_start_lsp {
@@ -1183,6 +1188,7 @@ pub async fn editor_create_buffer(
         summary.id.clone(),
         true,
     );
+    crate::collab_hooks::on_editor_opened_for_collab(&summary.id, &state);
     Ok(summary)
 }
 
@@ -1217,6 +1223,7 @@ pub async fn editor_close_buffer(
         titles_guard.remove(&buffer_id);
     }
     sync_session_close_to_lsp(closed_path.as_deref(), &state.lsp);
+    crate::collab_hooks::on_editor_closed_for_collab(&buffer_id, &state);
     Ok(())
 }
 
@@ -1291,10 +1298,15 @@ pub async fn editor_save_file(
         )
         .await;
     }
+    if let Some(guest_res) =
+        crate::collab_hooks::try_guest_save_collab_buffer(&buffer_id, &state).await
+    {
+        return guest_res;
+    }
     let editors = Arc::clone(&state.editors);
     let titles = Arc::clone(&state.editor_titles);
     let lsp = Arc::clone(&state.lsp);
-    tokio::task::spawn_blocking(move || {
+    let summary = tokio::task::spawn_blocking(move || {
         let resolved_target = target_path
             .as_deref()
             .filter(|s| !s.trim().is_empty())
@@ -1381,7 +1393,11 @@ pub async fn editor_save_file(
         Ok(summary)
     })
     .await
-    .map_err(join_err)?
+    .map_err(join_err)??;
+    if let Some(ref p) = summary.path {
+        crate::collab_hooks::on_host_saved_file(Path::new(p), &state);
+    }
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -1486,6 +1502,7 @@ pub async fn editor_apply_edit(
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
+    let collab = Arc::clone(&state.collab_registry);
     record_window(&derived_hub, &buffer_id, window.as_ref());
     let buf_id_for_sched = buffer_id.clone();
 
@@ -1538,7 +1555,9 @@ pub async fn editor_apply_edit(
                     view.replace_all_text(&text);
                 }
             });
-            sync_session_mutations_to_lsp(session, &lsp);
+            crate::collab_hooks::sync_session_mutations_lsp_and_collab(
+                &buffer_id, session, &lsp, &collab,
+            );
             Ok(frame_for_window(session, window.as_ref()))
         })
     })
@@ -1573,6 +1592,7 @@ pub async fn editor_apply_multi_edit(
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
+    let collab = Arc::clone(&state.collab_registry);
     record_window(&derived_hub, &buffer_id, window.as_ref());
     let buf_id_for_sched = buffer_id.clone();
 
@@ -1580,7 +1600,9 @@ pub async fn editor_apply_multi_edit(
         editors.with_session(&buffer_id, |session| {
             let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
             session.with_view(view_id, |view| view.run_named_operation(&operation))?;
-            sync_session_mutations_to_lsp(session, &lsp);
+            crate::collab_hooks::sync_session_mutations_lsp_and_collab(
+                &buffer_id, session, &lsp, &collab,
+            );
             Ok(frame_for_window(session, window.as_ref()))
         })
     })
@@ -1614,16 +1636,21 @@ pub async fn editor_undo(
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
+    let collab = Arc::clone(&state.collab_registry);
     record_window(&derived_hub, &buffer_id, window.as_ref());
     let buf_id_for_sched = buffer_id.clone();
 
     let frame = tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| {
-            let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
-            session.with_view(view_id, |view| {
-                let _ = view.undo();
-            });
-            sync_session_mutations_to_lsp(session, &lsp);
+            if !crate::collab_hooks::try_collab_undo_or_redo(
+                &buffer_id, true, session, &lsp, &collab,
+            ) {
+                let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+                session.with_view(view_id, |view| {
+                    let _ = view.undo();
+                });
+                sync_session_mutations_to_lsp(session, &lsp);
+            }
             Ok(frame_for_window(session, window.as_ref()))
         })
     })
@@ -1657,16 +1684,21 @@ pub async fn editor_redo(
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
+    let collab = Arc::clone(&state.collab_registry);
     record_window(&derived_hub, &buffer_id, window.as_ref());
     let buf_id_for_sched = buffer_id.clone();
 
     let frame = tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| {
-            let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
-            session.with_view(view_id, |view| {
-                let _ = view.redo();
-            });
-            sync_session_mutations_to_lsp(session, &lsp);
+            if !crate::collab_hooks::try_collab_undo_or_redo(
+                &buffer_id, false, session, &lsp, &collab,
+            ) {
+                let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+                session.with_view(view_id, |view| {
+                    let _ = view.redo();
+                });
+                sync_session_mutations_to_lsp(session, &lsp);
+            }
             Ok(frame_for_window(session, window.as_ref()))
         })
     })
@@ -1699,10 +1731,12 @@ pub async fn editor_set_caret(
         .await;
     }
     let editors = Arc::clone(&state.editors);
+    let collab = Arc::clone(&state.collab_registry);
     tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| {
             let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
             session.with_view(view_id, |view| view.set_caret(position));
+            crate::collab_hooks::on_editor_caret_moved(&buffer_id, session, &collab);
             Ok(frame_for_window(session, window.as_ref()))
         })
     })
@@ -1727,6 +1761,7 @@ pub async fn editor_set_selections(
         .await;
     }
     let editors = Arc::clone(&state.editors);
+    let collab = Arc::clone(&state.collab_registry);
     tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| {
             let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
@@ -1759,6 +1794,7 @@ pub async fn editor_set_selections(
                     view.move_carets(direction, granularity, extend);
                 }
             });
+            crate::collab_hooks::on_editor_caret_moved(&buffer_id, session, &collab);
             Ok(frame_for_window(session, window.as_ref()))
         })
     })
@@ -1814,6 +1850,7 @@ pub async fn editor_cut_selection(
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
+    let collab = Arc::clone(&state.collab_registry);
     record_window(&derived_hub, &buffer_id, window.as_ref());
     let buf_id_for_sched = buffer_id.clone();
 
@@ -1823,7 +1860,9 @@ pub async fn editor_cut_selection(
             let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
             let (segments, whole_line) =
                 session.with_view(view_id, |view| view.cut_selection_or_lines());
-            sync_session_mutations_to_lsp(session, &lsp);
+            crate::collab_hooks::sync_session_mutations_lsp_and_collab(
+                &buffer_id, session, &lsp, &collab,
+            );
             let text = segments.join("\n");
             let frame = frame_for_window(session, window.as_ref());
             Ok(CutSelectionResultDto {
@@ -1897,6 +1936,7 @@ pub async fn editor_replace_matches(
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
+    let collab = Arc::clone(&state.collab_registry);
     record_window(&derived_hub, &buffer_id, window.as_ref());
     let buf_id_for_sched = buffer_id.clone();
 
@@ -1911,7 +1951,9 @@ pub async fn editor_replace_matches(
                 0
             };
             if replaced > 0 {
-                sync_session_mutations_to_lsp(session, &lsp);
+                crate::collab_hooks::sync_session_mutations_lsp_and_collab(
+                    &buffer_id, session, &lsp, &collab,
+                );
             }
             let frame = frame_for_window(session, window.as_ref());
             Ok(ReplaceAllResultDto { replaced, frame })
@@ -2484,6 +2526,7 @@ pub async fn editor_vim_key(
     let editors = Arc::clone(&state.editors);
     let derived_hub = Arc::clone(&state.derived_hub);
     let lsp = Arc::clone(&state.lsp);
+    let collab = Arc::clone(&state.collab_registry);
     let buf_id_for_sched = buffer_id.clone();
 
     let (response, mutated) = tokio::task::spawn_blocking(move || {
@@ -2500,7 +2543,9 @@ pub async fn editor_vim_key(
             let after_rev = session.document().revision();
             let did_mutate = after_rev != before_rev;
             if did_mutate {
-                sync_session_mutations_to_lsp(session, &lsp);
+                crate::collab_hooks::sync_session_mutations_lsp_and_collab(
+                    &buffer_id, session, &lsp, &collab,
+                );
             }
             Ok((resp, did_mutate))
         })

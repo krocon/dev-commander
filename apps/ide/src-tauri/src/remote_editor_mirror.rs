@@ -699,21 +699,29 @@ pub(crate) fn sync_session_open_to_lsp(session: &mut EditorSession, lsp: &LspOrc
     let _ = lsp.sync_open_document(&uri, lang, session.document().rope().clone());
 }
 
-pub(crate) fn sync_session_mutations_to_lsp(session: &mut EditorSession, lsp: &LspOrchestrator) {
+pub(crate) fn sync_events_to_lsp(
+    session: &EditorSession,
+    lsp: &LspOrchestrator,
+    raw_events: Vec<DocumentMutationEvent>,
+) {
     if session.large_file_profile().disable_lsp_sync {
-        let _ = session.drain_pending_changes();
         return;
     }
     let Some(path) = session.document().path().map(Path::to_path_buf) else {
         return;
     };
-    let mutations = convert_editor_mutations(session.drain_pending_changes());
+    let mutations = convert_editor_mutations(raw_events);
     if mutations.is_empty() {
         return;
     }
     let uri = path_to_file_uri(&path);
     let lang = crate::remote_routing::lsp_language_id_for(session.language(), Some(&path));
     let _ = lsp.sync_document_mutations(&uri, lang, session.document().rope().clone(), &mutations);
+}
+
+pub(crate) fn sync_session_mutations_to_lsp(session: &mut EditorSession, lsp: &LspOrchestrator) {
+    let raw = session.drain_pending_changes();
+    sync_events_to_lsp(session, lsp, raw);
 }
 
 pub(crate) fn sync_session_save_to_lsp(session: &mut EditorSession, lsp: &LspOrchestrator) {
