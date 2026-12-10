@@ -564,3 +564,280 @@ async fn local_undo_redo_reverts_only_own_edits_across_coupled_editor_sessions()
     guest.disconnect();
     host.shutdown();
 }
+
+/// Regression test [H-4]:
+/// Guest edits -> Disconnect -> Invite TTL expires (past 15 min) -> `reconnect_and_resync` ->
+/// Guest retains exact `site_id`, types NEW edits AFTER reconnect AND executes local Undo/Redo ->
+/// Host accepts everything and both replicas converge identically!
+#[tokio::test]
+async fn reconnect_after_expired_invite_ttl_preserves_site_id_for_post_reconnect_edits_and_undo() {
+    let seed = "export const version = 1;\n";
+    let host_cb = Arc::new(CoupledRopeCallbacks::new());
+    host_cb.open_buffer("src/reconnect.ts", seed, false);
+    let host = CollabEncryptedHost::start(
+        CollabHostStartConfig {
+            host_name: "Host".to_string(),
+            mode: CollabConnectionMode::Localhost,
+            ..Default::default()
+        },
+        Arc::clone(&host_cb) as Arc<dyn CollabHostCallbacks>,
+    )
+    .await
+    .expect("start host");
+    host.share_file_from_rope("src/reconnect.ts", seed, false)
+        .expect("share");
+
+    let guest_cb = Arc::new(CoupledRopeCallbacks::new());
+    guest_cb.open_buffer("src/reconnect.ts", seed, false);
+    let (guest, req_id) = CollabEncryptedClient::connect_and_request_join(
+        CollabGuestJoinConfig::from_invite_link(
+            host.invite_link(),
+            "Alice",
+            "fp-alice-h4",
+            ParticipantRole::ReadWrite,
+            None,
+            None,
+        )
+        .expect("parse invite"),
+        Arc::clone(&guest_cb) as Arc<dyn CollabGuestCallbacks>,
+    )
+    .await
+    .expect("connect guest");
+    host.approve_guest(&req_id, ParticipantRole::ReadWrite, None)
+        .expect("approve");
+    assert!(wait_until(Duration::from_secs(4), || guest.participant().is_some()).await);
+    let initial_site_id = guest.participant().expect("participant").site_id;
+
+    // 1) Guest makes an edit before disconnect.
+    {
+        let mut m = guest_cb.sessions.lock().expect("lock");
+        let s = m.get_mut("src/reconnect.ts").expect("buf");
+        s.set_caret(EditorPosition::new(1, 1));
+        s.insert_text("BEFORE_");
+        let edits = drain_session_local_edits(s);
+        guest
+            .guest_apply_local_edits("src/reconnect.ts", &edits)
+            .expect("before edit");
+    }
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            host_cb.text_of("src/reconnect.ts").starts_with("BEFORE_")
+        })
+        .await
+    );
+
+    // 2) Simulate disconnect AND expire the 15-minute invite TTL on the host!
+    guest.drop_transport_for_reconnect();
+    host.expire_invite_for_test().expect("expire invite ttl");
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            host.snapshot().expect("snap").participants.len() == 1
+        })
+        .await
+    );
+
+    // 3) Offline edit on guest while disconnected.
+    {
+        let mut m = guest_cb.sessions.lock().expect("lock");
+        let s = m.get_mut("src/reconnect.ts").expect("buf");
+        s.set_caret(EditorPosition::new(1, 8));
+        s.insert_text("OFFLINE_");
+        let edits = drain_session_local_edits(s);
+        guest
+            .guest_apply_local_edits("src/reconnect.ts", &edits)
+            .expect("offline edit");
+    }
+
+    // 4) Reconnect MUST succeed despite expired invite TTL and preserve exact `site_id`!
+    guest
+        .reconnect_and_resync()
+        .await
+        .expect("reconnect must succeed after expired invite TTL");
+    let resumed_site_id = guest.participant().expect("resumed participant").site_id;
+    assert_eq!(
+        resumed_site_id, initial_site_id,
+        "Guest site_id must remain stable across reconnect"
+    );
+
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            host_cb.text_of("src/reconnect.ts").contains("OFFLINE_")
+        })
+        .await
+    );
+
+    // 5) Guest types FURTHER edits AFTER reconnect -> host MUST accept (no site_id mismatch)!
+    {
+        let mut m = guest_cb.sessions.lock().expect("lock");
+        let s = m.get_mut("src/reconnect.ts").expect("buf");
+        s.set_caret(EditorPosition::new(1, 1));
+        s.insert_text("AFTER_");
+        let edits = drain_session_local_edits(s);
+        guest
+            .guest_apply_local_edits("src/reconnect.ts", &edits)
+            .expect("post-reconnect edit");
+    }
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            host_cb.text_of("src/reconnect.ts").contains("AFTER_")
+                && host_cb.text_of("src/reconnect.ts") == guest_cb.text_of("src/reconnect.ts")
+        })
+        .await,
+        "Host text was: {:?}",
+        host_cb.text_of("src/reconnect.ts")
+    );
+
+    // 6) Guest performs local UNDO + REDO AFTER reconnect -> ONLY "AFTER_" toggles & converges!
+    let undo_patches = guest
+        .guest_local_undo("src/reconnect.ts")
+        .expect("post-reconnect undo");
+    guest_cb.apply_patches("src/reconnect.ts", undo_patches, false);
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            let h = host_cb.text_of("src/reconnect.ts");
+            let g = guest_cb.text_of("src/reconnect.ts");
+            !h.contains("AFTER_") && h.contains("BEFORE_") && h.contains("OFFLINE_") && h == g
+        })
+        .await
+    );
+
+    let redo_patches = guest
+        .guest_local_redo("src/reconnect.ts")
+        .expect("post-reconnect redo");
+    guest_cb.apply_patches("src/reconnect.ts", redo_patches, false);
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            let h = host_cb.text_of("src/reconnect.ts");
+            let g = guest_cb.text_of("src/reconnect.ts");
+            h.contains("AFTER_") && h == g
+        })
+        .await
+    );
+
+    guest.disconnect();
+    host.shutdown();
+}
+
+/// Regression test [H-5]:
+/// (a) Guest opens a file not open on Host and makes unsaved edits -> Host reopens the file from
+///     disk via `share_or_get_existing_text` -> CRDT history & unsaved guest edits are 100% preserved!
+/// (b) `host_replace_full_text` (`FullReset` / `replace_all_text` / reload) emits genuine CRDT
+///     delete+insert ops under `host.site_id` so Host and Guest converge without `site=0` collisions.
+#[tokio::test]
+async fn host_reopen_preserves_unsaved_guest_edits_and_full_reset_converges_cleanly() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    let disk_seed = "const orig = 1;\n";
+    std::fs::write(dir.path().join("src/reopen.ts"), disk_seed).expect("write");
+
+    let host_cb = Arc::new(CoupledRopeCallbacks::new());
+    let host = CollabEncryptedHost::start(
+        CollabHostStartConfig {
+            host_name: "Host".to_string(),
+            mode: CollabConnectionMode::Localhost,
+            workspace_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        },
+        Arc::clone(&host_cb) as Arc<dyn CollabHostCallbacks>,
+    )
+    .await
+    .expect("start host");
+
+    let guest_cb = Arc::new(CoupledRopeCallbacks::new());
+    guest_cb.open_buffer("src/reopen.ts", disk_seed, false);
+    let (guest, req_id) = CollabEncryptedClient::connect_and_request_join(
+        CollabGuestJoinConfig::from_invite_link(
+            host.invite_link(),
+            "Bob",
+            "fp-bob-h5",
+            ParticipantRole::ReadWrite,
+            None,
+            None,
+        )
+        .expect("parse invite"),
+        Arc::clone(&guest_cb) as Arc<dyn CollabGuestCallbacks>,
+    )
+    .await
+    .expect("connect guest");
+    host.approve_guest(&req_id, ParticipantRole::ReadWrite, None)
+        .expect("approve");
+    assert!(wait_until(Duration::from_secs(4), || guest.participant().is_some()).await);
+
+    // (a) Guest opens closed file from Host disk & makes unsaved edit.
+    let (opened_text, _) = guest
+        .request_open_file("src/reopen.ts")
+        .await
+        .expect("guest open");
+    assert_eq!(opened_text, disk_seed);
+    guest
+        .guest_apply_local_edits(
+            "src/reopen.ts",
+            &[LocalCharEdit {
+                start_char: 0,
+                delete_len: 0,
+                insert_text: "// UNSAVED_GUEST_EDIT\n".to_string(),
+            }],
+        )
+        .expect("guest edit");
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            host.document_text("src/reopen.ts")
+                .is_ok_and(|t| t.contains("UNSAVED_GUEST_EDIT"))
+        })
+        .await
+    );
+
+    // Host now opens `src/reopen.ts` passing stale disk content -> MUST NOT clobber guest edit!
+    let (norm, existing_live) = host
+        .share_or_get_existing_text("src/reopen.ts", disk_seed, false)
+        .expect("share_or_get_existing_text");
+    assert_eq!(norm, "src/reopen.ts");
+    let (live_text, live_dirty) = existing_live.expect("must return live CRDT state");
+    assert!(live_dirty);
+    assert!(live_text.contains("// UNSAVED_GUEST_EDIT\n"));
+    assert_eq!(
+        host.document_text("src/reopen.ts").expect("host doc"),
+        "// UNSAVED_GUEST_EDIT\nconst orig = 1;\n"
+    );
+    assert_eq!(
+        guest.document_text("src/reopen.ts").as_deref(),
+        Some("// UNSAVED_GUEST_EDIT\nconst orig = 1;\n")
+    );
+
+    // (b) Host runs `FullReset` / `host_replace_full_text` -> converges cleanly on both sides!
+    let reloaded = "export const reloadedFromDisk = true;\n";
+    let reset_ops = host
+        .host_replace_full_text("src/reopen.ts", reloaded, false)
+        .expect("host replace full text");
+    assert!(!reset_ops.is_empty());
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            guest.document_text("src/reopen.ts").as_deref() == Some(reloaded)
+        })
+        .await,
+        "Guest text after FullReset was: {:?}",
+        guest.document_text("src/reopen.ts")
+    );
+
+    // Subsequent edit by Guest AFTER FullReset still converges cleanly!
+    guest
+        .guest_apply_local_edits(
+            "src/reopen.ts",
+            &[LocalCharEdit {
+                start_char: 0,
+                delete_len: 0,
+                insert_text: "// POST_RESET\n".to_string(),
+            }],
+        )
+        .expect("post reset guest edit");
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            host.document_text("src/reopen.ts").as_deref()
+                == Ok("// POST_RESET\nexport const reloadedFromDisk = true;\n")
+        })
+        .await
+    );
+
+    guest.disconnect();
+    host.shutdown();
+}

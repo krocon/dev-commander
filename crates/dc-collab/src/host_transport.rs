@@ -1,7 +1,10 @@
 //! Transport layer for [`crate::host_engine::CollabEncryptedHost`]: direct WebSocket (+ optional
 //! TLS / ephemeral Ed25519 LAN TLS) and self-hosted `dc-collab-relay` (`ws://` / `wss://`) client.
 
-use crate::crypto::{CollabInviteLink, CollabInviteMode, EncryptedFrameEnvelope, RoomKey};
+use crate::crypto::{
+    CollabInviteLink, CollabInviteMode, EncryptedFrameEnvelope, RoomKey, is_loopback_host,
+    validate_collab_ws_url,
+};
 use crate::host_dispatch::{dispatch_incoming_envelope, handle_peer_disconnect};
 use crate::host_engine::{
     CollabHostStartConfig, HostSharedState, MAX_COLLAB_FRAME_BYTES, OutboundWireTx,
@@ -16,6 +19,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -26,6 +30,23 @@ use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+/// Maximum concurrent direct WebSocket connections accepted by a Live Share host.
+const MAX_DIRECT_HOST_CONNECTIONS: usize = 32;
+/// Bounded per-peer outbound wire queue capacity (prevents unbounded RAM growth on slow peers).
+const PEER_OUTBOUND_QUEUE_CAP: usize = 256;
+/// Idle timeout for direct peer WebSocket reads.
+const DIRECT_PEER_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+struct DirectConnGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for DirectConnGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Wire envelope matching `dc-collab-relay::RelayWireMessage` (zero crate cycle).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,6 +114,7 @@ pub(crate) async fn connect_ws_endpoint(
     url: &str,
     tls_cfg: &CollabTlsClientConfig,
 ) -> DcResult<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>> {
+    validate_collab_ws_url(url)?;
     let req = url.into_client_request().map_err(|err| {
         DcError::new(
             DcErrorCode::InvalidInput,
@@ -101,7 +123,16 @@ pub(crate) async fn connect_ws_endpoint(
     })?;
     let ws_cfg = ws_client_config();
     let connector = if url.starts_with("wss://") {
-        Some(build_tls_connector(tls_cfg)?)
+        let cfg_owned = tls_cfg.clone();
+        let conn = tokio::task::spawn_blocking(move || build_tls_connector(&cfg_owned))
+            .await
+            .map_err(|err| {
+                DcError::new(
+                    DcErrorCode::Internal,
+                    format!("TLS connector task failed: {err}"),
+                )
+            })??;
+        Some(conn)
     } else {
         None
     };
@@ -146,6 +177,19 @@ pub(crate) async fn start_direct_transport(
         }
     };
 
+    let is_lan_non_loopback =
+        config.mode == CollabConnectionMode::Lan && !is_loopback_host(&bind_ip);
+    if is_lan_non_loopback
+        && config.tls_cert_path.is_none()
+        && config.tls_key_path.is_none()
+        && !config.enable_ephemeral_lan_tls
+    {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Unencrypted LAN mode is forbidden on non-loopback interfaces; TLS (ephemeral or PEM) is mandatory",
+        ));
+    }
+
     let (tls_acceptor, tls_fp) = match (&config.tls_cert_path, &config.tls_key_path) {
         (Some(cert), Some(key)) => {
             let c = cert.clone();
@@ -159,7 +203,8 @@ pub(crate) async fn start_direct_transport(
             (Some(acc), Some(fp))
         }
         (None, None)
-            if config.mode == CollabConnectionMode::Lan && config.enable_ephemeral_lan_tls =>
+            if config.mode == CollabConnectionMode::Lan
+                && (config.enable_ephemeral_lan_tls || is_lan_non_loopback) =>
         {
             let san = vec![bind_ip.clone(), "localhost".to_string()];
             let identity = generate_ephemeral_ed25519_cert(&san)?;
@@ -205,16 +250,43 @@ pub(crate) async fn start_direct_transport(
     .to_uri()?;
 
     let shared_accept = Arc::clone(&shared);
+    let active_conns = Arc::new(AtomicUsize::new(0));
     let driver_task = tokio::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {
                 break;
             };
+            let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+            if prev >= MAX_DIRECT_HOST_CONNECTIONS {
+                active_conns.fetch_sub(1, Ordering::AcqRel);
+                drop(tcp);
+                continue;
+            }
+            let conn_guard = DirectConnGuard {
+                active: Arc::clone(&active_conns),
+            };
             let st = Arc::clone(&shared_accept);
             let acc = tls_acceptor.clone();
-            tokio::spawn(async move {
-                handle_direct_peer_tcp(tcp, acc, st).await;
+            let task_id = {
+                let Ok(mut guard) = st.lock() else {
+                    drop(conn_guard);
+                    break;
+                };
+                let id = guard.next_conn_seq;
+                guard.next_conn_seq += 1;
+                id
+            };
+            let st_cleanup = Arc::clone(&st);
+            let handle = tokio::spawn(async move {
+                let _guard = conn_guard;
+                handle_direct_peer_tcp(tcp, acc, st, task_id).await;
+                if let Ok(mut guard) = st_cleanup.lock() {
+                    guard.peer_tasks.remove(&task_id);
+                }
             });
+            if let Ok(mut guard) = shared_accept.lock() {
+                guard.peer_tasks.insert(task_id, handle);
+            }
         }
     });
 
@@ -246,12 +318,7 @@ pub(crate) async fn start_relay_transport(
         })?
         .to_string();
 
-    if !(relay_url.starts_with("ws://") || relay_url.starts_with("wss://")) {
-        return Err(DcError::new(
-            DcErrorCode::InvalidInput,
-            format!("Relay URL must start with ws:// or wss://: '{relay_url}'"),
-        ));
-    }
+    validate_collab_ws_url(&relay_url)?;
 
     let ws_stream = connect_ws_endpoint(&relay_url, &config.relay_tls_config).await?;
     let (mut ws_write, mut ws_read) = ws_stream.split();
@@ -335,6 +402,7 @@ async fn handle_direct_peer_tcp(
     tcp: TcpStream,
     tls_acceptor: Option<TlsAcceptor>,
     shared: Arc<Mutex<HostSharedState>>,
+    conn_seq: u64,
 ) {
     let _ = tcp.set_nodelay(true);
     if let Some(acceptor) = tls_acceptor {
@@ -342,13 +410,13 @@ async fn handle_direct_peer_tcp(
         else {
             return;
         };
-        handle_direct_peer_ws(tls, shared).await;
+        handle_direct_peer_ws(tls, shared, conn_seq).await;
     } else {
-        handle_direct_peer_ws(tcp, shared).await;
+        handle_direct_peer_ws(tcp, shared, conn_seq).await;
     }
 }
 
-async fn handle_direct_peer_ws<S>(stream: S, shared: Arc<Mutex<HostSharedState>>)
+async fn handle_direct_peer_ws<S>(stream: S, shared: Arc<Mutex<HostSharedState>>, conn_seq: u64)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -362,14 +430,9 @@ where
     };
 
     let (mut ws_write, mut ws_read) = ws_stream.split();
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<CollabWireV2>();
+    let (out_tx, mut out_rx) = mpsc::channel::<CollabWireV2>(PEER_OUTBOUND_QUEUE_CAP);
 
-    let conn_id = {
-        let Ok(mut guard) = shared.lock() else { return };
-        let id = format!("direct-{}", guard.next_conn_seq);
-        guard.next_conn_seq += 1;
-        id
-    };
+    let conn_id = format!("direct-{conn_seq}");
 
     let shared_writer = Arc::clone(&shared);
     let conn_for_writer = conn_id.clone();
@@ -397,7 +460,8 @@ where
         }
     });
 
-    while let Some(frame) = ws_read.next().await {
+    while let Ok(Some(frame)) = tokio::time::timeout(DIRECT_PEER_IDLE_TIMEOUT, ws_read.next()).await
+    {
         let text = match frame {
             Ok(Message::Text(t)) => t,
             Ok(Message::Close(_)) | Err(_) => break,
@@ -428,7 +492,8 @@ async fn run_relay_host_loop(
     room_id: String,
     shared: Arc<Mutex<HostSharedState>>,
 ) {
-    let (relay_out_tx, mut relay_out_rx) = mpsc::unbounded_channel::<(String, CollabWireV2)>();
+    let (relay_out_tx, mut relay_out_rx) =
+        mpsc::channel::<(String, CollabWireV2)>(PEER_OUTBOUND_QUEUE_CAP);
     let mut guest_proxies: HashMap<String, OutboundWireTx> = HashMap::new();
 
     loop {
@@ -477,12 +542,12 @@ async fn run_relay_host_loop(
                             continue;
                         };
                         let peer_tx = guest_proxies.entry(from_conn_id.clone()).or_insert_with(|| {
-                            let (tx, mut rx) = mpsc::unbounded_channel::<CollabWireV2>();
+                            let (tx, mut rx) = mpsc::channel::<CollabWireV2>(PEER_OUTBOUND_QUEUE_CAP);
                             let relay_tx = relay_out_tx.clone();
                             let cid = from_conn_id.clone();
                             tokio::spawn(async move {
                                 while let Some(msg) = rx.recv().await {
-                                    if relay_tx.send((cid.clone(), msg)).is_err() {
+                                    if relay_tx.send((cid.clone(), msg)).await.is_err() {
                                         break;
                                     }
                                 }

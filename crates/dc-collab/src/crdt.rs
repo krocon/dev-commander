@@ -155,6 +155,11 @@ impl RgaDocument {
         self.site_id
     }
 
+    /// Updates the replica site identifier bound to this document (used on reconnect/resync).
+    pub fn set_site_id(&mut self, site_id: SiteId) {
+        self.site_id = site_id;
+    }
+
     /// Returns the current Lamport clock value.
     pub fn clock(&self) -> u64 {
         self.clock

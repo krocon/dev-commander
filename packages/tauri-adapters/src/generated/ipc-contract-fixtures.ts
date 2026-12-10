@@ -3520,6 +3520,7 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       title: 'zsh',
       shared: true,
       readOnlyByDefault: true,
+      writableParticipantIds: ['guest-2'],
     },
     sharedAgent: {
       sessionId: 'agent-1',

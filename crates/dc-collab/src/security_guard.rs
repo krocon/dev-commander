@@ -58,13 +58,25 @@ impl CollabPathGuard {
         &mut self.policy
     }
 
-    /// Returns `true` iff `raw_path` looks like an absolute path (Unix `/`, Windows `C:` or `\\`).
+    /// Returns `true` iff `raw_path` looks like an absolute path, URI scheme (`file://`),
+    /// null byte, or percent-encoded path traversal/separator bypass (`%2e`, `%2f`, `%5c`, `%00`).
     pub fn is_absolute_or_escaped_path(raw_path: &str) -> bool {
         let trimmed = raw_path.trim();
         if trimmed.is_empty()
             || trimmed.starts_with('/')
             || trimmed.starts_with('\\')
             || trimmed.contains('\0')
+        {
+            return true;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("file:") || lower.contains("://") {
+            return true;
+        }
+        if lower.contains("%00")
+            || lower.contains("%2e")
+            || lower.contains("%2f")
+            || lower.contains("%5c")
         {
             return true;
         }
@@ -75,11 +87,16 @@ impl CollabPathGuard {
         Path::new(trimmed).is_absolute()
     }
 
-    /// Returns `true` iff `rel_path` targets `.dccollabignore` itself (always protected from guest writes).
+    /// Returns `true` iff `rel_path` targets `.dccollabignore`, `.dcaiignore`, `.aiignore`,
+    /// or any entry inside `.dc/**`, `.dev-commander/**`, or `.git/**` (case-insensitive).
     pub fn is_collab_ignore_file(rel_path: &str) -> bool {
         let norm = normalize_rel_path(rel_path).to_ascii_lowercase();
         let name = norm.rsplit('/').next().unwrap_or(&norm);
-        name == ".dccollabignore"
+        if matches!(name, ".dccollabignore" | ".dcaiignore" | ".aiignore") {
+            return true;
+        }
+        norm.split('/')
+            .any(|seg| matches!(seg, ".dc" | ".dev-commander" | ".git"))
     }
 
     /// Validates that `rel_path` is safe to READ/SHARE with guests (lexical + canonical symlink check).
@@ -233,27 +250,78 @@ pub fn sanitize_collab_stream_output(raw: &str) -> String {
 }
 
 fn redact_sensitive_env_assignments(line: &str) -> String {
-    let Some(eq_idx) = line.find('=') else {
-        return line.to_string();
-    };
-    let lhs = line[..eq_idx].trim();
-    let rhs = &line[eq_idx + 1..];
-    if rhs.trim().is_empty() {
-        return line.to_string();
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0usize;
+
+    while let Some(rel_eq) = line[cursor..].find('=') {
+        let eq_idx = cursor + rel_eq;
+        // Extract contiguous identifier token immediately preceding `=`.
+        let mut key_start = eq_idx;
+        while key_start > cursor {
+            let b = bytes[key_start - 1];
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                key_start -= 1;
+            } else {
+                break;
+            }
+        }
+        let key_token = &line[key_start..eq_idx];
+        let val_start = eq_idx + 1;
+        let is_sensitive = !key_token.is_empty() && {
+            let upper = key_token.to_ascii_uppercase();
+            SENSITIVE_ASSIGNMENT_KEYS
+                .iter()
+                .any(|needle| upper.contains(needle))
+        };
+
+        if !is_sensitive || val_start >= line.len() {
+            out.push_str(&line[cursor..val_start]);
+            cursor = val_start;
+            continue;
+        }
+
+        // Determine the end of this assignment value (supporting single/double quoted values).
+        let val_end = if bytes[val_start] == b'"' || bytes[val_start] == b'\'' {
+            let quote = bytes[val_start];
+            let mut i = val_start + 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            i
+        } else {
+            let mut i = val_start;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b.is_ascii_whitespace() || matches!(b, b';' | b',' | b'&' | b')') {
+                    break;
+                }
+                i += 1;
+            }
+            i
+        };
+
+        if val_end == val_start {
+            out.push_str(&line[cursor..val_start]);
+            cursor = val_start;
+            continue;
+        }
+
+        out.push_str(&line[cursor..val_start]);
+        out.push_str("[REDACTED:COLLAB_SECRET]");
+        cursor = val_end;
     }
-    // Extract trailing identifier token on the LHS (handles `export MY_SECRET=foo` or `API_KEY=bar`).
-    let key_token = lhs
-        .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .next()
-        .unwrap_or(lhs);
-    let upper = key_token.to_ascii_uppercase();
-    if SENSITIVE_ASSIGNMENT_KEYS
-        .iter()
-        .any(|needle| upper.contains(needle))
-    {
-        return format!("{}=[REDACTED:COLLAB_SECRET]", &line[..eq_idx]);
-    }
-    line.to_string()
+
+    out.push_str(&line[cursor..]);
+    out
 }
 
 /// Filters shared agent diff files through `guard` (dropping any ignored/secret file) and redacts hunks.
@@ -306,18 +374,98 @@ pub fn sanitize_agent_transcript(
         .collect()
 }
 
+fn strip_trailing_line_col(token: &str) -> &str {
+    // Preserve Windows drive prefix like `C:\...` or `C:/...` before stripping `:line[:col]`.
+    let bytes = token.as_bytes();
+    let search_from = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        2
+    } else {
+        0
+    };
+    if let Some(rel_colon) = token[search_from..].find(':') {
+        let colon_idx = search_from + rel_colon;
+        let rest = &token[colon_idx + 1..];
+        if rest
+            .split(':')
+            .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return &token[..colon_idx];
+        }
+    }
+    token
+}
+
+fn is_candidate_path_blocked(guard: &CollabPathGuard, candidate: &str) -> bool {
+    let norm = normalize_rel_path(candidate);
+    if norm.is_empty() {
+        return false;
+    }
+    if CollabPathGuard::is_collab_ignore_file(&norm) || !guard.policy().is_file_allowed(&norm) {
+        return true;
+    }
+    false
+}
+
 fn looks_like_blocked_file_ref(guard: &CollabPathGuard, token: &str) -> bool {
     if token.len() < 2 || token.starts_with("http://") || token.starts_with("https://") {
         return false;
     }
-    let clean = token.split(':').next().unwrap_or(token);
-    if !(clean.contains('/') || clean.contains('.') || clean.starts_with('.')) {
+    let without_scheme = token
+        .strip_prefix("file:///")
+        .or_else(|| token.strip_prefix("file://"))
+        .unwrap_or(token);
+    let clean = strip_trailing_line_col(without_scheme);
+    if !(clean.contains('/')
+        || clean.contains('\\')
+        || clean.contains('.')
+        || clean.starts_with('.'))
+    {
         return false;
     }
-    if CollabPathGuard::is_absolute_or_escaped_path(clean) {
-        return false;
+
+    // 1. If the token is an absolute path inside the host workspace, strip the workspace root
+    //    (both lexical and canonical) so workspace-relative `.dccollabignore` globs match accurately.
+    let posix = clean.replace('\\', "/");
+    if let Some(root) = guard.workspace_root() {
+        let root_posix = path_to_posix(root);
+        if let Some(rel) = posix.strip_prefix(&format!("{root_posix}/"))
+            && is_candidate_path_blocked(guard, rel)
+        {
+            return true;
+        }
+        if let Ok(canon_root) = std::fs::canonicalize(root) {
+            let cp = path_to_posix(&canon_root);
+            if let Some(rel) = posix.strip_prefix(&format!("{cp}/"))
+                && is_candidate_path_blocked(guard, rel)
+            {
+                return true;
+            }
+        }
     }
-    !guard.policy().is_file_allowed(clean)
+
+    // 2. Strip any leading Windows drive (`C:/`) or leading `/` and check the full path AND
+    //    every trailing path suffix (handles `/repo/private/secret.txt`, `C:\repo\.dc\mcp.json`,
+    //    `/etc/ssl/private.key`, `.env.local`, etc.).
+    let stripped = {
+        let b = posix.as_bytes();
+        let no_drive = if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            &posix[2..]
+        } else {
+            posix.as_str()
+        };
+        no_drive.trim_start_matches('/')
+    };
+    if is_candidate_path_blocked(guard, stripped) {
+        return true;
+    }
+    let mut rest = stripped;
+    while let Some(slash) = rest.find('/') {
+        rest = &rest[slash + 1..];
+        if !rest.is_empty() && is_candidate_path_blocked(guard, rest) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

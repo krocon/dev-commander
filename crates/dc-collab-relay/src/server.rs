@@ -173,6 +173,8 @@ struct RoomEntry {
 struct RelayState {
     config: RelayConfig,
     rooms: Mutex<HashMap<String, RoomEntry>>,
+    client_tasks: Mutex<HashMap<u64, JoinHandle<()>>>,
+    next_task_id: AtomicU64,
     active_connections: AtomicUsize,
     forwarded_frames: AtomicU64,
     rejected_frames: AtomicU64,
@@ -253,15 +255,23 @@ fn validate_room_id(room_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn generate_conn_id(prefix: &str) -> String {
+static FALLBACK_CONN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn generate_conn_id(prefix: &str) -> DcResult<String> {
     let mut bytes = [0u8; 8];
-    let _ = getrandom::fill(&mut bytes);
+    getrandom::fill(&mut bytes).map_err(|err| {
+        let seq = FALLBACK_CONN_SEQ.fetch_add(1, Ordering::Relaxed);
+        DcError::new(
+            DcErrorCode::Internal,
+            format!("OS CSPRNG failed generating relay conn_id ({seq}): {err}"),
+        )
+    })?;
     let mut hex = String::with_capacity(16);
     for b in bytes {
         use std::fmt::Write;
         let _ = write!(&mut hex, "{b:02x}");
     }
-    format!("{prefix}-{hex}")
+    Ok(format!("{prefix}-{hex}"))
 }
 
 fn build_tls_acceptor(cert_path: &PathBuf, key_path: &PathBuf) -> DcResult<TlsAcceptor> {
@@ -362,6 +372,8 @@ impl RelayServer {
         let state = Arc::new(RelayState {
             config,
             rooms: Mutex::new(HashMap::new()),
+            client_tasks: Mutex::new(HashMap::new()),
+            next_task_id: AtomicU64::new(1),
             active_connections: AtomicUsize::new(0),
             forwarded_frames: AtomicU64::new(0),
             rejected_frames: AtomicU64::new(0),
@@ -388,11 +400,19 @@ impl RelayServer {
                     state: Arc::clone(&state_accept),
                 };
                 let st = Arc::clone(&state_accept);
+                let st_done = Arc::clone(&state_accept);
                 let acc = tls_acceptor.clone();
-                tokio::spawn(async move {
+                let task_id = state_accept.next_task_id.fetch_add(1, Ordering::Relaxed);
+                let handle = tokio::spawn(async move {
                     let _guard = conn_guard;
                     handle_tcp_connection(tcp, acc, st).await;
+                    if let Ok(mut tasks) = st_done.client_tasks.lock() {
+                        tasks.remove(&task_id);
+                    }
                 });
+                if let Ok(mut tasks) = state_accept.client_tasks.lock() {
+                    tasks.insert(task_id, handle);
+                }
             }
         });
 
@@ -421,7 +441,7 @@ impl RelayServer {
         self.state.stats()
     }
 
-    /// Gracefully stops accepting new connections and closes all active rooms.
+    /// Gracefully stops accepting new connections, closes all active rooms, and aborts active client tasks.
     pub fn shutdown(&self) {
         self.accept_task.abort();
         if let Ok(mut rooms) = self.state.rooms.lock() {
@@ -437,6 +457,14 @@ impl RelayServer {
                     reason: "Relay shutting down".to_string(),
                 });
             }
+        }
+        let handles: Vec<JoinHandle<()>> = if let Ok(mut tasks) = self.state.client_tasks.lock() {
+            tasks.drain().map(|(_, h)| h).collect()
+        } else {
+            Vec::new()
+        };
+        for handle in handles {
+            handle.abort();
         }
     }
 }
@@ -728,7 +756,8 @@ fn register_connection(
                 "Collaboration room has reached maximum client capacity".to_string(),
             ));
         }
-        let conn_id = generate_conn_id("rc");
+        let conn_id =
+            generate_conn_id("rc").map_err(|err| ("internal".to_string(), err.message))?;
         room.guests.insert(conn_id.clone(), tx);
         Ok((room_id.to_string(), conn_id, false))
     }

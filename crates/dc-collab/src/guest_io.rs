@@ -35,6 +35,7 @@ pub(crate) struct GuestSharedState {
     pub(crate) config: CollabGuestJoinConfig,
     pub(crate) ephemeral_sender_id: String,
     pub(crate) participant: Option<CollabParticipant>,
+    pub(crate) resume_token: Option<String>,
     pub(crate) snapshot: Option<CollabSessionSnapshot>,
     pub(crate) shared_files: Vec<CollabSharedFileInfo>,
     pub(crate) shared_terminals: Vec<CollabSharedTerminalInfo>,
@@ -253,7 +254,17 @@ pub(crate) async fn run_guest_io_loop(
 
                 let wire = {
                     let Ok(mut guard) = shared.lock() else { break; };
-                    match guard.cipher.open_json::<CollabWireV2>(Some("host"), &envelope) {
+                    if let Some(ref target_id) = envelope.target_id
+                        && let Some(ref own_p) = guard.participant
+                        && own_p.id != *target_id
+                        && guard.ephemeral_sender_id != *target_id
+                    {
+                        continue;
+                    }
+                    let decrypted = match guard
+                        .cipher
+                        .open_json::<CollabWireV2>(Some("host"), &envelope)
+                    {
                         Ok(w) => w,
                         Err(err) => {
                             guard.last_error = Some(err.message.clone());
@@ -262,7 +273,21 @@ pub(crate) async fn run_guest_io_loop(
                             });
                             continue;
                         }
+                    };
+                    if let Some(ref target_id) = envelope.target_id
+                        && guard.participant.is_none()
+                    {
+                        let matches_pending = guard.ephemeral_sender_id == *target_id;
+                        let matches_approved = matches!(
+                            &decrypted,
+                            CollabWireV2::JoinApproved { participant, .. }
+                                if participant.id == *target_id
+                        );
+                        if !matches_pending && !matches_approved {
+                            continue;
+                        }
                     }
+                    decrypted
                 };
                 if !handle_guest_wire_message(&shared, wire) {
                     break;
@@ -299,6 +324,7 @@ fn handle_guest_wire_message(shared: &Arc<Mutex<GuestSharedState>>, wire: Collab
         match wire {
             CollabWireV2::JoinApproved {
                 participant,
+                resume_token,
                 snapshot,
                 shared_files,
                 documents,
@@ -313,10 +339,16 @@ fn handle_guest_wire_message(shared: &Arc<Mutex<GuestSharedState>>, wire: Collab
                     participant.permissions,
                 ));
                 guard.participant = Some(participant);
+                if !resume_token.is_empty() {
+                    guard.resume_token = Some(resume_token);
+                }
                 guard.snapshot = Some(snapshot.clone());
                 guard.shared_files = shared_files.clone();
                 guard.shared_terminals = shared_terminals.clone();
                 guard.shared_agents = shared_agents.clone();
+                for doc in guard.docs.values_mut() {
+                    doc.set_site_id(site_id);
+                }
                 for (path, ops) in documents {
                     let mut doc = RgaDocument::new(site_id);
                     let _ = doc.apply_remote_batch_with_deltas(&ops);
@@ -371,6 +403,8 @@ fn handle_guest_wire_message(shared: &Arc<Mutex<GuestSharedState>>, wire: Collab
             }
             CollabWireV2::FileClosed { file_path } => {
                 let norm = normalize_rel_path(&file_path);
+                guard.docs.remove(&norm);
+                guard.shared_files.retain(|f| f.rel_path != norm);
                 closed_cb = Some((Arc::clone(&guard.callbacks), norm.clone()));
                 let _ = guard
                     .events_tx

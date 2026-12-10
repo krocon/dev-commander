@@ -4,8 +4,12 @@
 //! - Host-authoritative roles, `.dccollabignore`, shared terminal, and read-only shared Agent sessions
 //! - `ts-rs` type declarations & golden IPC contract fixtures
 
-use crate::collab_bridge::{IdeCollabGuestCallbacks, IdeCollabHostCallbacks};
-use crate::collab_hooks::{build_shared_agent_snapshot, share_all_open_host_buffers};
+use crate::collab_bridge::{
+    IdeCollabGuestCallbacks, IdeCollabHostCallbacks, update_host_editor_buffers_after_rename,
+};
+use crate::collab_hooks::{
+    build_shared_agent_snapshot, ensure_agent_hub_watcher, share_all_open_host_buffers,
+};
 use crate::commands::BackendState;
 use crate::editor_commands::{
     BufferSummaryDto, schedule_derived_and_reparse, summarize_session, title_for_path,
@@ -16,7 +20,8 @@ use dc_collab::{
     CollabHostStartConfig, CollabParticipant, CollabSearchHitDto, CollabSessionEvent,
     CollabSessionSnapshot, CollabSharedAgentSession, CollabSharedFileInfo,
     CollabSharedTerminalInfo, CollabTlsClientConfig, NetworkInterfaceInfo, ParticipantPermissions,
-    ParticipantRole, SpotlightTarget, list_network_interfaces, normalize_rel_path,
+    ParticipantRole, SpotlightTarget, is_loopback_host, list_network_interfaces,
+    normalize_rel_path, validate_collab_ws_url,
 };
 use dc_core::{
     DcError, DcErrorCode, DcResult, SearchScope, WorkspaceSearchOptions, list_workspace_files,
@@ -180,6 +185,32 @@ pub async fn collab_host_start(
         workspace_root: resolved_root.clone(),
     });
 
+    if request.mode == CollabConnectionMode::Relay
+        && let Some(ref url) = request.relay_url
+        && !url.trim().is_empty()
+    {
+        validate_collab_ws_url(url)?;
+    }
+    let has_explicit_tls = request
+        .tls_cert_path
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        && request
+            .tls_key_path
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    let lan_non_loopback = request.mode == CollabConnectionMode::Lan
+        && request
+            .bind_interface
+            .as_deref()
+            .is_some_and(|ip| !is_loopback_host(ip));
+    if lan_non_loopback && !has_explicit_tls && request.enable_ephemeral_lan_tls == Some(false) {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Unencrypted LAN mode is forbidden on non-loopback interfaces; TLS is mandatory",
+        ));
+    }
+
     let cfg = CollabHostStartConfig {
         host_name: request.host_name,
         mode: request.mode,
@@ -194,7 +225,11 @@ pub async fn collab_host_start(
             .tls_key_path
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from),
-        enable_ephemeral_lan_tls: request.enable_ephemeral_lan_tls.unwrap_or(true),
+        enable_ephemeral_lan_tls: if lan_non_loopback {
+            true
+        } else {
+            request.enable_ephemeral_lan_tls.unwrap_or(true)
+        },
         relay_tls_config: CollabTlsClientConfig {
             ca_cert_path: request
                 .tls_ca_cert_path
@@ -225,7 +260,7 @@ pub async fn collab_host_start(
     state
         .collab_registry
         .set_host(Arc::clone(&host), resolved_root)?;
-    share_all_open_host_buffers(&state, &host);
+    share_all_open_host_buffers(&state, Arc::clone(&host)).await;
 
     let snapshot = host.snapshot()?;
     let shared_files = host.shared_files()?;
@@ -298,19 +333,18 @@ pub async fn collab_share_file(
 ) -> DcResult<String> {
     require_trusted_workspace_or_active(None, &state)?;
     let host = state.collab_registry.current_host()?;
-    let rel = state
-        .collab_registry
-        .resolve_host_rel_path(Path::new(&file_path))
-        .unwrap_or_else(|| normalize_rel_path(&file_path));
-
-    let (text, dirty) = if let Some(explicit) = initial_text {
-        (explicit, false)
-    } else {
-        let (_, confined_opt) = host.path_guard()?.validate_read_path(&rel)?;
-        let editors = Arc::clone(&state.editors);
-        let root_opt = state.collab_registry.workspace_root();
-        let rel_clone = rel.clone();
-        tokio::task::spawn_blocking(move || {
+    let collab = Arc::clone(&state.collab_registry);
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let rel = collab
+            .resolve_host_rel_path(Path::new(&file_path))
+            .unwrap_or_else(|| normalize_rel_path(&file_path));
+        let (text, dirty) = if let Some(explicit) = initial_text {
+            (explicit, false)
+        } else {
+            let (_, confined_opt) = host.path_guard()?.validate_read_path(&rel)?;
+            let root_opt = collab.workspace_root();
+            let mut open_found = None;
             for (_, handle) in editors.snapshot_handles() {
                 if let Ok(s) = handle.lock()
                     && let Some(p) = s.document().path()
@@ -318,28 +352,32 @@ pub async fn collab_share_file(
                     let matches = root_opt
                         .as_ref()
                         .and_then(|r| p.strip_prefix(r).ok())
-                        .is_some_and(|sub| normalize_rel_path(&sub.to_string_lossy()) == rel_clone);
+                        .is_some_and(|sub| normalize_rel_path(&sub.to_string_lossy()) == rel);
                     if matches {
-                        return Ok((s.text(), s.is_dirty()));
+                        open_found = Some((s.text(), s.is_dirty()));
+                        break;
                     }
                 }
             }
-            let Some(abs) = confined_opt else {
-                return Err(DcError::with_path(
-                    DcErrorCode::NotFound,
-                    "File not open and no host workspace root configured",
-                    &rel_clone,
-                ));
-            };
-            let content =
-                std::fs::read_to_string(&abs).map_err(|err| DcError::from_io(err, &abs))?;
-            Ok((content, false))
-        })
-        .await
-        .map_err(join_err)??
-    };
-
-    host.share_file_from_rope(&rel, &text, dirty)
+            if let Some(found) = open_found {
+                found
+            } else {
+                let Some(abs) = confined_opt else {
+                    return Err(DcError::with_path(
+                        DcErrorCode::NotFound,
+                        "File not open and no host workspace root configured",
+                        &rel,
+                    ));
+                };
+                let content =
+                    std::fs::read_to_string(&abs).map_err(|err| DcError::from_io(err, &abs))?;
+                (content, false)
+            }
+        };
+        host.share_file_from_rope(&rel, &text, dirty)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -419,11 +457,15 @@ pub async fn collab_update_presence(
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<()> {
     if let Ok(host) = state.collab_registry.current_host() {
-        let rel = state
-            .collab_registry
-            .resolve_host_rel_path(Path::new(&file_path))
-            .unwrap_or_else(|| normalize_rel_path(&file_path));
-        return host.host_update_presence(rel, line, column, selection_end_line, selection_end_col);
+        let collab = Arc::clone(&state.collab_registry);
+        return tokio::task::spawn_blocking(move || {
+            let rel = collab
+                .resolve_host_rel_path(Path::new(&file_path))
+                .unwrap_or_else(|| normalize_rel_path(&file_path));
+            host.host_update_presence(rel, line, column, selection_end_line, selection_end_col)
+        })
+        .await
+        .map_err(join_err)?;
     }
     let guest = state.collab_registry.current_guest()?;
     guest.send_presence(
@@ -444,11 +486,15 @@ pub async fn collab_spotlight_all(
 ) -> DcResult<SpotlightTarget> {
     require_trusted_workspace_or_active(None, &state)?;
     let host = state.collab_registry.current_host()?;
-    let rel = state
-        .collab_registry
-        .resolve_host_rel_path(Path::new(&file_path))
-        .unwrap_or_else(|| normalize_rel_path(&file_path));
-    host.host_spotlight(&rel, line, column)
+    let collab = Arc::clone(&state.collab_registry);
+    tokio::task::spawn_blocking(move || {
+        let rel = collab
+            .resolve_host_rel_path(Path::new(&file_path))
+            .unwrap_or_else(|| normalize_rel_path(&file_path));
+        host.host_spotlight(&rel, line, column)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -608,7 +654,12 @@ pub async fn collab_open_shared_file(
     }
 
     let host = state.collab_registry.current_host()?;
-    let (validated_rel, confined_opt) = host.path_guard()?.validate_read_path(&norm)?;
+    let guard = host.path_guard()?;
+    let norm_for_val = norm.clone();
+    let (validated_rel, confined_opt) =
+        tokio::task::spawn_blocking(move || guard.validate_read_path(&norm_for_val))
+            .await
+            .map_err(join_err)??;
     let Some(abs_path) = confined_opt else {
         return Err(DcError::with_path(
             DcErrorCode::NotFound,
@@ -721,26 +772,30 @@ pub async fn collab_rename_shared_file(
     }
     let host = state.collab_registry.current_host()?;
     let guard = host.path_guard()?;
-    let (old_norm, old_abs_opt) = guard.validate_read_path(&old_path)?;
-    let (new_norm, new_abs_opt) = guard.validate_read_path(&new_path)?;
-    let (Some(old_abs), Some(new_abs)) = (old_abs_opt, new_abs_opt) else {
-        return Err(DcError::new(
-            DcErrorCode::InvalidPath,
-            "Host has no workspace root bound",
-        ));
-    };
+    let editors = Arc::clone(&state.editors);
+    let titles = Arc::clone(&state.editor_titles);
+    let lsp = Arc::clone(&state.lsp);
+    let maps = Arc::clone(&state.collab_registry.maps);
     tokio::task::spawn_blocking(move || {
+        let (old_norm, old_abs_opt) = guard.validate_read_path(&old_path)?;
+        let (new_norm, new_abs_opt) = guard.validate_read_path(&new_path)?;
+        let (Some(old_abs), Some(new_abs)) = (old_abs_opt, new_abs_opt) else {
+            return Err(DcError::new(
+                DcErrorCode::InvalidPath,
+                "Host has no workspace root bound",
+            ));
+        };
         require_trusted_workspace(&old_abs)?;
         require_trusted_workspace(&new_abs)?;
-        dc_core::rename_entry(&old_abs, &new_abs)
+        dc_core::rename_entry(&old_abs, &new_abs)?;
+        host.host_notify_file_renamed(&old_norm, &new_norm)?;
+        update_host_editor_buffers_after_rename(
+            &old_norm, &new_norm, &new_abs, &editors, &titles, &lsp, &maps,
+        );
+        Ok(())
     })
     .await
-    .map_err(join_err)??;
-    host.host_notify_file_renamed(&old_norm, &new_norm)?;
-    if let Ok(mut maps) = state.collab_registry.maps.lock() {
-        let _ = maps.rename_rel(&old_norm, &new_norm);
-    }
-    Ok(())
+    .map_err(join_err)?
 }
 
 // ---------------------------------------------------------------------------
@@ -763,11 +818,20 @@ pub async fn collab_share_terminal(
 pub async fn collab_set_terminal_write(
     participant_id: String,
     can_write: bool,
+    terminal_id: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<CollabParticipant> {
     require_trusted_workspace_or_active(None, &state)?;
     let host = state.collab_registry.current_host()?;
-    host.set_terminal_write(&participant_id, can_write)
+    if let Some(tid) = terminal_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        host.set_terminal_write_access(&participant_id, tid, can_write)
+    } else {
+        host.set_terminal_write(&participant_id, can_write)
+    }
 }
 
 #[tauri::command]
@@ -813,12 +877,17 @@ pub async fn collab_share_agent_session(
     if shared {
         let root_clone = root.clone();
         let sid_clone = session_id.clone();
-        let snap = tokio::task::spawn_blocking(move || {
-            build_shared_agent_snapshot(&root_clone, &sid_clone)
+        let host_clone = Arc::clone(&host);
+        let collab_clone = Arc::clone(&state.collab_registry);
+        tokio::task::spawn_blocking(move || {
+            let snap = build_shared_agent_snapshot(&root_clone, &sid_clone)?;
+            if collab_clone.is_agent_session_shared(&sid_clone) {
+                host_clone.upsert_shared_agent_session(snap, true)?;
+            }
+            Ok::<(), DcError>(())
         })
         .await
         .map_err(join_err)??;
-        host.upsert_shared_agent_session(snap, true)?;
         ensure_agent_hub_watcher(&state, root, Arc::clone(&host));
     } else {
         host.upsert_shared_agent_session(
@@ -835,51 +904,11 @@ pub async fn collab_share_agent_session(
             },
             false,
         )?;
+        if !state.collab_registry.has_any_shared_agent_sessions() {
+            state.collab_registry.stop_agent_watch_task();
+        }
     }
     host.shared_agents()
-}
-
-fn ensure_agent_hub_watcher(
-    state: &BackendState,
-    workspace_root: PathBuf,
-    host: Arc<CollabEncryptedHost>,
-) {
-    let mut rx = state.session_hub.subscribe();
-    let shared_ids = state.collab_registry.shared_agent_ids();
-    let handle = tokio::spawn(async move {
-        let mut tracked: std::collections::HashSet<String> = shared_ids.into_iter().collect();
-        while let Ok(ev) = rx.recv().await {
-            let sid = match &ev {
-                dc_ai::AgentSessionHubEvent::SessionUpdated { session } => {
-                    Some(session.id.as_str())
-                }
-                dc_ai::AgentSessionHubEvent::TranscriptAppended { session_id, .. }
-                | dc_ai::AgentSessionHubEvent::StreamDelta { session_id, .. }
-                | dc_ai::AgentSessionHubEvent::ApprovalRequested { session_id, .. }
-                | dc_ai::AgentSessionHubEvent::GatesUpdated { session_id, .. } => {
-                    Some(session_id.as_str())
-                }
-                dc_ai::AgentSessionHubEvent::SessionDeleted { session_id } => {
-                    tracked.remove(session_id);
-                    None
-                }
-            };
-            if let Some(sid) = sid
-                && tracked.contains(sid)
-            {
-                let root = workspace_root.clone();
-                let id_owned = sid.to_string();
-                if let Ok(Ok(snap)) = tokio::task::spawn_blocking(move || {
-                    build_shared_agent_snapshot(&root, &id_owned)
-                })
-                .await
-                {
-                    let _ = host.upsert_shared_agent_session(snap, true);
-                }
-            }
-        }
-    });
-    state.collab_registry.set_agent_watch_task(handle);
 }
 
 #[tauri::command]

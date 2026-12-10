@@ -108,7 +108,12 @@ impl CollabEncryptedClient {
         }
 
         let mut ephemeral_bytes = [0u8; 8];
-        let _ = getrandom::fill(&mut ephemeral_bytes);
+        getrandom::fill(&mut ephemeral_bytes).map_err(|err| {
+            DcError::new(
+                DcErrorCode::Internal,
+                format!("OS CSPRNG failed while creating guest sender ID: {err}"),
+            )
+        })?;
         let mut ephem_hex = String::with_capacity(16);
         for b in ephemeral_bytes {
             use std::fmt::Write;
@@ -149,6 +154,7 @@ impl CollabEncryptedClient {
             config,
             ephemeral_sender_id,
             participant: None,
+            resume_token: None,
             snapshot: None,
             shared_files: Vec::new(),
             shared_terminals: Vec::new(),
@@ -483,7 +489,7 @@ impl CollabEncryptedClient {
     }
 
     pub async fn reconnect_and_resync(&self) -> DcResult<()> {
-        let (config, participant, pending_ops, ephem_id) = {
+        let (config, participant, resume_token, pending_ops, ephem_id) = {
             let guard = self.lock_shared()?;
             let participant = guard.participant.clone().ok_or_else(|| {
                 DcError::new(
@@ -494,6 +500,7 @@ impl CollabEncryptedClient {
             (
                 guard.config.clone(),
                 participant,
+                guard.resume_token.clone().unwrap_or_default(),
                 guard.offline_pending_ops.clone(),
                 guard.ephemeral_sender_id.clone(),
             )
@@ -504,6 +511,7 @@ impl CollabEncryptedClient {
 
         let resume = CollabWireV2::ResumeSession {
             invite_token: config.invite_token.clone(),
+            resume_token,
             participant_id: participant.id.clone(),
             guest_name: participant.name.clone(),
             fingerprint: participant.fingerprint.clone(),
@@ -535,17 +543,30 @@ impl CollabEncryptedClient {
                 snapshot,
                 shared_files,
                 documents,
+                shared_terminals,
+                shared_agents,
             } = accepted_msg
             {
                 let site_id = new_p.site_id;
                 guard.participant = Some(new_p.clone());
                 guard.snapshot = Some(snapshot.clone());
                 guard.shared_files = shared_files.clone();
+                if !shared_terminals.is_empty() {
+                    guard.shared_terminals = shared_terminals;
+                }
+                if !shared_agents.is_empty() {
+                    guard.shared_agents = shared_agents;
+                }
+                // Ensure every already-open local RGA document has `site_id == new_p.site_id`.
+                for doc in guard.docs.values_mut() {
+                    doc.set_site_id(site_id);
+                }
                 for (path, ops) in documents {
                     let doc = guard
                         .docs
                         .entry(path.clone())
                         .or_insert_with(|| RgaDocument::new(site_id));
+                    doc.set_site_id(site_id);
                     let deltas = doc.apply_remote_batch_with_deltas(&ops);
                     let patches = coalesce_deltas(&deltas);
                     if !patches.is_empty() {

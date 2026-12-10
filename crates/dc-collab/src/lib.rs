@@ -6,7 +6,9 @@ pub mod delta;
 pub mod guest_engine;
 mod guest_io;
 mod host_dispatch;
+mod host_dispatch_io;
 pub mod host_engine;
+mod host_state;
 mod host_transport;
 pub mod interfaces;
 pub mod network;
@@ -18,7 +20,8 @@ pub mod tls;
 pub use crdt::{CrdtOp, DEFAULT_MAX_HISTORY_OPS, OpId, RgaDocument, SiteId};
 pub use crypto::{
     COLLAB_CRYPTO_VERSION, CollabCipher, CollabInviteLink, CollabInviteMode,
-    EncryptedFrameEnvelope, ROOM_KEY_LEN, RoomKey,
+    EncryptedFrameEnvelope, ROOM_KEY_LEN, RoomKey, constant_time_eq, is_loopback_host,
+    validate_collab_ws_url,
 };
 pub use delta::{CoalescedTextPatch, LocalCharEdit, RgaTextDelta, coalesce_deltas};
 pub use guest_engine::{

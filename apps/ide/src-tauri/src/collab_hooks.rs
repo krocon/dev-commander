@@ -19,10 +19,11 @@ use dc_collab::{
     CollabSharedFileInfo, CollabSharedTerminalInfo, LocalCharEdit, NetworkInterfaceInfo,
 };
 use dc_core::DcResult;
-use dc_editor_core::{DocumentMutationEvent, EditorSession};
+use dc_editor_core::{CollabRopePatch, DocumentMutationEvent, EditorDerivedEvent, EditorSession};
 use dc_lsp::LspOrchestrator;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Arc;
 
 fn extract_local_edits(events: &[DocumentMutationEvent]) -> (Vec<LocalCharEdit>, bool) {
     let mut edits = Vec::new();
@@ -66,7 +67,7 @@ pub(crate) fn sync_session_mutations_lsp_and_collab(
         let (host_opt, guest_opt) = collab.active_endpoints();
         if let Some(host) = host_opt {
             if had_full_reset {
-                let _ = host.share_file_from_rope(&rel_path, &session.text(), session.is_dirty());
+                let _ = host.host_replace_full_text(&rel_path, &session.text(), session.is_dirty());
             } else if !edits.is_empty() {
                 let _ = host.host_apply_local_edits(&rel_path, &edits);
             }
@@ -156,9 +157,34 @@ fn ensure_buffer_rel_path(
     if host.path_guard().ok()?.validate_read_path(&rel).is_err() {
         return None;
     }
-    let _ = host.share_file_from_rope(&rel, &session.text(), session.is_dirty());
+    let _ = host.share_or_get_existing_text(&rel, &session.text(), session.is_dirty());
     collab.bind_buffer(buffer_id, &rel, false);
     Some(rel)
+}
+
+/// Syncs a Host buffer reload (`editor_reload_buffer`) as a genuine CRDT delta without resetting
+/// OpIds to `site=0`. Must be called from a blocking task.
+pub(crate) fn on_host_reloaded_buffer(
+    buffer_id: &str,
+    session: &EditorSession,
+    collab: &CollabRuntimeRegistry,
+) {
+    if !collab.is_active() {
+        return;
+    }
+    let Ok(host) = collab.current_host() else {
+        return;
+    };
+    let rel_opt = collab.rel_path_for_buffer(buffer_id).or_else(|| {
+        session
+            .document()
+            .path()
+            .and_then(|p| collab.resolve_host_rel_path(p))
+    });
+    if let Some(rel) = rel_opt {
+        let _ = host.host_replace_full_text(&rel, &session.text(), session.is_dirty());
+        collab.bind_buffer(buffer_id, &rel, false);
+    }
 }
 
 fn push_throttled_caret_presence(
@@ -193,45 +219,88 @@ fn push_throttled_caret_presence(
 }
 
 /// Auto-shares an opened Host buffer into the active Live Share session (respecting `.dccollabignore`).
-pub(crate) fn on_editor_opened_for_collab(buffer_id: &str, state: &BackendState) {
+/// If the file is already tracked in CRDT state (e.g. unsaved guest edits), syncs the newly opened
+/// Host editor buffer to live CRDT state instead of clobbering guest edits with disk content.
+pub(crate) async fn on_editor_opened_for_collab(buffer_id: &str, state: &BackendState) {
     if !state.collab_registry.is_active() {
         return;
     }
     let Ok(host) = state.collab_registry.current_host() else {
         return;
     };
-    let info = state
-        .editors
-        .with_session(buffer_id, |s| {
-            Ok((
-                s.document().path().map(Path::to_path_buf),
-                s.text(),
-                s.is_dirty(),
-            ))
-        })
-        .ok();
-    if let Some((Some(path), text, dirty)) = info
-        && let Some(rel) = state.collab_registry.resolve_host_rel_path(&path)
-        && host.share_file_from_rope(&rel, &text, dirty).is_ok()
-    {
-        state.collab_registry.bind_buffer(buffer_id, &rel, false);
-    }
+    let collab = Arc::clone(&state.collab_registry);
+    let editors = Arc::clone(&state.editors);
+    let derived_hub = Arc::clone(&state.derived_hub);
+    let buf_id = buffer_id.to_string();
+    let _ = tokio::task::spawn_blocking(move || {
+        let info = editors
+            .with_session(&buf_id, |s| {
+                Ok((
+                    s.document().path().map(Path::to_path_buf),
+                    s.text(),
+                    s.is_dirty(),
+                ))
+            })
+            .ok();
+        if let Some((Some(path), text, dirty)) = info
+            && let Some(rel) = collab.resolve_host_rel_path(&path)
+            && let Ok((norm, existing_live)) = host.share_or_get_existing_text(&rel, &text, dirty)
+        {
+            collab.bind_buffer(&buf_id, &norm, false);
+            if let Some((live_text, live_dirty)) = existing_live
+                && live_text != text
+            {
+                let patch = CollabRopePatch {
+                    start_char: 0,
+                    delete_len: text.chars().count(),
+                    insert_text: live_text,
+                };
+                if let Ok(frame) = editors.with_session(&buf_id, |session| {
+                    session.apply_collab_patches(&[patch], live_dirty);
+                    let _ = session.drain_pending_changes();
+                    if !live_dirty {
+                        session.mark_collab_saved();
+                    }
+                    let (fl, vr, fc, vc) = derived_hub.window_for(&buf_id);
+                    Ok(session.viewport_frame(fl, vr, fc, vc))
+                }) {
+                    derived_hub.send(
+                        &buf_id,
+                        EditorDerivedEvent::FrameUpdated {
+                            buffer_id: buf_id.clone(),
+                            frame: Box::new(frame),
+                        },
+                    );
+                }
+            }
+        }
+    })
+    .await;
 }
 
 /// Shares all currently open allowed Host buffers when a Live Share host session starts.
-pub(crate) fn share_all_open_host_buffers(state: &BackendState, host: &CollabEncryptedHost) {
-    for (buf_id, handle) in state.editors.snapshot_handles() {
-        let info = handle.lock().ok().and_then(|s| {
-            let path = s.document().path()?.to_path_buf();
-            Some((path, s.text(), s.is_dirty()))
-        });
-        if let Some((path, text, dirty)) = info
-            && let Some(rel) = state.collab_registry.resolve_host_rel_path(&path)
-            && host.share_file_from_rope(&rel, &text, dirty).is_ok()
-        {
-            state.collab_registry.bind_buffer(&buf_id, &rel, false);
+/// Runs off the async executor via `spawn_blocking`.
+pub(crate) async fn share_all_open_host_buffers(
+    state: &BackendState,
+    host: Arc<CollabEncryptedHost>,
+) {
+    let editors = Arc::clone(&state.editors);
+    let collab = Arc::clone(&state.collab_registry);
+    let _ = tokio::task::spawn_blocking(move || {
+        for (buf_id, handle) in editors.snapshot_handles() {
+            let info = handle.lock().ok().and_then(|s| {
+                let path = s.document().path()?.to_path_buf();
+                Some((path, s.text(), s.is_dirty()))
+            });
+            if let Some((path, text, dirty)) = info
+                && let Some(rel) = collab.resolve_host_rel_path(&path)
+                && host.share_file_from_rope(&rel, &text, dirty).is_ok()
+            {
+                collab.bind_buffer(&buf_id, &rel, false);
+            }
         }
-    }
+    })
+    .await;
 }
 
 /// Unbinds a closed buffer and notifies guests when the Host closes its last view of a file.
@@ -281,33 +350,123 @@ pub(crate) async fn try_guest_save_collab_buffer(
 }
 
 /// Broadcasts `FileSaved` from Host to all guests when the Host saves a shared file.
-pub(crate) fn on_host_saved_file(saved_path: &Path, state: &BackendState) {
+pub(crate) async fn on_host_saved_file(saved_path: &Path, state: &BackendState) {
     if !state.collab_registry.is_active() {
         return;
     }
-    if let Ok(host) = state.collab_registry.current_host()
-        && let Some(rel) = state.collab_registry.resolve_host_rel_path(saved_path)
-    {
-        let _ = host.host_notify_file_saved(&rel);
-    }
+    let Ok(host) = state.collab_registry.current_host() else {
+        return;
+    };
+    let collab = Arc::clone(&state.collab_registry);
+    let path_owned = saved_path.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Some(rel) = collab.resolve_host_rel_path(&path_owned) {
+            let _ = host.host_notify_file_saved(&rel);
+        }
+    })
+    .await;
 }
 
 /// Broadcasts `FileRenamed` from Host to all guests when `rename_fs_entry`/`move_fs_entry` runs.
-pub(crate) fn on_host_fs_renamed(old_path: &Path, new_path: &Path, state: &BackendState) {
+pub(crate) async fn on_host_fs_renamed(old_path: &Path, new_path: &Path, state: &BackendState) {
     if !state.collab_registry.is_active() {
         return;
     }
-    if let Ok(host) = state.collab_registry.current_host()
-        && let (Some(old_rel), Some(new_rel)) = (
-            state.collab_registry.resolve_host_rel_path(old_path),
-            state.collab_registry.resolve_host_rel_path(new_path),
-        )
-    {
-        let _ = host.host_notify_file_renamed(&old_rel, &new_rel);
-        if let Ok(mut maps) = state.collab_registry.maps.lock() {
-            let _ = maps.rename_rel(&old_rel, &new_rel);
+    let Ok(host) = state.collab_registry.current_host() else {
+        return;
+    };
+    let collab = Arc::clone(&state.collab_registry);
+    let old_owned = old_path.to_path_buf();
+    let new_owned = new_path.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let (Some(old_rel), Some(new_rel)) = (
+            collab.resolve_host_rel_path(&old_owned),
+            collab.resolve_host_rel_path(&new_owned),
+        ) {
+            let _ = host.host_notify_file_renamed(&old_rel, &new_rel);
+            if let Ok(mut maps) = collab.maps.lock() {
+                let _ = maps.rename_rel(&old_rel, &new_rel);
+            }
         }
+    })
+    .await;
+}
+
+/// Subscribes once to `AgentSessionHubEvent` and forwards updates ONLY for sessions currently
+/// marked shared in `state.collab_registry`, surviving `RecvError::Lagged` cleanly.
+pub(crate) fn ensure_agent_hub_watcher(
+    state: &BackendState,
+    workspace_root: std::path::PathBuf,
+    host: Arc<CollabEncryptedHost>,
+) {
+    if state.collab_registry.has_running_agent_watch_task() {
+        return;
     }
+    let mut rx = state.session_hub.subscribe();
+    let registry = Arc::clone(&state.collab_registry);
+    let handle = tokio::spawn(async move {
+        loop {
+            let ev = match rx.recv().await {
+                Ok(ev) => ev,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            if !registry.has_any_shared_agent_sessions() || registry.current_host().is_err() {
+                break;
+            }
+            let sid = match &ev {
+                dc_ai::AgentSessionHubEvent::SessionUpdated { session } => {
+                    Some(session.id.as_str())
+                }
+                dc_ai::AgentSessionHubEvent::TranscriptAppended { session_id, .. }
+                | dc_ai::AgentSessionHubEvent::StreamDelta { session_id, .. }
+                | dc_ai::AgentSessionHubEvent::ApprovalRequested { session_id, .. }
+                | dc_ai::AgentSessionHubEvent::GatesUpdated { session_id, .. } => {
+                    Some(session_id.as_str())
+                }
+                dc_ai::AgentSessionHubEvent::SessionDeleted { session_id } => {
+                    if registry.is_agent_session_shared(session_id) {
+                        registry.set_agent_shared(session_id, false);
+                        let _ = host.upsert_shared_agent_session(
+                            CollabSharedAgentSession {
+                                session_id: session_id.clone(),
+                                title: String::new(),
+                                engine: String::new(),
+                                status: String::new(),
+                                pending_approvals_count: 0,
+                                host_approval_only: true,
+                                transcript: Vec::new(),
+                                diffs: Vec::new(),
+                                updated_at_ms: 0,
+                            },
+                            false,
+                        );
+                    }
+                    if !registry.has_any_shared_agent_sessions() {
+                        break;
+                    }
+                    None
+                }
+            };
+            if let Some(sid) = sid
+                && registry.is_agent_session_shared(sid)
+            {
+                let root = workspace_root.clone();
+                let id_owned = sid.to_string();
+                let host_c = Arc::clone(&host);
+                let reg_c = Arc::clone(&registry);
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Ok(snap) = build_shared_agent_snapshot(&root, &id_owned)
+                        && reg_c.is_agent_session_shared(&id_owned)
+                    {
+                        let _ = host_c.upsert_shared_agent_session(snap, true);
+                    }
+                })
+                .await;
+            }
+        }
+    });
+    state.collab_registry.set_agent_watch_task(handle);
 }
 
 /// Builds a sanitized read-only [`CollabSharedAgentSession`] from Prompt 015's [`MultiSessionStore`].
@@ -461,6 +620,7 @@ pub fn collab_ipc_golden_fixtures() -> Value {
             title: "zsh".to_string(),
             shared: true,
             read_only_by_default: true,
+            writable_participant_ids: vec!["guest-2".to_string()],
         },
         "sharedAgent": CollabSharedAgentSession {
             session_id: "agent-1".to_string(),

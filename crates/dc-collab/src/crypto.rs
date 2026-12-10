@@ -44,9 +44,70 @@ impl std::fmt::Debug for RoomKey {
 
 impl Drop for RoomKey {
     fn drop(&mut self) {
-        self.bytes.fill(0);
+        for slot in &mut self.bytes {
+            // SAFETY: `slot` is a valid, aligned, exclusively-owned `&mut u8` inside `self.bytes`.
+            unsafe {
+                std::ptr::write_volatile(slot, 0);
+            }
+        }
         compiler_fence(Ordering::SeqCst);
     }
+}
+
+/// Constant-time byte-slice comparison (compares lengths and every byte via `black_box` XOR fold).
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff: u8 = u8::from(a.len() != b.len());
+    let max_len = a.len().max(b.len());
+    for i in 0..max_len {
+        let ba = a.get(i).copied().unwrap_or(0);
+        let bb = b.get(i).copied().unwrap_or(0);
+        diff |= std::hint::black_box(ba ^ bb);
+    }
+    std::hint::black_box(diff) == 0
+}
+
+/// Returns `true` iff `host` is an explicit loopback address (`localhost`, `127.0.0.0/8`, `::1`).
+pub fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    trimmed
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Validates a Live Share WebSocket endpoint URL (`wss://` required for any non-loopback host;
+/// unencrypted `ws://` is permitted exclusively for explicit loopback hosts for local dev/tests).
+pub fn validate_collab_ws_url(raw_url: &str) -> DcResult<()> {
+    let parsed = Url::parse(raw_url.trim()).map_err(|err| {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Invalid Live Share WebSocket URL '{raw_url}': {err}"),
+        )
+    })?;
+    let scheme = parsed.scheme();
+    if scheme != "ws" && scheme != "wss" {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Live Share endpoint must use wss:// (or ws:// on loopback only): '{raw_url}'"),
+        ));
+    }
+    let host = parsed.host_str().ok_or_else(|| {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Live Share WebSocket URL is missing a valid host: '{raw_url}'"),
+        )
+    })?;
+    if scheme == "ws" && !is_loopback_host(host) {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!(
+                "Unencrypted ws:// is forbidden for non-loopback endpoint '{raw_url}'. Use wss:// with TLS."
+            ),
+        ));
+    }
+    Ok(())
 }
 
 impl RoomKey {
@@ -433,6 +494,7 @@ pub struct CollabInviteLink {
 impl CollabInviteLink {
     /// Builds a `dc-collab://join?...#t=...&k=...` URI where secrets live strictly in `#fragment`.
     pub fn to_uri(&self) -> DcResult<String> {
+        validate_collab_ws_url(&self.endpoint_url)?;
         let mut url = Url::parse("dc-collab://join").map_err(|err| {
             DcError::new(
                 DcErrorCode::Internal,
@@ -529,12 +591,7 @@ impl CollabInviteLink {
             }
         };
 
-        if !(endpoint_url.starts_with("ws://") || endpoint_url.starts_with("wss://")) {
-            return Err(DcError::new(
-                DcErrorCode::InvalidInput,
-                "Invite link endpoint must start with ws:// or wss://",
-            ));
-        }
+        validate_collab_ws_url(&endpoint_url)?;
 
         let room_id = room_id.filter(|r| !r.trim().is_empty()).ok_or_else(|| {
             DcError::new(DcErrorCode::InvalidInput, "Invite link is missing room ID")

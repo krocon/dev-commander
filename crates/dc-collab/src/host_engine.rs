@@ -5,10 +5,16 @@ use crate::crdt::{CrdtOp, RgaDocument};
 use crate::crypto::{CollabCipher, RoomKey};
 use crate::delta::{CoalescedTextPatch, LocalCharEdit, coalesce_deltas};
 use crate::host_dispatch::now_epoch_ms;
+pub use crate::host_dispatch_io::{CollabHostCallbacks, DefaultHostCallbacks};
+pub use crate::host_state::CollabHostStartConfig;
+pub(crate) use crate::host_state::{
+    HostSharedState, MAX_COLLAB_FRAME_BYTES, OutboundWireTx, PeerSlot, enqueue_wire,
+    generate_resume_token,
+};
 use crate::host_transport::{start_direct_transport, start_relay_transport};
 use crate::protocol::{
-    CollabConnectionMode, CollabSearchHitDto, CollabSessionEvent, CollabSharedAgentSession,
-    CollabSharedFileInfo, CollabSharedTerminalInfo, CollabWireV2,
+    CollabConnectionMode, CollabSessionEvent, CollabSharedAgentSession, CollabSharedFileInfo,
+    CollabSharedTerminalInfo, CollabWireV2,
 };
 use crate::security_guard::{
     CollabPathGuard, normalize_rel_path, sanitize_agent_diff_files, sanitize_agent_transcript,
@@ -19,246 +25,11 @@ use crate::session::{
     CollabSessionSnapshot, ParticipantPermissions, ParticipantRole, RemotePresence,
     SpotlightTarget,
 };
-use crate::tls::CollabTlsClientConfig;
-use dc_core::{
-    DcError, DcErrorCode, DcResult, SearchScope, WorkspaceSearchOptions, search_workspace,
-};
+use dc_core::{DcError, DcErrorCode, DcResult};
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
-
-/// Maximum incoming/outgoing WebSocket frame size (512 KiB).
-pub(crate) const MAX_COLLAB_FRAME_BYTES: usize = 512 * 1024;
-
-/// Configuration for starting [`CollabEncryptedHost`].
-#[derive(Debug, Clone)]
-pub struct CollabHostStartConfig {
-    pub host_name: String,
-    pub mode: CollabConnectionMode,
-    /// Required for `Lan` mode (explicitly chosen local IP address, e.g. `"192.168.1.25"`).
-    pub bind_interface: Option<String>,
-    /// Required for `Relay` mode (user-configured self-hosted relay URL; no public default!).
-    pub relay_url: Option<String>,
-    /// Optional pre-shared relay access token (matches `dc-collab-relay --auth-token`).
-    pub relay_auth_token: Option<String>,
-    /// Optional PEM cert + key for direct TLS (`Lan` / `Localhost`).
-    pub tls_cert_path: Option<PathBuf>,
-    pub tls_key_path: Option<PathBuf>,
-    /// When `true` in `Lan` mode without explicit cert files, generates an ephemeral Ed25519 TLS cert
-    /// and embeds its SHA-256 fingerprint in the invite link `#fragment`.
-    pub enable_ephemeral_lan_tls: bool,
-    /// Client TLS configuration used when Host connects outbound to a `wss://` Relay.
-    pub relay_tls_config: CollabTlsClientConfig,
-    /// Optional workspace root enabling `.dccollabignore` loading, canonical confinement, and save/search.
-    pub workspace_root: Option<PathBuf>,
-    /// Extra custom ignore patterns merged with `<workspace_root>/.dccollabignore`.
-    pub extra_ignore_patterns: Vec<String>,
-}
-
-impl Default for CollabHostStartConfig {
-    fn default() -> Self {
-        Self {
-            host_name: "Host".to_string(),
-            mode: CollabConnectionMode::Localhost,
-            bind_interface: None,
-            relay_url: None,
-            relay_auth_token: None,
-            tls_cert_path: None,
-            tls_key_path: None,
-            enable_ephemeral_lan_tls: true,
-            relay_tls_config: CollabTlsClientConfig::default(),
-            workspace_root: None,
-            extra_ignore_patterns: Vec::new(),
-        }
-    }
-}
-
-/// Host-side callbacks coupling [`CollabEncryptedHost`] directly to the IDE's Rust Rope, FS, PTY,
-/// and Workspace Trust checks without any Tauri dependency in `dc-collab`.
-pub trait CollabHostCallbacks: Send + Sync + 'static {
-    fn on_remote_deltas(&self, _rel_path: &str, _patches: Vec<CoalescedTextPatch>) {}
-    fn on_file_saved(&self, _rel_path: &str, _saved_by: &str) {}
-    fn on_file_renamed(&self, _old_path: &str, _new_path: &str) {}
-
-    fn read_live_or_disk_file(
-        &self,
-        _rel_path: &str,
-        confined_abs: Option<&Path>,
-    ) -> DcResult<(String, bool)> {
-        let Some(path) = confined_abs else {
-            return Err(DcError::new(
-                DcErrorCode::NotFound,
-                "No workspace root configured on host",
-            ));
-        };
-        let text = std::fs::read_to_string(path).map_err(|err| DcError::from_io(err, path))?;
-        Ok((text, false))
-    }
-
-    fn save_file_authoritative(
-        &self,
-        _rel_path: &str,
-        confined_abs: &Path,
-        text: &str,
-    ) -> DcResult<()> {
-        dc_core::atomic_write_bytes(confined_abs, text.as_bytes())
-    }
-
-    fn rename_file_authoritative(
-        &self,
-        _old_rel: &str,
-        old_abs: &Path,
-        _new_rel: &str,
-        new_abs: &Path,
-    ) -> DcResult<()> {
-        std::fs::rename(old_abs, new_abs).map_err(|err| DcError::from_io(err, old_abs))
-    }
-
-    fn list_workspace_files(&self, root: &Path) -> DcResult<Vec<String>> {
-        let entries = dc_core::list_workspace_files(root, "", 2000)?;
-        Ok(entries.into_iter().map(|e| e.rel_path).collect())
-    }
-
-    fn search_workspace(
-        &self,
-        root: &Path,
-        query: &str,
-        case_sensitive: bool,
-        regex: bool,
-        max_results: usize,
-    ) -> DcResult<Vec<CollabSearchHitDto>> {
-        let opts = WorkspaceSearchOptions {
-            query: query.to_string(),
-            case_sensitive,
-            whole_word: false,
-            regex,
-            file_masks: Vec::new(),
-            scope: SearchScope::Project,
-            max_results: max_results.clamp(1, 500),
-        };
-        let hits = Mutex::new(Vec::new());
-        search_workspace(root, &opts, None, |hit| {
-            if let Ok(mut guard) = hits.lock() {
-                guard.push(CollabSearchHitDto {
-                    file_path: hit.rel_path,
-                    line_number: hit.line_number,
-                    column: hit.column,
-                    line_text: hit.line_text,
-                });
-            }
-        })?;
-        Ok(hits.into_inner().unwrap_or_default())
-    }
-
-    fn write_shared_terminal(&self, _terminal_id: &str, _data: &str) -> DcResult<()> {
-        Err(DcError::new(
-            DcErrorCode::PermissionDenied,
-            "No terminal backend attached to Live Share host",
-        ))
-    }
-}
-
-/// Default pure-Rust filesystem callbacks used by standalone hosts and tests.
-#[derive(Debug, Default)]
-pub struct DefaultHostCallbacks;
-
-impl CollabHostCallbacks for DefaultHostCallbacks {}
-
-pub(crate) type OutboundWireTx = mpsc::UnboundedSender<CollabWireV2>;
-
-pub(crate) struct PeerSlot {
-    pub(crate) ephemeral_sender_id: String,
-    pub(crate) participant_id: Option<String>,
-    pub(crate) pending_request_id: Option<String>,
-    pub(crate) tx: OutboundWireTx,
-}
-
-pub(crate) struct HostSharedState {
-    pub(crate) host: CollabSessionHost,
-    pub(crate) path_guard: CollabPathGuard,
-    pub(crate) cipher: CollabCipher,
-    pub(crate) docs: BTreeMap<String, RgaDocument>,
-    pub(crate) file_meta: BTreeMap<String, CollabSharedFileInfo>,
-    pub(crate) shared_terminals: BTreeMap<String, CollabSharedTerminalInfo>,
-    pub(crate) shared_agents: BTreeMap<String, CollabSharedAgentSession>,
-    pub(crate) slots: HashMap<String, PeerSlot>,
-    pub(crate) participant_to_conn: HashMap<String, String>,
-    pub(crate) request_to_conn: HashMap<String, String>,
-    pub(crate) disconnected_participants: HashMap<String, CollabParticipant>,
-    pub(crate) events_tx: broadcast::Sender<CollabSessionEvent>,
-    pub(crate) callbacks: Arc<dyn CollabHostCallbacks>,
-    pub(crate) next_conn_seq: u64,
-}
-
-impl HostSharedState {
-    pub(crate) fn shared_files_vec(&self) -> Vec<CollabSharedFileInfo> {
-        self.file_meta.values().cloned().collect()
-    }
-
-    pub(crate) fn shared_terminals_vec(&self) -> Vec<CollabSharedTerminalInfo> {
-        self.shared_terminals.values().cloned().collect()
-    }
-
-    pub(crate) fn shared_agents_vec(&self) -> Vec<CollabSharedAgentSession> {
-        self.shared_agents.values().cloned().collect()
-    }
-
-    pub(crate) fn all_doc_histories(&self) -> BTreeMap<String, Vec<CrdtOp>> {
-        self.docs
-            .iter()
-            .filter(|(p, _)| self.path_guard.validate_read_path(p).is_ok())
-            .map(|(p, d)| (p.clone(), d.history_ops().to_vec()))
-            .collect()
-    }
-
-    pub(crate) fn emit_snapshot(&self) {
-        let snapshot = self.host.snapshot();
-        let shared_files = self.shared_files_vec();
-        let shared_terminals = self.shared_terminals_vec();
-        let shared_agents = self.shared_agents_vec();
-        for conn_id in self.participant_to_conn.values() {
-            if let Some(slot) = self.slots.get(conn_id) {
-                let _ = slot.tx.send(CollabWireV2::SnapshotUpdate {
-                    snapshot: snapshot.clone(),
-                    shared_files: shared_files.clone(),
-                    shared_terminals: shared_terminals.clone(),
-                });
-            }
-        }
-        let _ = self.events_tx.send(CollabSessionEvent::Snapshot {
-            snapshot: Box::new(snapshot),
-            shared_files,
-            shared_terminals,
-            shared_agents,
-            local_participant_id: "host".to_string(),
-        });
-    }
-
-    pub(crate) fn broadcast_to_admitted(
-        &self,
-        exclude_participant: Option<&str>,
-        msg: CollabWireV2,
-    ) {
-        for (pid, conn_id) in &self.participant_to_conn {
-            if exclude_participant == Some(pid.as_str()) {
-                continue;
-            }
-            if let Some(slot) = self.slots.get(conn_id) {
-                let _ = slot.tx.send(msg.clone());
-            }
-        }
-    }
-
-    pub(crate) fn participant_by_id(&self, participant_id: &str) -> Option<CollabParticipant> {
-        self.host
-            .snapshot()
-            .participants
-            .into_iter()
-            .find(|p| p.id == participant_id)
-    }
-}
 
 /// Encrypted, multi-mode Live Share Host supporting Localhost, LAN (+TLS), and Relay (`dc-collab-relay`).
 pub struct CollabEncryptedHost {
@@ -309,11 +80,14 @@ impl CollabEncryptedHost {
             docs: BTreeMap::new(),
             file_meta: BTreeMap::new(),
             shared_terminals: BTreeMap::new(),
+            terminal_write_grants: HashMap::new(),
             shared_agents: BTreeMap::new(),
             slots: HashMap::new(),
             participant_to_conn: HashMap::new(),
             request_to_conn: HashMap::new(),
             disconnected_participants: HashMap::new(),
+            resume_tokens: HashMap::new(),
+            peer_tasks: HashMap::new(),
             events_tx,
             callbacks,
             next_conn_seq: 1,
@@ -412,14 +186,36 @@ impl CollabEncryptedHost {
         })
     }
 
-    pub fn share_file_from_rope(
+    /// Expires the initial invite token immediately (used to verify reconnect independence from
+    /// the 15-minute invite TTL).
+    pub fn expire_invite_for_test(&self) -> DcResult<()> {
+        self.lock_shared()?.host.set_invite_expires_at_ms(0);
+        Ok(())
+    }
+
+    /// Shares `rel_path` from the Host's Rope if not already tracked.
+    ///
+    /// If `rel_path` is already tracked in CRDT state (for example because a guest opened and
+    /// edited it before the Host opened it locally), preserves the existing CRDT history and
+    /// returns `Ok((norm, Some((live_text, live_dirty))))` so the Host Rope can sync to live state
+    /// without discarding unsaved guest edits.
+    pub fn share_or_get_existing_text(
         &self,
         rel_path: &str,
         initial_text: &str,
         dirty: bool,
-    ) -> DcResult<String> {
+    ) -> DcResult<(String, Option<(String, bool)>)> {
         let mut guard = self.lock_shared()?;
         let (norm, _) = guard.path_guard.validate_read_path(rel_path)?;
+        if let Some(existing) = guard.docs.get(&norm) {
+            let live_text = existing.text();
+            let live_dirty = guard.file_meta.get(&norm).is_some_and(|m| m.dirty);
+            if let Some(meta) = guard.file_meta.get_mut(&norm) {
+                meta.open_on_host = true;
+            }
+            guard.emit_snapshot();
+            return Ok((norm, Some((live_text, live_dirty))));
+        }
         let doc = RgaDocument::from_initial_text(1, initial_text);
         let ops = doc.snapshot_ops();
         guard.docs.insert(norm.clone(), doc);
@@ -444,7 +240,65 @@ impl CollabEncryptedHost {
             dirty,
         });
         guard.emit_snapshot();
+        Ok((norm, None))
+    }
+
+    pub fn share_file_from_rope(
+        &self,
+        rel_path: &str,
+        initial_text: &str,
+        dirty: bool,
+    ) -> DcResult<String> {
+        let (norm, _) = self.share_or_get_existing_text(rel_path, initial_text, dirty)?;
         Ok(norm)
+    }
+
+    /// Replaces the entire text of an already-shared document via genuine CRDT delete+insert ops
+    /// under `host.site_id` (used for `FullReset` / `replace_all_text` / `editor_reload_buffer`)
+    /// so all guests converge without colliding `site=0` initial OpIds.
+    pub fn host_replace_full_text(
+        &self,
+        rel_path: &str,
+        new_text: &str,
+        dirty: bool,
+    ) -> DcResult<Vec<CrdtOp>> {
+        let mut guard = self.lock_shared()?;
+        let (norm, _) = guard.path_guard.validate_read_path(rel_path)?;
+        if !guard.docs.contains_key(&norm) {
+            drop(guard);
+            let _ = self.share_file_from_rope(rel_path, new_text, dirty)?;
+            return Ok(Vec::new());
+        }
+        let ops = {
+            let Some(doc) = guard.docs.get_mut(&norm) else {
+                return Ok(Vec::new());
+            };
+            if doc.text() == new_text {
+                Vec::new()
+            } else {
+                let old_len = doc.len();
+                doc.local_apply_char_edits(&[LocalCharEdit {
+                    start_char: 0,
+                    delete_len: old_len,
+                    insert_text: new_text.to_string(),
+                }])
+            }
+        };
+        if let Some(meta) = guard.file_meta.get_mut(&norm) {
+            meta.dirty = dirty;
+        }
+        if !ops.is_empty() {
+            guard.broadcast_to_admitted(
+                None,
+                CollabWireV2::OpsBroadcast {
+                    file_path: norm,
+                    sender_id: "host".to_string(),
+                    ops: ops.clone(),
+                },
+            );
+        }
+        guard.emit_snapshot();
+        Ok(ops)
     }
 
     pub fn host_apply_local_edits(
@@ -605,10 +459,14 @@ impl CollabEncryptedHost {
         granted_role: ParticipantRole,
         custom_permissions: Option<ParticipantPermissions>,
     ) -> DcResult<CollabParticipant> {
+        let resume_token = generate_resume_token()?;
         let mut guard = self.lock_shared()?;
         let participant = guard
             .host
             .approve_guest(request_id, granted_role, custom_permissions)?;
+        guard
+            .resume_tokens
+            .insert(participant.id.clone(), resume_token.clone());
         let snapshot = guard.host.snapshot();
         let shared_files = guard.shared_files_vec();
         let documents = guard.all_doc_histories();
@@ -619,14 +477,18 @@ impl CollabEncryptedHost {
             if let Some(slot) = guard.slots.get_mut(&conn_id) {
                 slot.participant_id = Some(participant.id.clone());
                 slot.pending_request_id = None;
-                let _ = slot.tx.send(CollabWireV2::JoinApproved {
-                    participant: participant.clone(),
-                    snapshot: snapshot.clone(),
-                    shared_files,
-                    documents,
-                    shared_terminals,
-                    shared_agents,
-                });
+                enqueue_wire(
+                    &slot.tx,
+                    CollabWireV2::JoinApproved {
+                        participant: participant.clone(),
+                        resume_token,
+                        snapshot: snapshot.clone(),
+                        shared_files,
+                        documents,
+                        shared_terminals,
+                        shared_agents,
+                    },
+                );
             }
             guard
                 .participant_to_conn
@@ -642,9 +504,12 @@ impl CollabEncryptedHost {
         if let Some(conn_id) = guard.request_to_conn.remove(request_id)
             && let Some(slot) = guard.slots.remove(&conn_id)
         {
-            let _ = slot.tx.send(CollabWireV2::JoinRejected {
-                reason: reason.to_string(),
-            });
+            enqueue_wire(
+                &slot.tx,
+                CollabWireV2::JoinRejected {
+                    reason: reason.to_string(),
+                },
+            );
         }
         guard.emit_snapshot();
         Ok(())
@@ -664,38 +529,111 @@ impl CollabEncryptedHost {
         Ok(updated)
     }
 
+    /// Grants or revokes write access for a specific `(participant_id, terminal_id)` pair.
+    pub fn set_terminal_write_access(
+        &self,
+        participant_id: &str,
+        terminal_id: &str,
+        can_write: bool,
+    ) -> DcResult<CollabParticipant> {
+        let mut guard = self.lock_shared()?;
+        if guard.participant_by_id(participant_id).is_none() {
+            return Err(DcError::new(
+                DcErrorCode::NotFound,
+                format!("Participant '{participant_id}' not found"),
+            ));
+        }
+        if !guard
+            .shared_terminals
+            .get(terminal_id)
+            .is_some_and(|t| t.shared)
+        {
+            return Err(DcError::new(
+                DcErrorCode::NotFound,
+                format!("Shared terminal '{terminal_id}' not found"),
+            ));
+        }
+        if can_write {
+            guard
+                .terminal_write_grants
+                .entry(terminal_id.to_string())
+                .or_default()
+                .insert(participant_id.to_string());
+        } else if let Some(set) = guard.terminal_write_grants.get_mut(terminal_id) {
+            set.remove(participant_id);
+        }
+        guard.sync_participant_terminal_flag(participant_id);
+        let terminals = guard.shared_terminals_vec();
+        guard.broadcast_to_admitted(None, CollabWireV2::TerminalShared { terminals });
+        guard.emit_snapshot();
+        guard.participant_by_id(participant_id).ok_or_else(|| {
+            DcError::new(
+                DcErrorCode::NotFound,
+                format!("Participant '{participant_id}' not found"),
+            )
+        })
+    }
+
     pub fn set_terminal_write(
         &self,
         participant_id: &str,
         can_write: bool,
     ) -> DcResult<CollabParticipant> {
         let mut guard = self.lock_shared()?;
-        let existing = guard.participant_by_id(participant_id).ok_or_else(|| {
+        if guard.participant_by_id(participant_id).is_none() {
+            return Err(DcError::new(
+                DcErrorCode::NotFound,
+                format!("Participant '{participant_id}' not found"),
+            ));
+        }
+        let shared_tids: Vec<String> = guard
+            .shared_terminals
+            .iter()
+            .filter(|(_, t)| t.shared)
+            .map(|(id, _)| id.clone())
+            .collect();
+        if can_write {
+            for tid in shared_tids {
+                guard
+                    .terminal_write_grants
+                    .entry(tid)
+                    .or_default()
+                    .insert(participant_id.to_string());
+            }
+        } else {
+            for set in guard.terminal_write_grants.values_mut() {
+                set.remove(participant_id);
+            }
+        }
+        guard.sync_participant_terminal_flag(participant_id);
+        let terminals = guard.shared_terminals_vec();
+        guard.broadcast_to_admitted(None, CollabWireV2::TerminalShared { terminals });
+        guard.emit_snapshot();
+        guard.participant_by_id(participant_id).ok_or_else(|| {
             DcError::new(
                 DcErrorCode::NotFound,
                 format!("Participant '{participant_id}' not found"),
             )
-        })?;
-        let mut perms = existing.permissions;
-        perms.can_run_terminal = can_write;
-        let updated =
-            guard
-                .host
-                .set_participant_role(participant_id, existing.role, Some(perms))?;
-        guard.emit_snapshot();
-        Ok(updated)
+        })
     }
 
     pub fn kick_participant(&self, participant_id: &str) -> DcResult<CollabParticipant> {
         let mut guard = self.lock_shared()?;
         let removed = guard.host.kick_participant(participant_id)?;
         guard.disconnected_participants.remove(participant_id);
+        guard.resume_tokens.remove(participant_id);
+        for set in guard.terminal_write_grants.values_mut() {
+            set.remove(participant_id);
+        }
         if let Some(conn_id) = guard.participant_to_conn.remove(participant_id)
             && let Some(slot) = guard.slots.remove(&conn_id)
         {
-            let _ = slot.tx.send(CollabWireV2::SessionEnded {
-                reason: "Removed from Live Share session by host".to_string(),
-            });
+            enqueue_wire(
+                &slot.tx,
+                CollabWireV2::SessionEnded {
+                    reason: "Removed from Live Share session by host".to_string(),
+                },
+            );
         }
         guard.emit_snapshot();
         Ok(removed)
@@ -855,10 +793,16 @@ impl CollabEncryptedHost {
                     title: title.to_string(),
                     shared: true,
                     read_only_by_default: true,
+                    writable_participant_ids: Vec::new(),
                 },
             );
         } else {
             guard.shared_terminals.remove(terminal_id);
+            if let Some(revoked) = guard.terminal_write_grants.remove(terminal_id) {
+                for pid in revoked {
+                    guard.sync_participant_terminal_flag(&pid);
+                }
+            }
         }
         let terminals = guard.shared_terminals_vec();
         guard.broadcast_to_admitted(None, CollabWireV2::TerminalShared { terminals });
@@ -925,20 +869,31 @@ impl CollabEncryptedHost {
     }
 
     pub fn shutdown(&self) {
-        if let Ok(mut guard) = self.shared.lock() {
+        let peer_handles: Vec<JoinHandle<()>> = if let Ok(mut guard) = self.shared.lock() {
             guard.host.end_session();
             for slot in guard.slots.values() {
-                let _ = slot.tx.send(CollabWireV2::SessionEnded {
-                    reason: "Host ended the Live Share session".to_string(),
-                });
+                enqueue_wire(
+                    &slot.tx,
+                    CollabWireV2::SessionEnded {
+                        reason: "Host ended the Live Share session".to_string(),
+                    },
+                );
             }
             guard.slots.clear();
             guard.participant_to_conn.clear();
             guard.request_to_conn.clear();
             guard.disconnected_participants.clear();
+            guard.resume_tokens.clear();
+            guard.terminal_write_grants.clear();
             let _ = guard.events_tx.send(CollabSessionEvent::Ended {
                 reason: "Host ended the Live Share session".to_string(),
             });
+            guard.peer_tasks.drain().map(|(_, h)| h).collect()
+        } else {
+            Vec::new()
+        };
+        for handle in peer_handles {
+            handle.abort();
         }
         self.driver_task.abort();
     }

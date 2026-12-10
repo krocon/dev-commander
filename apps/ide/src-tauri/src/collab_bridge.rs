@@ -325,12 +325,18 @@ impl CollabRuntimeRegistry {
         }
     }
 
-    pub fn shared_agent_ids(&self) -> Vec<String> {
+    pub fn is_agent_session_shared(&self, session_id: &str) -> bool {
         self.inner
             .lock()
             .ok()
-            .map(|g| g.shared_agent_ids.iter().cloned().collect())
-            .unwrap_or_default()
+            .is_some_and(|g| g.shared_agent_ids.contains(session_id))
+    }
+
+    pub fn has_any_shared_agent_sessions(&self) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .is_some_and(|g| !g.shared_agent_ids.is_empty())
     }
 
     pub fn set_agent_watch_task(&self, handle: JoinHandle<()>) {
@@ -339,6 +345,22 @@ impl CollabRuntimeRegistry {
         {
             prev.abort();
         }
+    }
+
+    pub fn stop_agent_watch_task(&self) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(prev) = guard.agent_watch_task.take()
+        {
+            prev.abort();
+        }
+    }
+
+    pub fn has_running_agent_watch_task(&self) -> bool {
+        self.inner.lock().ok().is_some_and(|g| {
+            g.agent_watch_task
+                .as_ref()
+                .is_some_and(|h| !h.is_finished())
+        })
     }
 
     /// Fast-pathed PTY output forwarder called from `shell_spawn_session` callback.
@@ -511,25 +533,15 @@ impl CollabHostCallbacks for IdeCollabHostCallbacks {
             .as_ref()
             .map(|r| r.join(normalize_rel_path(new_path)))
             .unwrap_or_else(|| PathBuf::from(normalize_rel_path(new_path)));
-        let ids = self
-            .maps
-            .lock()
-            .ok()
-            .map(|mut m| m.rename_rel(old_path, new_path))
-            .unwrap_or_default();
-        let new_title = title_for_path(&new_abs);
-        for buf_id in ids {
-            let _ = self.editors.with_session(&buf_id, |session| {
-                let old_p = session.document().path().map(Path::to_path_buf);
-                sync_session_close_to_lsp(old_p.as_deref(), &self.lsp);
-                session.rename_path(new_abs.clone());
-                sync_session_open_to_lsp(session, &self.lsp);
-                Ok(())
-            });
-            if let Ok(mut titles) = self.editor_titles.lock() {
-                titles.insert(buf_id, new_title.clone());
-            }
-        }
+        update_host_editor_buffers_after_rename(
+            old_path,
+            new_path,
+            &new_abs,
+            &self.editors,
+            &self.editor_titles,
+            &self.lsp,
+            &self.maps,
+        );
     }
 
     fn read_live_or_disk_file(
@@ -676,6 +688,42 @@ impl CollabGuestCallbacks for IdeCollabGuestCallbacks {
         }
     }
 
+    fn on_file_closed(&self, rel_path: &str) {
+        let norm = normalize_rel_path(rel_path);
+        let ids = self
+            .maps
+            .lock()
+            .ok()
+            .map(|mut m| {
+                let ids = m.rel_to_buffers.remove(&norm).unwrap_or_default();
+                for id in &ids {
+                    m.buffer_to_rel.remove(id);
+                    m.guest_buffers.remove(id);
+                }
+                ids
+            })
+            .unwrap_or_default();
+        for buf_id in ids {
+            let pushed = self
+                .editors
+                .with_session(&buf_id, |session| {
+                    session.set_read_only(true);
+                    let (fl, vr, fc, vc) = self.derived_hub.window_for(&buf_id);
+                    Ok(session.viewport_frame(fl, vr, fc, vc))
+                })
+                .ok();
+            if let Some(frame) = pushed {
+                self.derived_hub.send(
+                    &buf_id,
+                    EditorDerivedEvent::FrameUpdated {
+                        buffer_id: buf_id.clone(),
+                        frame: Box::new(frame),
+                    },
+                );
+            }
+        }
+    }
+
     fn on_role_changed(&self, role: ParticipantRole, permissions: ParticipantPermissions) {
         let ro = role == ParticipantRole::ReadOnly || !permissions.can_edit;
         let ids: Vec<String> = self
@@ -702,6 +750,35 @@ impl CollabGuestCallbacks for IdeCollabGuestCallbacks {
                     },
                 );
             }
+        }
+    }
+}
+
+pub(crate) fn update_host_editor_buffers_after_rename(
+    old_path: &str,
+    new_path: &str,
+    new_abs: &Path,
+    editors: &EditorSessionStore,
+    editor_titles: &Mutex<HashMap<String, String>>,
+    lsp: &LspOrchestrator,
+    maps: &Mutex<CollabBufferMaps>,
+) {
+    let ids = maps
+        .lock()
+        .ok()
+        .map(|mut m| m.rename_rel(old_path, new_path))
+        .unwrap_or_default();
+    let new_title = title_for_path(new_abs);
+    for buf_id in ids {
+        let _ = editors.with_session(&buf_id, |session| {
+            let old_p = session.document().path().map(Path::to_path_buf);
+            sync_session_close_to_lsp(old_p.as_deref(), lsp);
+            session.rename_path(new_abs.to_path_buf());
+            sync_session_open_to_lsp(session, lsp);
+            Ok(())
+        });
+        if let Ok(mut titles) = editor_titles.lock() {
+            titles.insert(buf_id, new_title.clone());
         }
     }
 }

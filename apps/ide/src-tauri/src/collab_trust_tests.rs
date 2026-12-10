@@ -143,7 +143,7 @@ async fn all_dangerous_prompt_028_collab_commands_fail_closed_in_restricted_mode
         .expect_err("collab_share_terminal must fail in Restricted Mode");
     assert_eq!(err.code, DcErrorCode::PermissionDenied);
 
-    let err = collab_set_terminal_write("p-1".to_string(), true, state.clone())
+    let err = collab_set_terminal_write("p-1".to_string(), true, None, state.clone())
         .await
         .expect_err("collab_set_terminal_write must fail in Restricted Mode");
     assert_eq!(err.code, DcErrorCode::PermissionDenied);
@@ -203,4 +203,248 @@ async fn remote_trust_never_bypasses_local_untrusted_workspace_for_collab_host_s
     .await
     .expect_err("trusted remote:// workspace must NEVER authorize untrusted local collab host");
     assert_eq!(err.code, DcErrorCode::PermissionDenied);
+}
+
+/// Regression test [H-1]:
+/// Sharing an Agent Session forwards live hub events; revoking (`shared = false`) stops
+/// re-sharing immediately even if subsequent hub events arrive for that session AND survives
+/// `RecvError::Lagged` without silently stopping for still-shared sessions!
+#[tokio::test]
+async fn revoking_shared_agent_session_prevents_silent_reshare_and_watcher_survives_lag() {
+    use dc_ai::{
+        AgentApprovalPolicy, AgentBudgetConfig, AgentMode, AgentSessionHubEvent, AgentSessionKind,
+        AgentTranscriptEntry, AgentTranscriptKind, ManagedAgentSession, ManagedSessionStatus,
+        MultiSessionStore, SessionGateConfig, SessionGateSuiteResult, SessionIsolationMode,
+        WorktreeBasePolicy,
+    };
+    use std::time::Duration;
+
+    let trust_dir = TempDir::new().expect("trust_dir");
+    let _guard = TestTrustDirGuard::new(trust_dir.path());
+    let ws = TempDir::new().expect("ws");
+    let ws_str = ws.path().to_string_lossy().into_owned();
+    trust_folder(trust_dir.path(), ws.path()).expect("trust ws");
+
+    let make_session = |id: &str, title: &str| ManagedAgentSession {
+        id: id.to_string(),
+        workspace_root: ws_str.clone(),
+        effective_root: ws_str.clone(),
+        title: title.to_string(),
+        agent_kind: AgentSessionKind::BuiltIn,
+        agent_id: "built-in".to_string(),
+        agent_label: "Built-In".to_string(),
+        provider_id: None,
+        model: Some("test-model".to_string()),
+        acp_session_id: None,
+        isolation: SessionIsolationMode::default(),
+        worktree_base_policy: WorktreeBasePolicy::default(),
+        worktree_path: None,
+        branch_name: None,
+        base_commit: None,
+        base_branch: None,
+        status: ManagedSessionStatus::Running,
+        status_detail: None,
+        mode: AgentMode::default(),
+        approval_policy: AgentApprovalPolicy::Ask,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+        started_at_ms: Some(1),
+        finished_at_ms: None,
+        duration_ms: 0,
+        used_tokens: 0,
+        used_cost_usd: 0.0,
+        cost_known: false,
+        budget_config: AgentBudgetConfig::default(),
+        changed_files_count: 0,
+        additions: 0,
+        deletions: 0,
+        gates: SessionGateSuiteResult::default(),
+        gate_config: SessionGateConfig::default(),
+        comparison_group_id: None,
+        entry_source: None,
+        initial_prompt: "Test".to_string(),
+        transcript: Vec::new(),
+        change_set: None,
+        setup_output: None,
+        copied_ignored_files: Vec::new(),
+        archived: false,
+        integrated_at_ms: None,
+        integration_strategy: None,
+        pull_request_url: None,
+        pending_approval: None,
+        accepted_review_files: Vec::new(),
+        accepted_review_hunks: Vec::new(),
+    };
+
+    let make_entry = |id: &str, text: &str, ts: u64| AgentTranscriptEntry {
+        id: id.to_string(),
+        kind: AgentTranscriptKind::Assistant,
+        text: text.to_string(),
+        timestamp_ms: ts,
+        tool_name: None,
+        call_id: None,
+        status: None,
+        checkpoint_id: None,
+        arguments_preview: None,
+        output_preview: None,
+    };
+
+    let store = MultiSessionStore::new(trust_dir.path().join("agent-sessions-hub"));
+    let mut sess_a = make_session("sess-a", "Agent A");
+    sess_a
+        .transcript
+        .push(make_entry("e1", "Initial message A", 1));
+    store.save_session(&sess_a).expect("save sess_a");
+
+    let mut sess_b = make_session("sess-b", "Agent B");
+    store.save_session(&sess_b).expect("save sess_b");
+
+    let app = tauri::test::mock_app();
+    let backend = BackendState::default();
+    backend.set_active_workspace_root(Some(ws.path().to_path_buf()));
+    app.manage(backend);
+    let state = app.state::<BackendState>();
+
+    let _started = collab_host_start(
+        CollabHostStartRequest {
+            host_name: "Host".to_string(),
+            mode: CollabConnectionMode::Localhost,
+            workspace_root: Some(ws_str.clone()),
+            ..Default::default()
+        },
+        Channel::new(|_| Ok(())),
+        state.clone(),
+    )
+    .await
+    .expect("start host");
+
+    // 1) Share both Agent A and Agent B.
+    let list = collab_share_agent_session(
+        "sess-a".to_string(),
+        true,
+        Some(ws_str.clone()),
+        state.clone(),
+    )
+    .await
+    .expect("share sess-a");
+    assert_eq!(list.len(), 1);
+    let list = collab_share_agent_session(
+        "sess-b".to_string(),
+        true,
+        Some(ws_str.clone()),
+        state.clone(),
+    )
+    .await
+    .expect("share sess-b");
+    assert_eq!(list.len(), 2);
+
+    // 2) Update sess-a on disk and broadcast event -> watcher pushes updated transcript!
+    sess_a
+        .transcript
+        .push(make_entry("e2", "Live update A1", 2));
+    store.save_session(&sess_a).expect("save sess_a update");
+    state
+        .session_hub
+        .emit(AgentSessionHubEvent::TranscriptAppended {
+            session_id: "sess-a".to_string(),
+            entry: sess_a.transcript[1].clone(),
+        });
+
+    let mut saw_live_a1 = false;
+    for _ in 0..40 {
+        let host = state.collab_registry.current_host().expect("host");
+        if host
+            .shared_agents()
+            .expect("agents")
+            .iter()
+            .any(|a| a.session_id == "sess-a" && a.transcript.len() >= 2)
+        {
+            saw_live_a1 = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        saw_live_a1,
+        "Watcher must forward live updates for shared Agent A"
+    );
+
+    // 3) Revoke Agent A (`shared = false`) -> publish another hub event for Agent A ->
+    //    MUST NOT silently re-share Agent A!
+    let after_revoke = collab_share_agent_session(
+        "sess-a".to_string(),
+        false,
+        Some(ws_str.clone()),
+        state.clone(),
+    )
+    .await
+    .expect("unshare sess-a");
+    assert!(!after_revoke.iter().any(|a| a.session_id == "sess-a"));
+
+    sess_a
+        .transcript
+        .push(make_entry("e3", "Private after revoke", 3));
+    store.save_session(&sess_a).expect("save sess_a private");
+    state
+        .session_hub
+        .emit(AgentSessionHubEvent::TranscriptAppended {
+            session_id: "sess-a".to_string(),
+            entry: sess_a.transcript[2].clone(),
+        });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let host = state.collab_registry.current_host().expect("host");
+    assert!(
+        !host
+            .shared_agents()
+            .expect("agents")
+            .iter()
+            .any(|a| a.session_id == "sess-a"),
+        "Revoked Agent A must NEVER be silently re-shared on subsequent hub events!"
+    );
+
+    // 4) Trigger broadcast lag (> 512 events) and verify watcher STILL forwards Agent B updates!
+    for i in 0..600 {
+        state.session_hub.emit(AgentSessionHubEvent::StreamDelta {
+            session_id: "unrelated-noise".to_string(),
+            channel: "stdout".to_string(),
+            text: format!("noise-{i}"),
+        });
+    }
+    sess_b
+        .transcript
+        .push(make_entry("b1", "After lag B update", 4));
+    store.save_session(&sess_b).expect("save sess_b update");
+    state
+        .session_hub
+        .emit(AgentSessionHubEvent::TranscriptAppended {
+            session_id: "sess-b".to_string(),
+            entry: sess_b.transcript[0].clone(),
+        });
+    let mut saw_b_after_lag = false;
+    for _ in 0..40 {
+        if host
+            .shared_agents()
+            .expect("agents")
+            .iter()
+            .any(|a| a.session_id == "sess-b" && !a.transcript.is_empty())
+        {
+            saw_b_after_lag = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        saw_b_after_lag,
+        "Watcher must survive RecvError::Lagged and continue forwarding still-shared Agent B"
+    );
+
+    // 5) Revoke last remaining shared agent -> watcher stops cleanly!
+    let final_list =
+        collab_share_agent_session("sess-b".to_string(), false, Some(ws_str), state.clone())
+            .await
+            .expect("unshare sess-b");
+    assert!(final_list.is_empty());
+    assert!(!state.collab_registry.has_running_agent_watch_task());
+
+    let _ = state.collab_registry.clear_host();
 }

@@ -779,3 +779,271 @@ async fn relay_e2ee_over_wss_tls_hides_plaintext_and_rejects_tampered_and_replay
     host.shutdown();
     relay.shutdown();
 }
+
+/// Regression tests [H-2], [H-3], [M-1], and [M-2]:
+/// - [H-2] `.dc/**`, `.dev-commander/**`, `.dcaiignore`, `.aiignore`, `sub/.dc/tasks.json`,
+///   `file://` URIs, and `%2e%2e` are blocked across Open, SubmitOps, Save, and Rename for ReadWrite guests.
+/// - [H-3] Non-loopback `ws://` relay URLs and unencrypted non-loopback LAN mode are hard-rejected;
+///   `wss://` and loopback `ws://127.0.0.1` remain allowed.
+/// - [M-1] Multi-assignment redaction (`env=prod API_KEY=...`, `host=db DB_PASS=...`) and absolute/
+///   Windows secret file references in shared Agent transcripts are fully redacted.
+/// - [M-2] Terminal write permissions are enforced per `(participant_id, terminal_id)` pair.
+#[tokio::test]
+async fn audit_regressions_dc_dirs_tls_redaction_and_per_terminal_write_grants() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join(".dc")).expect("mkdir .dc");
+    std::fs::create_dir_all(dir.path().join(".dev-commander")).expect("mkdir .dev-commander");
+    std::fs::create_dir_all(dir.path().join("sub/.dc")).expect("mkdir sub/.dc");
+    std::fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+    std::fs::write(dir.path().join(".dc/tasks.json"), "{\"cmd\":\"secret\"}").expect("write");
+    std::fs::write(dir.path().join(".dc/mcp.json"), "{\"token\":\"secret\"}").expect("write");
+    std::fs::write(
+        dir.path().join(".dev-commander/settings.json"),
+        "{\"apiKey\":\"secret\"}",
+    )
+    .expect("write");
+    std::fs::write(dir.path().join("sub/.dc/tasks.json"), "{\"nested\":true}").expect("write");
+    std::fs::write(dir.path().join(".dcaiignore"), "private/**\n").expect("write");
+    std::fs::write(dir.path().join(".aiignore"), "keys/**\n").expect("write");
+    std::fs::write(dir.path().join(".dccollabignore"), "private/**\n").expect("write");
+    std::fs::write(dir.path().join("src/ok.ts"), "export const ok = 1;\n").expect("write");
+
+    let cb = Arc::new(HostTestCallbacks::new());
+    let host = CollabEncryptedHost::start(
+        CollabHostStartConfig {
+            host_name: "SecHost".to_string(),
+            mode: CollabConnectionMode::Localhost,
+            workspace_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        },
+        Arc::clone(&cb) as Arc<dyn CollabHostCallbacks>,
+    )
+    .await
+    .expect("start host");
+    host.share_file_from_rope("src/ok.ts", "export const ok = 1;\n", false)
+        .expect("share ok.ts");
+
+    let (guest, req) = CollabEncryptedClient::connect_and_request_join(
+        CollabGuestJoinConfig::from_invite_link(
+            host.invite_link(),
+            "RwGuest",
+            "fp-rw-audit",
+            ParticipantRole::ReadWrite,
+            None,
+            None,
+        )
+        .expect("parse invite"),
+        Arc::new(DefaultGuestCallbacks),
+    )
+    .await
+    .expect("join guest");
+    let participant = host
+        .approve_guest(&req, ParticipantRole::ReadWrite, None)
+        .expect("approve rw guest");
+    assert!(wait_until(Duration::from_secs(3), || guest.participant().is_some()).await);
+
+    // [H-2]: Every protected IDE config / ignore / URI / encoded path MUST be rejected across all ops!
+    let blocked_paths = [
+        ".dc/tasks.json",
+        ".dc/mcp.json",
+        ".dev-commander/settings.json",
+        ".dcaiignore",
+        ".aiignore",
+        ".dccollabignore",
+        "sub/.dc/tasks.json",
+        "SUB/.DC/TASKS.JSON",
+        "file:///etc/passwd",
+        "%2e%2e/.env",
+    ];
+    for p in blocked_paths {
+        assert!(
+            guest.request_open_file(p).await.is_err(),
+            "OpenFileRequest must reject '{p}'"
+        );
+        guest
+            .send_raw_ops(
+                p,
+                vec![CrdtOp::Insert {
+                    id: OpId {
+                        clock: 1,
+                        site: participant.site_id,
+                    },
+                    after: None,
+                    ch: '!',
+                }],
+            )
+            .expect("send raw op");
+        assert!(
+            guest.request_save_file(p).await.is_err(),
+            "RequestSave must reject '{p}'"
+        );
+        assert!(
+            guest.request_rename_file("src/ok.ts", p).await.is_err(),
+            "RequestRename target must reject '{p}'"
+        );
+        assert!(
+            guest
+                .request_rename_file(p, "src/renamed.ts")
+                .await
+                .is_err(),
+            "RequestRename source must reject '{p}'"
+        );
+    }
+    let listed = guest.request_list_files().await.expect("list files");
+    assert!(listed.contains(&"src/ok.ts".to_string()));
+    for p in [
+        ".dc/tasks.json",
+        ".dc/mcp.json",
+        ".dev-commander/settings.json",
+        ".dcaiignore",
+        ".aiignore",
+        "sub/.dc/tasks.json",
+    ] {
+        assert!(!listed.contains(&p.to_string()), "List must hide '{p}'");
+    }
+
+    // [H-3]: Non-loopback `ws://` rejected at URL validator, invite link, host start, and guest join!
+    assert!(dc_collab::validate_collab_ws_url("ws://relay.example.com:8443").is_err());
+    assert!(dc_collab::validate_collab_ws_url("wss://relay.example.com:8443").is_ok());
+    assert!(dc_collab::validate_collab_ws_url("ws://127.0.0.1:8787").is_ok());
+    assert!(dc_collab::validate_collab_ws_url("ws://localhost:8787").is_ok());
+    assert!(dc_collab::validate_collab_ws_url("ws://[::1]:8787").is_ok());
+
+    let bad_invite = format!(
+        "dc-collab://join?mode=relay&relay=ws%3A%2F%2Frelay.example.com%3A8443&room=r1#t=tok&k={}",
+        dc_collab::RoomKey::generate().expect("key").to_base64url()
+    );
+    assert!(CollabInviteLink::parse_uri(&bad_invite).is_err());
+    assert!(
+        CollabGuestJoinConfig::from_invite_link(
+            &bad_invite,
+            "G",
+            "fp",
+            ParticipantRole::ReadOnly,
+            Some("secret-auth".to_string()),
+            None,
+        )
+        .is_err()
+    );
+    assert!(
+        CollabEncryptedHost::start(
+            CollabHostStartConfig {
+                host_name: "BadRelay".to_string(),
+                mode: CollabConnectionMode::Relay,
+                relay_url: Some("ws://relay.example.com:8443".to_string()),
+                relay_auth_token: Some("must-not-leak".to_string()),
+                ..Default::default()
+            },
+            Arc::new(DefaultHostCallbacks),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        CollabEncryptedHost::start(
+            CollabHostStartConfig {
+                host_name: "BadLan".to_string(),
+                mode: CollabConnectionMode::Lan,
+                bind_interface: Some("192.168.1.42".to_string()),
+                enable_ephemeral_lan_tls: false,
+                ..Default::default()
+            },
+            Arc::new(DefaultHostCallbacks),
+        )
+        .await
+        .is_err()
+    );
+
+    // [M-1]: Multi-assignment redaction & absolute/Windows path filtering in agent transcripts!
+    let multi_line = dc_collab::sanitize_collab_stream_output(
+        "env=prod API_KEY=super_secret_val\nhost=db DB_PASS=hunter2 user=app\n",
+    );
+    assert!(multi_line.contains("env=prod"));
+    assert!(multi_line.contains("host=db"));
+    assert!(multi_line.contains("user=app"));
+    assert!(!multi_line.contains("super_secret_val"));
+    assert!(!multi_line.contains("hunter2"));
+
+    let guard = dc_collab::CollabPathGuard::from_workspace_root(dir.path().to_path_buf(), &[]);
+    let abs_private = format!("{}/private/secret.txt", dir.path().display());
+    let sanitized_transcript = dc_collab::sanitize_agent_transcript(
+        &guard,
+        vec![
+            CollabSharedAgentTranscriptItem {
+                id: "t1".to_string(),
+                kind: "tool".to_string(),
+                text: "Read /repo/.env and found secrets".to_string(),
+                timestamp_ms: 1,
+            },
+            CollabSharedAgentTranscriptItem {
+                id: "t2".to_string(),
+                kind: "tool".to_string(),
+                text: format!("Inspecting {abs_private}:12"),
+                timestamp_ms: 2,
+            },
+            CollabSharedAgentTranscriptItem {
+                id: "t3".to_string(),
+                kind: "tool".to_string(),
+                text: "Loaded C:\\repo\\.dc\\mcp.json".to_string(),
+                timestamp_ms: 3,
+            },
+            CollabSharedAgentTranscriptItem {
+                id: "t4".to_string(),
+                kind: "assistant".to_string(),
+                text: "Edited src/ok.ts cleanly".to_string(),
+                timestamp_ms: 4,
+            },
+        ],
+    );
+    assert!(sanitized_transcript[0].text.contains("[Content redacted"));
+    assert!(sanitized_transcript[1].text.contains("[Content redacted"));
+    assert!(sanitized_transcript[2].text.contains("[Content redacted"));
+    assert_eq!(sanitized_transcript[3].text, "Edited src/ok.ts cleanly");
+
+    // [M-2]: Per-(participant_id, terminal_id) write permission enforcement!
+    host.share_terminal("term-A", "Shell A", true)
+        .expect("share term A");
+    host.share_terminal("term-B", "Shell B", true)
+        .expect("share term B");
+    // Read-only by default on both A and B.
+    assert!(
+        guest
+            .send_terminal_write("term-A", "echo a\n")
+            .await
+            .is_err()
+    );
+    assert!(
+        guest
+            .send_terminal_write("term-B", "echo b\n")
+            .await
+            .is_err()
+    );
+
+    // Grant write access ONLY on term-A -> term-A succeeds, term-B STILL rejected!
+    host.set_terminal_write_access(&participant.id, "term-A", true)
+        .expect("grant term A only");
+    guest
+        .send_terminal_write("term-A", "echo allowed-a\n")
+        .await
+        .expect("term-A write must succeed");
+    assert!(
+        guest
+            .send_terminal_write("term-B", "echo blocked-b\n")
+            .await
+            .is_err(),
+        "term-B must remain read-only when only term-A was granted"
+    );
+
+    // Revoke term-A -> immediately blocked again!
+    host.set_terminal_write_access(&participant.id, "term-A", false)
+        .expect("revoke term A");
+    assert!(
+        guest
+            .send_terminal_write("term-A", "echo blocked-a\n")
+            .await
+            .is_err()
+    );
+
+    guest.disconnect();
+    host.shutdown();
+}

@@ -50,6 +50,9 @@ pub struct CollabSharedTerminalInfo {
     pub shared: bool,
     /// Always `true` by default; individual guests only gain write access when explicitly granted by host.
     pub read_only_by_default: bool,
+    /// Participant IDs explicitly granted write access for this specific terminal session.
+    #[serde(default)]
+    pub writable_participant_ids: Vec<String>,
 }
 
 /// Sanitized read-only diff file from a shared Prompt-015 Agent Session.
@@ -111,6 +114,8 @@ pub enum CollabWireV2 {
     },
     JoinApproved {
         participant: CollabParticipant,
+        #[serde(default)]
+        resume_token: String,
         snapshot: CollabSessionSnapshot,
         shared_files: Vec<CollabSharedFileInfo>,
         documents: BTreeMap<String, Vec<CrdtOp>>,
@@ -122,7 +127,10 @@ pub enum CollabWireV2 {
     },
     /// Reconnect catch-up request from a previously approved guest with offline-buffered ops.
     ResumeSession {
+        #[serde(default)]
         invite_token: String,
+        #[serde(default)]
+        resume_token: String,
         participant_id: String,
         guest_name: String,
         fingerprint: String,
@@ -133,6 +141,10 @@ pub enum CollabWireV2 {
         snapshot: CollabSessionSnapshot,
         shared_files: Vec<CollabSharedFileInfo>,
         documents: BTreeMap<String, Vec<CrdtOp>>,
+        #[serde(default)]
+        shared_terminals: Vec<CollabSharedTerminalInfo>,
+        #[serde(default)]
+        shared_agents: Vec<CollabSharedAgentSession>,
     },
     SubmitOps {
         file_path: String,

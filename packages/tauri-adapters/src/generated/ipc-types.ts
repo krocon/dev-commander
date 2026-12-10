@@ -1788,6 +1788,10 @@ export interface CollabSharedTerminalInfo {
    * Always `true` by default; individual guests only gain write access when explicitly granted by host.
    */
   readOnlyByDefault: boolean;
+  /**
+   * Participant IDs explicitly granted write access for this specific terminal session.
+   */
+  writableParticipantIds: string[];
 }
 
 export interface ColumnSchema {

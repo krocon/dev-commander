@@ -194,7 +194,7 @@ pub async fn rename_fs_entry(
             change_type: dc_lsp::FileChangeType::Created,
         },
     ]);
-    crate::collab_hooks::on_host_fs_renamed(&lsp_src, &lsp_dst, &state);
+    crate::collab_hooks::on_host_fs_renamed(&lsp_src, &lsp_dst, &state).await;
     Ok(())
 }
 
@@ -637,7 +637,7 @@ pub async fn move_fs_entry(
             change_type: dc_lsp::FileChangeType::Created,
         },
     ]);
-    crate::collab_hooks::on_host_fs_renamed(&lsp_src, &lsp_dst, &state);
+    crate::collab_hooks::on_host_fs_renamed(&lsp_src, &lsp_dst, &state).await;
     Ok(())
 }
 

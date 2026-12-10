@@ -1107,7 +1107,7 @@ pub async fn editor_open_file(
         summary.id.clone(),
         true,
     );
-    crate::collab_hooks::on_editor_opened_for_collab(&summary.id, &state);
+    crate::collab_hooks::on_editor_opened_for_collab(&summary.id, &state).await;
 
     // Auto-start primary + supplementary language servers ONLY when workspace is trusted and LSP sync is active.
     if should_auto_start_lsp {
@@ -1188,7 +1188,7 @@ pub async fn editor_create_buffer(
         summary.id.clone(),
         true,
     );
-    crate::collab_hooks::on_editor_opened_for_collab(&summary.id, &state);
+    crate::collab_hooks::on_editor_opened_for_collab(&summary.id, &state).await;
     Ok(summary)
 }
 
@@ -1243,6 +1243,7 @@ pub async fn editor_reload_buffer(
     let derived_hub = Arc::clone(&state.derived_hub);
     let titles = Arc::clone(&state.editor_titles);
     let lsp = Arc::clone(&state.lsp);
+    let collab = Arc::clone(&state.collab_registry);
     let buf_id_for_sched = buffer_id.clone();
 
     let summary = tokio::task::spawn_blocking(move || {
@@ -1268,6 +1269,7 @@ pub async fn editor_reload_buffer(
                 session.reopen_with_encoding(enc)?;
             }
             sync_session_open_to_lsp(session, &lsp);
+            crate::collab_hooks::on_host_reloaded_buffer(&buffer_id, session, &collab);
             Ok(summarize_session(&buffer_id, &title, session))
         })
     })
@@ -1395,7 +1397,7 @@ pub async fn editor_save_file(
     .await
     .map_err(join_err)??;
     if let Some(ref p) = summary.path {
-        crate::collab_hooks::on_host_saved_file(Path::new(p), &state);
+        crate::collab_hooks::on_host_saved_file(Path::new(p), &state).await;
     }
     Ok(summary)
 }
