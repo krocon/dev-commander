@@ -105,6 +105,10 @@ export class BrowserExtensionHostFake implements ExtensionHostBackendApi {
       existing.delete(extensionId);
     }
     this.disabledByWorkspace[workspaceRoot] = [...existing];
+    this.snapshot = {
+      ...this.snapshot,
+      disabledForActiveWorkspace: [...existing],
+    };
     return {
       schemaVersion: 2,
       activeProfileId: 'default',
@@ -115,8 +119,12 @@ export class BrowserExtensionHostFake implements ExtensionHostBackendApi {
     };
   }
 
-  async getHostSnapshot(): Promise<ExtensionHostSnapshot> {
-    return this.snapshot;
+  async getHostSnapshot(workspaceRoot?: string | null): Promise<ExtensionHostSnapshot> {
+    const disabled = workspaceRoot ? (this.disabledByWorkspace[workspaceRoot] ?? []) : [];
+    return {
+      ...this.snapshot,
+      disabledForActiveWorkspace: [...disabled],
+    };
   }
 
   async activateEvent(): Promise<ExtensionHostSnapshot> {

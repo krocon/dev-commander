@@ -186,4 +186,162 @@ describe('ExtensionHostService (Prompt 027)', () => {
     );
     expect(service.pendingInstallApproval()).toBeNull();
   });
+
+  it('activates lazy onLanguage WASM extensions via hasWasmExtensions even when loadedExtensions is empty', async () => {
+    const hoverSpy = vi.fn(async () => [
+      {
+        extensionId: 'dev-commander.lazy-toml',
+        contentsMarkdown: 'Lazy TOML hover',
+        range: null,
+      },
+    ]);
+    const fake = new BrowserExtensionHostFake();
+    const backend: ExtensionHostBackendApi = {
+      ...fake,
+      getHostSnapshot: async () => ({
+        ...EMPTY_EXTENSION_HOST_SNAPSHOT,
+        restrictedMode: false,
+        hasInstalledWasmExtensions: true,
+        loadedExtensions: [],
+      }),
+      activateEvent: async () => ({
+        ...EMPTY_EXTENSION_HOST_SNAPSHOT,
+        restrictedMode: false,
+        hasInstalledWasmExtensions: true,
+        loadedExtensions: [],
+      }),
+      provideHover: hoverSpy,
+      installUnified: fake.installUnified.bind(fake),
+      setWorkspaceDisabled: fake.setWorkspaceDisabled.bind(fake),
+      executeCommand: fake.executeCommand.bind(fake),
+      analyzeDocument: fake.analyzeDocument.bind(fake),
+      provideCompletions: fake.provideCompletions.bind(fake),
+      provideCodeActions: fake.provideCodeActions.bind(fake),
+      handleChatSlashCommand: fake.handleChatSlashCommand.bind(fake),
+      resolveChatContext: fake.resolveChatContext.bind(fake),
+      downloadVerifiedBinary: fake.downloadVerifiedBinary.bind(fake),
+      listRegistrySources: fake.listRegistrySources.bind(fake),
+      saveRegistrySources: fake.saveRegistrySources.bind(fake),
+      fetchStaticRegistryIndex: fake.fetchStaticRegistryIndex.bind(fake),
+      installFromStaticRegistry: fake.installFromStaticRegistry.bind(fake),
+      getWorkspaceRecommendations: fake.getWorkspaceRecommendations.bind(fake),
+      auditVsixPath: fake.auditVsixPath.bind(fake),
+    };
+
+    TestBed.configureTestingModule({
+      providers: [{ provide: EXTENSION_HOST_BACKEND_API, useValue: backend }],
+    });
+    const service = TestBed.inject(ExtensionHostService);
+    await service.syncWorkspaceContext('/workspace/trusted', true);
+
+    expect(service.loadedExtensions()).toHaveLength(0);
+    expect(service.hasWasmExtensions()).toBe(true);
+
+    const hovers = await service.provideHover(
+      { filePath: 'Cargo.toml', languageId: 'toml', text: '[package]' },
+      { line: 1, column: 2 },
+    );
+    expect(hoverSpy).toHaveBeenCalledTimes(1);
+    expect(hovers[0]?.contentsMarkdown).toBe('Lazy TOML hover');
+  });
+
+  it('forwards proposedEdits from executeCommand and handleChatSlashCommand to the edits applier', async () => {
+    const sampleEdit = {
+      filePath: 'src/app.rs',
+      range: { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } },
+      newText: '// DONE',
+    };
+    const fake = new BrowserExtensionHostFake();
+    const backend: ExtensionHostBackendApi = {
+      ...fake,
+      getHostSnapshot: async () => makeActiveSnapshot(),
+      activateEvent: async () => makeActiveSnapshot(),
+      executeCommand: async () => ({
+        ok: true,
+        message: 'Applied fix',
+        proposedEdits: [sampleEdit],
+      }),
+      handleChatSlashCommand: async () => ({
+        extensionId: 'dev-commander.reference-todo-linter',
+        markdown: 'Proposed 1 edit',
+        proposedEdits: [sampleEdit],
+      }),
+      installUnified: fake.installUnified.bind(fake),
+      setWorkspaceDisabled: fake.setWorkspaceDisabled.bind(fake),
+      analyzeDocument: fake.analyzeDocument.bind(fake),
+      provideCompletions: fake.provideCompletions.bind(fake),
+      provideHover: fake.provideHover.bind(fake),
+      provideCodeActions: fake.provideCodeActions.bind(fake),
+      resolveChatContext: fake.resolveChatContext.bind(fake),
+      downloadVerifiedBinary: fake.downloadVerifiedBinary.bind(fake),
+      listRegistrySources: fake.listRegistrySources.bind(fake),
+      saveRegistrySources: fake.saveRegistrySources.bind(fake),
+      fetchStaticRegistryIndex: fake.fetchStaticRegistryIndex.bind(fake),
+      installFromStaticRegistry: fake.installFromStaticRegistry.bind(fake),
+      getWorkspaceRecommendations: fake.getWorkspaceRecommendations.bind(fake),
+      auditVsixPath: fake.auditVsixPath.bind(fake),
+    };
+
+    TestBed.configureTestingModule({
+      providers: [{ provide: EXTENSION_HOST_BACKEND_API, useValue: backend }],
+    });
+    const service = TestBed.inject(ExtensionHostService);
+    const applier = vi.fn(async () => undefined);
+    service.setProposedEditsApplier(applier);
+    await service.syncWorkspaceContext('/workspace/trusted', true);
+
+    await service.executeCommand('referenceTodo.scanSummary');
+    await service.handleChatSlashCommand('todo-audit', 'fix');
+
+    expect(applier).toHaveBeenCalledTimes(2);
+    expect(applier).toHaveBeenNthCalledWith(1, 'Applied fix', [sampleEdit]);
+    expect(applier).toHaveBeenNthCalledWith(2, '/todo-audit', [sampleEdit]);
+  });
+
+  it('surfaces VSIX audit errors and supports project disable -> re-enable lifecycle via snapshot', async () => {
+    const fake = new BrowserExtensionHostFake();
+    const backend: ExtensionHostBackendApi = {
+      ...fake,
+      getHostSnapshot: fake.getHostSnapshot.bind(fake),
+      activateEvent: fake.activateEvent.bind(fake),
+      setWorkspaceDisabled: fake.setWorkspaceDisabled.bind(fake),
+      installUnified: fake.installUnified.bind(fake),
+      executeCommand: fake.executeCommand.bind(fake),
+      analyzeDocument: fake.analyzeDocument.bind(fake),
+      provideCompletions: fake.provideCompletions.bind(fake),
+      provideHover: fake.provideHover.bind(fake),
+      provideCodeActions: fake.provideCodeActions.bind(fake),
+      handleChatSlashCommand: fake.handleChatSlashCommand.bind(fake),
+      resolveChatContext: fake.resolveChatContext.bind(fake),
+      downloadVerifiedBinary: fake.downloadVerifiedBinary.bind(fake),
+      listRegistrySources: fake.listRegistrySources.bind(fake),
+      saveRegistrySources: fake.saveRegistrySources.bind(fake),
+      fetchStaticRegistryIndex: fake.fetchStaticRegistryIndex.bind(fake),
+      installFromStaticRegistry: fake.installFromStaticRegistry.bind(fake),
+      getWorkspaceRecommendations: fake.getWorkspaceRecommendations.bind(fake),
+      auditVsixPath: async () => {
+        throw new Error('VSIX package directory not found');
+      },
+    };
+
+    TestBed.configureTestingModule({
+      providers: [{ provide: EXTENSION_HOST_BACKEND_API, useValue: backend }],
+    });
+    const service = TestBed.inject(ExtensionHostService);
+    await service.syncWorkspaceContext('/workspace/trusted', true);
+
+    const res = await service.auditVsix('acme.missing-vsix');
+    expect(res).toBeNull();
+    expect(service.vsixAuditErrors().get('acme.missing-vsix')).toContain(
+      'VSIX package directory not found',
+    );
+
+    await service.setWorkspaceDisabled('dev-commander.reference-todo-linter', true);
+    expect(service.disabledForActiveWorkspace()).toContain('dev-commander.reference-todo-linter');
+
+    await service.setWorkspaceDisabled('dev-commander.reference-todo-linter', false);
+    expect(service.disabledForActiveWorkspace()).not.toContain(
+      'dev-commander.reference-todo-linter',
+    );
+  });
 });

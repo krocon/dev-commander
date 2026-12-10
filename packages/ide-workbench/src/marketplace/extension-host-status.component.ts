@@ -107,6 +107,37 @@ import { ExtensionsService } from '../extensions/extensions.service';
         }
       </section>
 
+      @if (host.disabledForActiveWorkspace().length > 0) {
+        <section class="card" aria-label="Extensions Disabled for This Project">
+          <div class="card-head">
+            <h3 class="card-title">
+              Disabled for This Project ({{ host.disabledForActiveWorkspace().length }})
+            </h3>
+            <span class="meta-pill">Project Override</span>
+          </div>
+          <div class="list-stack">
+            @for (extId of host.disabledForActiveWorkspace(); track extId) {
+              <div class="item-row" [attr.data-disabled-ext-id]="extId">
+                <div class="item-main">
+                  <span class="item-title mono">{{ extId }}</span>
+                  <span class="muted small">Disabled specifically for the active workspace</span>
+                </div>
+                <div class="item-actions">
+                  <button
+                    type="button"
+                    class="btn-primary-sm"
+                    [disabled]="host.busy() || !host.workspaceRoot() || host.restrictedMode()"
+                    (click)="enableForProject(extId)"
+                  >
+                    Enable for Project
+                  </button>
+                </div>
+              </div>
+            }
+          </div>
+        </section>
+      }
+
       <section class="card" aria-label="Live Extension Commands and Contributions">
         <h3 class="card-title">
           Live Contributions ({{ host.commands().length }} commands ·
@@ -417,6 +448,16 @@ export class ExtensionHostStatusComponent {
         this.inspectError.set('Unable to read dc-extension.toml / dc-extension.json at path.');
         return;
       }
+      if (!preview.valid) {
+        const details = preview.issues
+          .map((i) => i.message)
+          .filter(Boolean)
+          .join('; ');
+        this.inspectError.set(
+          details || 'Invalid extension manifest or unsupported .dc-ext archive.',
+        );
+        return;
+      }
       const m = preview.manifest;
       const summary: string[] = [];
       if (m.contributes.commands.length > 0)
@@ -460,6 +501,10 @@ export class ExtensionHostStatusComponent {
 
   protected async disableForProject(extensionId: string): Promise<void> {
     await this.host.setWorkspaceDisabled(extensionId, true);
+  }
+
+  protected async enableForProject(extensionId: string): Promise<void> {
+    await this.host.setWorkspaceDisabled(extensionId, false);
   }
 
   protected async uninstallExtension(extensionId: string): Promise<void> {

@@ -392,7 +392,9 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
 
     let isIncomplete = false;
     const extItems =
-      this.extensionHost && filePath && this.extensionHost.loadedExtensions().length > 0
+      this.extensionHost &&
+      filePath &&
+      (this.extensionHost.hasWasmExtensions?.() ?? this.extensionHost.loadedExtensions().length > 0)
         ? await (
             await import('./extension-intelligence.lazy')
           ).collectExtensionCompletions(this.extensionHost, text, language, pos, filePath)
@@ -634,7 +636,11 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         // Fall back gracefully when server is unavailable.
       }
     }
-    if (this.extensionHost && filePath && this.extensionHost.loadedExtensions().length > 0) {
+    if (
+      this.extensionHost &&
+      filePath &&
+      (this.extensionHost.hasWasmExtensions?.() ?? this.extensionHost.loadedExtensions().length > 0)
+    ) {
       const extHover = await (
         await import('./extension-intelligence.lazy')
       ).collectExtensionHover(this.extensionHost, text, language, pos, filePath);
@@ -680,7 +686,9 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
   ): Promise<readonly EditorCodeActionItem[]> {
     const base = await this.fallback.provideCodeActions(text, language, pos);
     const extActions =
-      this.extensionHost && filePath && this.extensionHost.loadedExtensions().length > 0
+      this.extensionHost &&
+      filePath &&
+      (this.extensionHost.hasWasmExtensions?.() ?? this.extensionHost.loadedExtensions().length > 0)
         ? await (
             await import('./extension-intelligence.lazy')
           ).collectExtensionCodeActions(this.extensionHost, text, language, pos, filePath)

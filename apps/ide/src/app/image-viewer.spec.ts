@@ -187,6 +187,7 @@ describe('Image Viewer & Binary Image Protection', () => {
 
     await editor.openFileAt('/proj/public/favicon.png');
     fixture.detectChanges();
+    await fixture.whenStable();
     await new Promise((resolve) => setTimeout(resolve, 0));
     fixture.detectChanges();
 
@@ -282,6 +283,7 @@ describe('Image Viewer & Binary Image Protection', () => {
     const docSymSpy = vi.spyOn(app.wb.lspService, 'requestDocumentSymbols');
     await editor?.openFileAt('/workspace/public/favicon.png');
     fixture.detectChanges();
+    await fixture.whenStable();
     await new Promise((resolve) => setTimeout(resolve, 0));
     fixture.detectChanges();
 

@@ -10,6 +10,15 @@ import {
   extractHoverSymbol,
 } from './extension-intelligence.helper';
 
+function canInvokeExtensionHost(extHost: ExtensionIntelligenceHost | null): boolean {
+  if (!extHost) {
+    return false;
+  }
+  return extHost.hasWasmExtensions
+    ? extHost.hasWasmExtensions()
+    : extHost.loadedExtensions().length > 0;
+}
+
 export async function collectExtensionCompletions(
   extHost: ExtensionIntelligenceHost | null,
   text: string,
@@ -17,7 +26,7 @@ export async function collectExtensionCompletions(
   pos: EditorPosition,
   filePath?: string,
 ): Promise<readonly EditorCompletionItem[]> {
-  if (!extHost || !filePath || extHost.loadedExtensions().length === 0) {
+  if (!extHost || !filePath || !canInvokeExtensionHost(extHost)) {
     return [];
   }
   const items = await extHost.provideCompletions(
@@ -40,7 +49,7 @@ export async function collectExtensionHover(
   pos: EditorPosition,
   filePath?: string,
 ): Promise<EditorHoverCard | null> {
-  if (!extHost || !filePath || extHost.loadedExtensions().length === 0) {
+  if (!extHost || !filePath || !canInvokeExtensionHost(extHost)) {
     return null;
   }
   const hovers = await extHost.provideHover(
@@ -67,7 +76,7 @@ export async function collectExtensionCodeActions(
   pos: EditorPosition,
   filePath?: string,
 ): Promise<readonly EditorCodeActionItem[]> {
-  if (!extHost || !filePath || extHost.loadedExtensions().length === 0) {
+  if (!extHost || !filePath || !canInvokeExtensionHost(extHost)) {
     return [];
   }
   const actions = await extHost.provideCodeActions(

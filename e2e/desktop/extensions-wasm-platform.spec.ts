@@ -359,6 +359,50 @@ test.describe('Prompt 027: Extension Platform, WIT v1 WASM Host & Restricted Mod
       );
       expect(executedFromPalette).toBe(true);
 
+      // Verify project-scoped Disable -> "Disabled for This Project" -> Re-Enable UI flow (MITTEL-3).
+      const disabledClicked = await trustedApp.waitFor<boolean>(
+        `
+        const row = document.querySelector('[data-ext-id="dev-commander.reference-todo-linter"]');
+        if (!row) return false;
+        const btn = Array.from(row.querySelectorAll('button')).find(
+          (b) => (b.textContent || '').trim() === 'Disable for Project',
+        );
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+        `,
+        {},
+        10_000,
+        200,
+      );
+      expect(disabledClicked).toBe(true);
+
+      const reEnabledClicked = await trustedApp.waitFor<boolean>(
+        `
+        const row = document.querySelector('[data-disabled-ext-id="dev-commander.reference-todo-linter"]');
+        if (!row) return false;
+        const btn = Array.from(row.querySelectorAll('button')).find(
+          (b) => (b.textContent || '').trim() === 'Enable for Project',
+        );
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+        `,
+        {},
+        10_000,
+        200,
+      );
+      expect(reEnabledClicked).toBe(true);
+
+      // Confirm extension re-activated after "Enable for Project".
+      const reActivated = await trustedApp.waitFor<boolean>(
+        `return Boolean(document.querySelector('[data-ext-id="dev-commander.reference-todo-linter"]'));`,
+        {},
+        15_000,
+        200,
+      );
+      expect(reActivated).toBe(true);
+
       // Click Uninstall button in the WASM Host panel for reference-todo-linter.
       const uninstalledClicked = await trustedApp.waitFor<boolean>(
         `

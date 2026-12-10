@@ -21,6 +21,7 @@ import type {
   ExtensionDocumentSnapshot,
   ExtensionHostService,
   ExtensionPositionDto,
+  ExtensionTextEditDto,
   HttpClientService,
   IdeMcpServerStatus,
   InlineCompletionMode,
@@ -165,6 +166,7 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
     });
     this.registry.onRegister<ExtensionHostService>('extensionHost', (svc) => {
       if (this.pendingExtDocProvider) svc.setActiveDocumentProvider(this.pendingExtDocProvider);
+      if (this.pendingExtEditsApplier) svc.setProposedEditsApplier(this.pendingExtEditsApplier);
       this.extensionHostRef.set(svc);
     });
   }
@@ -172,6 +174,8 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
   private pendingExtDocProvider:
     (() => ExtensionDocumentSnapshot | null | Promise<ExtensionDocumentSnapshot | null>) | null =
     null;
+  private pendingExtEditsApplier:
+    ((label: string, edits: readonly ExtensionTextEditDto[]) => Promise<void> | void) | null = null;
 
   private readonly loadExtensionHost = (): Promise<ExtensionHostService> =>
     this.loadService('extensionHost', this.extensionHostRef, () =>
@@ -219,7 +223,13 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
       ref.set(existing);
       return existing;
     }
-    const token = await importer();
+    let token: ProviderToken<T>;
+    try {
+      token = await importer();
+    } catch (err) {
+      if (this.destroyed) return null as never;
+      throw err;
+    }
     if (this.destroyed) return null as never;
     const svc = this.envInjector.get(token);
     afterLoad?.(svc);
@@ -553,6 +563,9 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
     loadedExtensions: computed(
       () => this.getLoaded('extensionHost', this.extensionHostRef)?.loadedExtensions() ?? [],
     ),
+    hasWasmExtensions: computed(
+      () => this.getLoaded('extensionHost', this.extensionHostRef)?.hasWasmExtensions() ?? false,
+    ),
     restrictedMode: computed(
       () => this.getLoaded('extensionHost', this.extensionHostRef)?.restrictedMode() ?? true,
     ),
@@ -567,8 +580,18 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
       this.pendingExtDocProvider = provider;
       this.getLoaded('extensionHost', this.extensionHostRef)?.setActiveDocumentProvider(provider);
     },
+    setProposedEditsApplier: (
+      applier:
+        ((label: string, edits: readonly ExtensionTextEditDto[]) => Promise<void> | void) | null,
+    ): void => {
+      this.pendingExtEditsApplier = applier;
+      this.getLoaded('extensionHost', this.extensionHostRef)?.setProposedEditsApplier(applier);
+    },
     syncWorkspaceContext: async (workspaceRoot: string | null, trusted: boolean): Promise<void> => {
-      if (!trusted && !this.getLoaded('extensionHost', this.extensionHostRef)) {
+      if (
+        (!trusted || !workspaceRoot || !isDesktopRuntime()) &&
+        !this.getLoaded('extensionHost', this.extensionHostRef)
+      ) {
         return;
       }
       const svc = await this.loadExtensionHost();

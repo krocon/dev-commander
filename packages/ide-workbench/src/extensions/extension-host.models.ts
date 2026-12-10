@@ -131,6 +131,8 @@ export interface ExtensionRuntimeStatusDto {
 
 export interface ExtensionHostSnapshot {
   readonly restrictedMode: boolean;
+  readonly hasInstalledWasmExtensions?: boolean;
+  readonly disabledForActiveWorkspace?: readonly string[];
   readonly loadedExtensions: readonly ExtensionRuntimeStatusDto[];
   readonly commands: readonly ExtensionRuntimeCommandDto[];
   readonly statusBarItems: readonly ExtensionStatusBarItemDto[];
@@ -237,6 +239,8 @@ export type PermissionRiskLevel = 'low' | 'elevated' | 'high';
 
 export const EMPTY_EXTENSION_HOST_SNAPSHOT: ExtensionHostSnapshot = {
   restrictedMode: true,
+  hasInstalledWasmExtensions: false,
+  disabledForActiveWorkspace: [],
   loadedExtensions: [],
   commands: [],
   statusBarItems: [],

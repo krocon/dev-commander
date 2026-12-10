@@ -43,6 +43,9 @@ import { ExtensionHostService } from '../extensions/extension-host.service';
           logic.
         </p>
       }
+      @if (auditError(); as err) {
+        <p class="vsix-error" role="alert">VSIX audit failed: {{ err }}</p>
+      }
     </section>
   `,
   styles: [
@@ -99,6 +102,11 @@ import { ExtensionHostService } from '../extensions/extension-host.service';
         font-weight: 600;
         color: var(--dc-warning);
       }
+      .vsix-error {
+        margin: 2px 0 0;
+        font-size: 11px;
+        color: var(--dc-danger);
+      }
     `,
   ],
 })
@@ -110,6 +118,9 @@ export class VsixCompatibilityBannerComponent {
 
   protected readonly auditReport = computed(
     () => this.host.vsixAudits().get(this.packageId()) ?? null,
+  );
+  protected readonly auditError = computed(
+    () => this.host.vsixAuditErrors().get(this.packageId()) ?? null,
   );
 
   protected async runAudit(): Promise<void> {

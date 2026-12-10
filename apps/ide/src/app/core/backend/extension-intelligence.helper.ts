@@ -9,6 +9,7 @@ import type { EditorPosition } from '@dev-commander/super-editor/core';
 
 export interface ExtensionIntelligenceHost {
   loadedExtensions(): readonly unknown[];
+  hasWasmExtensions?(): boolean;
   provideCompletions(
     doc: ExtensionDocumentSnapshot,
     pos: ExtensionPositionDto,

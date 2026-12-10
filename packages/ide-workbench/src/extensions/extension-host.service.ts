@@ -18,6 +18,7 @@ import {
   ExtensionHoverDto,
   ExtensionPositionDto,
   ExtensionRegistrySourceDto,
+  ExtensionTextEditDto,
   PendingExtensionInstallApproval,
   StaticRegistryIndex,
   UnifiedExtensionInstallResult,
@@ -45,23 +46,34 @@ export class ExtensionHostService {
   private readonly vsixAuditsSignal = signal<ReadonlyMap<string, VsixCompatibilityReport>>(
     new Map(),
   );
+  private readonly vsixAuditErrorsSignal = signal<ReadonlyMap<string, string>>(new Map());
   private readonly pendingInstallSignal = signal<PendingExtensionInstallApproval | null>(null);
   private readonly busySignal = signal(false);
   private readonly lastErrorSignal = signal<string | null>(null);
   private readonly lastCommandMessageSignal = signal<string | null>(null);
-  private readonly workspaceDisabledIdsSignal = signal<ReadonlySet<string>>(new Set());
 
   private readonly registeredDynamicActionIds = new Set<string>();
   private readonly seenNotificationKeys = new Set<string>();
   private activeDocumentProvider:
     (() => ExtensionDocumentSnapshot | null | Promise<ExtensionDocumentSnapshot | null>) | null =
     null;
+  private proposedEditsApplier:
+    ((label: string, edits: readonly ExtensionTextEditDto[]) => Promise<void> | void) | null = null;
   private onExtensionsChangedCallback: (() => Promise<void> | void) | null = null;
 
   readonly snapshot = this.snapshotSignal.asReadonly();
   readonly workspaceRoot = this.workspaceRootSignal.asReadonly();
   readonly restrictedMode = computed(() => this.snapshotSignal().restrictedMode);
   readonly loadedExtensions = computed(() => this.snapshotSignal().loadedExtensions);
+  readonly hasWasmExtensions = computed(
+    () =>
+      !this.restrictedMode() &&
+      (this.loadedExtensions().length > 0 ||
+        Boolean(this.snapshotSignal().hasInstalledWasmExtensions)),
+  );
+  readonly disabledForActiveWorkspace = computed(
+    () => this.snapshotSignal().disabledForActiveWorkspace ?? [],
+  );
   readonly commands = computed(() => this.snapshotSignal().commands);
   readonly statusBarItems = computed(() => this.snapshotSignal().statusBarItems);
   readonly diagnostics = computed(() => this.snapshotSignal().diagnostics);
@@ -74,11 +86,14 @@ export class ExtensionHostService {
   readonly staticIndex = this.staticIndexSignal.asReadonly();
   readonly workspaceRecommendations = this.recommendationsSignal.asReadonly();
   readonly vsixAudits = this.vsixAuditsSignal.asReadonly();
+  readonly vsixAuditErrors = this.vsixAuditErrorsSignal.asReadonly();
   readonly pendingInstallApproval = this.pendingInstallSignal.asReadonly();
   readonly busy = this.busySignal.asReadonly();
   readonly lastError = this.lastErrorSignal.asReadonly();
   readonly lastCommandMessage = this.lastCommandMessageSignal.asReadonly();
-  readonly workspaceDisabledIds = this.workspaceDisabledIdsSignal.asReadonly();
+  readonly workspaceDisabledIds = computed(
+    (): ReadonlySet<string> => new Set(this.disabledForActiveWorkspace()),
+  );
 
   constructor() {
     this.serviceRegistry?.register('extensionHost', this);
@@ -89,6 +104,13 @@ export class ExtensionHostService {
       (() => ExtensionDocumentSnapshot | null | Promise<ExtensionDocumentSnapshot | null>) | null,
   ): void {
     this.activeDocumentProvider = provider;
+  }
+
+  setProposedEditsApplier(
+    applier:
+      ((label: string, edits: readonly ExtensionTextEditDto[]) => Promise<void> | void) | null,
+  ): void {
+    this.proposedEditsApplier = applier;
   }
 
   setOnExtensionsChangedCallback(cb: (() => Promise<void> | void) | null): void {
@@ -159,6 +181,9 @@ export class ExtensionHostService {
       const res = await this.backend.executeCommand(commandId, argsJson ?? '{}', doc, ws, null);
       this.lastCommandMessageSignal.set(res.message);
       this.lastErrorSignal.set(null);
+      if (res.proposedEdits.length > 0 && this.proposedEditsApplier) {
+        await this.proposedEditsApplier(res.message || commandId, res.proposedEdits);
+      }
       await this.refreshSnapshot(ws);
       if (res.message) {
         this.toastService.show(res.message, {
@@ -198,11 +223,15 @@ export class ExtensionHostService {
     position: ExtensionPositionDto,
   ): Promise<readonly ExtensionCompletionDto[]> {
     const ws = this.workspaceRootSignal();
-    if (!ws || this.restrictedMode() || this.loadedExtensions().length === 0) {
+    if (!ws || !this.hasWasmExtensions()) {
       return [];
     }
     try {
-      return await this.backend.provideCompletions(doc, position, ws);
+      const items = await this.backend.provideCompletions(doc, position, ws);
+      if (this.loadedExtensions().length === 0 && items.length > 0) {
+        void this.refreshSnapshot(ws);
+      }
+      return items;
     } catch {
       return [];
     }
@@ -213,11 +242,15 @@ export class ExtensionHostService {
     position: ExtensionPositionDto,
   ): Promise<readonly ExtensionHoverDto[]> {
     const ws = this.workspaceRootSignal();
-    if (!ws || this.restrictedMode() || this.loadedExtensions().length === 0) {
+    if (!ws || !this.hasWasmExtensions()) {
       return [];
     }
     try {
-      return await this.backend.provideHover(doc, position, ws);
+      const hovers = await this.backend.provideHover(doc, position, ws);
+      if (this.loadedExtensions().length === 0 && hovers.length > 0) {
+        void this.refreshSnapshot(ws);
+      }
+      return hovers;
     } catch {
       return [];
     }
@@ -228,11 +261,15 @@ export class ExtensionHostService {
     line: number,
   ): Promise<readonly ExtensionCodeActionDto[]> {
     const ws = this.workspaceRootSignal();
-    if (!ws || this.restrictedMode() || this.loadedExtensions().length === 0) {
+    if (!ws || !this.hasWasmExtensions()) {
       return [];
     }
     try {
-      return await this.backend.provideCodeActions(doc, line, ws);
+      const actions = await this.backend.provideCodeActions(doc, line, ws);
+      if (this.loadedExtensions().length === 0 && actions.length > 0) {
+        void this.refreshSnapshot(ws);
+      }
+      return actions;
     } catch {
       return [];
     }
@@ -247,6 +284,9 @@ export class ExtensionHostService {
     const doc =
       activeDoc !== undefined ? activeDoc : ((await this.activeDocumentProvider?.()) ?? null);
     const response = await this.backend.handleChatSlashCommand(name, prompt, doc, ws, null);
+    if (response.proposedEdits.length > 0 && this.proposedEditsApplier) {
+      await this.proposedEditsApplier(`/${name}`, response.proposedEdits);
+    }
     await this.refreshSnapshot(ws);
     return response;
   }
@@ -346,10 +386,12 @@ export class ExtensionHostService {
     }
     this.busySignal.set(true);
     try {
-      const state = await this.backend.setWorkspaceDisabled(ws, extensionId, disabled);
-      const list = state.disabledByWorkspace?.[ws] ?? [];
-      this.workspaceDisabledIdsSignal.set(new Set(list));
-      await this.refreshSnapshot(ws);
+      await this.backend.setWorkspaceDisabled(ws, extensionId, disabled);
+      if (!disabled && !this.restrictedMode()) {
+        await this.activateEvent('onStartup', ws);
+      } else {
+        await this.refreshSnapshot(ws);
+      }
       await this.onExtensionsChangedCallback?.();
     } catch (err) {
       this.lastErrorSignal.set(this.formatError(err));
@@ -436,8 +478,21 @@ export class ExtensionHostService {
         next.set(packageId, report);
         return next;
       });
+      this.vsixAuditErrorsSignal.update((prev) => {
+        if (!prev.has(packageId)) return prev;
+        const next = new Map(prev);
+        next.delete(packageId);
+        return next;
+      });
       return report;
-    } catch {
+    } catch (err) {
+      const msg = this.formatError(err);
+      this.lastErrorSignal.set(msg);
+      this.vsixAuditErrorsSignal.update((prev) => {
+        const next = new Map(prev);
+        next.set(packageId, msg);
+        return next;
+      });
       return null;
     }
   }

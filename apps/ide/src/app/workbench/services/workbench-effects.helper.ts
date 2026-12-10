@@ -552,6 +552,11 @@ export function registerWorkbenchEffects(wb: WorkbenchHost): void {
   wb.extensionHostService.setActiveDocumentProvider(() =>
     import('./workbench-extension-host.lazy').then((m) => m.resolveWorkbenchActiveExtDoc(wb)),
   );
+  wb.extensionHostService.setProposedEditsApplier((label, edits) =>
+    import('./workbench-extension-host.lazy').then((m) =>
+      m.applyProposedExtensionEdits(wb, label, edits),
+    ),
+  );
   let lastExtHostTrustKey = '';
   effect(() => {
     const wsRoot = wb.computed.activeProjectRoot() || null;
@@ -559,22 +564,35 @@ export function registerWorkbenchEffects(wb: WorkbenchHost): void {
     const key = `${wsRoot ?? ''}|${restricted}`;
     if (key !== lastExtHostTrustKey) {
       lastExtHostTrustKey = key;
-      untracked(() => void wb.extensionHostService.syncWorkspaceContext(wsRoot, !restricted));
+      untracked(
+        () =>
+          void wb.extensionHostService
+            .syncWorkspaceContext(wsRoot, !restricted)
+            .catch(() => undefined),
+      );
     }
   });
   let lastAnalyzedExtFileKey = '';
+  let prevActiveDirty = false;
+  let extSaveEpoch = 0;
   effect(() => {
     const filePath = wb.computed.activeFileDisplayPath();
+    const hasWasm = wb.extensionHostService.hasWasmExtensions();
     const loadedCount = wb.extensionHostService.loadedExtensions().length;
-    if (!filePath || loadedCount === 0 || wb.securityService.restrictedMode()) return;
-    const key = `${filePath}|${loadedCount}`;
+    const isDirty = Boolean(wb.activeEditorBuffer()?.dirty);
+    if (prevActiveDirty && !isDirty) {
+      extSaveEpoch += 1;
+    }
+    prevActiveDirty = isDirty;
+    if (!filePath || !hasWasm || wb.securityService.restrictedMode()) return;
+    const key = `${filePath}|${loadedCount}|${extSaveEpoch}`;
     if (key !== lastAnalyzedExtFileKey) {
       lastAnalyzedExtFileKey = key;
       untracked(
         () =>
-          void import('./workbench-extension-host.lazy').then((m) =>
-            m.syncAndAnalyzeActiveExtDoc(wb),
-          ),
+          void import('./workbench-extension-host.lazy')
+            .then((m) => m.syncAndAnalyzeActiveExtDoc(wb))
+            .catch(() => undefined),
       );
     }
   });
