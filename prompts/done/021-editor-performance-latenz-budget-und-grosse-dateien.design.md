@@ -68,10 +68,10 @@ Gemessen ueber den echten Tauri-2-Desktop-Prozess mit `fetch('ipc://localhost/..
 
 | Metrik | Zielwert (Release) | Gate lokal (Debug-Binary) | Gate CI-Runner | Gate-Ort |
 |---|---:|---:|---:|---|
-| `keydown -> Frame` p95 (200 Z. TS) | `< 16 ms` | `< 28 ms` | `< 40 ms` | `e2e/desktop/editor-performance.spec.ts` |
-| `keydown -> Frame` p95 (20.000 Z. TS / 100 MB / 50 MB) | `< 33 ms` | `< 48 ms` | `< 60 ms` | `e2e/desktop/editor-performance.spec.ts` |
-| Rust-IPC `editor_apply_edit` p95 (200 Z. TS) | `< 10 ms` | `< 24 ms` | `< 32 ms` | `e2e/desktop/editor-performance.spec.ts` |
-| Rust-IPC `editor_apply_edit` p95 (20k / 100 MB / 50 MB) | `< 16 ms` | `< 38 ms` | `< 48 ms` | `e2e/desktop/editor-performance.spec.ts` |
+| `keydown -> Frame` p95 (200 Z. TS) | `< 16 ms` | `< 28 ms` | `< 84 ms` [1] | `e2e/desktop/editor-performance.spec.ts` |
+| `keydown -> Frame` p95 (20.000 Z. TS / 100 MB / 50 MB) | `< 33 ms` | `< 48 ms` | `< 144 ms` [1] | `e2e/desktop/editor-performance.spec.ts` |
+| Rust-IPC `editor_apply_edit` p95 (200 Z. TS) | `< 10 ms` | `< 24 ms` | `< 72 ms` [1] | `e2e/desktop/editor-performance.spec.ts` |
+| Rust-IPC `editor_apply_edit` p95 (20k / 100 MB / 50 MB) | `< 16 ms` | `< 38 ms` | `< 114 ms` [1] | `e2e/desktop/editor-performance.spec.ts` |
 | Editor-IPCs pro Tastendruck (Hot Path) | `<= 1.0` | `<= 1.0` (streng) | `<= 1.0` (streng) | Vitest + `e2e/desktop/editor-performance.spec.ts` |
 | `editor_get_text` beim Oeffnen & Tippen | `0` | `0` (streng) | `0` (streng) | Vitest + `e2e/desktop/editor-performance.spec.ts` |
 | 50-MB-Einzelzeile Frame-Payload ueber IPC | `< 16 KiB` | `< 16 KiB` (streng) | `< 16 KiB` (streng) | `crates/dc-editor-core/tests/perf_budget_gate.rs` + Desktop-E2E |
@@ -79,6 +79,8 @@ Gemessen ueber den echten Tauri-2-Desktop-Prozess mit `fetch('ipc://localhost/..
 | Rust Viewport-Frame (1M Zeilen / 50 MB Einzelzeile) | `< 5 ms` | `< 25 ms` | `< 25 ms` | `crates/dc-editor-core/tests/perf_budget_gate.rs` (`pnpm check`) |
 | Rust Edit+Frame (20k Z. TS, async Reparse) | `< 5 ms` | `< 25 ms` | `< 25 ms` | `crates/dc-editor-core/tests/perf_budget_gate.rs` (`pnpm check`) |
 | Parallele Suche in Buffer A blockiert Edit in Buffer B nicht | `< 20 ms` | `< 100 ms` | `< 100 ms` | `crates/dc-editor-core/tests/perf_budget_gate.rs` |
+
+> **[1] CI-Runner-Gate = lokales Gate x 3 (`CI_RUNNER_SLOWDOWN` in `e2e/desktop/editor-performance.spec.ts`, Stand 2026-12-10):** Die urspruenglichen CI-Werte (`< 40` / `< 60` / `< 32` / `< 48 ms`) waren ohne Runner-Messung als 1,25- bis 1,43-faches des lokalen Gates angesetzt. Der erste reale Lauf des Desktop-E2E-Jobs auf GitHub `ubuntu-latest` (Run `48634913125`, xvfb-Software-Rendering, WebKitGTK, Debug-Binary) mass in allen vier Szenarien Mediane, die 2,3- bis 4,0-mal ueber der M1-Max-Referenz liegen (DOM p50 `31 / 22 / 10 / 9 ms` gegen `11 / 9 / 4 / 3 ms`, IPC p50 `19 / 14 / 6 / 4 ms` gegen `8 / 6 / 2 / 1 ms`), bei p95 `64 / 61 / 16 / 16 ms` (DOM) und `43 / 34 / 9 / 9 ms` (IPC). Die 200-Zeilen-Werte dieses Laufs enthalten noch den dort aufgedeckten Auto-Popup-Volltext-Fehler (2x `editor_get_text` im Tipp-Fenster, behoben in `EditorCompletionService.triggerCompletions`). Die strukturellen Gates (`<= 1.0` Editor-IPCs/Taste, `0` `editor_get_text`, `< 16 KiB` Frame) bleiben auf jedem Runner streng; das lokale Gate auf der Referenzmaschine ist unveraendert.
 
 Das Rust-Perf-Budget-Gate (`crates/dc-editor-core/tests/perf_budget_gate.rs`) und die Engine-Konformitaets-Suite laufen standardmaessig (nicht `#[ignore]`) in `pnpm perf:gate`, `pnpm check` und `.github/workflows/ci.yml`. Das echte Desktop-E2E-Gate (`e2e/desktop/editor-performance.spec.ts`) laeuft in `pnpm test:e2e:desktop` und den CI-Desktop-E2E-Jobs.
 

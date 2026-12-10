@@ -473,16 +473,25 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
       // Budget gates (1:1 synchronized with prompts/021-*.design.md Section 2):
       // - Target on Release build: keydown -> DOM frame p95 < 16 ms normal, < 33 ms large.
       // - Desktop E2E runs against the unoptimized Rust debug binary (`opt-level = 0`) inside a
-      //   60 Hz WKWebView (16.67 ms VSync):
-      //   - Pure Rust IPC roundtrip p95: < 24 ms normal (CI < 32 ms), < 38 ms large (CI < 48 ms)
-      //   - Full keydown -> DOM frame p95: < 28 ms normal (CI < 40 ms), < 48 ms large (CI < 60 ms)
+      //   60 Hz WKWebView (16.67 ms VSync). Gates on the reference machine (Apple M1 Max):
+      //   - Pure Rust IPC roundtrip p95: < 24 ms normal, < 38 ms large
+      //   - Full keydown -> DOM frame p95: < 28 ms normal, < 48 ms large
       //   - Editor hot-path IPCs per keystroke: <= 1.0 (zero follow-up listBuffers/brackets/fullText IPCs)
       //   - Zero editor_get_text calls on open or typing across all 4 scenarios
+      // - Hosted CI runners scale the two latency gates by `CI_RUNNER_SLOWDOWN`; the structural
+      //   gates (IPC count, full-text calls, frame size, tiers) stay strict everywhere. The first
+      //   real hosted run (GitHub `ubuntu-latest`, run 48634913125: xvfb software rendering,
+      //   WebKitGTK) measured medians 2.3x-4.0x above the M1 Max reference in all four scenarios
+      //   (DOM p50 31/22/10/9 ms vs 11/9/4/3 ms, IPC p50 19/14/6/4 ms vs 8/6/2/1 ms). The former
+      //   CI gates (40/60/32/48 ms) assumed at most 1.43x and sat below that runner's own p95
+      //   (DOM 64/61 ms, IPC 43/34 ms).
       const isCi = Boolean(process.env['CI']);
-      const smallDomP95BudgetMs = isCi ? 40 : 28;
-      const largeDomP95BudgetMs = isCi ? 60 : 48;
-      const smallIpcP95BudgetMs = isCi ? 32 : 24;
-      const largeIpcP95BudgetMs = isCi ? 48 : 38;
+      const CI_RUNNER_SLOWDOWN = 3;
+      const latencyGateFactor = isCi ? CI_RUNNER_SLOWDOWN : 1;
+      const smallDomP95BudgetMs = 28 * latencyGateFactor;
+      const largeDomP95BudgetMs = 48 * latencyGateFactor;
+      const smallIpcP95BudgetMs = 24 * latencyGateFactor;
+      const largeIpcP95BudgetMs = 38 * latencyGateFactor;
 
       // Assertions — Scenario 1 (200-line TS)
       expect(small.tier).toBe('standard');
