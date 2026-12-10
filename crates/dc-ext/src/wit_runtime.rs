@@ -10,7 +10,8 @@
 //! - Full trap/crash isolation so a failing guest never impacts the host IDE.
 
 use crate::fs_sandbox::{
-    ExtensionFsScope, read_extension_fs_file, resolve_extension_fs_path, write_extension_fs_file,
+    ExtensionFsScope, read_extension_fs_file, validate_extension_text_edit_path,
+    write_extension_fs_file,
 };
 use crate::manifest_ext::{
     ExtensionChatContextProviderDto, ExtensionChatResponseDto, ExtensionChatSlashCommandDto,
@@ -22,13 +23,17 @@ use crate::manifest_ext::{
 use crate::models::ExtensionPermission;
 use crate::net_security::{ExtensionNetworkPolicy, GuardedHttpRequest, http_fetch_guarded};
 use crate::process_sandbox::{ExtensionProcessPolicy, run_extension_process_guarded};
+use crate::wit_policy::EPOCH_TICK_MS;
+pub use crate::wit_policy::{
+    ComponentExecutionPolicy, ComponentInvocationEffects, DEFAULT_WASM_FUEL,
+    DEFAULT_WASM_MEMORY_BYTES, DEFAULT_WASM_TIMEOUT_MS, MAX_WASM_FUEL, MAX_WASM_MEMORY_BYTES,
+    MAX_WASM_TIMEOUT_MS, SharedComponentEngine,
+};
 use dc_core::{DcError, DcErrorCode, DcResult};
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 use wasmtime::component::{Component, Linker};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap};
+use wasmtime::{Store, StoreLimits, StoreLimitsBuilder, Trap, UpdateDeadline};
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -38,125 +43,16 @@ wasmtime::component::bindgen!({
 use dev_commander::extension::host::Host as WitHost;
 use dev_commander::extension::types as wit_types;
 
-/// Default instruction fuel budget per WASM component invocation.
-pub const DEFAULT_WASM_FUEL: u64 = 2_000_000;
-/// Maximum allowed instruction fuel budget per invocation.
-pub const MAX_WASM_FUEL: u64 = 50_000_000;
-/// Default linear memory cap per extension invocation (16 MiB).
-pub const DEFAULT_WASM_MEMORY_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum linear memory cap per extension invocation (64 MiB).
-pub const MAX_WASM_MEMORY_BYTES: usize = 64 * 1024 * 1024;
-/// Default wall-clock execution limit per invocation (2 seconds).
-pub const DEFAULT_WASM_TIMEOUT_MS: u64 = 2_000;
-/// Maximum wall-clock execution limit per invocation (5 seconds).
-pub const MAX_WASM_TIMEOUT_MS: u64 = 5_000;
-
-const EPOCH_TICK_MS: u64 = 25;
 const MAX_HOST_ITEMS_PER_CALL: usize = 256;
 const MAX_LOG_LINES_PER_CALL: usize = 128;
-
-/// Shared `wasmtime::Engine` configured for Component Model + Fuel + Epoch interruption.
-pub struct SharedComponentEngine {
-    engine: Engine,
-}
-
-static SHARED_ENGINE: OnceLock<Result<Arc<SharedComponentEngine>, String>> = OnceLock::new();
-
-impl SharedComponentEngine {
-    /// Returns the process-wide shared Component Model engine with a single 25 ms epoch ticker.
-    pub fn global() -> DcResult<Arc<Self>> {
-        let res = SHARED_ENGINE.get_or_init(|| {
-            let mut config = Config::new();
-            config.wasm_component_model(true);
-            config.consume_fuel(true);
-            config.epoch_interruption(true);
-            let engine = Engine::new(&config).map_err(|err| {
-                format!("Failed to initialize wasmtime Component Model engine: {err}")
-            })?;
-            let ticker_engine = engine.clone();
-            let _ = std::thread::Builder::new()
-                .name("dc-wasm-epoch-ticker".to_string())
-                .spawn(move || {
-                    loop {
-                        std::thread::sleep(Duration::from_millis(EPOCH_TICK_MS));
-                        ticker_engine.increment_epoch();
-                    }
-                });
-            Ok(Arc::new(Self { engine }))
-        });
-        match res {
-            Ok(arc) => Ok(Arc::clone(arc)),
-            Err(msg) => Err(DcError::new(DcErrorCode::Internal, msg.clone())),
-        }
-    }
-
-    pub fn engine(&self) -> &Engine {
-        &self.engine
-    }
-
-    /// Compiles a WebAssembly Component Model `.wasm` binary.
-    pub fn compile_component(&self, bytes: &[u8]) -> DcResult<Component> {
-        Component::new(&self.engine, bytes).map_err(|err| {
-            DcError::new(
-                DcErrorCode::InvalidInput,
-                format!("Failed to compile WebAssembly component: {err}"),
-            )
-        })
-    }
-}
-
-/// Execution policy & sandbox configuration enforced on every WASM component call.
-#[derive(Debug, Clone)]
-pub struct ComponentExecutionPolicy {
-    pub extension_id: String,
-    pub workspace_root: PathBuf,
-    pub extension_data_dir: PathBuf,
-    pub workspace_trusted: bool,
-    pub permissions: BTreeSet<ExtensionPermission>,
-    pub allowed_network_hosts: Vec<String>,
-    pub allowed_processes: Vec<String>,
-    pub max_fuel: u64,
-    pub max_memory_bytes: usize,
-    pub max_execution_ms: u64,
-    /// Strictly `false` in production; only enabled in isolated unit tests.
-    pub allow_loopback_http_for_tests: bool,
-}
-
-impl ComponentExecutionPolicy {
-    pub fn clamped_fuel(&self) -> u64 {
-        self.max_fuel.clamp(1_000, MAX_WASM_FUEL)
-    }
-
-    pub fn clamped_memory_bytes(&self) -> usize {
-        self.max_memory_bytes
-            .clamp(256 * 1024, MAX_WASM_MEMORY_BYTES)
-    }
-
-    pub fn clamped_timeout_ms(&self) -> u64 {
-        self.max_execution_ms.clamp(50, MAX_WASM_TIMEOUT_MS)
-    }
-}
-
-/// Side effects accumulated by host calls during a single WASM component invocation.
-#[derive(Debug, Clone, Default)]
-pub struct ComponentInvocationEffects {
-    pub commands: Vec<ExtensionRuntimeCommandDto>,
-    pub status_bar_items: Vec<ExtensionStatusBarItemDto>,
-    pub notifications: Vec<ExtensionNotificationDto>,
-    pub diagnostics: Vec<ExtensionDiagnosticDto>,
-    pub proposed_edits: Vec<(String, Vec<ExtensionTextEditDto>)>,
-    pub server_configs: Vec<ExtensionServerConfigDto>,
-    pub chat_slash_commands: Vec<ExtensionChatSlashCommandDto>,
-    pub chat_context_providers: Vec<ExtensionChatContextProviderDto>,
-    pub logs: Vec<String>,
-    pub fuel_consumed: u64,
-}
 
 struct ComponentHostState {
     policy: ComponentExecutionPolicy,
     store_limits: StoreLimits,
     effects: ComponentInvocationEffects,
     denied_error: Option<DcError>,
+    remaining_http_io_ms: u64,
+    host_io_epoch_credit: u64,
 }
 
 impl ComponentHostState {
@@ -168,11 +64,14 @@ impl ComponentHostState {
             .tables(4)
             .memories(2)
             .build();
+        let remaining_http_io_ms = policy.clamped_timeout_ms();
         Self {
             policy,
             store_limits,
             effects: ComponentInvocationEffects::default(),
             denied_error: None,
+            remaining_http_io_ms,
+            host_io_epoch_credit: 0,
         }
     }
 
@@ -316,6 +215,10 @@ impl WitHost for ComponentHostState {
         file_path: String,
         items: Vec<wit_types::Diagnostic>,
     ) -> Result<(), String> {
+        self.require_permission(
+            ExtensionPermission::EditorIntelligence,
+            "publish_diagnostics",
+        )?;
         let ext_id = self.policy.extension_id.clone();
         for mut item in items.into_iter().take(MAX_HOST_ITEMS_PER_CALL) {
             if item.file_path.trim().is_empty() {
@@ -333,10 +236,10 @@ impl WitHost for ComponentHostState {
         label: String,
         edits: Vec<wit_types::TextEdit>,
     ) -> Result<(), String> {
+        self.require_permission(ExtensionPermission::EditorIntelligence, "propose_edits")?;
         let mut validated = Vec::with_capacity(edits.len().min(MAX_HOST_ITEMS_PER_CALL));
         for edit in edits.into_iter().take(MAX_HOST_ITEMS_PER_CALL) {
-            if let Err(err) = resolve_extension_fs_path(
-                ExtensionFsScope::Workspace,
+            if let Err(err) = validate_extension_text_edit_path(
                 &self.policy.workspace_root,
                 &self.policy.extension_data_dir,
                 &edit.file_path,
@@ -497,9 +400,18 @@ impl WitHost for ComponentHostState {
                 "Extension network requests are blocked in Restricted Mode",
             )));
         }
+        if self.remaining_http_io_ms < 50 {
+            return Err(self.record_denied(DcError::new(
+                DcErrorCode::PermissionDenied,
+                "Extension HTTP I/O time budget exhausted for this invocation",
+            )));
+        }
+        let io_budget = Duration::from_millis(self.remaining_http_io_ms);
+        let connect_timeout = Duration::from_millis(self.remaining_http_io_ms.min(2_500));
         let net_policy =
             ExtensionNetworkPolicy::for_hosts(self.policy.allowed_network_hosts.clone())
-                .with_loopback_for_tests(self.policy.allow_loopback_http_for_tests);
+                .with_loopback_for_tests(self.policy.allow_loopback_http_for_tests)
+                .with_timeouts(connect_timeout, io_budget);
         let guarded_req = GuardedHttpRequest {
             method: req.method,
             url: req.url,
@@ -509,6 +421,7 @@ impl WitHost for ComponentHostState {
 
         // Run async SSRF-guarded HTTP fetch on a scoped dedicated single-threaded runtime so this
         // sync WIT host callback works cleanly both inside Tokio spawn_blocking and sync tests.
+        let started = Instant::now();
         let fetch_res: DcResult<crate::net_security::GuardedHttpResponse> =
             std::thread::scope(|s| {
                 let handle = s.spawn(move || {
@@ -531,6 +444,11 @@ impl WitHost for ComponentHostState {
                     )),
                 }
             });
+        let elapsed_ms = (started.elapsed().as_millis() as u64).min(self.remaining_http_io_ms);
+        self.remaining_http_io_ms = self.remaining_http_io_ms.saturating_sub(elapsed_ms);
+        self.host_io_epoch_credit = self
+            .host_io_epoch_credit
+            .saturating_add(elapsed_ms.div_ceil(EPOCH_TICK_MS));
 
         match fetch_res {
             Ok(resp) => Ok(wit_types::HttpResponse {
@@ -613,6 +531,14 @@ fn prepare_store_and_instance(
         )
     })?;
     store.set_epoch_deadline(epoch_ticks);
+    store.epoch_deadline_callback(|mut ctx| {
+        let credit = std::mem::take(&mut ctx.data_mut().host_io_epoch_credit);
+        if credit > 0 {
+            Ok(UpdateDeadline::Continue(credit))
+        } else {
+            Err(wasmtime::Error::from(Trap::Interrupt))
+        }
+    });
 
     let mut linker: Linker<ComponentHostState> = Linker::new(engine.engine());
     dev_commander::extension::host::add_to_linker(&mut linker, |s| s).map_err(|err| {
@@ -746,6 +672,39 @@ pub fn call_component_activate(
     Ok(finalize_effects(store, fuel))
 }
 
+fn require_editor_intelligence(policy: &ComponentExecutionPolicy, op: &str) -> DcResult<()> {
+    if policy
+        .permissions
+        .contains(&ExtensionPermission::EditorIntelligence)
+    {
+        Ok(())
+    } else {
+        Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!(
+                "PermissionDenied: extension '{}' lacks EditorIntelligence permission for {op}",
+                policy.extension_id
+            ),
+        ))
+    }
+}
+
+fn validate_and_convert_edits(
+    policy: &ComponentExecutionPolicy,
+    edits: Vec<wit_types::TextEdit>,
+) -> DcResult<Vec<ExtensionTextEditDto>> {
+    let mut out = Vec::with_capacity(edits.len().min(MAX_HOST_ITEMS_PER_CALL));
+    for edit in edits.into_iter().take(MAX_HOST_ITEMS_PER_CALL) {
+        validate_extension_text_edit_path(
+            &policy.workspace_root,
+            &policy.extension_data_dir,
+            &edit.file_path,
+        )?;
+        out.push(from_wit_edit(edit));
+    }
+    Ok(out)
+}
+
 /// Invokes `execute-command(command-id, args-json, active-doc)` on a compiled WASM Component.
 pub fn call_component_execute_command(
     engine: &SharedComponentEngine,
@@ -765,12 +724,9 @@ pub fn call_component_execute_command(
         Ok(val) => val,
         Err(guest_err) => return Err(map_guest_err(&store, guest_err)),
     };
+    let mut proposed_edits =
+        validate_and_convert_edits(&store.data().policy, cmd_res.proposed_edits)?;
     let effects = finalize_effects(store, fuel);
-    let mut proposed_edits: Vec<ExtensionTextEditDto> = cmd_res
-        .proposed_edits
-        .into_iter()
-        .map(from_wit_edit)
-        .collect();
     for (_, edits) in &effects.proposed_edits {
         proposed_edits.extend(edits.iter().cloned());
     }
@@ -794,6 +750,7 @@ pub fn call_component_analyze_document(
     policy: ComponentExecutionPolicy,
     doc: &ExtensionDocumentSnapshot,
 ) -> DcResult<(Vec<ExtensionDiagnosticDto>, ComponentInvocationEffects)> {
+    require_editor_intelligence(&policy, "analyze_document")?;
     let ext_id = policy.extension_id.clone();
     let (mut store, instance, fuel) = prepare_store_and_instance(engine, component, policy)?;
     let wit_doc = to_wit_doc(doc);
@@ -821,6 +778,7 @@ pub fn call_component_completions(
     doc: &ExtensionDocumentSnapshot,
     pos: ExtensionPositionDto,
 ) -> DcResult<(Vec<ExtensionCompletionDto>, ComponentInvocationEffects)> {
+    require_editor_intelligence(&policy, "provide_completions")?;
     let ext_id = policy.extension_id.clone();
     let (mut store, instance, fuel) = prepare_store_and_instance(engine, component, policy)?;
     let wit_doc = to_wit_doc(doc);
@@ -858,6 +816,7 @@ pub fn call_component_hover(
     doc: &ExtensionDocumentSnapshot,
     pos: ExtensionPositionDto,
 ) -> DcResult<(Option<ExtensionHoverDto>, ComponentInvocationEffects)> {
+    require_editor_intelligence(&policy, "provide_hover")?;
     let ext_id = policy.extension_id.clone();
     let (mut store, instance, fuel) = prepare_store_and_instance(engine, component, policy)?;
     let wit_doc = to_wit_doc(doc);
@@ -889,6 +848,7 @@ pub fn call_component_code_actions(
     doc: &ExtensionDocumentSnapshot,
     line: u32,
 ) -> DcResult<(Vec<ExtensionCodeActionDto>, ComponentInvocationEffects)> {
+    require_editor_intelligence(&policy, "provide_code_actions")?;
     let ext_id = policy.extension_id.clone();
     let (mut store, instance, fuel) = prepare_store_and_instance(engine, component, policy)?;
     let wit_doc = to_wit_doc(doc);
@@ -899,18 +859,19 @@ pub fn call_component_code_actions(
         Ok(val) => val,
         Err(guest_err) => return Err(map_guest_err(&store, guest_err)),
     };
-    let effects = finalize_effects(store, fuel);
-    let mapped = actions
-        .into_iter()
-        .map(|a| ExtensionCodeActionDto {
+    let mut mapped = Vec::with_capacity(actions.len());
+    for a in actions {
+        let validated_edits = validate_and_convert_edits(&store.data().policy, a.edits)?;
+        mapped.push(ExtensionCodeActionDto {
             extension_id: ext_id.clone(),
             title: a.title,
             kind: a.kind,
             is_preferred: a.is_preferred,
-            edits: a.edits.into_iter().map(from_wit_edit).collect(),
+            edits: validated_edits,
             command_id: a.command_id,
-        })
-        .collect();
+        });
+    }
+    let effects = finalize_effects(store, fuel);
     Ok((mapped, effects))
 }
 
@@ -933,15 +894,12 @@ pub fn call_component_chat_slash_command(
         Ok(val) => val,
         Err(guest_err) => return Err(map_guest_err(&store, guest_err)),
     };
+    let proposed_edits = validate_and_convert_edits(&store.data().policy, chat_res.proposed_edits)?;
     let effects = finalize_effects(store, fuel);
     let dto = ExtensionChatResponseDto {
         extension_id: ext_id,
         markdown: chat_res.markdown,
-        proposed_edits: chat_res
-            .proposed_edits
-            .into_iter()
-            .map(from_wit_edit)
-            .collect(),
+        proposed_edits,
     };
     Ok((dto, effects))
 }

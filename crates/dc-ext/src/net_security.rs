@@ -11,10 +11,11 @@
 //!   scheme, host allowlist, AND resolved IP addresses on EVERY hop.
 //! - Streamed response byte caps and strict connect/request timeouts.
 
+use crate::archive_extract::materialize_verified_binary;
 use crate::marketplace::{compute_sha256_hex, verify_package_sha256};
-use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes};
+use dc_core::{DcError, DcErrorCode, DcResult};
 use futures_util::StreamExt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -59,6 +60,12 @@ impl ExtensionNetworkPolicy {
 
     pub fn with_max_body_bytes(mut self, max_bytes: usize) -> Self {
         self.max_body_bytes = max_bytes;
+        self
+    }
+
+    pub fn with_timeouts(mut self, connect_timeout: Duration, request_timeout: Duration) -> Self {
+        self.connect_timeout = connect_timeout;
+        self.request_timeout = request_timeout;
         self
     }
 }
@@ -166,9 +173,9 @@ fn strip_ipv6_brackets(host: &str) -> &str {
         .unwrap_or(host)
 }
 
-/// Validates URL scheme, embedded credentials, host allowlist, and DNS-resolved IP safety,
+/// Validates URL scheme, embedded credentials, host allowlist, and async DNS-resolved IP safety,
 /// returning `(parsed_url, host, pinned_socket_addrs)`.
-pub fn validate_and_pin_url(
+pub async fn validate_and_pin_url(
     raw_url: &str,
     policy: &ExtensionNetworkPolicy,
 ) -> DcResult<(reqwest::Url, String, Vec<SocketAddr>)> {
@@ -230,8 +237,8 @@ pub fn validate_and_pin_url(
     let resolved: Vec<SocketAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
         vec![SocketAddr::new(ip, port)]
     } else {
-        (bare_host, port)
-            .to_socket_addrs()
+        tokio::net::lookup_host((bare_host, port))
+            .await
             .map_err(|err| {
                 DcError::new(
                     DcErrorCode::IoError,
@@ -299,9 +306,18 @@ pub async fn http_fetch_guarded(
     let mut current_url = req.url.clone();
     let mut current_method = method;
     let mut current_body = req.body.clone();
+    let mut origin_host: Option<String> = None;
 
     for hop in 0..=MAX_HTTP_REDIRECT_HOPS {
-        let (parsed, host, pinned_addrs) = validate_and_pin_url(&current_url, policy)?;
+        let (parsed, host, pinned_addrs) = validate_and_pin_url(&current_url, policy).await?;
+        let normalized_host = strip_ipv6_brackets(&host).to_ascii_lowercase();
+        let is_cross_host = match &origin_host {
+            None => {
+                origin_host = Some(normalized_host);
+                false
+            }
+            Some(orig) => orig != &normalized_host,
+        };
 
         let client = reqwest::Client::builder()
             .user_agent("DevCommander-ExtensionHost/1.0")
@@ -320,6 +336,13 @@ pub async fn http_fetch_guarded(
         let mut builder = client.request(current_method.clone(), parsed.clone());
         for (k, v) in &req.headers {
             if k.eq_ignore_ascii_case("host") {
+                continue;
+            }
+            if is_cross_host
+                && (k.eq_ignore_ascii_case("authorization")
+                    || k.eq_ignore_ascii_case("cookie")
+                    || k.eq_ignore_ascii_case("proxy-authorization"))
+            {
                 continue;
             }
             builder = builder.header(k.as_str(), v.as_str());
@@ -427,7 +450,9 @@ pub async fn http_fetch_guarded(
 }
 
 /// Downloads a language-server or debug-adapter binary using SSRF-hardened HTTP, verifies its
-/// mandatory 64-char hex SHA-256 checksum, and atomically writes it into `dest_dir/<binary_name>`.
+/// mandatory 64-char hex SHA-256 checksum, and safely materializes it into `dest_dir` (unpacking
+/// `.zip` or `.tar.gz`/`.tgz` archives with zip-slip/symlink protection, or writing raw binaries
+/// atomically) with `0o755` permissions on Unix.
 pub async fn download_verified_extension_binary(
     url: &str,
     expected_sha256: &str,
@@ -437,6 +462,9 @@ pub async fn download_verified_extension_binary(
 ) -> DcResult<(PathBuf, String, usize)> {
     let clean_name = binary_name.trim();
     if clean_name.is_empty()
+        || clean_name == "."
+        || clean_name == ".."
+        || clean_name.contains('\0')
         || clean_name.contains('/')
         || clean_name.contains('\\')
         || clean_name.contains("..")
@@ -466,20 +494,26 @@ pub async fn download_verified_extension_binary(
         ));
     }
 
-    verify_package_sha256(&resp.body_bytes, expected_sha256)?;
-    let actual_sha = compute_sha256_hex(&resp.body_bytes);
+    let body_bytes = resp.body_bytes;
+    let body_len = body_bytes.len();
+    verify_package_sha256(&body_bytes, expected_sha256)?;
+    let actual_sha = compute_sha256_hex(&body_bytes);
 
-    std::fs::create_dir_all(dest_dir).map_err(|err| DcError::from_io(err, dest_dir))?;
-    let target = dest_dir.join(clean_name);
-    atomic_write_bytes(&target, &resp.body_bytes)?;
+    let final_url = resp.final_url;
+    let dest_owned = dest_dir.to_path_buf();
+    let name_owned = clean_name.to_string();
+    let target = tokio::task::spawn_blocking(move || {
+        materialize_verified_binary(&final_url, &body_bytes, &dest_owned, &name_owned)
+    })
+    .await
+    .map_err(|err| {
+        DcError::new(
+            DcErrorCode::Internal,
+            format!("Binary extraction worker task failed: {err}"),
+        )
+    })??;
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
-    }
-
-    Ok((target, actual_sha, resp.body_bytes.len()))
+    Ok((target, actual_sha, body_len))
 }
 
 #[cfg(test)]
@@ -511,8 +545,8 @@ mod tests {
         assert!(!is_blocked_ssrf_ip(public_v4));
     }
 
-    #[test]
-    fn rejects_private_ips_and_unlisted_hosts_in_default_policy() {
+    #[tokio::test]
+    async fn rejects_private_ips_and_unlisted_hosts_in_default_policy() {
         let policy = ExtensionNetworkPolicy::for_hosts(vec![
             "127.0.0.1".to_string(),
             "169.254.169.254".to_string(),
@@ -520,14 +554,17 @@ mod tests {
         ]);
 
         let loopback = validate_and_pin_url("https://127.0.0.1/secret", &policy)
+            .await
             .expect_err("loopback must be blocked by default SSRF guard");
         assert_eq!(loopback.code, DcErrorCode::PermissionDenied);
 
         let meta = validate_and_pin_url("https://169.254.169.254/latest/meta-data", &policy)
+            .await
             .expect_err("metadata IP must be blocked");
         assert_eq!(meta.code, DcErrorCode::PermissionDenied);
 
         let unlisted = validate_and_pin_url("https://evil.example/exfil", &policy)
+            .await
             .expect_err("unlisted host must be denied");
         assert_eq!(unlisted.code, DcErrorCode::PermissionDenied);
     }
@@ -585,5 +622,200 @@ mod tests {
         assert_eq!(redirect_err.code, DcErrorCode::PermissionDenied);
 
         let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn binary_download_supports_over_2mb_allowed_redirect_and_safe_zip_extraction() {
+        use std::io::Write;
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+
+        // 1. Build a >2 MiB ZIP archive containing a nested executable `bin/my-lsp`.
+        let mut zip_buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut zip_buf);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zw.start_file("pkg-v1/bin/my-lsp", opts).expect("entry");
+            let mut bin_payload = b"#!/bin/sh\necho ok\n".to_vec();
+            bin_payload.resize(2_300_000, b'A');
+            zw.write_all(&bin_payload).expect("write");
+            zw.finish().expect("finish");
+        }
+        let zip_bytes = zip_buf.into_inner();
+        assert!(zip_bytes.len() > MAX_EXT_HTTP_BODY_BYTES);
+        let zip_sha = compute_sha256_hex(&zip_bytes);
+
+        // 2. Build a malicious zip-slip archive targeting `../escaped-bin`.
+        let mut bad_zip_buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut bad_zip_buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("../escaped-bin", opts).expect("bad entry");
+            zw.write_all(b"evil").expect("write evil");
+            zw.finish().expect("finish");
+        }
+        let bad_zip_bytes = bad_zip_buf.into_inner();
+        let bad_zip_sha = compute_sha256_hex(&bad_zip_bytes);
+
+        // 3. Spin up two local servers to test cross-host redirect header stripping & allowed redirect.
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind origin");
+        let origin_port = origin_listener.local_addr().expect("addr").port();
+        let cdn_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind cdn");
+        let cdn_port = cdn_listener.local_addr().expect("addr").port();
+
+        let zip_for_cdn = zip_bytes.clone();
+        let bad_for_cdn = bad_zip_bytes.clone();
+        let seen_auth_on_cross_host =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen_auth_clone = std::sync::Arc::clone(&seen_auth_on_cross_host);
+
+        let origin_srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = origin_listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req_str.contains("GET /download.zip ") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://localhost:{cdn_port}/asset.zip\r\nContent-Length: 0\r\n\r\n"
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://localhost:{cdn_port}/headers\r\nContent-Length: 0\r\n\r\n"
+                    )
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let cdn_srv = tokio::spawn(async move {
+            for _ in 0..3 {
+                let Ok((mut sock, _)) = cdn_listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                if req_str.contains("GET /asset.zip ") {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                        zip_for_cdn.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&zip_for_cdn).await;
+                } else if req_str.contains("GET /bad.zip ") {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                        bad_for_cdn.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&bad_for_cdn).await;
+                } else {
+                    let lower = req_str.to_ascii_lowercase();
+                    if lower.contains("authorization:")
+                        || lower.contains("cookie:")
+                        || lower.contains("proxy-authorization:")
+                    {
+                        seen_auth_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .await;
+                }
+            }
+        });
+
+        let policy = ExtensionNetworkPolicy::for_hosts(vec![
+            "127.0.0.1".to_string(),
+            "localhost".to_string(),
+        ])
+        .with_loopback_for_tests(true)
+        .with_max_body_bytes(MAX_EXT_BINARY_DOWNLOAD_BYTES);
+
+        // Allowed cross-host redirect + >2 MiB ZIP download + safe extraction + chmod 0755.
+        let (extracted_bin, actual_sha, downloaded_len) = download_verified_extension_binary(
+            &format!("http://127.0.0.1:{origin_port}/download.zip"),
+            &zip_sha,
+            &tmp.path().join("ok-bin"),
+            "my-lsp",
+            &policy,
+        )
+        .await
+        .expect("verified >2MiB zip download and extraction must succeed");
+        assert_eq!(actual_sha, zip_sha);
+        assert_eq!(downloaded_len, zip_bytes.len());
+        assert!(extracted_bin.is_file());
+        assert_eq!(
+            extracted_bin.file_name().and_then(|n| n.to_str()),
+            Some("my-lsp")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&extracted_bin)
+                .expect("meta")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o111, 0o111, "extracted binary must be executable");
+        }
+
+        // Cross-host redirect must strip Authorization, Cookie, and Proxy-Authorization.
+        let hdr_resp = http_fetch_guarded(
+            &GuardedHttpRequest {
+                method: "GET".to_string(),
+                url: format!("http://127.0.0.1:{origin_port}/check-headers"),
+                headers: vec![
+                    (
+                        "Authorization".to_string(),
+                        "Bearer secret-token".to_string(),
+                    ),
+                    ("Cookie".to_string(), "session=xyz".to_string()),
+                    (
+                        "Proxy-Authorization".to_string(),
+                        "Basic proxy-secret".to_string(),
+                    ),
+                ],
+                body: None,
+            },
+            &policy,
+        )
+        .await
+        .expect("cross-host redirect to allowed host succeeds");
+        assert_eq!(hdr_resp.status, 200);
+        assert!(
+            !seen_auth_on_cross_host.load(std::sync::atomic::Ordering::SeqCst),
+            "sensitive auth/cookie headers MUST be stripped on cross-host redirect"
+        );
+
+        // Zip-slip archive MUST fail with PermissionDenied!
+        let slip_err = download_verified_extension_binary(
+            &format!("http://localhost:{cdn_port}/bad.zip"),
+            &bad_zip_sha,
+            &tmp.path().join("slip-bin"),
+            "escaped-bin",
+            &policy,
+        )
+        .await
+        .expect_err("zip-slip archive must be rejected");
+        assert_eq!(slip_err.code, DcErrorCode::PermissionDenied);
+
+        // Reject invalid binary_name "." and null bytes (MITTEL-4).
+        for bad_name in [".", "..", "bin\0evil", "a/b"] {
+            let err = download_verified_extension_binary(
+                &format!("http://localhost:{cdn_port}/asset.zip"),
+                &zip_sha,
+                &tmp.path().join("bad-name"),
+                bad_name,
+                &policy,
+            )
+            .await
+            .expect_err("unsafe binary_name must be rejected");
+            assert_eq!(err.code, DcErrorCode::InvalidInput);
+        }
+
+        let _ = origin_srv.await;
+        let _ = cdn_srv.await;
     }
 }

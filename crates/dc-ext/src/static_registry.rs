@@ -196,32 +196,41 @@ pub async fn fetch_static_registry_index(
     allow_loopback_for_tests: bool,
 ) -> DcResult<StaticRegistryIndex> {
     if let Some(local_root) = resolve_local_registry_root(base_url) {
-        let index_path = if local_root.is_file() {
-            local_root
-        } else {
-            local_root.join(STATIC_REGISTRY_INDEX_FILE_NAME)
-        };
-        if !index_path.is_file() {
-            return Err(DcError::with_path(
-                DcErrorCode::NotFound,
-                format!(
-                    "Static registry index file not found at {}",
-                    index_path.display()
-                ),
-                &index_path,
-            ));
-        }
-        let raw =
-            fs::read_to_string(&index_path).map_err(|err| DcError::from_io(err, &index_path))?;
-        let index: StaticRegistryIndex = serde_json::from_str(&raw).map_err(|err| {
-            DcError::with_path(
-                DcErrorCode::InvalidInput,
-                format!("Invalid static registry index JSON: {err}"),
-                &index_path,
+        return tokio::task::spawn_blocking(move || {
+            let index_path = if local_root.is_file() {
+                local_root
+            } else {
+                local_root.join(STATIC_REGISTRY_INDEX_FILE_NAME)
+            };
+            if !index_path.is_file() {
+                return Err(DcError::with_path(
+                    DcErrorCode::NotFound,
+                    format!(
+                        "Static registry index file not found at {}",
+                        index_path.display()
+                    ),
+                    &index_path,
+                ));
+            }
+            let raw = fs::read_to_string(&index_path)
+                .map_err(|err| DcError::from_io(err, &index_path))?;
+            let index: StaticRegistryIndex = serde_json::from_str(&raw).map_err(|err| {
+                DcError::with_path(
+                    DcErrorCode::InvalidInput,
+                    format!("Invalid static registry index JSON: {err}"),
+                    &index_path,
+                )
+            })?;
+            validate_static_index(&index)?;
+            Ok(index)
+        })
+        .await
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::Internal,
+                format!("Static registry local read task failed: {err}"),
             )
         })?;
-        validate_static_index(&index)?;
-        return Ok(index);
     }
 
     let trimmed = base_url.trim().trim_end_matches('/');
@@ -365,13 +374,23 @@ pub async fn install_from_static_registry(
     }
 
     let archive_bytes: Vec<u8> = if let Some(local_root) = resolve_local_registry_root(base_url) {
-        let root_dir = if local_root.is_file() {
-            local_root.parent().unwrap_or(&local_root).to_path_buf()
-        } else {
-            local_root
-        };
-        let confined = resolve_confined_path(&root_dir, &root_dir.join(&release.archive_path))?;
-        fs::read(&confined).map_err(|err| DcError::from_io(err, &confined))?
+        let archive_rel = release.archive_path.clone();
+        tokio::task::spawn_blocking(move || {
+            let root_dir = if local_root.is_file() {
+                local_root.parent().unwrap_or(&local_root).to_path_buf()
+            } else {
+                local_root
+            };
+            let confined = resolve_confined_path(&root_dir, &root_dir.join(&archive_rel))?;
+            fs::read(&confined).map_err(|err| DcError::from_io(err, &confined))
+        })
+        .await
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::Internal,
+                format!("Static registry archive read task failed: {err}"),
+            )
+        })??
     } else {
         let trimmed = base_url.trim().trim_end_matches('/');
         let base_dir = trimmed
@@ -425,24 +444,36 @@ pub async fn install_from_static_registry(
     // Mandatory SHA-256 verification BEFORE touching disk or extracting!
     verify_package_sha256(&archive_bytes, &release.sha256)?;
 
-    let tmp_dir = config_dir.join("extensions").join(".staging");
-    fs::create_dir_all(&tmp_dir).map_err(|err| DcError::from_io(err, &tmp_dir))?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_archive = tmp_dir.join(format!("reg-{nonce}.dc-ext"));
-    fs::write(&tmp_archive, &archive_bytes).map_err(|err| DcError::from_io(err, &tmp_archive))?;
+    let cfg_owned = config_dir.to_path_buf();
+    let approved_owned = approved_permissions.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let tmp_dir = cfg_owned.join("extensions").join(".staging");
+        fs::create_dir_all(&tmp_dir).map_err(|err| DcError::from_io(err, &tmp_dir))?;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_archive = tmp_dir.join(format!("reg-{nonce}.dc-ext"));
+        fs::write(&tmp_archive, &archive_bytes)
+            .map_err(|err| DcError::from_io(err, &tmp_archive))?;
 
-    let install_res = install_unified_extension(
-        config_dir,
-        &tmp_archive,
-        confirmed,
-        workspace_trusted,
-        approved_permissions,
-    );
-    let _ = fs::remove_file(&tmp_archive);
-    install_res
+        let install_res = install_unified_extension(
+            &cfg_owned,
+            &tmp_archive,
+            confirmed,
+            workspace_trusted,
+            &approved_owned,
+        );
+        let _ = fs::remove_file(&tmp_archive);
+        install_res
+    })
+    .await
+    .map_err(|err| {
+        DcError::new(
+            DcErrorCode::Internal,
+            format!("Static registry install task failed: {err}"),
+        )
+    })?
 }
 
 /// Parses workspace extension recommendations from `.dc/extensions.json` (primary),

@@ -150,9 +150,11 @@ fn reference_todo_linter_wasm_component_full_api_v1_lifecycle() {
     // 5. Completions, Hover, and Code Actions with proposed TextEdit.
     let completions = host
         .provide_completions(
+            &discovered,
             &doc,
             ExtensionPositionDto { line: 2, column: 8 },
             &workspace,
+            &config_dir,
             true,
         )
         .expect("completions");
@@ -160,9 +162,11 @@ fn reference_todo_linter_wasm_component_full_api_v1_lifecycle() {
 
     let hovers = host
         .provide_hover(
+            &discovered,
             &doc,
             ExtensionPositionDto { line: 3, column: 8 },
             &workspace,
+            &config_dir,
             true,
         )
         .expect("hover");
@@ -172,7 +176,7 @@ fn reference_todo_linter_wasm_component_full_api_v1_lifecycle() {
     );
 
     let actions = host
-        .provide_code_actions(&doc, 2, &workspace, true)
+        .provide_code_actions(&discovered, &doc, 2, &workspace, &config_dir, true)
         .expect("code actions");
     assert!(
         actions.iter().any(|a| !a.edits.is_empty()),
@@ -195,7 +199,15 @@ fn reference_todo_linter_wasm_component_full_api_v1_lifecycle() {
     assert!(chat_res.markdown.contains("TODO"));
 
     let ctx = host
-        .resolve_chat_context("todo-list", "open", Some(&doc), &workspace, true)
+        .resolve_chat_context(
+            &discovered,
+            "todo-list",
+            "open",
+            Some(&doc),
+            &workspace,
+            &config_dir,
+            true,
+        )
         .expect("chat context");
     assert!(ctx.contains("src/app.rs"));
 

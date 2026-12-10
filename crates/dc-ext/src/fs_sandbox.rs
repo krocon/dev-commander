@@ -8,7 +8,10 @@
 //!   `dc-ai` semantics with an O(P * T) dynamic-programming glob matcher immune to ReDoS).
 //! - Explicit byte caps on file reads and writes.
 
-use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes, resolve_confined_relative_path};
+use dc_core::{
+    DcError, DcErrorCode, DcResult, atomic_write_bytes, resolve_confined_path,
+    resolve_confined_relative_path,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -296,7 +299,97 @@ pub fn read_extension_fs_file(
     })
 }
 
-/// Atomically writes UTF-8 text within the confined scope with `.dcaiignore` and byte-size guards.
+/// Returns `true` if `rel_path` targets a security-critical workspace config or VCS path
+/// that extensions must never overwrite or edit (`.dcaiignore`, `.aiignore`, `.dc/`,
+/// `.dev-commander/`, `.git/`).
+pub fn is_protected_workspace_write_path(rel_path: &str) -> bool {
+    let norm = normalize_rel_path(rel_path);
+    let mut parts = norm.split('/').filter(|seg| !seg.is_empty() && *seg != ".");
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let first_lower = first.to_ascii_lowercase();
+    if matches!(
+        first_lower.as_str(),
+        ".dc" | ".dev-commander" | ".git" | ".dcaiignore" | ".aiignore"
+    ) {
+        return true;
+    }
+    for seg in parts {
+        let lower = seg.to_ascii_lowercase();
+        if matches!(lower.as_str(), ".git" | ".dcaiignore" | ".aiignore") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Validates a file path referenced by a WASM extension's proposed `TextEdit` (accepting either
+/// a workspace-relative path or an absolute path confined inside `workspace_root`).
+/// Enforces workspace confinement, symlink safety, `.dcaiignore`/`.aiignore`, and protected-path
+/// write restrictions.
+pub fn validate_extension_text_edit_path(
+    workspace_root: &Path,
+    extension_data_dir: &Path,
+    file_path: &str,
+) -> DcResult<PathBuf> {
+    if file_path.contains('\0') || file_path.trim().is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            "Extension TextEdit file path must be non-empty and contain no null bytes",
+        ));
+    }
+    let path = Path::new(file_path);
+    let resolved = if path.is_absolute() {
+        resolve_confined_path(workspace_root, path).map_err(|_| {
+            DcError::new(
+                DcErrorCode::PermissionDenied,
+                format!(
+                    "Extension TextEdit path escape denied: '{file_path}' is outside workspace"
+                ),
+            )
+        })?
+    } else {
+        resolve_extension_fs_path(
+            ExtensionFsScope::Workspace,
+            workspace_root,
+            extension_data_dir,
+            file_path,
+        )?
+    };
+
+    let canonical_root =
+        fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let rel = resolved
+        .strip_prefix(&canonical_root)
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| normalize_rel_path(file_path));
+
+    let rules = ExtensionIgnoreRules::load_from_workspace(workspace_root)?;
+    if rules.is_ignored(&rel) || (!path.is_absolute() && rules.is_ignored(file_path)) {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!(
+                "Extension TextEdit target '{file_path}' is excluded by .dcaiignore / .aiignore"
+            ),
+        ));
+    }
+    if is_protected_workspace_write_path(&rel)
+        || (!path.is_absolute() && is_protected_workspace_write_path(file_path))
+    {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!(
+                "Extension TextEdit target '{file_path}' is a protected security/VCS configuration file"
+            ),
+        ));
+    }
+    Ok(resolved)
+}
+
+/// Atomically writes UTF-8 text within the confined scope with `.dcaiignore`, protected-path,
+/// and byte-size guards.
 pub fn write_extension_fs_file(
     scope: ExtensionFsScope,
     workspace_root: &Path,
@@ -315,6 +408,25 @@ pub fn write_extension_fs_file(
     }
     let resolved =
         resolve_extension_fs_path(scope, workspace_root, extension_data_dir, relative_path)?;
+    if scope == ExtensionFsScope::Workspace {
+        let canonical_root =
+            fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        let rel = resolved
+            .strip_prefix(&canonical_root)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| normalize_rel_path(relative_path));
+        if is_protected_workspace_write_path(relative_path)
+            || is_protected_workspace_write_path(&rel)
+        {
+            return Err(DcError::new(
+                DcErrorCode::PermissionDenied,
+                format!(
+                    "Extension write to protected security/VCS path '{relative_path}' is forbidden"
+                ),
+            ));
+        }
+    }
     if let Some(parent) = resolved.parent() {
         fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
     }

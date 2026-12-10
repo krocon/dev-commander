@@ -41,6 +41,8 @@ pub struct BinaryDownloadSpec {
     #[ts(optional = nullable)]
     pub binary_name: Option<String>,
     #[serde(default)]
+    pub allowed_redirect_hosts: Vec<String>,
+    #[serde(default)]
     pub platforms: Vec<PlatformBinaryArtifact>,
 }
 
@@ -348,6 +350,10 @@ pub struct ExtensionRuntimeStatusDto {
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionHostSnapshot {
     pub restricted_mode: bool,
+    #[serde(default)]
+    pub has_installed_wasm_extensions: bool,
+    #[serde(default)]
+    pub disabled_for_active_workspace: Vec<String>,
     pub loaded_extensions: Vec<ExtensionRuntimeStatusDto>,
     pub commands: Vec<ExtensionRuntimeCommandDto>,
     pub status_bar_items: Vec<ExtensionStatusBarItemDto>,

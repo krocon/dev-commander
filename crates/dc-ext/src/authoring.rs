@@ -471,6 +471,7 @@ pub fn build_extension_project(dir: &Path, release: bool) -> DcResult<ExtensionB
 
     let out_path = dir.join(&wasm_spec.entry);
     atomic_write_bytes(&out_path, &component_bytes)?;
+    update_manifest_wasm_sha256(dir, &sha256)?;
 
     Ok(ExtensionBuildReport {
         extension_id: manifest.id,
@@ -479,6 +480,76 @@ pub fn build_extension_project(dir: &Path, release: bool) -> DcResult<ExtensionB
         wasm_sha256: Some(sha256),
         wasm_bytes_len: component_bytes.len(),
     })
+}
+
+/// Updates `wasm.sha256` inside `dc-extension.toml` (or `dc-extension.json`) after a build.
+fn update_manifest_wasm_sha256(dir: &Path, sha256: &str) -> DcResult<()> {
+    let toml_path = dir.join(EXTENSION_TOML_MANIFEST_FILE_NAME);
+    if toml_path.is_file() {
+        let raw =
+            fs::read_to_string(&toml_path).map_err(|err| DcError::from_io(err, &toml_path))?;
+        let mut out_lines: Vec<String> = Vec::new();
+        let mut in_wasm = false;
+        let mut replaced = false;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                if in_wasm && !replaced {
+                    out_lines.push(format!("sha256 = \"{sha256}\""));
+                    replaced = true;
+                }
+                in_wasm = trimmed == "[wasm]";
+            } else if in_wasm && trimmed.starts_with("sha256") && trimmed.contains('=') {
+                out_lines.push(format!("sha256 = \"{sha256}\""));
+                replaced = true;
+                continue;
+            }
+            out_lines.push(line.to_string());
+        }
+        if in_wasm && !replaced {
+            out_lines.push(format!("sha256 = \"{sha256}\""));
+        }
+        let mut updated = out_lines.join("\n");
+        if raw.ends_with('\n') {
+            updated.push('\n');
+        }
+        atomic_write_bytes(&toml_path, updated.as_bytes())?;
+        return Ok(());
+    }
+    let json_path = dir.join(crate::models::EXTENSION_MANIFEST_FILE_NAME);
+    if json_path.is_file() {
+        let raw =
+            fs::read_to_string(&json_path).map_err(|err| DcError::from_io(err, &json_path))?;
+        if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(wasm_obj) = val.get_mut("wasm").and_then(|v| v.as_object_mut())
+        {
+            wasm_obj.insert(
+                "sha256".to_string(),
+                serde_json::Value::String(sha256.to_string()),
+            );
+            dc_core::atomic_write_json(&json_path, &val)?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns the current UTC date formatted as `YYYY-MM-DD` using Howard Hinnant's civil-from-days algorithm.
+fn current_utc_iso_date() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
 }
 
 fn find_compiled_wasm_artifact(target_dir: &Path) -> DcResult<PathBuf> {
@@ -569,9 +640,11 @@ pub fn test_extension_project(dir: &Path) -> DcResult<ExtensionTestReport> {
     };
     let diags = host.analyze_document(&extensions, &doc, &tmp_ws, &tmp_cfg, true)?;
     let completions = host.provide_completions(
+        &extensions,
         &doc,
         ExtensionPositionDto { line: 1, column: 8 },
         &tmp_ws,
+        &tmp_cfg,
         true,
     )?;
     let final_snap = host.snapshot()?;
@@ -643,6 +716,7 @@ pub fn publish_extension_to_registry(
             "packages/{}/{}/{}-{}.dc-ext",
             manifest.id, manifest.version, manifest.id, manifest.version
         );
+        let today = current_utc_iso_date();
         let idx_path = reg_dir.join(STATIC_REGISTRY_INDEX_FILE_NAME);
         let mut index = if idx_path.is_file() {
             let raw =
@@ -659,17 +733,18 @@ pub fn publish_extension_to_registry(
                 schema_version: 1,
                 registry_id: "local-static".to_string(),
                 name: "Dev Commander Static Registry".to_string(),
-                updated_at: "2026-12-10".to_string(),
+                updated_at: today.clone(),
                 packages: Vec::new(),
             }
         };
+        index.updated_at = today.clone();
 
         let release = StaticRegistryRelease {
             version: manifest.version.clone(),
             engine_requirement: manifest.engines.dev_commander.clone(),
             archive_path: rel_archive,
             sha256: sha256.clone(),
-            released_at: "2026-12-10".to_string(),
+            released_at: today,
             changelog: format!("Published via dc ext publish (engine {CURRENT_ENGINE_VERSION})"),
         };
 

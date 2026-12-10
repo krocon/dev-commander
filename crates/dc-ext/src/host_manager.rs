@@ -6,7 +6,6 @@
 //! and aggregates live commands, status bar items, notifications, diagnostics, server configs,
 //! and AI chat providers across all active extensions.
 
-use crate::fs_sandbox::glob_match;
 use crate::manifest_ext::{
     ExtensionChatContextProviderDto, ExtensionChatResponseDto, ExtensionChatSlashCommandDto,
     ExtensionCodeActionDto, ExtensionCommandExecutionResult, ExtensionCompletionDto,
@@ -14,12 +13,14 @@ use crate::manifest_ext::{
     ExtensionNotificationDto, ExtensionPositionDto, ExtensionRuntimeCommandDto,
     ExtensionRuntimeStatusDto, ExtensionServerConfigDto, ExtensionStatusBarItemDto,
 };
+use crate::manifest_io::workspace_disabled_extension_ids;
 use crate::marketplace::verify_package_sha256;
-use crate::models::{ExtensionManifest, InstalledExtension};
+use crate::models::{ExtensionManifest, ExtensionPermission, InstalledExtension};
+use crate::wit_policy::build_execution_policy;
+pub use crate::wit_policy::manifest_matches_activation;
 use crate::wit_runtime::{
-    ComponentExecutionPolicy, ComponentInvocationEffects, DEFAULT_WASM_FUEL,
-    DEFAULT_WASM_MEMORY_BYTES, DEFAULT_WASM_TIMEOUT_MS, SharedComponentEngine,
-    call_component_activate, call_component_analyze_document, call_component_chat_context,
+    ComponentInvocationEffects, SharedComponentEngine, call_component_activate,
+    call_component_analyze_document, call_component_chat_context,
     call_component_chat_slash_command, call_component_code_actions, call_component_completions,
     call_component_execute_command, call_component_hover,
 };
@@ -123,6 +124,38 @@ impl ExtensionHostManager {
             DcError::new(DcErrorCode::Internal, "ExtensionHostManager lock poisoned")
         })?;
         Ok(build_snapshot(&guard))
+    }
+
+    /// Returns a workspace-enriched snapshot including whether any enabled WASM extensions are
+    /// installed (for lazy activation) and the canonical list of project-disabled extension IDs.
+    pub fn snapshot_for_workspace(
+        &self,
+        extensions: &[InstalledExtension],
+        config_dir: &Path,
+        workspace_root: Option<&Path>,
+    ) -> DcResult<ExtensionHostSnapshot> {
+        let mut snap = self.snapshot()?;
+        snap.has_installed_wasm_extensions = extensions
+            .iter()
+            .any(|e| e.valid && e.enabled && e.manifest.wasm.is_some());
+        if let Some(ws) = workspace_root {
+            snap.disabled_for_active_workspace =
+                workspace_disabled_extension_ids(config_dir, ws).unwrap_or_default();
+        }
+        Ok(snap)
+    }
+
+    /// Returns all active server configurations registered dynamically via WIT `configure-server`.
+    pub fn active_server_configs(&self) -> DcResult<Vec<ExtensionServerConfigDto>> {
+        let guard = self.inner.read().map_err(|_| {
+            DcError::new(DcErrorCode::Internal, "ExtensionHostManager lock poisoned")
+        })?;
+        Ok(guard
+            .loaded
+            .values()
+            .filter(|e| e.active)
+            .flat_map(|e| e.server_configs.iter().cloned())
+            .collect())
     }
 
     /// Activates all eligible installed WASM extensions matching `activation_event` (e.g.
@@ -387,6 +420,31 @@ impl ExtensionHostManager {
         }
     }
 
+    fn activate_for_document(
+        &self,
+        extensions: &[InstalledExtension],
+        doc: &ExtensionDocumentSnapshot,
+        workspace_root: &Path,
+        config_dir: &Path,
+        workspace_trusted: bool,
+    ) -> DcResult<()> {
+        let _ = self.activate_for_event(
+            extensions,
+            &format!("onLanguage:{}", doc.language_id),
+            workspace_root,
+            config_dir,
+            workspace_trusted,
+        )?;
+        let _ = self.activate_for_event(
+            extensions,
+            &format!("onFilePattern:{}", doc.file_path),
+            workspace_root,
+            config_dir,
+            workspace_trusted,
+        )?;
+        Ok(())
+    }
+
     /// Runs `analyze-document` across all active extensions matching the document's language/path.
     pub fn analyze_document(
         &self,
@@ -402,16 +460,9 @@ impl ExtensionHostManager {
                 "Extension document analysis is blocked in Restricted Mode",
             ));
         }
-        let _ = self.activate_for_event(
+        self.activate_for_document(
             extensions,
-            &format!("onLanguage:{}", doc.language_id),
-            workspace_root,
-            config_dir,
-            workspace_trusted,
-        )?;
-        let _ = self.activate_for_event(
-            extensions,
-            &format!("onFilePattern:{}", doc.file_path),
+            doc,
             workspace_root,
             config_dir,
             workspace_trusted,
@@ -422,6 +473,13 @@ impl ExtensionHostManager {
         let mut all_diags = Vec::new();
 
         for entry in active_entries {
+            if !entry
+                .manifest
+                .permissions
+                .contains(&ExtensionPermission::EditorIntelligence)
+            {
+                continue;
+            }
             let policy = build_execution_policy(
                 &entry.manifest,
                 workspace_root,
@@ -449,12 +507,14 @@ impl ExtensionHostManager {
         Ok(all_diags)
     }
 
-    /// Runs `provide-completions` across active WASM extensions.
+    /// Runs `provide-completions` across active WASM extensions (triggering lazy doc activation).
     pub fn provide_completions(
         &self,
+        extensions: &[InstalledExtension],
         doc: &ExtensionDocumentSnapshot,
         pos: ExtensionPositionDto,
         workspace_root: &Path,
+        config_dir: &Path,
         workspace_trusted: bool,
     ) -> DcResult<Vec<ExtensionCompletionDto>> {
         if !workspace_trusted {
@@ -463,10 +523,24 @@ impl ExtensionHostManager {
                 "Extension completions are blocked in Restricted Mode",
             ));
         }
+        self.activate_for_document(
+            extensions,
+            doc,
+            workspace_root,
+            config_dir,
+            workspace_trusted,
+        )?;
         let active_entries = self.clone_active_entries()?;
         let engine = SharedComponentEngine::global()?;
         let mut out = Vec::new();
         for entry in active_entries {
+            if !entry
+                .manifest
+                .permissions
+                .contains(&ExtensionPermission::EditorIntelligence)
+            {
+                continue;
+            }
             let policy = build_execution_policy(
                 &entry.manifest,
                 workspace_root,
@@ -484,12 +558,14 @@ impl ExtensionHostManager {
         Ok(out)
     }
 
-    /// Runs `provide-hover` across active WASM extensions and returns all matching hover cards.
+    /// Runs `provide-hover` across active WASM extensions (triggering lazy doc activation).
     pub fn provide_hover(
         &self,
+        extensions: &[InstalledExtension],
         doc: &ExtensionDocumentSnapshot,
         pos: ExtensionPositionDto,
         workspace_root: &Path,
+        config_dir: &Path,
         workspace_trusted: bool,
     ) -> DcResult<Vec<ExtensionHoverDto>> {
         if !workspace_trusted {
@@ -498,10 +574,24 @@ impl ExtensionHostManager {
                 "Extension hover providers are blocked in Restricted Mode",
             ));
         }
+        self.activate_for_document(
+            extensions,
+            doc,
+            workspace_root,
+            config_dir,
+            workspace_trusted,
+        )?;
         let active_entries = self.clone_active_entries()?;
         let engine = SharedComponentEngine::global()?;
         let mut out = Vec::new();
         for entry in active_entries {
+            if !entry
+                .manifest
+                .permissions
+                .contains(&ExtensionPermission::EditorIntelligence)
+            {
+                continue;
+            }
             let policy = build_execution_policy(
                 &entry.manifest,
                 workspace_root,
@@ -521,12 +611,14 @@ impl ExtensionHostManager {
         Ok(out)
     }
 
-    /// Runs `provide-code-actions` across active WASM extensions.
+    /// Runs `provide-code-actions` across active WASM extensions (triggering lazy doc activation).
     pub fn provide_code_actions(
         &self,
+        extensions: &[InstalledExtension],
         doc: &ExtensionDocumentSnapshot,
         line: u32,
         workspace_root: &Path,
+        config_dir: &Path,
         workspace_trusted: bool,
     ) -> DcResult<Vec<ExtensionCodeActionDto>> {
         if !workspace_trusted {
@@ -535,10 +627,24 @@ impl ExtensionHostManager {
                 "Extension code actions are blocked in Restricted Mode",
             ));
         }
+        self.activate_for_document(
+            extensions,
+            doc,
+            workspace_root,
+            config_dir,
+            workspace_trusted,
+        )?;
         let active_entries = self.clone_active_entries()?;
         let engine = SharedComponentEngine::global()?;
         let mut out = Vec::new();
         for entry in active_entries {
+            if !entry
+                .manifest
+                .permissions
+                .contains(&ExtensionPermission::EditorIntelligence)
+            {
+                continue;
+            }
             let policy = build_execution_policy(
                 &entry.manifest,
                 workspace_root,
@@ -629,13 +735,16 @@ impl ExtensionHostManager {
         Ok(resp)
     }
 
-    /// Resolves an AI Chat context provider contributed by an active WASM extension.
+    /// Resolves an AI Chat context provider contributed by an active WASM extension (with lazy activation).
+    #[allow(clippy::too_many_arguments)]
     pub fn resolve_chat_context(
         &self,
+        extensions: &[InstalledExtension],
         provider_id: &str,
         query: &str,
         active_doc: Option<&ExtensionDocumentSnapshot>,
         workspace_root: &Path,
+        config_dir: &Path,
         workspace_trusted: bool,
     ) -> DcResult<String> {
         if !workspace_trusted {
@@ -643,6 +752,22 @@ impl ExtensionHostManager {
                 DcErrorCode::PermissionDenied,
                 "Extension chat context providers are blocked in Restricted Mode",
             ));
+        }
+        let _ = self.activate_for_event(
+            extensions,
+            &format!("onChatContext:{provider_id}"),
+            workspace_root,
+            config_dir,
+            workspace_trusted,
+        )?;
+        if let Some(doc) = active_doc {
+            self.activate_for_document(
+                extensions,
+                doc,
+                workspace_root,
+                config_dir,
+                workspace_trusted,
+            )?;
         }
         let target = {
             let guard = self.inner.read().map_err(|_| {
@@ -732,41 +857,6 @@ impl ExtensionHostManager {
     }
 }
 
-/// Checks whether `manifest.activation_events` matches `event`.
-pub fn manifest_matches_activation(manifest: &ExtensionManifest, event: &str) -> bool {
-    if manifest.activation_events.is_empty() {
-        return event == "onStartup";
-    }
-    for declared in &manifest.activation_events {
-        let d = declared.trim();
-        if d == "*" || d == event {
-            return true;
-        }
-        if let (Some(pat), Some(target)) = (
-            d.strip_prefix("onLanguage:"),
-            event.strip_prefix("onLanguage:"),
-        ) && (pat == "*" || pat.eq_ignore_ascii_case(target))
-        {
-            return true;
-        }
-        if let (Some(pat), Some(target)) = (
-            d.strip_prefix("onFilePattern:"),
-            event.strip_prefix("onFilePattern:"),
-        ) {
-            let norm = target.replace('\\', "/");
-            if glob_match(pat, &norm)
-                || norm
-                    .rsplit('/')
-                    .next()
-                    .is_some_and(|base| glob_match(pat, base))
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 fn load_and_compile_component(
     engine: &SharedComponentEngine,
     install_dir: &Path,
@@ -778,37 +868,6 @@ fn load_and_compile_component(
         verify_package_sha256(&bytes, expected_sha)?;
     }
     engine.compile_component(&bytes)
-}
-
-fn build_execution_policy(
-    manifest: &ExtensionManifest,
-    workspace_root: &Path,
-    extension_data_dir: &Path,
-    workspace_trusted: bool,
-) -> ComponentExecutionPolicy {
-    let wasm = manifest.wasm.as_ref();
-    let max_fuel = wasm.and_then(|w| w.max_fuel).unwrap_or(DEFAULT_WASM_FUEL);
-    let max_memory_bytes = wasm
-        .and_then(|w| w.max_memory_mb)
-        .map(|mb| (mb as usize).saturating_mul(1024 * 1024))
-        .unwrap_or(DEFAULT_WASM_MEMORY_BYTES);
-    let max_execution_ms = wasm
-        .and_then(|w| w.max_execution_ms)
-        .unwrap_or(DEFAULT_WASM_TIMEOUT_MS);
-
-    ComponentExecutionPolicy {
-        extension_id: manifest.id.clone(),
-        workspace_root: workspace_root.to_path_buf(),
-        extension_data_dir: extension_data_dir.to_path_buf(),
-        workspace_trusted,
-        permissions: manifest.permissions.iter().copied().collect(),
-        allowed_network_hosts: manifest.allowed_network_hosts.clone(),
-        allowed_processes: manifest.allowed_processes.clone(),
-        max_fuel,
-        max_memory_bytes,
-        max_execution_ms,
-        allow_loopback_http_for_tests: false,
-    }
 }
 
 fn apply_effects(

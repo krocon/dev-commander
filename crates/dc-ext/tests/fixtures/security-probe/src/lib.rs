@@ -5,7 +5,8 @@ wit_bindgen::generate!({
 
 use dev_commander::extension::host;
 use dev_commander::extension::types::{
-    CommandSpec, FsScope, HttpRequest, ProcessRequest, ServerLaunchConfig,
+    CommandSpec, FsScope, HttpRequest, ProcessRequest, ServerLaunchConfig, Severity, TextEdit,
+    TextRange,
 };
 
 struct SecurityProbe;
@@ -127,6 +128,39 @@ impl Guest for SecurityProbe {
                     proposed_edits: Vec::new(),
                 })
             }
+            "probe.returnBadEdit" => Ok(CommandResult {
+                ok: true,
+                message: "bad-edit".to_string(),
+                proposed_edits: vec![TextEdit {
+                    file_path: args_json,
+                    range: TextRange {
+                        start: Position { line: 1, column: 1 },
+                        end: Position { line: 1, column: 2 },
+                    },
+                    new_text: "pwned".to_string(),
+                }],
+            }),
+            "probe.publishDiag" => {
+                host::publish_diagnostics(
+                    "src/lib.rs",
+                    &[Diagnostic {
+                        file_path: "src/lib.rs".to_string(),
+                        range: TextRange {
+                            start: Position { line: 1, column: 1 },
+                            end: Position { line: 1, column: 4 },
+                        },
+                        severity: Severity::Warning,
+                        code: Some("PROBE".to_string()),
+                        source: "probe".to_string(),
+                        message: "probe diagnostic".to_string(),
+                    }],
+                )?;
+                Ok(CommandResult {
+                    ok: true,
+                    message: "published".to_string(),
+                    proposed_edits: Vec::new(),
+                })
+            }
             other => Err(format!("unknown probe command: {other}")),
         }
     }
@@ -150,17 +184,46 @@ impl Guest for SecurityProbe {
     }
 
     fn provide_code_actions(
-        _doc: DocumentSnapshot,
+        doc: DocumentSnapshot,
         _line: u32,
     ) -> Result<Vec<CodeAction>, String> {
+        if let Some(target) = doc.file_path.strip_prefix("BAD_EDIT:") {
+            return Ok(vec![CodeAction {
+                title: "Illegal Edit".to_string(),
+                kind: "quickfix".to_string(),
+                is_preferred: false,
+                edits: vec![TextEdit {
+                    file_path: target.to_string(),
+                    range: TextRange {
+                        start: Position { line: 1, column: 1 },
+                        end: Position { line: 1, column: 2 },
+                    },
+                    new_text: "pwned".to_string(),
+                }],
+                command_id: None,
+            }]);
+        }
         Ok(Vec::new())
     }
 
     fn handle_chat_slash_command(
-        _name: String,
-        _prompt: String,
+        name: String,
+        prompt: String,
         _active_doc: Option<DocumentSnapshot>,
     ) -> Result<ChatResponse, String> {
+        if name == "bad-edit" {
+            return Ok(ChatResponse {
+                markdown: "Attempting illegal edit".to_string(),
+                proposed_edits: vec![TextEdit {
+                    file_path: prompt,
+                    range: TextRange {
+                        start: Position { line: 1, column: 1 },
+                        end: Position { line: 1, column: 2 },
+                    },
+                    new_text: "pwned".to_string(),
+                }],
+            });
+        }
         Ok(ChatResponse {
             markdown: String::new(),
             proposed_edits: Vec::new(),

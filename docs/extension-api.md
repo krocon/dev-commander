@@ -51,9 +51,9 @@ devCommander = ">=0.1.0"
 entry = "wasm/my_extension.wasm"
 witWorld = "dev-commander:extension/extension@1.0.0"
 sha256 = "0123456789abcdef..." # Optional pinned 64-char hex SHA-256
-maxFuel = 2000000               # Clamped to host safety ceiling (20_000_000)
-maxMemoryMb = 16                # Clamped to host safety ceiling (64 MiB)
-maxExecutionMs = 2000           # Clamped to host safety ceiling (5_000 ms)
+maxFuel = 2000000               # Default 2_000_000, clamped to host ceiling (50_000_000)
+maxMemoryMb = 16                # Default 16 MiB, clamped to host ceiling (64 MiB)
+maxExecutionMs = 2000           # Default 2_000 ms, clamped to host ceiling (5_000 ms)
 
 [[contributes.commands]]
 id = "acme.runAudit"
@@ -170,7 +170,7 @@ description = "Provides structured audit notes for the active file"
 }
 ```
 
-- Extensions can be disabled per workspace via `ext_set_workspace_disabled` (persisted in `<config_dir>/extensions/state.json` under `disabledByWorkspace`), leaving them enabled in other projects.
+- Extensions can be disabled per workspace via `ext_set_workspace_disabled` (persisted in `<config_dir>/extensions/extensions-state.json` under `disabledByWorkspace`), leaving them enabled in other projects.
 
 ---
 
@@ -190,9 +190,9 @@ The authoritative WIT contract lives at [`crates/dc-ext/wit/dc-extension-v1.wit`
 | `configure-server(cfg)` | `spawnLanguageServer` or `debugAdapter` | Configures an LSP/DAP server launch (optional SHA-256 download URL). |
 | `register-chat-slash-command(cmd)` | `chatProvider` | Registers a `/name` slash command in the AI Assistant chat composer. |
 | `register-chat-context-provider(provider)` | `chatProvider` | Registers an `@id` context provider for AI Assistant prompts. |
-| `read-file(scope, relative-path)` | `workspaceRead` (for `workspace`); always allowed for `extension-data` | Confined UTF-8 read (512 KiB cap, symlink & `.dcaiignore` enforced). |
-| `write-file(scope, relative-path, content)` | `workspaceWrite` (for `workspace`); always allowed for `extension-data` | Confined atomic UTF-8 write (512 KiB cap, symlink & `.dcaiignore` enforced). |
-| `http-fetch(req)` | `network` + host in `allowedNetworkHosts` | Real HTTPS fetch with DNS pinning, private/loopback/metadata IP blocking, max 5 validated redirects, 1 MiB response cap. |
+| `read-file(scope, relative-path)` | `workspaceRead` (for `workspace`); always allowed for `extension-data` | Confined UTF-8 read (2 MiB cap, symlink & `.dcaiignore` enforced). |
+| `write-file(scope, relative-path, content)` | `workspaceWrite` (for `workspace`); always allowed for `extension-data` | Confined atomic UTF-8 write (2 MiB cap, symlink, `.dcaiignore`, and protected-path `.dc/`/`.git/`/`.dcaiignore` rules enforced). |
+| `http-fetch(req)` | `network` + host in `allowedNetworkHosts` | Real HTTPS fetch with async DNS pinning, private/loopback/metadata IP blocking, max 5 validated redirects (stripping `Authorization`/`Cookie`/`Proxy-Authorization` on cross-host hops), 2 MiB response cap (`128 MiB` for verified binary downloads). |
 | `run-process(req)` | `processSpawn` + binary in `allowedProcesses` + Workspace Trust | Bare binary execution without shell (`sh`/`bash`/`cmd`/`pwsh` forbidden), confined `cwd`, 10s timeout, 256 KiB output cap. |
 | `log(level, message)` | Always allowed | Appends a bounded log line to the Extension Host diagnostics stream. |
 
@@ -213,8 +213,8 @@ The authoritative WIT contract lives at [`crates/dc-ext/wit/dc-extension-v1.wit`
 
 1. **Restricted Mode (Fail-Closed)**: Whenever a workspace is untrusted, all extension installs, updates, activations, WASM executions, binary downloads, and registry writes return `PermissionDenied`. Switching an open workspace to Restricted Mode immediately unloads all active WASM components and clears their commands, status bar items, and diagnostics. A trusted remote workspace never unlocks local Workspace Trust.
 2. **Resource & Crash Isolation**:
-   - **Fuel metering**: Every invocation runs with a strict Cranelift fuel budget (`default 5,000,000`, ceiling `20,000,000`).
-   - **Epoch interruption**: A background 25 ms epoch ticker terminates infinite loops or stalled calls at `maxExecutionMs` (ceiling `5,000 ms`).
+   - **Fuel metering**: Every invocation runs with a strict Cranelift fuel budget (`default 2,000,000`, ceiling `50,000,000`).
+   - **Epoch interruption**: A background 25 ms epoch ticker terminates infinite loops or stalled calls at `maxExecutionMs` (default `2,000 ms`, ceiling `5,000 ms`).
    - **Memory limits**: `wasmtime::StoreLimits` caps linear memory per component (default `16 MiB`, ceiling `64 MiB`).
    - **Fault isolation**: A trap or panic inside one WASM component records `lastError` on that extension only and never crashes the IDE or impacts sibling extensions.
 3. **SSRF & Binary Integrity**: `ext_download_verified_binary` and `http_fetch_guarded` enforce HTTPS, reject private/loopback/link-local/CGNAT/metadata/IPv4-mapped-IPv6 addresses, pin resolved DNS IPs via `reqwest::ClientBuilder::resolve_to_addrs`, re-validate every redirect hop against `allowedNetworkHosts`, and verify mandatory 64-character SHA-256 checksums before writing artifacts.

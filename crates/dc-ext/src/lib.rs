@@ -2,6 +2,7 @@
 //! Open VSX & static registries, VSIX compatibility auditor, and productive WebAssembly
 //! Component Model (WIT v1) sandboxed extension host (`crates/dc-ext`).
 
+pub mod archive_extract;
 pub mod authoring;
 pub mod fs_sandbox;
 pub mod host;
@@ -19,10 +20,15 @@ pub mod registry;
 pub mod static_registry;
 pub mod vsix_audit;
 pub mod wasm_runtime;
+pub mod wit_policy;
 pub mod wit_runtime;
 
 #[cfg(test)]
 mod legacy_unit_tests;
+
+pub use archive_extract::{
+    BinaryArchiveKind, detect_binary_archive_kind, materialize_verified_binary,
+};
 
 pub use authoring::{
     ExtensionBuildReport, ExtensionPublishReport, ExtensionTestReport, WASM_COMPONENT_HEADER,
@@ -31,7 +37,8 @@ pub use authoring::{
 };
 pub use fs_sandbox::{
     ExtensionFsScope, ExtensionIgnoreRules, MAX_EXT_FS_READ_BYTES, MAX_EXT_FS_WRITE_BYTES,
-    glob_match, read_extension_fs_file, resolve_extension_fs_path, write_extension_fs_file,
+    glob_match, is_protected_workspace_write_path, read_extension_fs_file,
+    resolve_extension_fs_path, validate_extension_text_edit_path, write_extension_fs_file,
 };
 pub use host::{
     EXTENSION_ARCHIVE_FORMAT, EXTENSION_HOST_API_VERSION, EditorDecorationState, ExtensionOp,
@@ -69,7 +76,9 @@ pub use manifest_ext::{
 pub use manifest_io::{
     discover_extensions_unified, install_unified_extension, is_extension_enabled_for_workspace,
     load_unified_extension_from_dir, load_unified_manifest_from_dir,
+    manifest_requires_workspace_trust, preview_unified_extension_source,
     set_extension_workspace_disabled, uninstall_unified_extension, validate_unified_manifest,
+    workspace_disabled_extension_ids,
 };
 pub use marketplace::{
     InstallPackageRequest, InstalledPackageLock, MARKETPLACE_LOCK_FILE_NAME, MarketplaceCategory,
@@ -120,7 +129,7 @@ pub use static_registry::{
 };
 pub use vsix_audit::{
     audit_extracted_vsix_dir, audit_package_json_str, audit_vsix_archive_bytes,
-    write_declarative_bridge_for_vsix,
+    resolve_installed_vsix_dir, write_declarative_bridge_for_vsix,
 };
 pub use wasm_runtime::{
     INFINITE_LOOP_WASM_BINARY, SAMPLE_TODO_LENS_WAT, execute_wasm_in_wasmi, run_wasm_security_probe,

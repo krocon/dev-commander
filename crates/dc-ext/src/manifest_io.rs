@@ -368,6 +368,61 @@ fn validate_binary_download_spec(
     for plat in &dl.platforms {
         check_entry(&plat.url, &plat.sha256, issues);
     }
+    for host in &dl.allowed_redirect_hosts {
+        if !is_valid_declared_network_host(host) {
+            issues.push(ExtensionValidationIssue {
+                extension_id: ext_id.to_string(),
+                severity: ValidationSeverity::Error,
+                code: "invalidNetworkHost".to_string(),
+                message: format!(
+                    "Binary download allowedRedirectHosts entry '{host}' for '{item_id}' must be a valid bare hostname"
+                ),
+                field: Some(field.to_string()),
+            });
+        }
+    }
+}
+
+pub use crate::archive_extract::preview_unified_extension_source;
+
+/// Returns true if an extension manifest declares executable code, external servers/adapters,
+/// or process-spawning capabilities that MUST stay disabled in Restricted Mode.
+pub fn manifest_requires_workspace_trust(manifest: &ExtensionManifest) -> bool {
+    if manifest.wasm.is_some()
+        || !manifest.contributes.language_servers.is_empty()
+        || !manifest.contributes.debug_adapters.is_empty()
+        || !manifest.contributes.mcp_servers.is_empty()
+        || !manifest.contributes.acp_agents.is_empty()
+        || !manifest.contributes.test_runners.is_empty()
+    {
+        return true;
+    }
+    manifest.permissions.iter().any(|p| {
+        matches!(
+            p,
+            ExtensionPermission::WasmExecution
+                | ExtensionPermission::SpawnLanguageServer
+                | ExtensionPermission::DebugAdapter
+                | ExtensionPermission::McpServer
+                | ExtensionPermission::AcpAgent
+                | ExtensionPermission::TestRunner
+                | ExtensionPermission::ProcessSpawn
+        )
+    })
+}
+
+/// Returns extension IDs disabled specifically for `workspace_root` using the canonical workspace key.
+pub fn workspace_disabled_extension_ids(
+    config_dir: &Path,
+    workspace_root: &Path,
+) -> DcResult<Vec<String>> {
+    let state = load_registry_state(config_dir)?;
+    let key = canonical_display_path(workspace_root);
+    Ok(state
+        .disabled_by_workspace
+        .get(&key)
+        .cloned()
+        .unwrap_or_default())
 }
 
 /// Loads a single unified extension directory (`dc-extension.toml` or `dc-extension.json`).
@@ -576,9 +631,11 @@ fn scan_ext_root(
         let base_enabled = ext.valid
             && is_extension_enabled_for_workspace(state, profile, workspace_root, &ext.manifest.id);
 
-        // Fail-closed in Restricted Mode: never enable workspace extensions or WASM extensions.
+        // Fail-closed in Restricted Mode: never enable workspace extensions, WASM extensions,
+        // or global extensions declaring executable/server/process contributions or permissions.
         let blocked_by_restricted = !workspace_trusted
-            && (source == ExtensionSource::Workspace || ext.manifest.wasm.is_some());
+            && (source == ExtensionSource::Workspace
+                || manifest_requires_workspace_trust(&ext.manifest));
         ext.enabled = base_enabled && !blocked_by_restricted;
         out.push(ext);
     }

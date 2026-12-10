@@ -55,6 +55,11 @@ args = ["--stdio"]
 
 [contributes.languageServers.download]
 binaryName = "clangd"
+allowedRedirectHosts = [
+  "github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+]
 
 [[contributes.languageServers.download.platforms]]
 platform = "macos-aarch64"

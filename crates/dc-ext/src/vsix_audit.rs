@@ -380,6 +380,55 @@ pub fn write_declarative_bridge_for_vsix(
     Ok(Some(manifest))
 }
 
+/// Resolves the actual Open VSX extracted directory for `package_id` under `<config_dir>/marketplace/`:
+/// 1. `<config_dir>/marketplace/packages/<id>/<locked_version>/` (exact match from `lockfile.json`,
+///    matching `OpenVsxClient::download_and_install_vsix`)
+/// 2. Latest extracted version subdirectory under `<config_dir>/marketplace/packages/<sanitized_id>/*`
+/// 3. Legacy fallback `<config_dir>/marketplace/installed/<sanitized_id>` (if present).
+pub fn resolve_installed_vsix_dir(
+    config_dir: &Path,
+    package_id: &str,
+) -> Option<std::path::PathBuf> {
+    let storage = config_dir.join("marketplace");
+    let sanitized = package_id.trim().replace(['/', '\\'], "_");
+    if sanitized.is_empty() || sanitized.contains("..") {
+        return None;
+    }
+
+    if let Ok(locks) = crate::open_vsx::list_installed_marketplace_locks(&storage)
+        && let Some(lock) = locks
+            .into_iter()
+            .find(|l| l.id.eq_ignore_ascii_case(package_id.trim()))
+    {
+        let locked_dir = storage.join("packages").join(&lock.id).join(&lock.version);
+        if locked_dir.is_dir() {
+            return Some(locked_dir);
+        }
+    }
+
+    let pkg_root = storage.join("packages").join(&sanitized);
+    if pkg_root.is_dir()
+        && let Ok(entries) = fs::read_dir(&pkg_root)
+    {
+        let mut versions: Vec<std::path::PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        versions.sort();
+        if let Some(latest) = versions.pop() {
+            return Some(latest);
+        }
+    }
+
+    let legacy = storage.join("installed").join(&sanitized);
+    if legacy.is_dir() {
+        return Some(legacy);
+    }
+
+    None
+}
+
 fn has_code_entrypoint(parsed: &Value) -> bool {
     parsed
         .get("main")
