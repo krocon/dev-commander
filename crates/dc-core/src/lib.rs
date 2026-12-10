@@ -22,6 +22,9 @@ pub mod scratches;
 pub mod search;
 pub mod security;
 pub mod settings;
+pub mod settings_sync;
+pub mod settings_sync_backends;
+pub mod settings_sync_secrets;
 pub mod tasks;
 pub mod theme;
 pub mod todos;
@@ -143,8 +146,24 @@ pub use security::{
 };
 pub use settings::{
     AppearanceSettings, CODE_COMPLETION_SETTINGS_FILE_NAME, CodeCompletionSettings,
-    JavaLanguageSettings, PythonLanguageSettings, load_appearance_settings,
-    load_code_completion_settings, save_appearance_settings, save_code_completion_settings,
+    JavaLanguageSettings, PythonLanguageSettings, VALID_LOCALE_PREFERENCES, detect_system_locale,
+    load_appearance_settings, load_code_completion_settings, normalize_locale_tag,
+    resolve_effective_locale, save_appearance_settings, save_code_completion_settings,
+};
+pub use settings_sync::{
+    SETTINGS_SYNC_BASE_FILE, SETTINGS_SYNC_CONFIG_FILE, SETTINGS_SYNC_GIT_DIR,
+    SYNC_PROFILE_FILE_NAME, SYNC_PROFILE_SCHEMA_VERSION, SettingsSyncConfig, SyncBackendMode,
+    SyncConflictPayload, SyncConflictResolution, SyncExportResult, SyncImportPreview,
+    SyncImportResult, SyncOutcomeStatus, SyncProfileBundle, SyncRunOutcome, SyncedAiProviderEntry,
+    SyncedExtensionsSnapshot, SyncedSnippetEntry, build_sync_profile_bundle,
+    export_sync_profile_bundle, export_sync_profile_to_file, import_sync_profile_from_file,
+    import_sync_profile_json, load_settings_sync_config, preview_sync_profile_import,
+    save_settings_sync_config, validate_sync_git_branch, validate_sync_git_remote,
+};
+pub use settings_sync_backends::{resolve_sync_conflict, sync_settings_now};
+pub use settings_sync_secrets::{
+    SyncSecretStripReport, assert_no_secrets_in_serialized_json, is_secret_key_name,
+    looks_like_secret_value, strip_secrets_from_json,
 };
 pub use tasks::{
     ListeningPortInfo, WorkspaceTask, detect_listening_ports, load_workspace_tasks,

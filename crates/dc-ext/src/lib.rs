@@ -14,6 +14,8 @@ pub mod manifest_io;
 pub mod marketplace;
 pub mod models;
 pub mod net_security;
+pub mod onboarding_importer;
+mod onboarding_parsers;
 pub mod open_vsx;
 pub mod process_sandbox;
 pub mod registry;
@@ -102,6 +104,13 @@ pub use net_security::{
     ExtensionNetworkPolicy, GuardedHttpRequest, GuardedHttpResponse, MAX_EXT_BINARY_DOWNLOAD_BYTES,
     MAX_EXT_HTTP_BODY_BYTES, MAX_HTTP_REDIRECT_HOPS, download_verified_extension_binary,
     http_fetch_guarded, is_blocked_ssrf_ip, is_valid_declared_network_host, validate_and_pin_url,
+};
+pub use onboarding_importer::{
+    DetectedExternalEditor, OnboardingImportApplyRequest, OnboardingImportApplyResult,
+    OnboardingImportPreview, OnboardingMappedSettings, OnboardingMcpServerPreview,
+    OnboardingPreviewItem, OnboardingRulePreview, OnboardingSkippedItem, OnboardingSourceEditor,
+    apply_onboarding_editor_import, default_editor_config_dir, detect_installed_editors,
+    map_external_theme_to_dc_theme, preview_onboarding_editor_import,
 };
 pub use open_vsx::{
     DEFAULT_OPEN_VSX_BASE_URL, InstalledVsixResult, MAX_VSIX_DOWNLOAD_BYTES,

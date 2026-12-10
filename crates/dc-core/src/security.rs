@@ -184,8 +184,10 @@ pub fn canonical_display_path(path: &Path) -> String {
 /// `config_dir`. Returns `DcErrorCode::PermissionDenied` if `target` is empty or restricted.
 pub fn require_trusted_workspace_in(config_dir: &Path, target: &Path) -> DcResult<()> {
     if target.as_os_str().is_empty() {
-        return Err(DcError::new(
+        return Err(DcError::localized(
             DcErrorCode::PermissionDenied,
+            "errors.noTrustedWorkspace",
+            std::collections::BTreeMap::new(),
             "No trusted workspace is active. Open and trust a workspace folder in Security Center before modifying files or running commands.",
         ));
     }
@@ -193,10 +195,13 @@ pub fn require_trusted_workspace_in(config_dir: &Path, target: &Path) -> DcResul
     if is_path_trusted(&state, target) {
         return Ok(());
     }
-    Err(DcError::with_path(
+    let mut params = std::collections::BTreeMap::new();
+    params.insert("path".to_string(), target.to_string_lossy().into_owned());
+    Err(DcError::localized(
         DcErrorCode::PermissionDenied,
+        "errors.restrictedMode",
+        params,
         "Workspace is in Restricted Mode. Trust this folder in Security Center before modifying files or running commands.",
-        target,
     ))
 }
 

@@ -12,6 +12,7 @@ pub const MAX_FONT_SIZE: u16 = 24;
 
 pub const VALID_ICON_THEMES: &[&str] = &["islands", "codicons", "material", "monochrome-hc"];
 pub const VALID_STRIPE_STYLES: &[&str] = &["iconsAndLabels", "iconsOnly"];
+pub const VALID_LOCALE_PREFERENCES: &[&str] = &["auto", "en", "de"];
 pub const CODE_COMPLETION_SETTINGS_FILE_NAME: &str = "code_completion_settings.json";
 pub const VALID_CASE_SENSITIVITIES: &[&str] = &["firstLetter", "all", "none"];
 pub const VALID_TAB_ACCEPT_MODES: &[&str] = &["replace", "insert"];
@@ -40,6 +41,8 @@ pub struct AppearanceSettings {
     pub icon_theme_id: String,
     pub show_icons_in_menus: bool,
     pub tool_window_stripe_style: String,
+    pub locale: String,
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -61,6 +64,8 @@ impl Default for AppearanceSettings {
             icon_theme_id: "islands".to_string(),
             show_icons_in_menus: true,
             tool_window_stripe_style: "iconsAndLabels".to_string(),
+            locale: "auto".to_string(),
+            onboarding_completed: false,
         }
     }
 }
@@ -80,6 +85,9 @@ impl AppearanceSettings {
         if !VALID_STRIPE_STYLES.contains(&self.tool_window_stripe_style.as_str()) {
             self.tool_window_stripe_style = "iconsAndLabels".to_string();
         }
+        if !VALID_LOCALE_PREFERENCES.contains(&self.locale.as_str()) {
+            self.locale = "auto".to_string();
+        }
         self.ui_zoom = self.ui_zoom.clamp(MIN_UI_ZOOM, MAX_UI_ZOOM);
         self.custom_ui_font_size = self.custom_ui_font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         self.custom_ui_font = self
@@ -91,6 +99,72 @@ impl AppearanceSettings {
             .map(|c| c.trim().to_string())
             .filter(|c| crate::theme::parse_hex_color(c).is_some());
         self
+    }
+}
+
+/// Normalizes a raw OS locale tag (e.g. `de_DE.UTF-8`, `de-AT`, `en_US`) to a supported UI locale (`"de"` or `"en"`).
+pub fn normalize_locale_tag(raw: &str) -> &'static str {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed == "c"
+        || trimmed == "posix"
+        || trimmed.starts_with("c.")
+        || trimmed.starts_with("posix.")
+    {
+        return "en";
+    }
+    if trimmed == "de" || trimmed.starts_with("de_") || trimmed.starts_with("de-") {
+        "de"
+    } else {
+        "en"
+    }
+}
+
+fn is_meaningful_locale_env(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    !lower.is_empty()
+        && lower != "c"
+        && lower != "posix"
+        && !lower.starts_with("c.")
+        && !lower.starts_with("posix.")
+}
+
+/// Detects the preferred supported UI locale (`"en"` or `"de"`) from the host OS / environment.
+pub fn detect_system_locale() -> String {
+    if let Ok(explicit) = std::env::var("DC_LOCALE")
+        && !explicit.trim().is_empty()
+    {
+        return normalize_locale_tag(&explicit).to_string();
+    }
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(key)
+            && is_meaningful_locale_env(&val)
+        {
+            return normalize_locale_tag(&val).to_string();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+            && output.status.success()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if is_meaningful_locale_env(&text) {
+                return normalize_locale_tag(&text).to_string();
+            }
+        }
+    }
+    "en".to_string()
+}
+
+/// Resolves an explicit or `"auto"` locale preference into a concrete locale (`"en"` or `"de"`).
+pub fn resolve_effective_locale(preference: &str) -> String {
+    match preference.trim() {
+        "de" => "de".to_string(),
+        "en" => "en".to_string(),
+        _ => detect_system_locale(),
     }
 }
 
@@ -291,6 +365,8 @@ mod tests {
             icon_theme_id: "material".to_string(),
             show_icons_in_menus: false,
             tool_window_stripe_style: "iconsOnly".to_string(),
+            locale: "de".to_string(),
+            onboarding_completed: true,
         };
 
         let saved = save_appearance_settings(dir.path(), input).expect("save settings");
@@ -322,6 +398,18 @@ mod tests {
             ..AppearanceSettings::default()
         };
         assert_eq!(utf8_accent.sanitized().project_accent_color, None);
+
+        let bad_locale = AppearanceSettings {
+            locale: "fr-FR".to_string(),
+            ..AppearanceSettings::default()
+        };
+        assert_eq!(bad_locale.sanitized().locale, "auto");
+        assert_eq!(normalize_locale_tag("de_DE.UTF-8"), "de");
+        assert_eq!(normalize_locale_tag("de-AT"), "de");
+        assert_eq!(normalize_locale_tag("de_CH"), "de");
+        assert_eq!(normalize_locale_tag("en_US.UTF-8"), "en");
+        assert_eq!(normalize_locale_tag("C.UTF-8"), "en");
+        assert_eq!(normalize_locale_tag(""), "en");
     }
 
     #[test]
