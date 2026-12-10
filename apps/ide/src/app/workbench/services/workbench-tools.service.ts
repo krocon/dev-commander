@@ -7,6 +7,7 @@ import {
   CloneComparePayload,
   CollabFollowChangedEvent,
   CollabOpenLocationEvent,
+  CollabOpenSharedBufferEvent,
   DeadCodeRow,
   DiagnosticsExportEvent,
   DockerComposeOpenFileEvent,
@@ -464,12 +465,37 @@ export class WorkbenchToolsService {
   }
 
   onCollabOpenLocation(loc: CollabOpenLocationEvent): void {
+    if (this.wb.collabService.isGuest()) {
+      void this.wb.collabService.openSharedFile(loc.filePath).then((buf) => {
+        if (buf) {
+          this.onCollabOpenSharedBuffer({
+            bufferId: buf.id,
+            filePath: loc.filePath,
+            lineNumber: loc.lineNumber,
+          });
+        }
+      });
+      return;
+    }
     void this.wb.openFileInEditor(loc.filePath, loc.lineNumber, 1);
+  }
+
+  onCollabOpenSharedBuffer(ev: CollabOpenSharedBufferEvent): void {
+    const editor = this.wb.editorRef();
+    if (!editor) {
+      return;
+    }
+    void editor.selectBuffer(ev.bufferId).then(() => {
+      if (ev.lineNumber && ev.lineNumber > 1) {
+        return editor.goToPosition(ev.lineNumber, 1);
+      }
+      return undefined;
+    });
   }
 
   onCollabFollowChanged(ev: CollabFollowChangedEvent): void {
     if (ev.filePath && ev.lineNumber) {
-      void this.wb.openFileInEditor(ev.filePath, ev.lineNumber, 1);
+      this.onCollabOpenLocation({ filePath: ev.filePath, lineNumber: ev.lineNumber });
     }
     if (ev.participantName) {
       this.wb.toastService.show(`Following ${ev.participantName}`, { severity: 'info' });

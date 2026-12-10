@@ -574,6 +574,7 @@ export class IdeWorkbenchController {
   readonly onArchOpenLocation = bind(this.tools, 'onArchOpenLocation');
   readonly onArchRunAffectedTests = bind(this.tools, 'onArchRunAffectedTests');
   readonly onCollabOpenLocation = bind(this.tools, 'onCollabOpenLocation');
+  readonly onCollabOpenSharedBuffer = bind(this.tools, 'onCollabOpenSharedBuffer');
   readonly onCollabFollowChanged = bind(this.tools, 'onCollabFollowChanged');
   readonly startDockResize = bind(this.nav, 'startDockResize');
   readonly onDockSashKeydown = bind(this.nav, 'onDockSashKeydown');

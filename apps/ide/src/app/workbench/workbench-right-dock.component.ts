@@ -74,10 +74,13 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
     } @else if (primaryTool() === 'collab') {
       @defer (when primaryTool() === 'collab') {
         <dc-collab-panel
+          [workspaceRoot]="wb.activeProjectRoot()"
           [activeFilePath]="wb.activeFileDisplayPath()"
           [activeLine]="wb.activeEditorFrame()?.caret?.line ?? 1"
           (openLocation)="wb.onCollabOpenLocation($event)"
+          (openSharedBuffer)="wb.onCollabOpenSharedBuffer($event)"
           (followParticipantChanged)="wb.onCollabFollowChanged($event)"
+          (openSettingsRequested)="wb.openSettings('tools')"
         />
       } @placeholder {
         <p class="panel-hint">Loading Live Share Collaboration...</p>

@@ -346,6 +346,15 @@ export function registerWorkbenchEffects(wb: WorkbenchHost): void {
     }
   });
 
+  let lastFollowNavSeq = 0;
+  effect(() => {
+    const nav = wb.collabService.pendingFollowNavigation();
+    if (nav && nav.seq !== lastFollowNavSeq && nav.filePath) {
+      lastFollowNavSeq = nav.seq;
+      wb.onCollabOpenLocation({ filePath: nav.filePath, lineNumber: nav.lineNumber });
+    }
+  });
+
   effect(() => {
     const editor = wb.editorRef();
     const openPaths = (editor?.buffers() ?? [])

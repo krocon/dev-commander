@@ -21,6 +21,7 @@ import {
   VcsFileStatusColorKey,
 } from '../settings.models';
 import { SettingsStoreService } from '../settings-store.service';
+import { SettingsCollabSectionComponent } from './settings-collab-section.component';
 import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-styles';
 
 @Component({
@@ -1198,6 +1199,7 @@ export class SettingsLanguagesPageComponent implements OnInit {
 
 @Component({
   selector: 'dc-settings-tools-page',
+  imports: [SettingsCollabSectionComponent],
   template: `
     <div class="dc-page">
       <div class="dc-section">
@@ -1411,6 +1413,7 @@ export class SettingsLanguagesPageComponent implements OnInit {
           </div>
         }
       </div>
+      <dc-settings-collab-section [searchQuery]="searchQuery()" />
     </div>
   `,
   styles: [
@@ -1512,26 +1515,19 @@ export class SettingsToolsPageComponent implements OnInit {
   }
 
   onShellChange(event: Event): void {
-    this.store.patchLanguagesAndTools({
-      defaultShell: (event.target as HTMLSelectElement).value as DefaultShellKind,
-    });
+    const defaultShell = (event.target as HTMLSelectElement).value as DefaultShellKind;
+    this.store.patchLanguagesAndTools({ defaultShell });
   }
-
   onCursorChange(event: Event): void {
-    this.store.patchLanguagesAndTools({
-      terminalCursorShape: (event.target as HTMLSelectElement).value as TerminalCursorShape,
-    });
+    const terminalCursorShape = (event.target as HTMLSelectElement).value as TerminalCursorShape;
+    this.store.patchLanguagesAndTools({ terminalCursorShape });
   }
-
   onAiProviderChange(event: Event): void {
-    this.store.patchLanguagesAndTools({
-      aiDefaultProvider: (event.target as HTMLSelectElement).value as AiProviderKind,
-    });
+    const aiDefaultProvider = (event.target as HTMLSelectElement).value as AiProviderKind;
+    this.store.patchLanguagesAndTools({ aiDefaultProvider });
   }
-
   onInlineAiChange(event: Event): void {
-    this.store.patchLanguagesAndTools({
-      aiInlineCompletionEnabled: (event.target as HTMLInputElement).checked,
-    });
+    const aiInlineCompletionEnabled = (event.target as HTMLInputElement).checked;
+    this.store.patchLanguagesAndTools({ aiInlineCompletionEnabled });
   }
 }

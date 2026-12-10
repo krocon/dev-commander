@@ -3,10 +3,13 @@ import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
   CollabFollowChangedEvent,
   CollabOpenLocationEvent,
+  CollabOpenSharedBufferEvent,
   CollabRole,
   CollabSharedAccess,
 } from './collab.models';
 import { CollabService } from './collab.service';
+import { CollabSessionSetupComponent } from './collab-session-setup.component';
+import { CollabSharedViewsComponent } from './collab-shared-views.component';
 
 const GUEST_ROLE_OPTIONS: readonly {
   readonly value: Exclude<CollabRole, 'host'>;
@@ -14,8 +17,6 @@ const GUEST_ROLE_OPTIONS: readonly {
 }[] = [
   { value: 'readOnly', label: 'Read-Only' },
   { value: 'readWrite', label: 'Read-Write' },
-  { value: 'terminal', label: 'Can Run Terminal' },
-  { value: 'debugger', label: 'Can Control Debugger' },
 ];
 
 const SHARE_ACCESS_OPTIONS: readonly {
@@ -29,7 +30,7 @@ const SHARE_ACCESS_OPTIONS: readonly {
 
 @Component({
   selector: 'dc-collab-panel',
-  imports: [DcIconComponent],
+  imports: [DcIconComponent, CollabSessionSetupComponent, CollabSharedViewsComponent],
   host: {
     class: 'dc-collab-panel-host',
   },
@@ -41,7 +42,7 @@ const SHARE_ACCESS_OPTIONS: readonly {
           <span class="dc-collab-title">Live Share</span>
           <span
             class="dc-policy-badge"
-            title="Encrypted session with .dccollabignore secret filter"
+            title="End-to-end encrypted session with .dccollabignore secret filter"
           >
             <dc-icon name="shield" [size]="12" tone="success" />
             <span>{{ collab.ignorePatterns().length }} secret rules</span>
@@ -50,33 +51,55 @@ const SHARE_ACCESS_OPTIONS: readonly {
 
         <div class="dc-collab-actions" role="toolbar" aria-label="Collaboration session controls">
           @if (collab.sessionActive()) {
-            <button type="button" class="dc-btn" (click)="copyInviteLink()">
-              <dc-icon [name]="inviteCopied() ? 'check' : 'copy'" [size]="13" />
-              <span>{{ inviteCopied() ? 'Copied' : 'Copy Invite' }}</span>
-            </button>
-            <button type="button" class="dc-btn" (click)="collab.spotlightAll()">
-              <dc-icon name="share" [size]="13" />
-              <span>Spotlight All</span>
-            </button>
-            <button type="button" class="dc-btn dc-btn-danger" (click)="collab.endSession()">
+            @if (collab.inviteUrl()) {
+              <button
+                type="button"
+                class="dc-btn"
+                data-testid="collab-copy-invite-btn"
+                (click)="copyInviteLink()"
+              >
+                <dc-icon [name]="inviteCopied() ? 'check' : 'copy'" [size]="13" />
+                <span>{{ inviteCopied() ? 'Copied' : 'Copy Invite' }}</span>
+              </button>
+            }
+            @if (collab.isHost()) {
+              <button type="button" class="dc-btn" (click)="collab.spotlightAll()">
+                <dc-icon name="share" [size]="13" />
+                <span>Spotlight All</span>
+              </button>
+            }
+            <button
+              type="button"
+              class="dc-btn dc-btn-danger"
+              data-testid="collab-end-session-btn"
+              (click)="collab.endSession()"
+            >
               <dc-icon name="stop" [size]="12" />
-              <span>End Session</span>
+              <span>{{ collab.isGuest() ? 'Leave' : 'End Session' }}</span>
             </button>
           } @else {
-            <button type="button" class="dc-btn-primary" (click)="collab.startSession()">
+            <button
+              type="button"
+              class="dc-btn-primary"
+              (click)="
+                collab.startSession('You (Host)', { workspaceRoot: workspaceRoot() || null })
+              "
+            >
               <dc-icon name="play" [size]="12" />
-              <span>Start Session</span>
+              <span>Quick Start</span>
             </button>
           }
         </div>
       </header>
 
-      @if (collab.sessionActive() && collab.inviteToken(); as token) {
-        <div class="dc-session-strip">
+      @if (collab.sessionActive()) {
+        <div class="dc-session-strip" data-testid="collab-session-strip">
           <dc-icon name="lock" [size]="12" tone="success" />
           <span>{{ collab.transportLabel() }}</span>
-          <code class="dc-token-pill">{{ token }}</code>
-          <span class="dc-muted">CRDT local undo/redo active</span>
+          @if (collab.inviteToken(); as token) {
+            <code class="dc-token-pill">{{ token }}</code>
+          }
+          <span class="dc-muted">Rust CRDT · Per-site local undo</span>
         </div>
       }
 
@@ -115,7 +138,7 @@ const SHARE_ACCESS_OPTIONS: readonly {
       @if (collab.pendingRequests().length > 0) {
         <section class="dc-approval-banner" aria-label="Pending guest approvals">
           @for (req of collab.pendingRequests(); track req.id) {
-            <div class="dc-approval-row">
+            <div class="dc-approval-row" [attr.data-testid]="'collab-pending-' + req.id">
               <div class="dc-approval-meta">
                 <dc-icon name="shield-alert" [size]="14" tone="warning" />
                 <div>
@@ -130,6 +153,7 @@ const SHARE_ACCESS_OPTIONS: readonly {
                 <button
                   type="button"
                   class="dc-btn-primary"
+                  data-testid="collab-approve-rw-btn"
                   (click)="collab.approveGuest(req.id, 'readWrite')"
                 >
                   <dc-icon name="check" [size]="12" />
@@ -138,6 +162,7 @@ const SHARE_ACCESS_OPTIONS: readonly {
                 <button
                   type="button"
                   class="dc-btn"
+                  data-testid="collab-approve-ro-btn"
                   (click)="collab.approveGuest(req.id, 'readOnly')"
                 >
                   <span>Read-Only</span>
@@ -157,6 +182,13 @@ const SHARE_ACCESS_OPTIONS: readonly {
       }
 
       <div class="dc-collab-scroll">
+        @if (!collab.sessionActive()) {
+          <dc-collab-session-setup
+            [workspaceRoot]="workspaceRoot()"
+            (openSettingsRequested)="openSettingsRequested.emit()"
+          />
+        }
+
         <section class="dc-section" aria-label="Session participants">
           <div class="dc-section-head">
             <strong>Participants ({{ collab.participants().length }})</strong>
@@ -170,8 +202,7 @@ const SHARE_ACCESS_OPTIONS: readonly {
           <div class="dc-list">
             @if (collab.participants().length === 0) {
               <div class="dc-muted">
-                No active Live Share session. Start a session to generate an invite token for
-                collaborators.
+                No active Live Share session. Start a host session or join via invite link above.
               </div>
             }
             @for (p of collab.participants(); track p.id) {
@@ -185,35 +216,53 @@ const SHARE_ACCESS_OPTIONS: readonly {
                 <div class="dc-participant-meta">
                   <div class="dc-participant-name">
                     <strong>{{ p.name }}</strong>
-                    @if (p.isLocal) {
+                    @if (p.role === 'host') {
                       <span class="dc-pill">Host</span>
+                    } @else if (p.isLocal) {
+                      <span class="dc-pill">You ({{ p.role }})</span>
                     }
                   </div>
-                  <button
-                    type="button"
-                    class="dc-loc-link"
-                    (click)="emitOpenLocation(p.activeFile, p.line)"
-                  >
-                    <dc-icon name="file-code" [size]="11" />
-                    <span>{{ p.activeFile }}:{{ p.line }}</span>
-                  </button>
+                  @if (p.activeFile) {
+                    <button
+                      type="button"
+                      class="dc-loc-link"
+                      (click)="emitOpenLocation(p.activeFile, p.line)"
+                    >
+                      <dc-icon name="file-code" [size]="11" />
+                      <span>{{ p.activeFile }}:{{ p.line }}</span>
+                    </button>
+                  }
                 </div>
 
                 @if (!p.isLocal) {
                   <div class="dc-participant-controls">
-                    <label class="dc-sr-only" [for]="'dc-role-' + p.id">
-                      Role for {{ p.name }}
-                    </label>
-                    <select
-                      [id]="'dc-role-' + p.id"
-                      class="dc-select"
-                      [value]="p.role"
-                      (change)="onRoleChange(p.id, $event)"
-                    >
-                      @for (opt of roleOptions; track opt.value) {
-                        <option [value]="opt.value">{{ opt.label }}</option>
-                      }
-                    </select>
+                    @if (collab.isHost() || !collab.isDesktopRuntime()) {
+                      <label class="dc-sr-only" [for]="'dc-role-' + p.id">
+                        Role for {{ p.name }}
+                      </label>
+                      <select
+                        [id]="'dc-role-' + p.id"
+                        class="dc-select"
+                        [value]="p.role === 'readOnly' ? 'readOnly' : 'readWrite'"
+                        (change)="onRoleChange(p.id, $event)"
+                      >
+                        @for (opt of roleOptions; track opt.value) {
+                          <option [value]="opt.value">{{ opt.label }}</option>
+                        }
+                      </select>
+
+                      <button
+                        type="button"
+                        class="dc-btn"
+                        [class.active]="p.canRunTerminal"
+                        [attr.aria-pressed]="p.canRunTerminal"
+                        title="Grant or revoke shared terminal write access"
+                        (click)="collab.setTerminalWrite(p.id, !p.canRunTerminal)"
+                      >
+                        <dc-icon name="terminal" [size]="12" />
+                        <span>{{ p.canRunTerminal ? 'Term RW' : 'Term RO' }}</span>
+                      </button>
+                    }
 
                     <button
                       type="button"
@@ -228,15 +277,17 @@ const SHARE_ACCESS_OPTIONS: readonly {
                       }}</span>
                     </button>
 
-                    <button
-                      type="button"
-                      class="dc-btn dc-btn-danger"
-                      [attr.aria-label]="'Kick ' + p.name"
-                      (click)="collab.kickParticipant(p.id)"
-                    >
-                      <dc-icon name="close" [size]="12" />
-                      <span>Kick</span>
-                    </button>
+                    @if (collab.isHost() || !collab.isDesktopRuntime()) {
+                      <button
+                        type="button"
+                        class="dc-btn dc-btn-danger"
+                        [attr.aria-label]="'Kick ' + p.name"
+                        (click)="collab.kickParticipant(p.id)"
+                      >
+                        <dc-icon name="close" [size]="12" />
+                        <span>Kick</span>
+                      </button>
+                    }
                   </div>
                 }
               </div>
@@ -244,45 +295,54 @@ const SHARE_ACCESS_OPTIONS: readonly {
           </div>
         </section>
 
+        @if (collab.sessionActive()) {
+          <dc-collab-shared-views
+            (openLocation)="openLocation.emit($event)"
+            (openSharedBuffer)="openSharedBuffer.emit($event)"
+          />
+        }
+
         <section class="dc-section" aria-label="Shared IDE resources and exclusions">
           <div class="dc-section-head">
-            <strong>Shared Resources ({{ collab.activeSharedCount() }} active)</strong>
+            <strong>Security &amp; Exclusions ({{ collab.activeSharedCount() }} shared)</strong>
           </div>
 
-          <div class="dc-list">
-            @for (res of collab.sharedResources(); track res.id) {
-              <div class="dc-resource-row">
-                <dc-icon
-                  [name]="resourceIcon(res.kind)"
-                  [size]="13"
-                  [tone]="res.shared ? 'accent' : 'muted'"
-                />
-                <div class="dc-resource-meta">
-                  <strong>{{ res.label }}</strong>
-                  <span class="dc-muted">{{ res.detail }}</span>
+          @if (collab.sharedResources().length > 0) {
+            <div class="dc-list">
+              @for (res of collab.sharedResources(); track res.id) {
+                <div class="dc-resource-row">
+                  <dc-icon
+                    [name]="resourceIcon(res.kind)"
+                    [size]="13"
+                    [tone]="res.shared ? 'accent' : 'muted'"
+                  />
+                  <div class="dc-resource-meta">
+                    <strong>{{ res.label }}</strong>
+                    <span class="dc-muted">{{ res.detail }}</span>
+                  </div>
+                  <label class="dc-sr-only" [for]="'dc-res-' + res.id">
+                    Share mode for {{ res.label }}
+                  </label>
+                  <select
+                    [id]="'dc-res-' + res.id"
+                    class="dc-select"
+                    [disabled]="!collab.sessionActive()"
+                    [value]="res.access"
+                    (change)="onResourceAccessChange(res.id, $event)"
+                  >
+                    @for (opt of accessOptions; track opt.value) {
+                      <option [value]="opt.value">{{ opt.label }}</option>
+                    }
+                  </select>
                 </div>
-                <label class="dc-sr-only" [for]="'dc-res-' + res.id">
-                  Share mode for {{ res.label }}
-                </label>
-                <select
-                  [id]="'dc-res-' + res.id"
-                  class="dc-select"
-                  [disabled]="!collab.sessionActive()"
-                  [value]="res.access"
-                  (change)="onResourceAccessChange(res.id, $event)"
-                >
-                  @for (opt of accessOptions; track opt.value) {
-                    <option [value]="opt.value">{{ opt.label }}</option>
-                  }
-                </select>
-              </div>
-            }
-          </div>
+              }
+            </div>
+          }
 
           <div class="dc-ignore-block">
             <div class="dc-ignore-head">
               <dc-icon name="lock" [size]="12" tone="warning" />
-              <span>.dccollabignore (Never Transmitted to Guests)</span>
+              <span>.dccollabignore (Host-Enforced, Never Transmitted)</span>
             </div>
             <div class="dc-ignore-pills">
               @for (pat of collab.ignorePatterns(); track pat) {
@@ -331,7 +391,7 @@ const SHARE_ACCESS_OPTIONS: readonly {
               id="dc-collab-chat-input"
               type="text"
               class="dc-chat-input"
-              placeholder="Message team (e.g. check apps/ide/src/app/app.ts:42)..."
+              placeholder="Message team (e.g. check src/main.ts:12)..."
               [value]="chatDraft()"
               (input)="onChatInput($event)"
             />
@@ -712,11 +772,14 @@ const SHARE_ACCESS_OPTIONS: readonly {
 export class CollabPanelComponent {
   readonly collab = inject(CollabService);
 
+  readonly workspaceRoot = input<string>('');
   readonly activeFilePath = input<string>('');
   readonly activeLine = input<number>(1);
 
   readonly openLocation = output<CollabOpenLocationEvent>();
+  readonly openSharedBuffer = output<CollabOpenSharedBufferEvent>();
   readonly followParticipantChanged = output<CollabFollowChangedEvent>();
+  readonly openSettingsRequested = output<void>();
 
   constructor() {
     effect(() => {
@@ -744,7 +807,7 @@ export class CollabPanelComponent {
         await navigator.clipboard.writeText(url);
       }
       this.inviteCopied.set(true);
-      this.collab.statusMessage.set('Copied Live Share invite link to clipboard.');
+      this.collab.statusMessage.set('Copied encrypted Live Share invite link to clipboard.');
       setTimeout(() => this.inviteCopied.set(false), 1800);
     } catch {
       this.collab.statusMessage.set(`Invite link ready: ${url}`);

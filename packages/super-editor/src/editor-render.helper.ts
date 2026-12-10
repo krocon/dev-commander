@@ -649,10 +649,16 @@ export function buildRenderedLines(
   }
 
   const remoteByLine = new Map<number, EditorRemotePresence[]>();
+  const lastFrameLine = frame.firstLine + Math.max(0, frame.lines.length - 1);
   for (const rp of opts.remotePresences) {
-    const list = remoteByLine.get(rp.line) ?? [];
-    list.push(rp);
-    remoteByLine.set(rp.line, list);
+    const endLine = rp.selectionEndLine ?? rp.line;
+    const minLine = Math.max(frame.firstLine, Math.min(rp.line, endLine));
+    const maxLine = Math.min(lastFrameLine, Math.max(rp.line, endLine));
+    for (let ln = minLine; ln <= maxLine; ln += 1) {
+      const list = remoteByLine.get(ln) ?? [];
+      list.push(rp);
+      remoteByLine.set(ln, list);
+    }
   }
 
   const overlaysByLine = new Map<number, LineOverlaySpan[]>();
@@ -811,22 +817,34 @@ export function buildRenderedLines(
     const lineRemotePresences: RenderedRemotePresence[] = (
       remoteByLine.get(line.lineNumber) ?? []
     ).map((rp) => {
+      const colorToken = rp.colorToken.startsWith('--') ? `var(${rp.colorToken})` : rp.colorToken;
+      const isCaretLine = rp.line === line.lineNumber;
       const caretCol0 = Math.max(0, rp.column - 1 - frame.firstCol);
-      const caretVisualCol = charColToVisualCol(text, caretCol0, tabSize);
+      const caretVisualCol = isCaretLine ? charColToVisualCol(text, caretCol0, tabSize) : -1;
       let selectionStartCol: number | null = null;
       let selectionWidthCols = 0;
-      if (rp.selectionEndCol !== undefined && rp.selectionEndCol !== rp.column) {
-        const startC = Math.max(0, Math.min(rp.column, rp.selectionEndCol) - 1 - frame.firstCol);
-        const endC = Math.max(0, Math.max(rp.column, rp.selectionEndCol) - 1 - frame.firstCol);
-        const startVis = charColToVisualCol(text, startC, tabSize);
-        const endVis = charColToVisualCol(text, endC, tabSize);
+      const anchorLine = rp.selectionEndLine ?? rp.line;
+      const anchorCol = rp.selectionEndCol;
+      if (anchorCol !== undefined && (anchorLine !== rp.line || anchorCol !== rp.column)) {
+        const [startL, startC1, endL, endC1] =
+          anchorLine < rp.line || (anchorLine === rp.line && anchorCol < rp.column)
+            ? [anchorLine, anchorCol, rp.line, rp.column]
+            : [rp.line, rp.column, anchorLine, anchorCol];
+        const lineStartC =
+          line.lineNumber === startL ? Math.max(0, startC1 - 1 - frame.firstCol) : 0;
+        const lineEndC =
+          line.lineNumber === endL
+            ? Math.max(lineStartC, endC1 - 1 - frame.firstCol)
+            : Math.max(lineStartC + 1, cpLen);
+        const startVis = charColToVisualCol(text, lineStartC, tabSize);
+        const endVis = charColToVisualCol(text, lineEndC, tabSize);
         selectionStartCol = startVis;
-        selectionWidthCols = Math.max(0, endVis - startVis);
+        selectionWidthCols = Math.max(line.lineNumber < endL ? 1 : 0, endVis - startVis);
       }
       return {
         participantId: rp.participantId,
         name: rp.name,
-        colorToken: rp.colorToken,
+        colorToken,
         caretVisualCol,
         selectionStartCol,
         selectionWidthCols,

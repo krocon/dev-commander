@@ -77,6 +77,11 @@ export type EditorDerivedEvent =
       readonly documentRevision: number;
       readonly firstLine: number;
       readonly spans: readonly (readonly HighlightSpan[])[];
+    }
+  | {
+      readonly kind: 'frameUpdated';
+      readonly bufferId: string;
+      readonly frame: ViewportFrame;
     };
 
 export const ELEVATED_FILE_MAX_BYTES = 1024 * 1024;

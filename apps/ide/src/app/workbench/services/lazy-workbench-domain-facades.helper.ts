@@ -671,12 +671,16 @@ export function createToolDomainFacades(
 
   const collabService = {
     sessionActive: computed(() => refs.collab()?.sessionActive() ?? false),
+    isGuest: computed(() => refs.collab()?.isGuest() ?? false),
     participants: computed(() => refs.collab()?.participants() ?? []),
     sharedResources: computed(() => refs.collab()?.sharedResources() ?? []),
     followingParticipant: computed(() => refs.collab()?.followingParticipant() ?? null),
+    pendingFollowNavigation: computed(() => refs.collab()?.pendingFollowNavigation() ?? null),
     editorRemotePresences: computed(() => refs.collab()?.editorRemotePresences() ?? []),
     setActiveEditorLocation: (filePath: string, line: number): void =>
       host.getLoaded('collab', refs.collab)?.setActiveEditorLocation(filePath, line),
+    openSharedFile: async (filePath: string) => (await host.loadCollab()).openSharedFile(filePath),
+    pauseFollow: (): void => host.getLoaded('collab', refs.collab)?.pauseFollow(),
     resumeFollow: (): void => host.getLoaded('collab', refs.collab)?.resumeFollow(),
   };
 

@@ -28,6 +28,7 @@ export interface EditorRemotePresence {
   readonly colorToken: string;
   readonly line: number;
   readonly column: number;
+  readonly selectionEndLine?: number;
   readonly selectionEndCol?: number;
 }
 

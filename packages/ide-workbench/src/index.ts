@@ -23,6 +23,7 @@ export * from './settings/settings.models';
 export * from './settings/settings-catalog.models';
 export type { PackageManagerKind } from './frameworks/workspace-packages.service';
 export * from './settings/settings-store.service';
+export * from './settings/pages/settings-collab-section.component';
 export * from './settings/settings-dialog.component';
 export * from './ai/ai.models';
 export type { AiProviderKind } from './ai/ai.models';

@@ -1764,14 +1764,14 @@ export interface CollabSharedAgentSession {
   hostApprovalOnly: boolean;
   transcript: CollabSharedAgentTranscriptItem[];
   diffs: CollabSharedAgentDiffFile[];
-  updatedAtMs: bigint;
+  updatedAtMs: number;
 }
 
 export interface CollabSharedAgentTranscriptItem {
   id: string;
   kind: string;
   text: string;
-  timestampMs: bigint;
+  timestampMs: number;
 }
 
 export interface CollabSharedFileInfo {

@@ -68,6 +68,7 @@ pub struct CollabSharedAgentTranscriptItem {
     pub id: String,
     pub kind: String,
     pub text: String,
+    #[ts(type = "number")]
     pub timestamp_ms: u64,
 }
 
@@ -83,6 +84,7 @@ pub struct CollabSharedAgentSession {
     pub host_approval_only: bool,
     pub transcript: Vec<CollabSharedAgentTranscriptItem>,
     pub diffs: Vec<CollabSharedAgentDiffFile>,
+    #[ts(type = "number")]
     pub updated_at_ms: u64,
 }
 

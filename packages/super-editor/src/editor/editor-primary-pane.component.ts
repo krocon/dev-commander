@@ -407,14 +407,16 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
                   </div>
                 }
                 @for (rp of line.remotePresences; track rp.participantId) {
-                  <span
-                    class="se-remote-caret"
-                    [style.--se-remote-color]="rp.colorToken"
-                    [style.left.px]="rp.caretVisualCol * se.charWidthPx() + 12"
-                    aria-hidden="true"
-                  >
-                    <span class="se-remote-flag">{{ rp.name }}</span>
-                  </span>
+                  @if (rp.caretVisualCol >= 0) {
+                    <span
+                      class="se-remote-caret"
+                      [style.--se-remote-color]="rp.colorToken"
+                      [style.left.px]="rp.caretVisualCol * se.charWidthPx() + 12"
+                      aria-hidden="true"
+                    >
+                      <span class="se-remote-flag">{{ rp.name }}</span>
+                    </span>
+                  }
                 }
                 @for (coord of line.caretCoords; track $index) {
                   <span

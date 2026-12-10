@@ -289,6 +289,25 @@ export class EditorViewportSyncService {
         }
         break;
       }
+      case 'frameUpdated': {
+        const nextVer =
+          event.frame.documentRevision !== undefined
+            ? event.frame.documentRevision
+            : (this.se.bufferVersions.get(event.bufferId) ?? 0) + 1;
+        this.se.bufferVersions.set(event.bufferId, nextVer);
+        this.se.primaryFrame.set(event.frame);
+        if (event.frame.readOnly !== undefined) {
+          this.se.readOnly.set(event.frame.readOnly);
+        }
+        this.syncBufferSummaryFromFrame(event.bufferId, event.frame);
+        if (
+          this.se.splitEnabled() &&
+          this.se.pointerSvc.bufferIdForPane('secondary') === event.bufferId
+        ) {
+          void this.refreshSecondaryFrame();
+        }
+        break;
+      }
     }
   }
 

@@ -169,6 +169,8 @@ export interface LanguagesAndToolsSettings {
   readonly terminalCursorShape: TerminalCursorShape;
   readonly aiDefaultProvider: AiProviderKind;
   readonly aiInlineCompletionEnabled: boolean;
+  /** Optional self-hosted `dc-collab-relay` WebSocket URL (`wss://...`). Empty by default (no public relay). */
+  readonly collabRelayUrl?: string;
 }
 
 export type VcsFileStatusColorKey =
@@ -487,6 +489,7 @@ export const DEFAULT_LANGUAGES_AND_TOOLS_SETTINGS: LanguagesAndToolsSettings = {
   terminalCursorShape: 'bar',
   aiDefaultProvider: 'claude-code',
   aiInlineCompletionEnabled: true,
+  collabRelayUrl: '',
 };
 
 export const DEFAULT_VERSION_CONTROL_SETTINGS: VersionControlSettings = {

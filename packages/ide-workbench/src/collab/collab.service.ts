@@ -2,22 +2,27 @@ import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import type { EditorRemotePresence } from '@dev-commander/super-editor';
+import { SettingsStoreService } from '../settings/settings-store.service';
 import {
+  COLLAB_BACKEND_API,
+  CollabBackendEvent,
+  CollabBackendSnapshot,
   CollabChatEntry,
   CollabCodeReference,
   CollabColorToken,
+  CollabConnectionMode,
   CollabFollowChangedEvent,
+  CollabNetworkInterface,
+  CollabOpenedBufferSummary,
   CollabParticipant,
   CollabPendingRequest,
   CollabRole,
+  CollabSearchHit,
   CollabSharedAccess,
+  CollabSharedAgentSession,
+  CollabSharedFile,
   CollabSharedResource,
-} from './collab.models';
-import {
-  CollabBackendSnapshot,
-  CollabBackendEvent,
-  CollabBackendApi,
-  COLLAB_BACKEND_API,
+  CollabSharedTerminal,
 } from './collab.models';
 
 const COLLAB_COLOR_PALETTE: readonly CollabColorToken[] = [
@@ -88,25 +93,9 @@ const INITIAL_SHARED_RESOURCES: readonly CollabSharedResource[] = [
     id: 'res-term-1',
     kind: 'terminal',
     label: 'Terminal: zsh (dev-commander)',
-    detail: 'Shared PTY stream',
+    detail: 'Shared PTY stream (Read-Only by default)',
     access: 'readOnly',
     shared: true,
-  },
-  {
-    id: 'res-port-1460',
-    kind: 'port',
-    label: 'Port :1460 (Angular IDE Dev)',
-    detail: 'Forwarded via session tunnel',
-    access: 'readOnly',
-    shared: true,
-  },
-  {
-    id: 'res-debug-1',
-    kind: 'debug',
-    label: 'Debug Session (DAP Rust/Node)',
-    detail: 'Breakpoints, call stack & inline values',
-    access: 'off',
-    shared: false,
   },
 ];
 
@@ -123,24 +112,28 @@ const INITIAL_CHAT: readonly CollabChatEntry[] = [
       lineNumber: 18,
     },
   },
-  {
-    id: 'chat-2',
-    senderId: 'local-host',
-    senderName: 'You (Host)',
-    colorToken: '--dc-collab-1',
-    timestamp: '10:15',
-    text: 'Verified .dccollabignore blocks .env* and *.key before sync.',
-    codeRef: {
-      filePath: 'crates/dc-collab/src/lib.rs',
-      lineNumber: 1,
-    },
-  },
 ];
 
 const FILE_LINE_RE = /([A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+):(\d+)/;
 
+function normalizePathSlashes(path: string): string {
+  return path.replace(/\\/g, '/').replace(/^\/+/, '').trim();
+}
+
+function pathsReferToSameFile(activePath: string, peerRelPath: string): boolean {
+  const peer = normalizePathSlashes(peerRelPath);
+  if (!peer) {
+    return false;
+  }
+  const active = normalizePathSlashes(activePath);
+  if (!active) {
+    return true;
+  }
+  return active === peer || active.endsWith(`/${peer}`) || peer.endsWith(`/${active}`);
+}
+
 function matchesGlobPattern(filePath: string, pattern: string): boolean {
-  const normPath = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const normPath = normalizePathSlashes(filePath);
   const baseName = normPath.slice(normPath.lastIndexOf('/') + 1);
   const trimmed = pattern.trim();
   if (!trimmed) {
@@ -152,6 +145,14 @@ function matchesGlobPattern(filePath: string, pattern: string): boolean {
     .replace(/\*/g, '[^/]*');
   const re = new RegExp(`^${escaped}$`, 'i');
   return re.test(normPath) || re.test(baseName);
+}
+
+export interface CollabFollowNavigationRequest {
+  readonly seq: number;
+  readonly filePath: string;
+  readonly lineNumber: number;
+  readonly column: number;
+  readonly reason: 'follow' | 'spotlight';
 }
 
 @Injectable({ providedIn: 'root' })
@@ -166,6 +167,7 @@ export class CollabService {
 
   private readonly backend = inject(COLLAB_BACKEND_API, { optional: true });
   private readonly runtime = inject(DesktopRuntimeService);
+  private readonly settingsStore = inject(SettingsStoreService, { optional: true });
 
   readonly isDesktopRuntime = computed<boolean>(
     () => this.runtime.isDesktopRuntime() || this.backend !== null,
@@ -173,10 +175,16 @@ export class CollabService {
   private readonly useDemoData = !this.runtime.isDesktopRuntime() && this.backend === null;
 
   readonly sessionActive = signal<boolean>(this.useDemoData);
+  readonly localParticipantId = signal<string>('host');
+  readonly connectionMode = signal<CollabConnectionMode>('localhost');
+  readonly selectedInterfaceIp = signal<string>('');
+  readonly availableInterfaces = signal<readonly CollabNetworkInterface[]>([]);
   readonly inviteToken = signal<string | null>(this.useDemoData ? 'dc-live-8k4m-9q2x' : null);
+  readonly inviteLink = signal<string | null>(null);
   readonly wsUrl = signal<string | null>(null);
+  readonly tlsFingerprint = signal<string | null>(null);
   readonly transportLabel = signal<string>(
-    this.useDemoData ? 'TLS/WSS Loopback CRDT' : 'WebSocket CRDT (Disconnected)',
+    this.useDemoData ? 'E2EE Loopback CRDT (Web Preview)' : 'E2EE CRDT (Disconnected)',
   );
   readonly participants = signal<readonly CollabParticipant[]>(
     this.useDemoData ? INITIAL_PARTICIPANTS : [],
@@ -184,8 +192,13 @@ export class CollabService {
   readonly pendingRequests = signal<readonly CollabPendingRequest[]>(
     this.useDemoData ? INITIAL_PENDING_REQUESTS : [],
   );
+  readonly sharedFiles = signal<readonly CollabSharedFile[]>([]);
+  readonly sharedTerminals = signal<readonly CollabSharedTerminal[]>([]);
+  readonly terminalOutputs = signal<Readonly<Record<string, string>>>({});
+  readonly sharedAgents = signal<readonly CollabSharedAgentSession[]>([]);
   readonly followingParticipantId = signal<string | null>(null);
   readonly followPaused = signal<boolean>(false);
+  readonly pendingFollowNavigation = signal<CollabFollowNavigationRequest | null>(null);
   readonly ignorePatterns = signal<readonly string[]>(DEFAULT_COLLAB_IGNORE_PATTERNS);
   readonly sharedResources = signal<readonly CollabSharedResource[]>(
     this.useDemoData ? INITIAL_SHARED_RESOURCES : [],
@@ -193,18 +206,41 @@ export class CollabService {
   readonly chatMessages = signal<readonly CollabChatEntry[]>(this.useDemoData ? INITIAL_CHAT : []);
   readonly spotlightNotice = signal<string | null>(null);
   readonly statusMessage = signal<string | null>(null);
+  readonly activeEditorFilePath = signal<string>('');
+  readonly activeEditorLine = signal<number>(1);
 
   private tokenSeq = 1;
   private chatSeq = INITIAL_CHAT.length + 1;
   private reqSeq = 2;
+  private navSeq = 0;
+
+  readonly isHost = computed<boolean>(
+    () => this.sessionActive() && this.localParticipantId() === 'host',
+  );
+
+  readonly isGuest = computed<boolean>(
+    () => this.sessionActive() && this.localParticipantId() !== 'host',
+  );
+
+  readonly localParticipant = computed<CollabParticipant | null>(
+    () => this.participants().find((p) => p.isLocal) ?? null,
+  );
+
+  readonly configuredRelayUrl = computed<string>(() =>
+    (this.settingsStore?.committed().languagesAndTools.collabRelayUrl ?? '').trim(),
+  );
 
   readonly inviteUrl = computed<string | null>(() => {
+    const link = this.inviteLink();
+    if (link) {
+      return link;
+    }
     const token = this.inviteToken();
     const ws = this.wsUrl();
     if (!token) {
       return null;
     }
-    return ws ? `${ws}?token=${token}` : `https://live.dev-commander.local/join/${token}`;
+    return ws ? `${ws}#t=${token}` : `dc-collab://join?mode=direct&room=preview#t=${token}`;
   });
 
   readonly followingParticipant = computed<CollabParticipant | null>(() => {
@@ -219,33 +255,98 @@ export class CollabService {
     if (!this.sessionActive()) {
       return [];
     }
+    const activePath = this.activeEditorFilePath();
     return this.participants()
-      .filter((p) => !p.isLocal && p.online)
+      .filter((p) => !p.isLocal && p.online && pathsReferToSameFile(activePath, p.activeFile))
       .map((p) => ({
         participantId: p.id,
         name: p.name,
-        colorToken: p.colorToken,
+        colorToken: `var(${p.colorToken})`,
         line: p.line,
         column: p.column,
+        selectionEndLine: p.selectionEndLine,
         selectionEndCol: p.selectionEndCol,
       }));
   });
 
   readonly activeSharedCount = computed<number>(
-    () => this.sharedResources().filter((r) => r.shared).length,
+    () =>
+      this.sharedResources().filter((r) => r.shared).length +
+      this.sharedTerminals().filter((t) => t.shared).length +
+      this.sharedAgents().length,
   );
 
-  startSession(hostName = 'You (Host)'): string {
+  async loadNetworkInterfaces(): Promise<readonly CollabNetworkInterface[]> {
+    if (!this.backend) {
+      return [];
+    }
+    try {
+      const list = await this.backend.listNetworkInterfaces();
+      this.availableInterfaces.set(list);
+      if (!this.selectedInterfaceIp() && list.length > 0) {
+        const preferred = list.find((i) => !i.isLoopback && !i.isIpv6) ?? list[0];
+        this.selectedInterfaceIp.set(preferred.ip);
+      }
+      return list;
+    } catch {
+      return [];
+    }
+  }
+
+  startSession(
+    hostName = 'You (Host)',
+    options?: {
+      readonly mode?: CollabConnectionMode;
+      readonly bindInterface?: string | null;
+      readonly relayUrl?: string | null;
+      readonly relayAuthToken?: string | null;
+      readonly workspaceRoot?: string | null;
+    },
+  ): string {
+    const mode = options?.mode ?? this.connectionMode();
     if (this.backend) {
-      this.statusMessage.set('Starting Live Share WebSocket server...');
+      const resolvedRelayUrl =
+        mode === 'relay' ? (options?.relayUrl ?? this.configuredRelayUrl()) : null;
+      if (mode === 'relay' && !resolvedRelayUrl) {
+        this.statusMessage.set(
+          'No Relay URL configured. Dev Commander has no public default relay — configure your self-hosted dc-collab-relay URL in Settings > Tools.',
+        );
+        return '';
+      }
+      const resolvedInterface =
+        mode === 'lan' ? (options?.bindInterface ?? this.selectedInterfaceIp()) : null;
+      this.statusMessage.set(`Starting encrypted Live Share host (${mode})...`);
       void this.backend
-        .startHost(hostName, this.ignorePatterns(), (evt) => this.handleLiveEvent(evt))
-        .then(({ wsUrl, snapshot }) => {
-          this.wsUrl.set(wsUrl);
-          this.transportLabel.set(`Live WebSocket CRDT (${wsUrl})`);
-          this.applyBackendSnapshot(snapshot);
+        .startHost(
+          {
+            hostName,
+            mode,
+            bindInterface: resolvedInterface,
+            relayUrl: resolvedRelayUrl,
+            relayAuthToken: options?.relayAuthToken ?? null,
+            enableEphemeralLanTls: mode === 'lan',
+            ignorePatterns: this.ignorePatterns(),
+            workspaceRoot: options?.workspaceRoot ?? null,
+          },
+          (evt) => this.handleLiveEvent(evt),
+        )
+        .then((res) => {
+          this.connectionMode.set(res.mode);
+          this.wsUrl.set(res.endpointUrl);
+          this.inviteLink.set(res.inviteLink);
+          this.tlsFingerprint.set(res.tlsFingerprint);
+          this.localParticipantId.set('host');
+          const modeTag =
+            res.mode === 'relay'
+              ? 'E2EE Self-Hosted Relay'
+              : res.mode === 'lan'
+                ? 'E2EE LAN TLS'
+                : 'E2EE Localhost';
+          this.transportLabel.set(`${modeTag} (${res.endpointUrl})`);
+          this.applyBackendSnapshot(res.snapshot);
+          this.sharedFiles.set(res.sharedFiles);
           this.statusMessage.set(
-            `Started Live Share WebSocket host at ${wsUrl} (token: ${snapshot.inviteToken}).`,
+            `Started encrypted Live Share host (${modeTag}). Copy the invite link to invite peers.`,
           );
         })
         .catch((err) => {
@@ -257,6 +358,7 @@ export class CollabService {
 
     const token = `dc-live-${String(this.tokenSeq++).padStart(2, '0')}k4-9q2x`;
     this.sessionActive.set(true);
+    this.localParticipantId.set('local-host');
     this.inviteToken.set(token);
     if (this.participants().length === 0) {
       this.participants.set(INITIAL_PARTICIPANTS);
@@ -270,24 +372,37 @@ export class CollabService {
     return token;
   }
 
-  async joinRemoteSession(
-    wsUrl: string,
-    inviteToken: string,
+  async joinWithInviteLink(
+    inviteLink: string,
     guestName: string,
-    role: Exclude<CollabRole, 'host'> = 'readWrite',
+    requestedRole: Exclude<CollabRole, 'host'> = 'readWrite',
+    relayAuthToken?: string | null,
+    workspaceRoot?: string | null,
   ): Promise<string | null> {
     if (!this.backend) {
       return null;
     }
+    const trimmedLink = inviteLink.trim();
+    if (!trimmedLink) {
+      this.statusMessage.set('Paste a dc-collab:// invite link from the host first.');
+      return null;
+    }
     try {
-      const reqId = await this.backend.joinAsGuest(wsUrl, inviteToken, guestName, role, (evt) =>
-        this.handleLiveEvent(evt),
+      const res = await this.backend.joinAsGuest(
+        {
+          inviteLink: trimmedLink,
+          guestName: guestName.trim() || 'Guest',
+          requestedRole,
+          relayAuthToken: relayAuthToken?.trim() || null,
+          workspaceRoot: workspaceRoot ?? null,
+        },
+        (evt) => this.handleLiveEvent(evt),
       );
-      this.wsUrl.set(wsUrl);
-      this.inviteToken.set(inviteToken);
-      this.transportLabel.set(`Guest WebSocket CRDT (${wsUrl})`);
-      this.statusMessage.set(`Join request (${reqId}) sent to host. Waiting for approval...`);
-      return reqId;
+      this.connectionMode.set(res.mode);
+      this.inviteLink.set(null);
+      this.transportLabel.set(`E2EE Guest (${res.mode})`);
+      this.statusMessage.set(`Join request (${res.requestId}) sent. Waiting for host approval...`);
+      return res.requestId;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.statusMessage.set(`Failed to join Live Share session: ${msg}`);
@@ -300,13 +415,20 @@ export class CollabService {
       void this.backend.stopHost().catch(() => {});
       void this.backend.leaveGuest().catch(() => {});
       this.wsUrl.set(null);
-      this.transportLabel.set('WebSocket CRDT (Disconnected)');
+      this.inviteLink.set(null);
+      this.tlsFingerprint.set(null);
+      this.transportLabel.set('E2EE CRDT (Disconnected)');
     }
     this.sessionActive.set(false);
     this.inviteToken.set(null);
     this.followingParticipantId.set(null);
     this.followPaused.set(false);
+    this.pendingFollowNavigation.set(null);
     this.pendingRequests.set([]);
+    this.sharedFiles.set([]);
+    this.sharedTerminals.set([]);
+    this.terminalOutputs.set({});
+    this.sharedAgents.set([]);
     this.participants.update((list) => list.filter((p) => p.isLocal));
     this.sharedResources.update((list) =>
       list.map((r) => ({ ...r, shared: false, access: 'off' })),
@@ -322,12 +444,111 @@ export class CollabService {
           this.applyBackendSnapshot(evt.snapshot);
         }
         break;
+      case 'presence':
+        if (evt.presence) {
+          const p = evt.presence;
+          this.participants.update((list) =>
+            list.map((item) =>
+              item.id === p.participantId
+                ? {
+                    ...item,
+                    activeFile: p.filePath,
+                    line: p.line,
+                    column: p.column,
+                    selectionEndLine: p.selectionEndLine,
+                    selectionEndCol: p.selectionEndCol,
+                  }
+                : item,
+            ),
+          );
+          if (
+            this.followingParticipantId() === p.participantId &&
+            !this.followPaused() &&
+            p.filePath
+          ) {
+            this.navSeq += 1;
+            this.pendingFollowNavigation.set({
+              seq: this.navSeq,
+              filePath: p.filePath,
+              lineNumber: p.line,
+              column: p.column,
+              reason: 'follow',
+            });
+          }
+        }
+        break;
+      case 'spotlight':
+        if (evt.spotlight) {
+          const sp = evt.spotlight;
+          this.spotlightNotice.set(`Spotlight: ${sp.filePath}:${sp.line}`);
+          this.navSeq += 1;
+          this.pendingFollowNavigation.set({
+            seq: this.navSeq,
+            filePath: sp.filePath,
+            lineNumber: sp.line,
+            column: sp.column,
+            reason: 'spotlight',
+          });
+        }
+        break;
       case 'chat':
         if (evt.message) {
           const msg = evt.message;
           this.chatMessages.update((prev) =>
             prev.some((c) => c.id === msg.id) ? prev : [...prev, msg],
           );
+        }
+        break;
+      case 'fileOpened':
+        if (evt.filePath) {
+          const fp = evt.filePath;
+          const dirty = Boolean(evt.dirty);
+          this.sharedFiles.update((prev) =>
+            prev.some((f) => f.relPath === fp)
+              ? prev.map((f) => (f.relPath === fp ? { ...f, dirty, openOnHost: true } : f))
+              : [...prev, { relPath: fp, dirty, openOnHost: true }],
+          );
+        }
+        break;
+      case 'fileSaved':
+        if (evt.filePath) {
+          const fp = evt.filePath;
+          this.sharedFiles.update((prev) =>
+            prev.map((f) => (f.relPath === fp ? { ...f, dirty: false } : f)),
+          );
+          this.statusMessage.set(`Saved ${fp} (${evt.savedBy ?? 'host'}).`);
+        }
+        break;
+      case 'fileClosed':
+        if (evt.filePath) {
+          const fp = evt.filePath;
+          this.sharedFiles.update((prev) =>
+            prev.map((f) => (f.relPath === fp ? { ...f, openOnHost: false } : f)),
+          );
+        }
+        break;
+      case 'fileRenamed':
+        if (evt.oldPath && evt.newPath) {
+          const oldP = evt.oldPath;
+          const newP = evt.newPath;
+          this.sharedFiles.update((prev) =>
+            prev.map((f) => (f.relPath === oldP ? { ...f, relPath: newP } : f)),
+          );
+        }
+        break;
+      case 'terminalOutput':
+        if (evt.terminalId && evt.chunk) {
+          const tid = evt.terminalId;
+          const chunk = evt.chunk;
+          this.terminalOutputs.update((prev) => {
+            const combined = `${prev[tid] ?? ''}${chunk}`;
+            return { ...prev, [tid]: combined.slice(-16_000) };
+          });
+        }
+        break;
+      case 'agentSessionsUpdated':
+        if (evt.sessions) {
+          this.sharedAgents.set(evt.sessions);
         }
         break;
       case 'error':
@@ -338,19 +559,135 @@ export class CollabService {
       case 'ended':
         this.sessionActive.set(false);
         this.inviteToken.set(null);
+        this.inviteLink.set(null);
         this.statusMessage.set(evt.reason ?? 'Live Share session ended.');
-        break;
-      default:
         break;
     }
   }
 
   private applyBackendSnapshot(snapshot: CollabBackendSnapshot): void {
     this.sessionActive.set(snapshot.active);
+    if (snapshot.localParticipantId) {
+      this.localParticipantId.set(snapshot.localParticipantId);
+    }
     this.inviteToken.set(snapshot.inviteToken || null);
+    if (snapshot.inviteLink !== undefined) {
+      this.inviteLink.set(snapshot.inviteLink);
+    }
+    if (snapshot.endpointUrl !== undefined) {
+      this.wsUrl.set(snapshot.endpointUrl);
+    }
+    if (snapshot.tlsFingerprint !== undefined) {
+      this.tlsFingerprint.set(snapshot.tlsFingerprint);
+    }
+    if (snapshot.sharedFiles) {
+      this.sharedFiles.set(snapshot.sharedFiles);
+    }
+    if (snapshot.sharedTerminals) {
+      this.sharedTerminals.set(snapshot.sharedTerminals);
+    }
+    if (snapshot.sharedAgents) {
+      this.sharedAgents.set(snapshot.sharedAgents);
+    }
     this.participants.set(snapshot.participants);
     this.pendingRequests.set(snapshot.pendingRequests);
     this.chatMessages.set(snapshot.chat);
+  }
+
+  async openSharedFile(filePath: string): Promise<CollabOpenedBufferSummary | null> {
+    if (!this.backend) {
+      return null;
+    }
+    try {
+      return await this.backend.openSharedFile(filePath);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.statusMessage.set(`Failed to open shared file '${filePath}': ${msg}`);
+      return null;
+    }
+  }
+
+  async listSharedWorkspaceFiles(): Promise<readonly string[]> {
+    if (!this.backend) {
+      return this.sharedFiles().map((f) => f.relPath);
+    }
+    try {
+      return await this.backend.listSharedWorkspaceFiles();
+    } catch {
+      return [];
+    }
+  }
+
+  async searchSharedWorkspace(query: string): Promise<readonly CollabSearchHit[]> {
+    if (!this.backend || !query.trim()) {
+      return [];
+    }
+    try {
+      return await this.backend.searchSharedWorkspace(query);
+    } catch {
+      return [];
+    }
+  }
+
+  async shareTerminal(terminalId: string, title: string, shared: boolean): Promise<void> {
+    if (!this.backend) {
+      return;
+    }
+    try {
+      await this.backend.shareTerminal(terminalId, title, shared);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.statusMessage.set(`Failed to update shared terminal: ${msg}`);
+    }
+  }
+
+  async setTerminalWrite(participantId: string, canWrite: boolean): Promise<void> {
+    this.participants.update((list) =>
+      list.map((p) => (p.id === participantId ? { ...p, canRunTerminal: canWrite } : p)),
+    );
+    if (!this.backend) {
+      return;
+    }
+    try {
+      await this.backend.setTerminalWrite(participantId, canWrite);
+      this.statusMessage.set(
+        canWrite ? 'Granted terminal write permission.' : 'Revoked terminal write permission.',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.statusMessage.set(`Failed to update terminal permission: ${msg}`);
+    }
+  }
+
+  async writeSharedTerminal(terminalId: string, data: string): Promise<boolean> {
+    if (!this.backend || !data) {
+      return false;
+    }
+    try {
+      await this.backend.writeSharedTerminal(terminalId, data);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.statusMessage.set(`Terminal write blocked: ${msg}`);
+      return false;
+    }
+  }
+
+  async shareAgentSession(
+    sessionId: string,
+    shared: boolean,
+    workspaceRoot?: string | null,
+  ): Promise<void> {
+    if (!this.backend) {
+      return;
+    }
+    try {
+      const sessions = await this.backend.shareAgentSession(sessionId, shared, workspaceRoot);
+      this.sharedAgents.set(sessions);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.statusMessage.set(`Failed to share agent session: ${msg}`);
+    }
   }
 
   simulateIncomingGuest(name = 'Sam Rivera'): CollabPendingRequest | null {
@@ -370,9 +707,6 @@ export class CollabService {
     this.pendingRequests.update((prev) => [...prev, req]);
     return req;
   }
-
-  readonly activeEditorFilePath = signal<string>('');
-  readonly activeEditorLine = signal<number>(1);
 
   setActiveEditorLocation(filePath: string, lineNumber = 1): void {
     this.activeEditorFilePath.set(filePath.trim());
@@ -403,8 +737,8 @@ export class CollabService {
       line: this.activeEditorLine(),
       column: 1,
       selectionEndCol: 1,
-      canRunTerminal: assignedRole === 'terminal',
-      canControlDebugger: assignedRole === 'debugger',
+      canRunTerminal: false,
+      canControlDebugger: false,
       online: true,
       fingerprint: req.fingerprint,
     };
@@ -435,6 +769,7 @@ export class CollabService {
   }
 
   setParticipantRole(participantId: string, role: Exclude<CollabRole, 'host'>): void {
+    const allowTerm = role === 'terminal' || role === 'debugger';
     this.participants.update((list) =>
       list.map((p) => {
         if (p.id !== participantId || p.isLocal) {
@@ -443,7 +778,7 @@ export class CollabService {
         return {
           ...p,
           role,
-          canRunTerminal: role === 'terminal' || role === 'debugger',
+          canRunTerminal: allowTerm ? true : p.canRunTerminal,
           canControlDebugger: role === 'debugger',
         };
       }),
@@ -453,7 +788,9 @@ export class CollabService {
       this.statusMessage.set(`Updated ${updated.name} role to ${role}.`);
     }
     if (this.backend) {
-      void this.backend.setParticipantRole(participantId, role).catch(() => {});
+      void this.backend
+        .setParticipantRole(participantId, role, allowTerm ? true : undefined)
+        .catch(() => {});
     }
   }
 
@@ -541,11 +878,7 @@ export class CollabService {
         const resolvedAccess: CollabSharedAccess =
           nextAccess ??
           (r.access === 'off' ? 'readOnly' : r.access === 'readOnly' ? 'readWrite' : 'off');
-        return {
-          ...r,
-          access: resolvedAccess,
-          shared: resolvedAccess !== 'off',
-        };
+        return { ...r, access: resolvedAccess, shared: resolvedAccess !== 'off' };
       }),
     );
   }
@@ -578,52 +911,40 @@ export class CollabService {
     if (!clean) {
       return null;
     }
-
-    let codeRef: CollabCodeReference | null = explicitRef ?? null;
-    if (!codeRef) {
-      const match = FILE_LINE_RE.exec(clean);
-      if (match?.[1] && match[2]) {
-        const lineNum = Number.parseInt(match[2], 10);
-        if (Number.isFinite(lineNum) && lineNum > 0) {
-          codeRef = { filePath: match[1], lineNumber: lineNum };
-        }
-      }
-    }
-
+    const parsedRef = explicitRef ?? this.extractCodeRef(clean);
+    const local = this.participants().find((p) => p.isLocal) ?? INITIAL_PARTICIPANTS[0];
     const now = new Date();
-    const hh = String(now.getHours()).padStart(2, '0');
-    const mm = String(now.getMinutes()).padStart(2, '0');
+    const timestamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const entry: CollabChatEntry = {
       id: `chat-${this.chatSeq++}`,
-      senderId: 'local-host',
-      senderName: 'You (Host)',
-      colorToken: '--dc-collab-1',
-      timestamp: `${hh}:${mm}`,
+      senderId: local.id,
+      senderName: local.name,
+      colorToken: local.colorToken,
+      timestamp,
       text: clean,
-      codeRef,
+      codeRef: parsedRef,
     };
-    this.chatMessages.update((prev) => [...prev, entry]);
     if (this.backend) {
-      const refStr = codeRef ? `${codeRef.filePath}:${codeRef.lineNumber}` : null;
-      void this.backend.sendChat(clean, refStr).catch(() => {});
+      const codeRefStr = parsedRef ? `${parsedRef.filePath}:${parsedRef.lineNumber}` : null;
+      void this.backend.sendChat(clean, codeRefStr).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.statusMessage.set(`Failed to send chat message: ${msg}`);
+      });
+      return entry;
     }
+    this.chatMessages.update((prev) => [...prev, entry]);
     return entry;
   }
 
-  updateRemoteCursor(
-    participantId: string,
-    filePath: string,
-    line: number,
-    column: number,
-    selectionEndCol?: number,
-  ): void {
-    this.participants.update((list) =>
-      list.map((p) =>
-        p.id === participantId ? { ...p, activeFile: filePath, line, column, selectionEndCol } : p,
-      ),
-    );
-    if (this.backend && participantId === 'local-host') {
-      void this.backend.updatePresence(filePath, line, column, selectionEndCol).catch(() => {});
+  extractCodeRef(text: string): CollabCodeReference | null {
+    const match = FILE_LINE_RE.exec(text);
+    if (!match) {
+      return null;
     }
+    const lineNumber = Number.parseInt(match[2], 10);
+    if (!Number.isFinite(lineNumber) || lineNumber < 1) {
+      return null;
+    }
+    return { filePath: match[1], lineNumber };
   }
 }

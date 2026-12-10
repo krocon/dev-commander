@@ -837,7 +837,9 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
     expect(await remoteK8s.listPortForwards()).toEqual([]);
 
     const collab = new TauriCollabBackend();
-    await collab.sendOps('src/main.ts', [{ kind: 'insert', pos: 0, text: 'a' }]);
+    expect('sendOps' in collab).toBe(false);
+    await collab.listNetworkInterfaces();
+    await collab.shareTerminal('term-1', 'zsh', true);
 
     expect(spy).toHaveBeenCalledWith('security_load_trust', {}, undefined);
     expect(spy).toHaveBeenCalledWith('index_stats', { workspaceRoot: '/repo' }, undefined);
@@ -878,11 +880,13 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
       undefined,
     );
     expect(spy).toHaveBeenCalledWith('k8s_list_port_forwards', {}, undefined);
+    expect(spy).toHaveBeenCalledWith('collab_list_network_interfaces', {}, undefined);
     expect(spy).toHaveBeenCalledWith(
-      'collab_send_ops',
+      'collab_share_terminal',
       {
-        filePath: 'src/main.ts',
-        ops: [{ kind: 'insert', pos: 0, text: 'a' }],
+        terminalId: 'term-1',
+        title: 'zsh',
+        shared: true,
       },
       undefined,
     );
@@ -954,7 +958,12 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
     });
 
     const collab = new TauriCollabBackend();
-    await expect(collab.startHost('Alice', ['.env'], () => undefined)).rejects.toMatchObject({
+    await expect(
+      collab.startHost(
+        { hostName: 'Alice', mode: 'localhost', ignorePatterns: ['.env'] },
+        () => undefined,
+      ),
+    ).rejects.toMatchObject({
       message: expect.stringContaining('collab_host_start'),
     });
 
@@ -994,28 +1003,32 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
       }
       if (cmd === 'collab_host_start' && channelArg?.id !== undefined) {
         emitChannel(channelArg.id, {
-          event: 'chatMessage',
-          entry: {
+          event: 'chat',
+          message: {
             id: 'c1',
-            authorId: 'host',
-            authorName: 'Alice',
+            senderId: 'host',
+            senderName: 'Alice',
             text: 'Welcome!',
+            codeRef: null,
             timestampMs: 1,
           },
         });
         return {
-          wsUrl: 'ws://127.0.0.1:49200',
+          mode: 'localhost',
+          endpointUrl: 'ws://127.0.0.1:49200',
+          roomId: 'sess-1',
+          inviteLink:
+            'dc-collab://join?mode=direct&ep=ws%3A%2F%2F127.0.0.1%3A49200&room=sess-1#t=tok&k=key',
+          tlsFingerprint: null,
+          sharedFiles: [],
           snapshot: {
             sessionId: 'sess-1',
-            joinCode: 'ABC-123',
-            status: 'hosting',
-            hostName: 'Alice',
+            inviteToken: 'tok',
+            active: true,
             participants: [],
             pendingRequests: [],
-            sharedFiles: [],
+            presences: [],
             chat: [],
-            ignorePatterns: ['.env'],
-            spotlightTarget: null,
           },
         };
       }
@@ -1040,8 +1053,11 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
 
     const collabEvents: string[] = [];
     const collab = new TauriCollabBackend();
-    const started = await collab.startHost('Alice', ['.env'], (ev) => collabEvents.push(ev.event));
-    expect(started.wsUrl).toBe('ws://127.0.0.1:49200');
-    expect(collabEvents).toContain('chatMessage');
+    const started = await collab.startHost(
+      { hostName: 'Alice', mode: 'localhost', ignorePatterns: ['.env'] },
+      (ev) => collabEvents.push(ev.event),
+    );
+    expect(started.endpointUrl).toBe('ws://127.0.0.1:49200');
+    expect(collabEvents).toContain('chat');
   });
 });

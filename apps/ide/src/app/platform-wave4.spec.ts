@@ -323,10 +323,26 @@ describe('Prompt 058: Real Marketplace, WASM Sandbox, Remote/K8s & Live Share IP
           if (callbacks.has(cbId)) {
             callbacks.get(cbId)?.({
               index: 0,
-              message: { event: 'snapshot', snapshot: snap },
+              message: {
+                event: 'snapshot',
+                snapshot: snap,
+                sharedFiles: [],
+                sharedTerminals: [],
+                sharedAgents: [],
+                localParticipantId: 'host',
+              },
             });
           }
-          return { wsUrl: 'ws://127.0.0.1:41234', snapshot: snap };
+          return {
+            mode: 'localhost',
+            endpointUrl: 'ws://127.0.0.1:41234',
+            roomId: 'collab-live-1',
+            inviteLink:
+              'dc-collab://join?mode=direct&ep=ws%3A%2F%2F127.0.0.1%3A41234&room=collab-live-1#t=dc-live-csprng-9988&k=testkey',
+            tlsFingerprint: null,
+            snapshot: snap,
+            sharedFiles: [],
+          };
         }
         case 'collab_host_stop':
         case 'collab_guest_leave':

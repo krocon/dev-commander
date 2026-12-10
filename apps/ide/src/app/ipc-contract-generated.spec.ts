@@ -1161,8 +1161,9 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect((await backend.listHelmReleases('staging', 'default'))[0]?.name).toBe('api-chart');
   });
 
-  it('27. TauriCollabBackend maps real Rust CollabParticipant, RemotePresence, CollabChatMessage, CollabSessionSnapshot, and CollabLiveEvent', async () => {
+  it('27. TauriCollabBackend maps real Rust CollabParticipant, RemotePresence, CollabSessionSnapshot, and Prompt-028 collabV2 fixtures', async () => {
     const c = RUST_IPC_CONTRACT_FIXTURES.collab;
+    const v2 = RUST_IPC_CONTRACT_FIXTURES.collabV2;
     const participant = c.participant satisfies CollabParticipant;
     const presence = c.presence satisfies RemotePresence;
     const chat = c.chat satisfies CollabChatMessage;
@@ -1170,20 +1171,42 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const liveEvent = c.liveEvent satisfies CollabLiveEvent;
     expect(participant.name).toBe('Alice');
     expect(presence.filePath).toBe('src/app.ts');
+    expect(chat.text).toBe('Reviewing diff');
     expect(liveEvent.event).toBe('snapshot');
+    expect(v2.sharedAgent.hostApprovalOnly).toBe(true);
+    expect(v2.sharedTerminal.readOnlyByDefault).toBe(true);
 
     mockTauri((cmd) => {
-      if (cmd === 'collab_get_snapshot') return snapshot;
-      if (cmd === 'collab_send_chat') return chat;
+      if (cmd === 'collab_get_snapshot') {
+        return {
+          role: 'host',
+          localParticipantId: 'host',
+          mode: 'localhost',
+          endpointUrl: 'ws://127.0.0.1:41000',
+          inviteLink:
+            'dc-collab://join?mode=direct&ep=ws%3A%2F%2F127.0.0.1%3A41000&room=r1#t=tok&k=key',
+          tlsFingerprint: null,
+          snapshot,
+          sharedFiles: [v2.sharedFile],
+          sharedTerminals: [v2.sharedTerminal],
+          sharedAgents: [v2.sharedAgent],
+        };
+      }
+      if (cmd === 'collab_send_chat') return undefined;
+      if (cmd === 'collab_list_network_interfaces') return [v2.networkInterface];
+      if (cmd === 'collab_list_shared_agent_sessions') return [v2.sharedAgent];
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
     const backend = new TauriCollabBackend();
+    expect('sendOps' in backend).toBe(false);
     const snap = await backend.getSnapshot();
     expect(snap?.sessionId).toBe('sess-collab-1');
     expect(snap?.participants[0]?.role).toBe('host');
-    const sent = await backend.sendChat('Reviewing diff', 'src/app.ts:3');
-    expect(sent.text).toBe('Reviewing diff');
+    expect(snap?.sharedFiles?.[0]?.relPath).toBe('src/main.ts');
+    await backend.sendChat('Reviewing diff', 'src/app.ts:3');
+    expect((await backend.listNetworkInterfaces())[0]?.name).toBe('en0');
+    expect((await backend.listSharedAgentSessions())[0]?.hostApprovalOnly).toBe(true);
   });
 
   it('28. TauriAiBackend maps real Rust Prompt-014 IDE MCP Server & Upgraded MCP Client fixtures', async () => {
