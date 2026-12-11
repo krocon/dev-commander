@@ -12,7 +12,17 @@ import { REPO_ROOT, TempFixtureWorkspace, createTempFixtureWorkspace } from './f
 
 function isExecutableHealthy(command: string): boolean {
   try {
-    execFileSync(command, ['--version'], { stdio: 'ignore', timeout: 4_000 });
+    if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)) {
+      // npm installs language servers as .cmd shims on Windows, and Node refuses to spawn those
+      // without a shell (EINVAL). Without this the LSP workflow test skipped itself there.
+      execFileSync('cmd.exe', ['/d', '/s', '/c', `""${command}" --version"`], {
+        stdio: 'ignore',
+        timeout: 8_000,
+        windowsVerbatimArguments: true,
+      });
+    } else {
+      execFileSync(command, ['--version'], { stdio: 'ignore', timeout: 4_000 });
+    }
     return true;
   } catch {
     return false;

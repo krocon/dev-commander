@@ -74,6 +74,10 @@ export function createTempFixtureWorkspace(prefix = 'dc-desktop-e2e-'): TempFixt
   runGit(['config', 'user.name', 'Dev Commander E2E']);
   runGit(['config', 'user.email', 'e2e@dev-commander.local']);
   runGit(['config', 'commit.gpgsign', 'false']);
+  // Git for Windows defaults to core.autocrlf=true, which checks every new worktree out with CRLF
+  // while the files written here keep LF. The fixture pins it so file contents do not depend on
+  // the machine's Git configuration; CRLF handling itself is covered by unit tests.
+  runGit(['config', 'core.autocrlf', 'false']);
 
   // Commit 1: base files
   runGit([

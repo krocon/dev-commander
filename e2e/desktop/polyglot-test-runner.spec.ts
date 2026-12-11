@@ -24,11 +24,17 @@ function findHostBinary(candidates: readonly string[], args: readonly string[]):
  */
 function setupVenvPytestFixture(workspaceRoot: string, hostPython: string): void {
   const venvDir = path.join(workspaceRoot, '.venv');
-  const binDir = path.join(venvDir, process.platform === 'win32' ? 'Scripts' : 'bin');
+  const binDir = path.join(venvDir, 'bin');
   const sitePkg = path.join(venvDir, 'site-packages');
-  fs.mkdirSync(binDir, { recursive: true });
+  if (process.platform === 'win32') {
+    // A real, pip-less venv: the IDE only accepts Scripts\python.exe as a venv interpreter (what
+    // real Windows venvs contain), and a .cmd wrapper is not one.
+    execFileSync(hostPython, ['-m', 'venv', '--without-pip', venvDir], { stdio: 'ignore' });
+  } else {
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(venvDir, 'pyvenv.cfg'), 'home = /usr/bin\n', 'utf8');
+  }
   fs.mkdirSync(sitePkg, { recursive: true });
-  fs.writeFileSync(path.join(venvDir, 'pyvenv.cfg'), 'home = /usr/bin\n', 'utf8');
 
   const pytestModule = `import importlib.util, json, os, sys, traceback, xml.etree.ElementTree as ET
 from pathlib import Path
@@ -132,10 +138,10 @@ if __name__ == "__main__":
   fs.writeFileSync(path.join(sitePkg, 'pytest.py'), pytestModule, 'utf8');
 
   if (process.platform === 'win32') {
-    const pyCmd = path.join(binDir, 'python.cmd');
+    // A .pth file in the venv's own site-packages puts the fixture's module directory on sys.path.
     fs.writeFileSync(
-      pyCmd,
-      `@echo off\r\nset PYTHONPATH=${sitePkg};%PYTHONPATH%\r\n"${hostPython}" %*\r\n`,
+      path.join(venvDir, 'Lib', 'site-packages', 'dc_fixture.pth'),
+      `${sitePkg}\n`,
       'utf8',
     );
   } else {

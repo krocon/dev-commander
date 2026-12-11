@@ -59,12 +59,17 @@ fn which_binary(names: &[&str]) -> Option<String> {
 /// `python3` so we execute real Python code end-to-end without requiring global `pytest` on host.
 fn create_venv_with_stdlib_pytest(ws: &Path, host_python: &str) -> PathBuf {
     let venv_dir = ws.join(".venv");
+    // Windows gets a real, pip-less venv: the product only accepts `Scripts\python.exe` as a
+    // venv interpreter (what real Windows venvs contain), and a `.cmd` wrapper is not one.
     #[cfg(windows)]
-    let bin_dir = venv_dir.join("Scripts");
-    #[cfg(not(windows))]
+    let venv_py = create_real_venv(&venv_dir, host_python);
+    #[cfg(unix)]
     let bin_dir = venv_dir.join("bin");
-    fs::create_dir_all(&bin_dir).expect("create venv bin dir");
-    fs::write(venv_dir.join("pyvenv.cfg"), "home = /usr/bin\n").expect("write pyvenv.cfg");
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(&bin_dir).expect("create venv bin dir");
+        fs::write(venv_dir.join("pyvenv.cfg"), "home = /usr/bin\n").expect("write pyvenv.cfg");
+    }
 
     let site_pkg = venv_dir.join("site-packages");
     fs::create_dir_all(&site_pkg).expect("create site-packages");
@@ -209,15 +214,51 @@ if __name__ == "__main__":
     }
     #[cfg(windows)]
     {
-        let py_wrapper = bin_dir.join("python.cmd");
-        let script = format!(
-            "@echo off\r\nset PYTHONPATH={};%PYTHONPATH%\r\n\"{}\" %*\r\n",
-            site_pkg.display(),
-            host_python
-        );
-        fs::write(&py_wrapper, script).expect("write venv python wrapper");
-        py_wrapper
+        link_fixture_site_packages(&venv_py, &site_pkg);
+        venv_py
     }
+}
+
+/// Creates a real venv without pip and returns its interpreter.
+#[cfg(windows)]
+fn create_real_venv(venv_dir: &Path, host_python: &str) -> PathBuf {
+    let created = StdCommand::new(host_python)
+        .args(["-m", "venv", "--without-pip"])
+        .arg(venv_dir)
+        .output()
+        .expect("spawn python -m venv");
+    assert!(
+        created.status.success(),
+        "python -m venv failed: {}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let venv_py = venv_dir.join("Scripts").join("python.exe");
+    assert!(venv_py.is_file(), "venv interpreter missing: {venv_py:?}");
+    venv_py
+}
+
+/// Makes the fixture's `.venv/site-packages` (pytest and coverage shims) importable in a real
+/// venv: a `.pth` file in the venv's own site-packages adds that directory to `sys.path`.
+#[cfg(windows)]
+fn link_fixture_site_packages(venv_py: &Path, fixture_site_pkg: &Path) {
+    let queried = StdCommand::new(venv_py)
+        .args([
+            "-c",
+            "import sysconfig; print(sysconfig.get_paths()['purelib'])",
+        ])
+        .output()
+        .expect("query venv site-packages");
+    assert!(
+        queried.status.success(),
+        "venv site-packages query failed: {}",
+        String::from_utf8_lossy(&queried.stderr)
+    );
+    let purelib = PathBuf::from(String::from_utf8_lossy(&queried.stdout).trim());
+    fs::write(
+        purelib.join("dc_fixture.pth"),
+        format!("{}\n", fixture_site_pkg.display()),
+    )
+    .expect("write site-packages .pth");
 }
 
 #[test]
@@ -568,6 +609,8 @@ fn junit_maven_and_gradle_discovery_commands_xml_and_trust_guards() {
         "<project><artifactId>demo</artifactId><dependencies><dependency><artifactId>junit-jupiter</artifactId></dependency></dependencies></project>",
     );
     write_fixture(mvn_dir.path(), "mvnw", "#!/bin/sh\n");
+    // The Windows wrapper the product looks for.
+    write_fixture(mvn_dir.path(), "mvnw.cmd", "@echo off\r\n");
     write_fixture(
         mvn_dir.path(),
         "src/test/java/com/example/CalcTest.java",
@@ -670,6 +713,7 @@ fn junit_maven_and_gradle_discovery_commands_xml_and_trust_guards() {
     let gr_dir = TempDir::new().expect("gradle tempdir");
     write_fixture(gr_dir.path(), "build.gradle.kts", "plugins { java }\n");
     write_fixture(gr_dir.path(), "gradlew", "#!/bin/sh\n");
+    write_fixture(gr_dir.path(), "gradlew.bat", "@echo off\r\n");
     write_fixture(
         gr_dir.path(),
         "src/test/java/com/example/OrderTest.java",
@@ -841,6 +885,7 @@ Actual:   4</Message>
     let php_dir = TempDir::new().expect("php tempdir");
     write_fixture(php_dir.path(), "phpunit.xml", "<phpunit></phpunit>");
     write_fixture(php_dir.path(), "vendor/bin/phpunit", "#!/bin/sh\n");
+    write_fixture(php_dir.path(), "vendor/bin/phpunit.bat", "@echo off\r\n");
     write_fixture(
         php_dir.path(),
         "tests/CalcTest.php",
@@ -876,7 +921,15 @@ Actual:   4</Message>
         },
     )
     .expect("untrusted phpunit cmd");
-    assert_eq!(untrusted_php.program, "phpunit");
+    assert_eq!(
+        untrusted_php.program,
+        if cfg!(windows) {
+            "phpunit.bat"
+        } else {
+            "phpunit"
+        },
+        "untrusted workspace must NOT invoke vendor/bin/phpunit"
+    );
 }
 
 #[test]

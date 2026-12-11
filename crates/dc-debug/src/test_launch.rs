@@ -547,10 +547,12 @@ mod tests {
     fn builds_pytest_launch_with_workspace_venv() {
         let dir = TempDir::new().expect("tempdir");
         fs::write(dir.path().join("pytest.ini"), "[pytest]\n").expect("write pytest.ini");
+        // Joined per component: a single "a/b" literal keeps the forward slashes on Windows, and
+        // the launch config reports the interpreter with native separators.
         #[cfg(windows)]
-        let py = dir.path().join(".venv/Scripts/python.exe");
+        let py = dir.path().join(".venv").join("Scripts").join("python.exe");
         #[cfg(not(windows))]
-        let py = dir.path().join(".venv/bin/python3");
+        let py = dir.path().join(".venv").join("bin").join("python3");
         fs::create_dir_all(py.parent().expect("parent")).expect("mkdir");
         fs::write(&py, "").expect("write py");
 
