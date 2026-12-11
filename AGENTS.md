@@ -96,3 +96,13 @@ Read and follow these specialized rule files in `.agents/rules/` whenever workin
 | Lint & Format | `pnpm lint`, `pnpm format`, `pnpm format:check` |
 | Rust checks | `pnpm rust:fmt`, `pnpm rust:lint`, `pnpm rust:test` |
 | Full verification gate | `pnpm check` |
+
+---
+
+## 6. Promo Website (`site/`) Sync
+
+- The promo website lives in `site/` and is published to `krocon.de` via the local Astro CV repository at
+  `/Users/marckronberg/dev.nosync/astro-krocon-de/public/products/dev-commander/`.
+- **Required whenever `site/` changes:** Copy the updated contents of `site/` to
+  `/Users/marckronberg/dev.nosync/astro-krocon-de/public/products/dev-commander/` (when that local path exists), e.g.:
+  `rsync -a --delete site/ /Users/marckronberg/dev.nosync/astro-krocon-de/public/products/dev-commander/`.

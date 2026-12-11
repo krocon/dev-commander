@@ -14,3 +14,7 @@ This file mirrors and points to the single source of truth in `AGENTS.md` and `.
 ## Quick Verification Gate
 
 Run `pnpm check` before committing to `main`. It validates formatting, ESLint, Vitest unit tests, Angular production build, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --workspace`.
+
+## Promo Website Sync
+
+Whenever files in `site/` change, mirror the updated contents to `/Users/marckronberg/dev.nosync/astro-krocon-de/public/products/dev-commander/` (see `AGENTS.md`, section 6).
