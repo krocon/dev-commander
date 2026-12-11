@@ -384,13 +384,33 @@ pub fn apply_editor_text_edits(source: &str, edits: &[LspTextEdit]) -> String {
     rope.to_string()
 }
 
-/// Normalizes a URI key for case-tolerant lookup across percent-encoding differences.
+/// Normalizes a URI key for lookup across percent-encoding and drive-letter-case differences.
+///
+/// Servers do not echo the URI they were given: those built on `vscode-uri` (for example
+/// typescript-language-server) answer `file:///c%3A/Users/x.ts` for `file:///C:/Users/x.ts`.
+/// Without one canonical key, diagnostics published under the server's spelling are never
+/// found under the editor's.
 #[must_use]
 pub fn normalize_uri_key(uri: &str) -> String {
     if let Some(path) = file_uri_to_path(uri) {
-        return crate::client::path_to_file_uri(&path);
+        return lowercase_drive_letter(crate::client::path_to_file_uri(&path));
     }
     uri.trim().to_owned()
+}
+
+/// Lowercases the drive letter of a `file:///C:/...` URI; drive letters are case-insensitive.
+fn lowercase_drive_letter(mut file_uri: String) -> String {
+    const DRIVE_AT: usize = "file:///".len();
+    let bytes = file_uri.as_bytes();
+    if file_uri.starts_with("file:///")
+        && bytes.len() > DRIVE_AT + 1
+        && bytes[DRIVE_AT].is_ascii_uppercase()
+        && bytes[DRIVE_AT + 1] == b':'
+    {
+        // An ASCII letter, so changing its case in place keeps the string valid UTF-8.
+        file_uri[DRIVE_AT..=DRIVE_AT].make_ascii_lowercase();
+    }
+    file_uri
 }
 
 /// Shared O(1)-cloned `ropey::Rope` store owned by `LspOrchestrator` and referenced by every
@@ -546,6 +566,30 @@ fn read_bounded_disk_rope(path: &Path) -> Option<Rope> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uri_keys_agree_on_drive_letter_case_and_colon_encoding() {
+        // What the editor sends, and what a vscode-uri based server answers for the same file.
+        let from_editor = normalize_uri_key("file:///C:/Users/dev/src/emoji%20caller.ts");
+        let from_server = normalize_uri_key("file:///c%3A/Users/dev/src/emoji%20caller.ts");
+        assert_eq!(from_editor, from_server);
+        assert_eq!(from_editor, "file:///c:/Users/dev/src/emoji%20caller.ts");
+
+        // Only the drive letter is folded: the rest of the path keeps its case.
+        assert_ne!(
+            normalize_uri_key("file:///C:/Users/Dev/a.ts"),
+            normalize_uri_key("file:///C:/Users/dev/a.ts")
+        );
+        // Unix paths and non-file URIs are untouched.
+        assert_eq!(
+            normalize_uri_key("file:///Users/dev/a.ts"),
+            "file:///Users/dev/a.ts"
+        );
+        assert_eq!(
+            normalize_uri_key("untitled:Untitled-1"),
+            "untitled:Untitled-1"
+        );
+    }
 
     #[test]
     fn converts_emoji_cjk_and_combining_marks_for_utf8_and_utf16() {
