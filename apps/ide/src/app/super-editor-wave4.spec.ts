@@ -258,12 +258,11 @@ describe('Prompt 049: Super-Editor Rust Rope IPC & VS Code Usability', () => {
         text: `.btn { color: #3574f0; /* ${'z'.repeat(320)} */ }\n.card { background: #1e1f22; }\n`,
       },
     ]);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    fixture.detectChanges();
-
     const comp = fixture.componentInstance;
+    fixture.detectChanges();
+    // The editor backend is imported lazily, which `whenStable()` does not track.
+    await comp.ready;
+    fixture.detectChanges();
 
     // Color swatch sits inside .se-gutter, NEVER inside .se-code-line (zero horizontal text drift!)
     const gutterSwatches = fixture.nativeElement.querySelectorAll('.se-gutter .se-color-swatch');
@@ -291,8 +290,9 @@ describe('Prompt 049: Super-Editor Rust Rope IPC & VS Code Usability', () => {
     expect(comp.activePane()).toBe('secondary');
     secIme!.value = '/*sec*/';
     secIme!.dispatchEvent(new InputEvent('input', { bubbles: true, data: '/*sec*/' }));
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(await comp.getActiveBufferText()).toContain('/*sec*/');
+    await vi.waitFor(async () => {
+      expect(await comp.getActiveBufferText()).toContain('/*sec*/');
+    });
     fixture.destroy();
 
     // 2. EditorColorPickerComponent resets customHex whenever request changes

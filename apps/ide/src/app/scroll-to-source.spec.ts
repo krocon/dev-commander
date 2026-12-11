@@ -102,6 +102,8 @@ describe('Scroll to source: scroll position', () => {
 });
 
 describe('Scroll to source: workbench', () => {
+  let fixture: ComponentFixture<App>;
+
   const originalResizeObserver = globalThis.ResizeObserver;
 
   beforeAll(() => {
@@ -123,8 +125,12 @@ describe('Scroll to source: workbench', () => {
     }
   });
 
-  beforeEach(() => {
+  // Mounting the App is setup, not the behavior under test. The first mount in this file also
+  // pays the one-time compilation of the whole workbench, which on a busy machine used up most
+  // of the first test's time budget before its first step ran.
+  beforeEach(async () => {
     localStorage.clear();
+    fixture = await startApp();
   });
 
   afterEach(() => {
@@ -142,7 +148,22 @@ describe('Scroll to source: workbench', () => {
       await fixture.componentInstance.explorerService.initialize();
       await settle(fixture);
     }
+    // The editor seeds its demo tabs asynchronously; later than this they would steal the
+    // active tab from a file that a test has already opened.
+    await editorOf(fixture).ready;
+    await settle(fixture);
     return fixture;
+  }
+
+  /** Renders until `assertion` holds; fails with its error if it never does. */
+  async function eventually(assertion: () => void): Promise<void> {
+    await vi.waitFor(
+      () => {
+        fixture.detectChanges();
+        assertion();
+      },
+      { interval: 10 },
+    );
   }
 
   async function settle(fixture: ComponentFixture<App>): Promise<void> {
@@ -170,35 +191,32 @@ describe('Scroll to source: workbench', () => {
   }
 
   it('selects the file of the active tab whenever the active tab changes', async () => {
-    const fixture = await startApp();
     const app = fixture.componentInstance;
     const editor = editorOf(fixture);
 
     await editor.openFileAt(`${ROOT}/README.md`);
-    await settle(fixture);
+    await eventually(() => expect(selectedRowPath(fixture)).toBe(`${ROOT}/README.md`));
     expect(app.explorerService.selectedPath()).toBe(`${ROOT}/README.md`);
-    expect(selectedRowPath(fixture)).toBe(`${ROOT}/README.md`);
 
     await editor.openFileAt(NESTED_FILE);
-    await settle(fixture);
+    await eventually(() => expect(selectedRowPath(fixture)).toBe(NESTED_FILE));
     expect(app.explorerService.selectedPath()).toBe(NESTED_FILE);
-    expect(selectedRowPath(fixture)).toBe(NESTED_FILE);
 
     // The user collapses the folder, then goes back to the other tab and returns.
     app.explorerService.collapseDirectory(`${ROOT}/crates`);
     const readme = editor.buffers().find((b) => b.path === `${ROOT}/README.md`);
     const nested = editor.buffers().find((b) => b.path === NESTED_FILE);
     await editor.selectBuffer(readme!.id);
-    await settle(fixture);
-    expect(selectedRowPath(fixture)).toBe(`${ROOT}/README.md`);
+    await eventually(() => expect(selectedRowPath(fixture)).toBe(`${ROOT}/README.md`));
+    await settle(fixture); // The folder has to stay collapsed.
     expect(app.explorerService.expandedPaths().has(`${ROOT}/crates`)).toBe(false);
 
     await editor.selectBuffer(nested!.id);
-    await settle(fixture);
+    await eventually(() => expect(selectedRowPath(fixture)).toBe(NESTED_FILE));
     expect(app.explorerService.expandedPaths().has(`${ROOT}/crates`)).toBe(true);
-    expect(selectedRowPath(fixture)).toBe(NESTED_FILE);
 
     // Selecting in the tree must not pull keyboard focus out of the editor.
+    await settle(fixture);
     expect(document.activeElement?.getAttribute('role')).not.toBe('treeitem');
 
     // Closing the active tab activates another one, which is selected in turn.
@@ -206,16 +224,14 @@ describe('Scroll to source: workbench', () => {
     for (const demo of editor.buffers().filter((b) => !b.path?.startsWith(`${ROOT}/`))) {
       await editor.closeTab(demo.id, { force: true });
     }
-    await settle(fixture);
+    await settle(fixture); // The selection has to stay where it is.
     expect(selectedRowPath(fixture)).toBe(NESTED_FILE);
     await editor.closeTab(nested!.id);
-    await settle(fixture);
+    await eventually(() => expect(selectedRowPath(fixture)).toBe(`${ROOT}/README.md`));
     expect(app.wb.activeEditorBuffer()?.path).toBe(`${ROOT}/README.md`);
-    expect(selectedRowPath(fixture)).toBe(`${ROOT}/README.md`);
   });
 
   it('does nothing while the option is switched off', async () => {
-    const fixture = await startApp();
     const app = fixture.componentInstance;
     app.wb.settingsStore.patchDirectories({ selectOpenedFile: false });
     app.wb.settingsStore.apply();
@@ -236,7 +252,6 @@ describe('Scroll to source: workbench', () => {
   });
 
   it('expands nothing while the Project panel is closed and catches up when it opens', async () => {
-    const fixture = await startApp();
     const app = fixture.componentInstance;
     app.layoutService.toggleSideDock('left');
     await settle(fixture);
@@ -254,7 +269,6 @@ describe('Scroll to source: workbench', () => {
   });
 
   it('ignores tabs whose file is not part of the project', async () => {
-    const fixture = await startApp();
     const app = fixture.componentInstance;
     const editor = editorOf(fixture);
     await editor.openFileAt(`${ROOT}/README.md`);

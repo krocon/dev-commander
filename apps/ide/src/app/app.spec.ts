@@ -322,11 +322,15 @@ describe('App', () => {
     await app.ngOnInit();
     fixture.detectChanges();
 
-    // Wait for initial editor buffer hydration
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    fixture.detectChanges();
-
+    // The editor seeds its buffers asynchronously (lazily imported backend). A disk sync that
+    // runs before that finds no open file and rightly does nothing, so wait for the active tab.
     const pkgPath = 'dev-commander/package.json';
+    const editor = await app.wb.runtime.editorMounted;
+    await editor.ready;
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(app.activeEditorBuffer()?.path).toBe(pkgPath);
+    });
 
     // Case (a): Clean file modified externally -> auto-reloads on focus / watcher event
     simulatedDisk.set(
@@ -334,7 +338,11 @@ describe('App', () => {
       '{\n  "name": "dev-commander-mono",\n  "author": "Marc Kronberg_"\n}',
     );
     app.onWorkbenchWindowFocus();
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await vi.waitFor(() => {
+      expect(app.lastRunMessage()).toContain('Reloaded package.json from disk');
+      // A sync requested while another one is in flight is dropped, so let this one end.
+      expect(app.wb.runtime.externalSyncInFlight).toBe(false);
+    });
     fixture.detectChanges();
 
     expect(app.externalFileConflict()).toBeNull();
