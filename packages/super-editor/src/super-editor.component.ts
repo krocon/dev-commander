@@ -434,7 +434,6 @@ export class SuperEditorComponent {
   primaryTextareaState: ScreenReaderTextareaState = buildScreenReaderTextareaState(null, false);
   secondaryTextareaState: ScreenReaderTextareaState = buildScreenReaderTextareaState(null, false);
   isSyncingTextarea = false;
-  lastVimHandledKeyAt: number | null = null;
   livePoliteTimer: ReturnType<typeof setTimeout> | null = null;
   spellcheckTimer: ReturnType<typeof setTimeout> | null = null;
   lastAnnouncedContextKey = '';
@@ -489,10 +488,6 @@ export class SuperEditorComponent {
   readonly activeMatchIndex = signal<number>(0);
   readonly isComposing = signal<boolean>(false);
   lastCompositionEndAt: number | null = null;
-  lastCompositionEndPerfMs: number | null = null;
-  lastCommittedCompositionText = '';
-  lastHandledEnterAt: number | null = null;
-  lastHandledTabAt: number | null = null;
   editChain: Promise<void> = Promise.resolve();
   editInFlightCount = 0;
   pendingCoalescedInput: {
