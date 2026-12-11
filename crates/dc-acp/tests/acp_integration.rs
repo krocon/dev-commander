@@ -34,7 +34,7 @@ impl TestAcpHost {
     }
 
     fn set_open_buffer(&self, path: &Path, text: impl Into<String>) {
-        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let canon = dc_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         self.open_buffers
             .lock()
             .expect("lock buffers")
@@ -49,7 +49,7 @@ impl AcpHost for TestAcpHost {
 
     fn read_open_buffer(&self, canonical_path: &Path) -> Option<String> {
         let canon =
-            std::fs::canonicalize(canonical_path).unwrap_or_else(|_| canonical_path.to_path_buf());
+            dc_core::canonicalize(canonical_path).unwrap_or_else(|_| canonical_path.to_path_buf());
         self.open_buffers
             .lock()
             .expect("lock buffers")
@@ -349,7 +349,10 @@ async fn write_with_interactive_permission_dialog_and_diff_reporting() {
     manager.stop_session("sess-perm").await;
 }
 
-#[tokio::test]
+// Multi-threaded runtime plus an explicit deadline: the terminal handlers block on real PTY
+// teardown, and on Windows this test used to hang until the CI job limit without saying where.
+// With a deadline it fails with the events received so far and the remaining crates still run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_create_wait_output_kill_and_release() {
     let ws = TempDir::new().expect("ws");
     let host = Arc::new(TestAcpHost::new(true));
@@ -372,10 +375,21 @@ async fn terminal_create_wait_output_kill_and_release() {
         .await
         .expect("start_session");
 
-    let turn = manager
-        .send_prompt("sess-term", "Run [terminal] and [terminal-kill]", &[])
-        .await
-        .expect("send_prompt");
+    let prompt = manager.send_prompt("sess-term", "Run [terminal] and [terminal-kill]", &[]);
+    let turn = match tokio::time::timeout(std::time::Duration::from_secs(90), prompt).await {
+        Ok(result) => result.expect("send_prompt"),
+        Err(_) => {
+            let mut seen = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                seen.push(format!("{ev:?}"));
+            }
+            panic!(
+                "terminal prompt turn did not finish within 90 s; {} event(s) so far:\n{}",
+                seen.len(),
+                seen.join("\n")
+            );
+        }
+    };
     assert_eq!(turn.stop_reason, "end_turn");
 
     let mut text = String::new();
