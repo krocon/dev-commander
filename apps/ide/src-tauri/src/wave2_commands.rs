@@ -367,10 +367,14 @@ impl IdeCliLaunchState {
             .skip(1)
             .filter(|a| !a.starts_with("-psn_"))
             .collect();
-        if args.is_empty() {
-            return Self { invocation: None };
-        }
-        let invocation = parse_cli_args_strict(&args).ok();
+        let invocation = if args.is_empty() {
+            None
+        } else {
+            parse_cli_args_strict(&args).ok()
+        };
+        // The desktop E2E driver names its workspace through the environment (see the harness).
+        #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
+        let invocation = crate::e2e_harness::workspace_invocation_from_env().or(invocation);
         Self { invocation }
     }
 }

@@ -29,6 +29,7 @@ use tokio::sync::oneshot;
 const ENV_TOKEN: &str = "DC_DESKTOP_E2E_TOKEN";
 const ENV_CONFIG_DIR: &str = "DC_DESKTOP_E2E_CONFIG_DIR";
 const ENV_TRUSTED_ROOT: &str = "DC_DESKTOP_E2E_TRUSTED_ROOT";
+const ENV_WORKSPACE_ROOT: &str = "DC_DESKTOP_E2E_WORKSPACE_ROOT";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,6 +107,30 @@ pub(crate) fn seed_isolated_trust_from_env() {
             trusted_root.display()
         );
     }
+}
+
+/// Workspace the desktop driver wants opened, taken from `DC_DESKTOP_E2E_WORKSPACE_ROOT`.
+///
+/// The driver also passes the workspace root as the first process argument. On Linux that is
+/// plain argv (`webkitgtk:browserOptions.args`), but on Windows the arguments travel through
+/// `msedgedriver` as `ms:edgeOptions.args`, and the app does not reliably receive a clean
+/// positional path there: the strict CLI parser then rejects the command line and the workbench
+/// boots without a workspace. The environment is inherited unchanged by every transport, so
+/// inside the E2E harness it takes precedence over the process arguments.
+pub(crate) fn workspace_invocation_from_env() -> Option<dc_core::ParsedCliInvocation> {
+    workspace_invocation_for(std::env::var(ENV_WORKSPACE_ROOT).ok().as_deref())
+}
+
+fn workspace_invocation_for(root: Option<&str>) -> Option<dc_core::ParsedCliInvocation> {
+    let root = root.map(str::trim).filter(|root| !root.is_empty())?;
+    Some(dc_core::ParsedCliInvocation {
+        action: dc_core::CliLaunchAction::OpenWorkspace {
+            path: Some(root.to_string()),
+        },
+        wait: false,
+        new_window: false,
+        print_plan: false,
+    })
 }
 
 /// Attaches the debug-only `dc-e2e` URI scheme responder when `DC_DESKTOP_E2E_TOKEN` is set.

@@ -13,6 +13,14 @@ interface IdeMcpLockfile {
   readonly protocolVersion: string;
 }
 
+/**
+ * `fetch` against the IDE MCP server with a deadline. Without one a tool call that never answers
+ * only surfaces as the 120 s test timeout, with no hint which request was pending.
+ */
+function mcpFetch(url: string, init: RequestInit): Promise<Response> {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
+}
+
 interface LocalTestMcpServer {
   readonly url: string;
   readonly receivedHeaders: Record<string, string | string[] | undefined>[];
@@ -245,7 +253,7 @@ test.describe('Real Desktop E2E: IDE MCP Server & MCP Client Upgrade (Prompt 014
       expect(lock.token.length).toBeGreaterThanOrEqual(32);
 
       // 3. Security checks against live IDE MCP Server: wrong token -> 401, foreign Origin -> 403
-      const unauthRes = await fetch(lock.url, {
+      const unauthRes = await mcpFetch(lock.url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -255,7 +263,7 @@ test.describe('Real Desktop E2E: IDE MCP Server & MCP Client Upgrade (Prompt 014
       });
       expect(unauthRes.status).toBe(401);
 
-      const evilOriginRes = await fetch(lock.url, {
+      const evilOriginRes = await mcpFetch(lock.url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -267,7 +275,7 @@ test.describe('Real Desktop E2E: IDE MCP Server & MCP Client Upgrade (Prompt 014
       expect(evilOriginRes.status).toBe(403);
 
       // 4. Real authenticated MCP handshake (`initialize`)
-      const initRes = await fetch(lock.url, {
+      const initRes = await mcpFetch(lock.url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -300,7 +308,7 @@ test.describe('Real Desktop E2E: IDE MCP Server & MCP Client Upgrade (Prompt 014
       };
 
       // Send notifications/initialized
-      const notifRes = await fetch(lock.url, {
+      const notifRes = await mcpFetch(lock.url, {
         method: 'POST',
         headers: mcpHeaders,
         body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
@@ -308,7 +316,7 @@ test.describe('Real Desktop E2E: IDE MCP Server & MCP Client Upgrade (Prompt 014
       expect(notifRes.status).toBe(202);
 
       // 5. tools/list: read-only tools active by default, write tools excluded
-      const toolsRes = await fetch(lock.url, {
+      const toolsRes = await mcpFetch(lock.url, {
         method: 'POST',
         headers: mcpHeaders,
         body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
@@ -325,7 +333,7 @@ test.describe('Real Desktop E2E: IDE MCP Server & MCP Client Upgrade (Prompt 014
       expect(toolNames).not.toContain('ide_rename_symbol');
 
       // 6. Live tool call: `ide_open_file` opens `src/math.ts` in the real Super-Editor!
-      const openRes = await fetch(lock.url, {
+      const openRes = await mcpFetch(lock.url, {
         method: 'POST',
         headers: mcpHeaders,
         body: JSON.stringify({
@@ -353,7 +361,7 @@ test.describe('Real Desktop E2E: IDE MCP Server & MCP Client Upgrade (Prompt 014
       );
 
       // 7. Live tool calls: `ide_get_open_files` and `ide_get_diagnostics`
-      const openFilesRes = await fetch(lock.url, {
+      const openFilesRes = await mcpFetch(lock.url, {
         method: 'POST',
         headers: mcpHeaders,
         body: JSON.stringify({
@@ -367,7 +375,7 @@ test.describe('Real Desktop E2E: IDE MCP Server & MCP Client Upgrade (Prompt 014
       const openFilesBody = await openFilesRes.text();
       expect(openFilesBody).toContain('math.ts');
 
-      const diagRes = await fetch(lock.url, {
+      const diagRes = await mcpFetch(lock.url, {
         method: 'POST',
         headers: mcpHeaders,
         body: JSON.stringify({

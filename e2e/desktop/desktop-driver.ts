@@ -100,6 +100,84 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+type EvalAsync = <TResult, TArgs>(body: string, args?: TArgs, timeoutMs?: number) => Promise<TResult>;
+
+/**
+ * Collects uncaught errors, unhandled rejections and `console.error` output of the WebView in
+ * `window.__dcE2eErrors`, so a later `waitFor` timeout can report why the UI never got there.
+ */
+const INSTALL_ERROR_LOG_SCRIPT = `
+  if (!Array.isArray(window.__dcE2eErrors)) {
+    const log = [];
+    window.__dcE2eErrors = log;
+    const push = (kind, detail) => {
+      let text;
+      try {
+        text = detail instanceof Error ? detail.message : typeof detail === 'string' ? detail : JSON.stringify(detail);
+      } catch {
+        text = String(detail);
+      }
+      log.push(kind + ': ' + String(text).slice(0, 400));
+      if (log.length > 20) log.shift();
+    };
+    window.addEventListener('error', (event) => push('error', event.error || event.message));
+    window.addEventListener('unhandledrejection', (event) => push('unhandledrejection', event.reason));
+    const originalConsoleError = console.error.bind(console);
+    console.error = (...items) => {
+      push('console.error', items.length === 1 ? items[0] : items.map((item) => (item instanceof Error ? item.message : String(item))).join(' '));
+      originalConsoleError(...items);
+    };
+  }
+  return true;
+`;
+
+const PAGE_DIAGNOSTICS_SCRIPT = `
+  const text = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
+  return {
+    url: location.href,
+    errors: Array.isArray(window.__dcE2eErrors) ? window.__dcE2eErrors.slice(-8) : [],
+    text: text.slice(0, 1500),
+  };
+`;
+
+/** Best-effort page snapshot for timeout messages, so a CI log explains itself. */
+async function describePage(evalAsync: EvalAsync): Promise<string> {
+  try {
+    const page = await evalAsync<{ url: string; errors: string[]; text: string }, null>(
+      PAGE_DIAGNOSTICS_SCRIPT,
+      null,
+      5_000,
+    );
+    return `\n  page: ${page.url}\n  webview errors: ${JSON.stringify(page.errors)}\n  visible text: ${page.text}`;
+  } catch (err) {
+    return `\n  (page diagnostics unavailable: ${String(err).slice(0, 300)})`;
+  }
+}
+
+/** Polls `body` inside the WebView until it returns a truthy value (shared by both transports). */
+async function pollUntilTruthy<TResult, TArgs>(
+  evalAsync: EvalAsync,
+  body: string,
+  args: TArgs | undefined,
+  timeoutMs: number,
+  intervalMs: number,
+): Promise<TResult> {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr: unknown = null;
+  while (Date.now() < deadline) {
+    try {
+      const res = await evalAsync<TResult, TArgs>(body, args, Math.min(10_000, timeoutMs));
+      if (res) return res;
+    } catch (err) {
+      lastErr = err;
+    }
+    await sleep(intervalMs);
+  }
+  throw new Error(
+    `Desktop waitFor timed out after ${timeoutMs}ms${lastErr ? ` (last error: ${String(lastErr)})` : ''}${await describePage(evalAsync)}`,
+  );
+}
+
 async function waitForProcessExit(child: ChildProcess, timeoutMs: number): Promise<void> {
   if (child.exitCode !== null || child.killed) return;
   await new Promise<void>((resolve) => {
@@ -154,6 +232,7 @@ async function launchViaDebugBridge(
     ...mergeProcessEnv(process.env, opts.extraEnv),
     DC_DESKTOP_E2E_TOKEN: token,
     DC_DESKTOP_E2E_CONFIG_DIR: configDir,
+    DC_DESKTOP_E2E_WORKSPACE_ROOT: opts.workspaceRoot,
   };
   if (opts.trusted !== false) {
     env['DC_DESKTOP_E2E_TRUSTED_ROOT'] = opts.workspaceRoot;
@@ -235,27 +314,12 @@ async function launchViaDebugBridge(
     configDir,
     workspaceRoot: opts.workspaceRoot,
     evalAsync,
-    waitFor: async <TResult, TArgs>(
+    waitFor: <TResult, TArgs>(
       body: string,
       args?: TArgs,
       timeoutMs = 30_000,
       intervalMs = 200,
-    ): Promise<TResult> => {
-      const deadline = Date.now() + timeoutMs;
-      let lastErr: unknown = null;
-      while (Date.now() < deadline) {
-        try {
-          const res = await evalAsync<TResult, TArgs>(body, args, Math.min(10_000, timeoutMs));
-          if (res) return res;
-        } catch (err) {
-          lastErr = err;
-        }
-        await sleep(intervalMs);
-      }
-      throw new Error(
-        `Desktop waitFor timed out after ${timeoutMs}ms${lastErr ? ` (last error: ${String(lastErr)})` : ''}`,
-      );
-    },
+    ): Promise<TResult> => pollUntilTruthy<TResult, TArgs>(evalAsync, body, args, timeoutMs, intervalMs),
     close: async () => {
       try {
         await fetch(`${baseUrl}/quit`, {
@@ -287,6 +351,9 @@ async function launchViaTauriDriver(
   const env: NodeJS.ProcessEnv = {
     ...mergeProcessEnv(process.env, opts.extraEnv),
     DC_DESKTOP_E2E_CONFIG_DIR: configDir,
+    // msedgedriver does not hand `tauri:options.args` to the app as plain argv, so the
+    // workspace root also travels through the environment (read by the E2E harness).
+    DC_DESKTOP_E2E_WORKSPACE_ROOT: opts.workspaceRoot,
   };
   if (opts.trusted !== false) {
     env['DC_DESKTOP_E2E_TRUSTED_ROOT'] = opts.workspaceRoot;
@@ -424,27 +491,12 @@ async function launchViaTauriDriver(
     configDir,
     workspaceRoot: opts.workspaceRoot,
     evalAsync,
-    waitFor: async <TResult, TArgs>(
+    waitFor: <TResult, TArgs>(
       body: string,
       args?: TArgs,
       timeoutMs = 30_000,
       intervalMs = 250,
-    ): Promise<TResult> => {
-      const deadline = Date.now() + timeoutMs;
-      let lastErr: unknown = null;
-      while (Date.now() < deadline) {
-        try {
-          const res = await evalAsync<TResult, TArgs>(body, args, Math.min(10_000, timeoutMs));
-          if (res) return res;
-        } catch (err) {
-          lastErr = err;
-        }
-        await sleep(intervalMs);
-      }
-      throw new Error(
-        `Desktop waitFor timed out after ${timeoutMs}ms${lastErr ? ` (last error: ${String(lastErr)})` : ''}`,
-      );
-    },
+    ): Promise<TResult> => pollUntilTruthy<TResult, TArgs>(evalAsync, body, args, timeoutMs, intervalMs),
     close: async () => {
       try {
         await fetch(`${baseUrl}/session/${sessionId}`, {
@@ -484,6 +536,7 @@ async function waitForWorkbenchBoot(session: DesktopAppSession): Promise<void> {
     30_000,
     250,
   );
+  await session.evalAsync(INSTALL_ERROR_LOG_SCRIPT).catch(() => undefined);
 }
 
 /**
