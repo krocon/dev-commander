@@ -307,6 +307,15 @@ h1 {
 }
 .ide-shot.is-active { opacity: 1; transform: scale(1); pointer-events: auto; }
 
+/* Extra frames of the themes step: stacked over its screenshot, cross-faded by motion.js */
+.ide-theme-shot {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  opacity: 0; pointer-events: none;
+  transition: opacity 0.5s var(--ease);
+}
+.ide-theme-shot.is-on { opacity: 1; }
+.ide-theme-shot.is-cut, .ide-shot.is-cut { transition: none; }
+
 .ide-callout {
   position: absolute; left: 2%; bottom: 5.5%; z-index: 6;
   display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;

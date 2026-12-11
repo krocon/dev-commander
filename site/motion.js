@@ -65,13 +65,28 @@
   onScroll();
 
   /* Choreographed IDE Showcase Stage */
+  const DURATION = 5000;
+  /* The themes step cross-fades through these. The first frame is the step's own screenshot
+     (img/ide-light.png); the others are fetched the first time the step plays. */
+  const THEME_STEP = 2;
+  const THEME_MS = 1200;
+  const THEMES = [
+    { name: 'Islands Light' },
+    { name: 'Solarized Light', src: 'img/theme-solarized-light.webp' },
+    { name: 'Catppuccin Latte', src: 'img/theme-catppuccin-latte.webp' },
+    { name: 'Dracula', src: 'img/theme-dracula.webp' },
+    { name: 'Tokyo Night', src: 'img/theme-tokyo-night.webp' },
+    { name: 'Nord', src: 'img/theme-nord.webp' },
+  ];
   const STEPS = [
     { badge: 'dc-editor-core', key: 'callout0', box: { left: '22.3%', top: '12.0%', width: '73.2%', height: '56.0%' } },
     { badge: 'dc-ai · dc-acp', key: 'callout1', box: { left: '75.5%', top: '8.2%', width: '21.0%', height: '86.5%' } },
-    { badge: '24+ WCAG-AA', key: 'callout2', box: { left: '1.0%', top: '3.2%', width: '98.0%', height: '92.5%' } },
+    { badge: THEMES[0].name, key: 'callout2', box: { left: '1.0%', top: '3.2%', width: '98.0%', height: '92.5%' }, duration: THEMES.length * THEME_MS },
     { badge: 'dc-git · Metro', key: 'callout3', box: { left: '3.8%', top: '47.1%', width: '92.5%', height: '49.9%' } },
   ];
 
+  const stageViewport = document.querySelector('.ide-viewport');
+  const calloutEl = document.getElementById('ide-callout');
   const shots = [...document.querySelectorAll('.ide-shot')];
   const pills = [...document.querySelectorAll('.mode-pill')];
   const rail = [...document.querySelectorAll('#ide-rail .rail-item')];
@@ -89,10 +104,52 @@
   let elapsed = 0;
   let lastTs = 0;
   let inView = true;
-  const DURATION = 5000;
+  let themeShots = null;
+  let themeFrame = 0;
+
+  function loadThemeShots() {
+    if (themeShots || !stageViewport) return;
+    themeShots = THEMES.slice(1).map((theme) => {
+      const img = new Image();
+      img.className = 'ide-theme-shot';
+      img.alt = '';
+      img.setAttribute('aria-hidden', 'true');
+      img.decoding = 'async';
+      img.src = theme.src;
+      /* A frame is shown only once decoded, so a slow connection never fades in half an image. */
+      img.decode().then(() => { img.dataset.ready = '1'; }, () => { /* frame is skipped */ });
+      stageViewport.insertBefore(img, calloutEl);
+      return img;
+    });
+  }
+
+  function showThemeFrame(idx) {
+    const prevTop = themeFrame - 1;
+    themeFrame = idx;
+    (themeShots || []).forEach((img, i) => {
+      const on = i < idx;
+      /* Frames stack, so each new one fades in over the previous and the base screenshot never
+         shows through. Going back to the base, only the top frame fades; the ones under it cut. */
+      img.classList.toggle('is-cut', !on && i !== prevTop);
+      img.classList.toggle('is-on', on);
+    });
+    if (badgeEl && step === THEME_STEP) badgeEl.textContent = THEMES[idx].name;
+  }
+
+  function tickThemes() {
+    if (step !== THEME_STEP || !themeShots) return;
+    let want = Math.min(THEMES.length - 1, Math.floor(elapsed / THEME_MS));
+    /* Hold the last decoded frame while a later one is still loading. */
+    while (want > themeFrame && themeShots[want - 1].dataset.ready !== '1') want -= 1;
+    if (want > themeFrame) showThemeFrame(want);
+  }
 
   function applyStep(idx) {
     step = idx;
+    /* Leaving the themes step from a later frame: its light base must not flash through the fade. */
+    if (shots[THEME_STEP]) shots[THEME_STEP].classList.toggle('is-cut', idx !== THEME_STEP && themeFrame > 0);
+    if (idx === THEME_STEP && playing) loadThemeShots();
+    showThemeFrame(0);
     shots.forEach((img, i) => img.classList.toggle('is-active', i === idx));
     pills.forEach((btn, i) => {
       btn.classList.toggle('is-active', i === idx);
@@ -110,7 +167,12 @@
       focusBox.style.width = cfg.box.width;
       focusBox.style.height = cfg.box.height;
     }
-    if (badgeEl && cfg) badgeEl.textContent = cfg.badge;
+    if (badgeEl && cfg) {
+      badgeEl.textContent = cfg.badge;
+      /* Theme names change about once a second: keep them out of the callout's live region. */
+      if (idx === THEME_STEP) badgeEl.setAttribute('aria-hidden', 'true');
+      else badgeEl.removeAttribute('aria-hidden');
+    }
     if (textEl && cfg) {
       textEl.setAttribute('data-i18n', cfg.key);
       if (window.__DC_I18N_GET__) textEl.textContent = window.__DC_I18N_GET__(cfg.key);
@@ -145,6 +207,7 @@
   if (playToggle) {
     playToggle.addEventListener('click', () => {
       playing = !playing; lastTs = performance.now(); syncPlayBtn();
+      if (playing && step === THEME_STEP) loadThemeShots();
     });
   }
   if (frame && 'IntersectionObserver' in window) {
@@ -157,9 +220,11 @@
     lastTs = now;
     if (playing && inView && !document.hidden) {
       elapsed += dt;
-      const p = Math.min(1, elapsed / DURATION);
+      const duration = STEPS[step].duration || DURATION;
+      const p = Math.min(1, elapsed / duration);
       if (rail[step]) rail[step].style.setProperty('--p', p.toFixed(4));
-      if (elapsed >= DURATION) {
+      tickThemes();
+      if (elapsed >= duration) {
         elapsed = 0;
         applyStep((step + 1) % STEPS.length);
       }
