@@ -324,6 +324,16 @@ export interface GitFileRevisionDiffOptions {
   readonly compareWithLocal?: boolean;
 }
 
+/** Outcome of `rollbackPaths`: every file that was touched, by kind of change. */
+export interface GitRollbackResult {
+  /** Files restored from `HEAD` (index and working tree). */
+  readonly revertedFiles: readonly string[];
+  /** Files removed from the index because they are not part of `HEAD`. */
+  readonly unstagedFiles: readonly string[];
+  /** Working copies deleted because deleting untracked files was requested. */
+  readonly deletedUntracked: readonly string[];
+}
+
 export interface GitBackendApi {
   readonly isDesktopLive?: boolean;
   getStatus(repoPath: string): Promise<GitStatusSummary>;
@@ -345,6 +355,16 @@ export interface GitBackendApi {
   stageFile(repoPath: string, filePath: string): Promise<void>;
   unstageFile(repoPath: string, filePath: string): Promise<void>;
   rollbackFile?(repoPath: string, filePath: string): Promise<void>;
+  /** Stages files, directories or `.`; resolves with the number of entries added to the index. */
+  stagePaths?(repoPath: string, paths: readonly string[]): Promise<number>;
+  /** Removes files, directories or `.` from the index without touching the working tree. */
+  unstagePaths?(repoPath: string, paths: readonly string[]): Promise<void>;
+  /** Discards local changes below `paths`; untracked files are deleted only on request. */
+  rollbackPaths?(
+    repoPath: string,
+    paths: readonly string[],
+    deleteUntracked: boolean,
+  ): Promise<GitRollbackResult>;
   commit(repoPath: string, message: string, amend?: boolean, sign?: boolean): Promise<string>;
   push(
     repoPath: string,

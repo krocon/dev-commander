@@ -12,6 +12,8 @@ pub mod editor_structure;
 pub mod editor_text_context;
 #[cfg(feature = "git")]
 pub mod git;
+/// Multi-path Git staging and rollback commands.
+pub mod git_paths;
 #[cfg(feature = "shell")]
 pub mod shell;
 

@@ -11,6 +11,7 @@ import {
   GitConflictThreeWayPayload,
   GitExplainChangesResult,
   GitFileDiffPair,
+  GitRollbackResult,
   GitFileHistoryOptions,
   GitFileRevisionDiffOptions,
   GitHunkPatchRequest,
@@ -112,6 +113,26 @@ export class TauriGitBackend implements GitBackendApi {
 
   async rollbackFile(repoPath: string, filePath: string): Promise<void> {
     await invokeCommand<void>('git_rollback_file', { repoPath, filePath });
+  }
+
+  async stagePaths(repoPath: string, paths: readonly string[]): Promise<number> {
+    return invokeCommand<number>('git_stage_paths', { repoPath, paths: [...paths] });
+  }
+
+  async unstagePaths(repoPath: string, paths: readonly string[]): Promise<void> {
+    await invokeCommand<void>('git_unstage_paths', { repoPath, paths: [...paths] });
+  }
+
+  async rollbackPaths(
+    repoPath: string,
+    paths: readonly string[],
+    deleteUntracked: boolean,
+  ): Promise<GitRollbackResult> {
+    return invokeCommand<GitRollbackResult>('git_rollback_paths', {
+      repoPath,
+      paths: [...paths],
+      deleteUntracked,
+    });
   }
 
   async commit(

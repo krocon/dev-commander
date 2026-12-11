@@ -19,6 +19,7 @@ import type {
   GutterDiffHunk,
   RemoteInfo,
   GitFileDiffPair,
+  GitRollbackResult,
   ResetMode,
   PrMergeStrategy,
   RebaseTodoAction,
@@ -45,6 +46,8 @@ import type {
 } from './git-backend.api';
 
 import { computeGraphRows } from './git-graph.helper';
+import { rollbackInMemoryPaths } from './git-backend.in-memory-paths';
+import { isWithinAnyGitPath } from './git-path-scope.helper';
 export { buildBranchTree, computeGraphRows } from './git-graph.helper';
 import {
   buildInitialBranches,
@@ -715,6 +718,30 @@ export class InMemoryGitBackend implements GitBackendApi {
 
   async rollbackFile(_repoPath: string, filePath: string): Promise<void> {
     this.workingFiles = this.workingFiles.filter((f) => f.path !== filePath);
+  }
+
+  async stagePaths(repoPath: string, paths: readonly string[]): Promise<number> {
+    const hits = this.workingFiles.filter((f) => f.unstaged && isWithinAnyGitPath(f.path, paths));
+    for (const file of hits) {
+      await this.stageFile(repoPath, file.path);
+    }
+    return hits.length;
+  }
+
+  async unstagePaths(repoPath: string, paths: readonly string[]): Promise<void> {
+    for (const file of this.workingFiles.filter((f) => isWithinAnyGitPath(f.path, paths))) {
+      await this.unstageFile(repoPath, file.path);
+    }
+  }
+
+  async rollbackPaths(
+    _repoPath: string,
+    paths: readonly string[],
+    deleteUntracked: boolean,
+  ): Promise<GitRollbackResult> {
+    const plan = rollbackInMemoryPaths(this.workingFiles, paths, deleteUntracked);
+    this.workingFiles = plan.remaining;
+    return plan.result;
   }
 
   async reset(_repoPath: string, target: string, mode: ResetMode): Promise<string> {

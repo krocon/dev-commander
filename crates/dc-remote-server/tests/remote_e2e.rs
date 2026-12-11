@@ -745,6 +745,83 @@ async fn e2e_version_conflict_detection_and_upgrade_resolution() {
 }
 
 #[tokio::test]
+async fn e2e_git_stage_directory_and_rollback_paths_on_remote_server() {
+    let ws = TempDir::new().expect("ws");
+    let cfg = TempDir::new().expect("cfg");
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(ws.path())
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.email", "remote-e2e@example.com"]);
+    run_git(&["config", "user.name", "Remote E2E"]);
+    run_git(&["config", "commit.gpgsign", "false"]);
+    std::fs::write(ws.path().join("tracked.txt"), "v1\n").expect("write tracked");
+    run_git(&["add", "tracked.txt"]);
+    run_git(&["commit", "-m", "initial"]);
+    std::fs::create_dir_all(ws.path().join("site/css")).expect("mkdir site");
+    std::fs::write(ws.path().join("site/index.html"), "<html></html>\n").expect("write index");
+    std::fs::write(ws.path().join("site/css/app.css"), "body {}\n").expect("write css");
+
+    let client = connect_local_server(ws.path(), cfg.path(), true).await;
+
+    // A directory pathspec stages every file below it and reports how many.
+    let staged: Value = client
+        .request("git.stage", json!({ "paths": ["site"] }))
+        .await
+        .expect("git.stage directory");
+    assert_eq!(staged["count"], json!(2));
+    let porcelain = run_git(&["status", "--porcelain"]);
+    assert!(porcelain.contains("A  site/index.html"), "{porcelain}");
+    assert!(porcelain.contains("A  site/css/app.css"), "{porcelain}");
+
+    client
+        .request::<Value>("git.unstage", json!({ "paths": ["site"] }))
+        .await
+        .expect("git.unstage directory");
+    let porcelain = run_git(&["status", "--porcelain", "-uall"]);
+    assert!(porcelain.contains("?? site/index.html"), "{porcelain}");
+
+    // Rollback restores tracked content and leaves untracked files alone unless asked.
+    std::fs::write(ws.path().join("tracked.txt"), "dirty\n").expect("dirty tracked");
+    let result: Value = client
+        .request(
+            "git.rollback_paths",
+            json!({ "paths": ["."], "deleteUntracked": false }),
+        )
+        .await
+        .expect("git.rollback_paths");
+    assert_eq!(result["revertedFiles"], json!(["tracked.txt"]));
+    assert_eq!(result["deletedUntracked"], json!([]));
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("tracked.txt")).expect("read tracked"),
+        "v1\n"
+    );
+    assert!(ws.path().join("site/index.html").exists());
+
+    let err = client
+        .request::<Value>(
+            "git.rollback_paths",
+            json!({ "paths": ["../outside"], "deleteUntracked": true }),
+        )
+        .await
+        .expect_err("traversal must be rejected remotely");
+    assert_eq!(err.code, DcErrorCode::InvalidPath);
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
 async fn e2e_untrusted_workspace_blocks_write_exec_git_lsp_test_agent_acp() {
     let ws = TempDir::new().expect("ws");
     let cfg = TempDir::new().expect("cfg");
@@ -774,6 +851,10 @@ async fn e2e_untrusted_workspace_blocks_write_exec_git_lsp_test_agent_acp() {
         ("editor.save_file", json!({ "bufferId": buf_id })),
         ("shell.spawn", json!({ "cols": 80, "rows": 24 })),
         ("git.commit", json!({ "message": "blocked" })),
+        (
+            "git.rollback_paths",
+            json!({ "paths": ["readonly.txt"], "deleteUntracked": true }),
+        ),
         ("lsp.start_server", json!({ "kind": "typescript" })),
         (
             "test.run",

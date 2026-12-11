@@ -328,6 +328,9 @@ export const IDE_IPC_COMMANDS = [
   'git_add_remote',
   'git_remove_remote',
   'git_rollback_file',
+  'git_stage_paths',
+  'git_unstage_paths',
+  'git_rollback_paths',
   'git_apply_patch',
   'git_stash_apply',
   'git_stash_drop',
@@ -5833,6 +5836,21 @@ export interface ResolvedRulesReport {
 export type ReviewCategory = 'bug' | 'security' | 'performance' | 'maintainability' | 'missingTest';
 
 export type ReviewSeverity = 'critical' | 'high' | 'medium' | 'low';
+
+export interface RollbackResult {
+  /**
+   * Files restored from `HEAD` in index and working tree.
+   */
+  revertedFiles: string[];
+  /**
+   * Files removed from the index because they are not part of `HEAD`.
+   */
+  unstagedFiles: string[];
+  /**
+   * Working copies deleted because the caller opted in to deleting untracked files.
+   */
+  deletedUntracked: string[];
+}
 
 export type RuleSourceKind =
   | 'userGlobal'

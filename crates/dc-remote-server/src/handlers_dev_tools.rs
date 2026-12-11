@@ -34,6 +34,7 @@ pub async fn dispatch_dev_tools(
         "git.branches" => Ok(Some(handle_git_branches(state).await?)),
         "git.stage" => Ok(Some(handle_git_stage(state, params, true).await?)),
         "git.unstage" => Ok(Some(handle_git_stage(state, params, false).await?)),
+        "git.rollback_paths" => Ok(Some(handle_git_rollback_paths(state, params).await?)),
         "git.commit" => Ok(Some(handle_git_commit(state, params).await?)),
         "git.diff_file" => Ok(Some(handle_git_diff_file(state, params).await?)),
         "git.file_diff_pair" => Ok(Some(handle_git_file_diff_pair(state, params).await?)),
@@ -144,20 +145,42 @@ async fn handle_git_stage(
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
     let root = state.workspace_root();
-    tokio::task::spawn_blocking(move || -> DcResult<()> {
+    let count = tokio::task::spawn_blocking(move || -> DcResult<usize> {
         let repo = GitRepo::new(root);
-        for p in &paths {
-            if stage {
-                repo.stage_file(p)?;
-            } else {
-                repo.unstage_file(p)?;
-            }
+        if paths.is_empty() {
+            return Ok(0);
         }
-        Ok(())
+        if stage {
+            repo.stage_paths(&paths)
+        } else {
+            repo.unstage_paths(&paths).map(|()| paths.len())
+        }
     })
     .await
     .map_err(join_err)??;
-    Ok(json!({ "ok": true }))
+    Ok(json!({ "ok": true, "count": count }))
+}
+
+async fn handle_git_rollback_paths(
+    state: &Arc<RemoteServerState>,
+    params: Value,
+) -> DcResult<Value> {
+    state.require_trusted("git.rollback_paths")?;
+    let paths: Vec<String> = params
+        .get("paths")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let delete_untracked = params
+        .get("deleteUntracked")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let root = state.workspace_root();
+    let result = tokio::task::spawn_blocking(move || {
+        GitRepo::new(root).rollback_paths(&paths, delete_untracked)
+    })
+    .await
+    .map_err(join_err)??;
+    serde_json::to_value(result).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
 }
 
 async fn handle_git_commit(state: &Arc<RemoteServerState>, params: Value) -> DcResult<Value> {

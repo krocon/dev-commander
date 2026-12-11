@@ -13,12 +13,12 @@ use dc_diff::{
 use dc_git::{
     ChangelistState, CreateGistRequest, CreateGistResult, GitRepo, HunkPatchRequest,
     InteractiveRebaseResult, MergeBranchResult, PrMergeStrategy, PullRequestDetail, RebasePlanItem,
-    ResetMode, abort_rebase, approve_pull_request, assign_files_to_changelist, build_hunk_patch,
-    checkout_pull_request, comment_pull_request, continue_rebase, create_changelist,
-    delete_changelist, execute_create_gist, execute_interactive_rebase, get_pull_request_detail,
-    get_pull_request_diff, load_changelist_state, merge_pull_request, parse_unified_diff_hunks,
-    read_shelved_patch, revert_hunk_patch, save_changelist_state, shelve_changes, unshelve_patch,
-    unstage_hunk_patch,
+    ResetMode, RollbackResult, abort_rebase, approve_pull_request, assign_files_to_changelist,
+    build_hunk_patch, checkout_pull_request, comment_pull_request, continue_rebase,
+    create_changelist, delete_changelist, execute_create_gist, execute_interactive_rebase,
+    get_pull_request_detail, get_pull_request_diff, load_changelist_state, merge_pull_request,
+    parse_unified_diff_hunks, read_shelved_patch, revert_hunk_patch, save_changelist_state,
+    shelve_changes, unshelve_patch, unstage_hunk_patch,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -266,6 +266,74 @@ pub async fn git_rollback_file(repo_path: String, file_path: String) -> DcResult
         let root = PathBuf::from(repo_path);
         require_trusted_workspace(&root)?;
         GitRepo::new(root).rollback_file(&file_path)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_stage_paths(repo_path: String, paths: Vec<String>) -> DcResult<usize> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        let fallback = paths.len();
+        let reply: serde_json::Value = crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.stage",
+            serde_json::json!({ "paths": paths }),
+        )
+        .await?;
+        let count = reply.get("count").and_then(serde_json::Value::as_u64);
+        return Ok(count.map_or(fallback, |c| usize::try_from(c).unwrap_or(fallback)));
+    }
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        GitRepo::new(root).stage_paths(&paths)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_unstage_paths(repo_path: String, paths: Vec<String>) -> DcResult<()> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        let _: serde_json::Value = crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.unstage",
+            serde_json::json!({ "paths": paths }),
+        )
+        .await?;
+        return Ok(());
+    }
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        GitRepo::new(root).unstage_paths(&paths)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_rollback_paths(
+    repo_path: String,
+    paths: Vec<String>,
+    delete_untracked: bool,
+) -> DcResult<RollbackResult> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.rollback_paths",
+            serde_json::json!({ "paths": paths, "deleteUntracked": delete_untracked }),
+        )
+        .await;
+    }
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        GitRepo::new(root).rollback_paths(&paths, delete_untracked)
     })
     .await
     .map_err(join_err)?
