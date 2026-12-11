@@ -155,4 +155,17 @@ export const EN_WORKBENCH_CATALOG: I18nCatalog = {
   // Transient Overlays
   'overlay.dropTitle': 'Drop files or folders to open in Dev Commander',
   'overlay.dropSubtitle': 'Files open in Super-Editor; folders open in Explorer',
+
+  // Git context menu (Project Explorer, editor tabs, editor)
+  'git.menu.commit': 'Commit...',
+  'git.menu.commitFile': 'Commit File...',
+  'git.menu.commitDirectory': 'Commit Directory...',
+  'git.menu.add': 'Add',
+  'git.menu.addToGitignore': 'Add to .gitignore',
+  'git.menu.removeFromGitignore': 'Remove from .gitignore',
+  'git.menu.blame': 'Annotate with Git Blame',
+  'git.menu.showDiff': 'Show Diff',
+  'git.menu.showHistory': 'Show History',
+  'git.menu.showHistorySelection': 'Show History for Selection',
+  'git.menu.rollback': 'Rollback...',
 };

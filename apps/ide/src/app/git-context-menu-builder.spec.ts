@@ -1,0 +1,302 @@
+import { TestBed } from '@angular/core/testing';
+import {
+  ContextMenuItem,
+  GitContextMenuCommand,
+  GitContextMenuTarget,
+  I18nService,
+  buildGitContextMenuItems,
+  buildGitContextSubmenu,
+  gitMenuShortcuts,
+} from '@dev-commander/ui-kit';
+import { afterEach, describe, expect, it } from 'vitest';
+
+function target(overrides: Partial<GitContextMenuTarget> = {}): GitContextMenuTarget {
+  return {
+    surface: 'explorer',
+    isGitRepo: true,
+    isDir: false,
+    isRepoRoot: false,
+    isDotGitignore: false,
+    fileName: 'index.html',
+    relativePath: 'site/index.html',
+    gitStatus: 'modified',
+    hasStagedChanges: false,
+    hasUnstagedChanges: true,
+    hasUntrackedChanges: false,
+    hasSelection: false,
+    showInlineBlame: false,
+    ...overrides,
+  };
+}
+
+describe('Prompt 031 - shared Git context menu builder', () => {
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  function build(
+    overrides: Partial<GitContextMenuTarget> = {},
+    ran: GitContextMenuCommand[] = [],
+  ): ContextMenuItem[] {
+    const i18n = TestBed.inject(I18nService);
+    return buildGitContextMenuItems(target(overrides), {
+      t: (key) => i18n.t(key),
+      run: (command) => ran.push(command),
+      shortcuts: { add: 'Alt+Cmd+A', showDiff: 'Cmd+D', rollback: 'Alt+Cmd+Z' },
+    });
+  }
+
+  const enabledIds = (items: readonly ContextMenuItem[]): string[] =>
+    items.filter((item) => !item.disabled).map((item) => item.id);
+  const byId = (items: readonly ContextMenuItem[], id: string): ContextMenuItem => {
+    const found = items.find((item) => item.id === id);
+    if (!found) {
+      throw new Error(`menu item ${id} missing`);
+    }
+    return found;
+  };
+
+  it('emits the same order, icons and separators on every surface', () => {
+    const explorer = build();
+    expect(explorer.map((item) => item.id)).toEqual([
+      'explorer.gitCommit',
+      'explorer.gitAdd',
+      'explorer.gitAddToGitignore',
+      'explorer.gitBlame',
+      'explorer.gitShowDiff',
+      'explorer.gitHistory',
+      'explorer.gitRollback',
+    ]);
+    expect(explorer.map((item) => item.icon)).toEqual([
+      'git-commit',
+      'plus',
+      'eye-off',
+      'user',
+      'git-diff',
+      'history',
+      'undo',
+    ]);
+    expect(explorer.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual([
+      'explorer.gitBlame',
+    ]);
+
+    expect(build({ surface: 'tab' }).map((item) => item.id)).toEqual([
+      'tab.git.commit',
+      'tab.git.add',
+      'tab.git.addToGitignore',
+      'tab.git.blame',
+      'tab.git.showDiff',
+      'tab.git.history',
+      'tab.git.rollback',
+    ]);
+    expect(build({ surface: 'editor' }).map((item) => item.id)).toEqual([
+      'ed.git.commit',
+      'ed.git.add',
+      'ed.git.addToGitignore',
+      'ed.git.blame',
+      'ed.git.showDiff',
+      'ed.git.showHistory',
+      'ed.git.showHistorySelection',
+      'ed.git.rollback',
+    ]);
+  });
+
+  it('labels the commit entry by target kind and flips the .gitignore entry for ignored paths', () => {
+    expect(byId(build(), 'explorer.gitCommit').label).toBe('Commit File...');
+    expect(byId(build({ isDir: true }), 'explorer.gitCommit').label).toBe('Commit Directory...');
+    expect(byId(build({ isDir: true, isRepoRoot: true }), 'explorer.gitCommit').label).toBe(
+      'Commit...',
+    );
+    expect(byId(build(), 'explorer.gitAddToGitignore').label).toBe('Add to .gitignore');
+    expect(byId(build({ gitStatus: 'ignored' }), 'explorer.gitAddToGitignore').label).toBe(
+      'Remove from .gitignore',
+    );
+    expect(byId(build(), 'explorer.gitRollback').label).toBe('Rollback...');
+    expect(byId(build(), 'explorer.gitBlame').label).toBe('Annotate with Git Blame');
+  });
+
+  it('applies the disabled rules for every status', () => {
+    const ALL = [
+      'explorer.gitCommit',
+      'explorer.gitAdd',
+      'explorer.gitAddToGitignore',
+      'explorer.gitBlame',
+      'explorer.gitShowDiff',
+      'explorer.gitHistory',
+      'explorer.gitRollback',
+    ];
+    // modified with unstaged edits: everything is available
+    expect(enabledIds(build())).toEqual(ALL);
+
+    // untracked file: no blame, no history
+    expect(
+      enabledIds(
+        build({ gitStatus: 'untracked', hasUnstagedChanges: true, hasUntrackedChanges: true }),
+      ),
+    ).toEqual([
+      'explorer.gitCommit',
+      'explorer.gitAdd',
+      'explorer.gitAddToGitignore',
+      'explorer.gitShowDiff',
+      'explorer.gitRollback',
+    ]);
+
+    // staged-only new file: nothing left to add
+    expect(
+      enabledIds(build({ gitStatus: 'added', hasStagedChanges: true, hasUnstagedChanges: false })),
+    ).toEqual([
+      'explorer.gitCommit',
+      'explorer.gitAddToGitignore',
+      'explorer.gitBlame',
+      'explorer.gitShowDiff',
+      'explorer.gitHistory',
+      'explorer.gitRollback',
+    ]);
+
+    // clean tracked file: only inspection
+    expect(enabledIds(build({ gitStatus: 'clean', hasUnstagedChanges: false }))).toEqual([
+      'explorer.gitAddToGitignore',
+      'explorer.gitBlame',
+      'explorer.gitHistory',
+    ]);
+
+    // ignored file: only the .gitignore toggle
+    expect(enabledIds(build({ gitStatus: 'ignored', hasUnstagedChanges: false }))).toEqual([
+      'explorer.gitAddToGitignore',
+    ]);
+
+    // folder with untracked children: no blame
+    expect(
+      enabledIds(
+        build({
+          isDir: true,
+          gitStatus: 'untracked',
+          hasUnstagedChanges: true,
+          hasUntrackedChanges: true,
+        }),
+      ),
+    ).toEqual([
+      'explorer.gitCommit',
+      'explorer.gitAdd',
+      'explorer.gitAddToGitignore',
+      'explorer.gitShowDiff',
+      'explorer.gitRollback',
+    ]);
+
+    // repository root with changes: no .gitignore entry, no blame
+    expect(enabledIds(build({ isDir: true, isRepoRoot: true, relativePath: '' }))).toEqual([
+      'explorer.gitCommit',
+      'explorer.gitAdd',
+      'explorer.gitShowDiff',
+      'explorer.gitHistory',
+      'explorer.gitRollback',
+    ]);
+
+    // the .gitignore file itself cannot be added to .gitignore
+    expect(
+      byId(build({ isDotGitignore: true, fileName: '.gitignore' }), 'explorer.gitAddToGitignore')
+        .disabled,
+    ).toBe(true);
+  });
+
+  it('disables every repository command outside a Git repository and runs nothing', () => {
+    const ran: GitContextMenuCommand[] = [];
+    const items = build({ isGitRepo: false }, ran);
+    expect(enabledIds(items)).toEqual(['explorer.gitAddToGitignore']);
+    for (const item of items.filter((entry) => entry.disabled)) {
+      item.action?.();
+    }
+    expect(ran).toEqual([]);
+  });
+
+  it('routes each entry to its command', () => {
+    const ran: GitContextMenuCommand[] = [];
+    const items = build({ surface: 'editor', hasSelection: true }, ran);
+    for (const item of items) {
+      item.action?.();
+    }
+    expect(ran).toEqual([
+      'commit',
+      'add',
+      'addToGitignore',
+      'blame',
+      'showDiff',
+      'showHistory',
+      'showHistorySelection',
+      'rollback',
+    ]);
+
+    const ignoredRan: GitContextMenuCommand[] = [];
+    byId(build({ gitStatus: 'ignored' }, ignoredRan), 'explorer.gitAddToGitignore').action?.();
+    expect(ignoredRan).toEqual(['removeFromGitignore']);
+  });
+
+  it('shows the Show Diff shortcut only in the explorer and the blame check mark only in tab and editor', () => {
+    const explorer = build({ showInlineBlame: true });
+    expect(byId(explorer, 'explorer.gitAdd').shortcut).toBe('Alt+Cmd+A');
+    expect(byId(explorer, 'explorer.gitShowDiff').shortcut).toBe('Cmd+D');
+    expect(byId(explorer, 'explorer.gitRollback').shortcut).toBe('Alt+Cmd+Z');
+    expect(byId(explorer, 'explorer.gitBlame').checked).toBeUndefined();
+
+    const editor = build({ surface: 'editor', showInlineBlame: true });
+    expect(byId(editor, 'ed.git.showDiff').shortcut).toBeUndefined();
+    expect(byId(editor, 'ed.git.add').shortcut).toBe('Alt+Cmd+A');
+    expect(byId(editor, 'ed.git.blame').checked).toBe(true);
+    expect(byId(build({ surface: 'tab' }), 'tab.git.blame').checked).toBe(false);
+  });
+
+  it('reads the displayed shortcuts from the resolved keymap', () => {
+    const resolved = new Map([
+      ['git.add', 'Ctrl+Alt+A'],
+      ['git.rollback', 'Ctrl+Alt+Z'],
+      ['edit.duplicateLine', 'Ctrl+D'],
+    ]);
+    expect(gitMenuShortcuts(resolved)).toEqual({
+      add: 'Ctrl+Alt+A',
+      showDiff: undefined,
+      rollback: 'Ctrl+Alt+Z',
+    });
+  });
+
+  it('enables history for a selection only when text is selected in a tracked file', () => {
+    const id = 'ed.git.showHistorySelection';
+    expect(byId(build({ surface: 'editor' }), id).disabled).toBe(true);
+    expect(byId(build({ surface: 'editor', hasSelection: true }), id).disabled).toBe(false);
+    expect(
+      byId(build({ surface: 'editor', hasSelection: true, gitStatus: 'untracked' }), id).disabled,
+    ).toBe(true);
+  });
+
+  it('wraps the entries in one Git submenu per surface', () => {
+    const i18n = TestBed.inject(I18nService);
+    const submenu = buildGitContextSubmenu(target({ surface: 'tab' }), {
+      t: (key) => i18n.t(key),
+      run: () => undefined,
+    });
+    expect(submenu.id).toBe('tab.git');
+    expect(submenu.label).toBe('Git');
+    expect(submenu.icon).toBe('git-branch');
+    expect(submenu.children?.length).toBe(7);
+    expect(submenu.children?.every((child) => child.shortcut === undefined)).toBe(true);
+  });
+
+  it('translates every label into German', async () => {
+    const i18n = TestBed.inject(I18nService);
+    await i18n.setLocale('de');
+    const items = build({ surface: 'editor', isDir: false });
+    expect(items.map((item) => item.label)).toEqual([
+      'Datei committen...',
+      'Hinzufügen',
+      'Zu .gitignore hinzufügen',
+      'Mit Git Blame annotieren',
+      'Diff anzeigen',
+      'Verlauf anzeigen',
+      'Verlauf für Auswahl anzeigen',
+      'Änderungen verwerfen...',
+    ]);
+    expect(byId(build({ isDir: true }), 'explorer.gitCommit').label).toBe(
+      'Verzeichnis committen...',
+    );
+    await i18n.setLocale('en');
+  });
+});

@@ -220,12 +220,15 @@ function extractVerifiedDynamicKeys() {
   const dynamicValid = new Set();
 
   // 1. action.<id> from BUILTIN_ACTIONS
-  const actionSrc = fs.readFileSync(
-    path.join(REPO_ROOT, 'packages/ui-kit/src/actions/action-catalog.service.ts'),
-    'utf8',
-  );
-  for (const m of actionSrc.matchAll(/\bid:\s*'([a-zA-Z0-9_.-]+)'/g)) {
-    dynamicValid.add(`action.${m[1]}`);
+  // (the Git block of the catalog lives in its own module `actions/git-actions.ts`)
+  for (const actionFile of ['action-catalog.service.ts', 'git-actions.ts']) {
+    const actionSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'packages/ui-kit/src/actions', actionFile),
+      'utf8',
+    );
+    for (const m of actionSrc.matchAll(/\bid:\s*'([a-zA-Z0-9_.-]+)'/g)) {
+      dynamicValid.add(`action.${m[1]}`);
+    }
   }
 
   // 2. menu.cat.<Category> from ACTION_CATEGORIES

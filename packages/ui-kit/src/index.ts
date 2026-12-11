@@ -8,6 +8,7 @@ export * from './icons/symbol-icon.component';
 export * from './icons/icon-theme.service';
 export * from './actions/action-catalog.service';
 export * from './actions/keyboard-dispatcher.service';
+export * from './menus/git-context-menu.helper';
 export * from './a11y/roving-tablist.helper';
 export * from './components/modal-dialog.component';
 export * from './components/context-menu.component';
