@@ -70,7 +70,9 @@ impl GitRepo {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            args.push("--follow".to_string());
+            if self.path_supports_follow(path) {
+                args.push("--follow".to_string());
+            }
             args.push("--".to_string());
             args.push(path.to_string());
         }
@@ -342,7 +344,14 @@ impl GitRepo {
         Ok(parse_blame_porcelain(&out))
     }
 
-    /// Returns commit graph history scoped to a single file path (following renames).
+    /// `git log --follow` is defined for a single regular file only, so it is skipped for the
+    /// repository root and for directories.
+    pub(super) fn path_supports_follow(&self, path: &str) -> bool {
+        let trimmed = path.trim().trim_end_matches(['/', '\\']);
+        !(trimmed.is_empty() || trimmed == "." || self.root.join(trimmed).is_dir())
+    }
+
+    /// Returns commit graph history scoped to a file (following renames) or a directory.
     pub fn file_history(&self, path: &str, limit: Option<usize>) -> DcResult<Vec<CommitGraphRow>> {
         self.file_history_with_options(path, None, None, None, limit)
     }

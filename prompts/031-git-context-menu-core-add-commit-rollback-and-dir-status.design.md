@@ -29,6 +29,7 @@
 - **A4 - Es gibt bereits `gitFileStatuses` am Super-Editor** (Tab-Farben). Fuer das Menue reicht das nicht (keine staged/unstaged-Flags, kein `isGitRepo`), deshalb ein zusaetzlicher Resolver-Input (E7).
 - **A5 - Remote-Server kennt `git.stage`/`git.unstage` (Pfadliste, je Pfad `stage_file`), aber kein Rollback.** Siehe E6.
 - **A6 - `Compare with HEAD` wird durch `Show Diff` ersetzt** (gleiche Funktion `compareFileWithHead`, WebStorm-Bezeichnung laut Prompt). Die IDs `*.compareHead` entfallen, betroffene Tests werden mitgezogen (Begruendung: der Eintrag heisst im Zielbild anders; `Compare with Revision...` folgt in `032`).
+- **A7 - Der `--follow`-Fehler auf Ordnern ist mit Git 2.51.2 nicht reproduzierbar.** `git log --follow -- site` und `-- .` liefern dort dieselben Commits wie ohne `--follow`, auch wenn eine Datei in den Ordner hineinverschoben wurde; der im Prompt verlangte Test `file_history("site", Some(20))` war deshalb schon vor der Aenderung gruen. Die Aenderung erfolgt trotzdem wie verlangt (Git dokumentiert `--follow` nur fuer eine einzelne Datei). Belegt wird sie durch den Test `follow_is_only_requested_for_single_files`, der vor der Aenderung fehlschlug; `file_history_for_directory_returns_commits` ist ein Regressionstest.
 
 ---
 

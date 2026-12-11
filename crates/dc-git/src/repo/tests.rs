@@ -552,3 +552,72 @@ fn rollback_file_keeps_legacy_behaviour() {
     repo.rollback_file("fresh").expect("rollback untracked dir");
     assert!(!dir.path().join("fresh").exists());
 }
+
+#[test]
+fn file_history_for_directory_returns_commits() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "site/index.html", "<html>v1</html>\n");
+    repo.stage_paths(&paths(&["site"])).expect("stage site");
+    repo.commit("add site", false).expect("commit site");
+
+    let site_history = repo
+        .file_history("site", Some(20))
+        .expect("directory history must not fail");
+    assert_eq!(site_history.len(), 1);
+    assert_eq!(site_history[0].commit.subject, "add site");
+
+    let slash_history = repo
+        .file_history("site/", Some(20))
+        .expect("directory history with trailing slash");
+    assert_eq!(slash_history.len(), 1);
+
+    let root_history = repo
+        .file_history(".", Some(20))
+        .expect("repository root history");
+    assert_eq!(root_history.len(), 2);
+
+    // A file renamed into the folder must not narrow the folder history to that one file
+    // (that is what `git log --follow -- <dir>` does).
+    write_file(
+        dir.path(),
+        "lib/moved.txt",
+        "moved content that is long enough to be detected\n",
+    );
+    repo.stage_paths(&paths(&["lib"])).expect("stage lib");
+    repo.commit("add lib file", false).expect("commit lib");
+    repo.run_git(&["mv", "lib/moved.txt", "site/moved.txt"])
+        .expect("mv into site");
+    repo.commit("move file into site", false)
+        .expect("commit move");
+    let subjects: Vec<String> = repo
+        .file_history("site", Some(20))
+        .expect("directory history after rename")
+        .into_iter()
+        .map(|row| row.commit.subject)
+        .collect();
+    assert_eq!(subjects, vec!["move file into site", "add site"]);
+
+    // Single files keep following renames.
+    repo.run_git(&["mv", "README.md", "DOCS.md"]).expect("mv");
+    repo.commit("rename readme", false).expect("commit rename");
+    let file_history = repo
+        .file_history("DOCS.md", Some(20))
+        .expect("file history");
+    assert_eq!(file_history.len(), 2);
+}
+
+#[test]
+fn follow_is_only_requested_for_single_files() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "site/index.html", "<html>v1</html>\n");
+
+    assert!(repo.path_supports_follow("README.md"));
+    assert!(
+        repo.path_supports_follow("deleted-long-ago.txt"),
+        "a file that no longer exists on disk is still a single-file history"
+    );
+    assert!(!repo.path_supports_follow("site"));
+    assert!(!repo.path_supports_follow("site/"));
+    assert!(!repo.path_supports_follow("."));
+    assert!(!repo.path_supports_follow("./"));
+}
