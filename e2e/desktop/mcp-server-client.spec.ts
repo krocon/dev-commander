@@ -184,6 +184,11 @@ async function startLocalTestMcpServer(): Promise<LocalTestMcpServer> {
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
+        // The `GET /mcp` event stream never ends on its own, and `close()` waits for every open
+        // connection. Without dropping them here the test hangs until the app's MCP client lets
+        // go, which only happens once the app process is really gone (seen as a 120 s test
+        // timeout on ubuntu-latest whenever the app outlived `app.close()` by a moment).
+        server.closeAllConnections();
       }),
   };
 }

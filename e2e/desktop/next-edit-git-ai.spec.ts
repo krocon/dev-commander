@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
-import { TempFixtureWorkspace, createTempFixtureWorkspace } from './fixture-workspace';
+import { TempFixtureWorkspace, createTempFixtureWorkspace, removeDirBestEffort } from './fixture-workspace';
 
 interface CapturedLlmHit {
   readonly method: string;
@@ -133,7 +133,7 @@ async function resetInlineCompletionSettingsAndReload(app: DesktopAppSession): P
 test.describe('Real Desktop E2E: Prompt 017 Inline-Completion Onboarding & Real AI Git Commit Message', () => {
   test('1. Honest disabled AI Git buttons without provider + Statusbar Inline-Completion switcher', async () => {
     const fixture: TempFixtureWorkspace = createTempFixtureWorkspace('dc-e2e-p017-noai-');
-    const cleanConfigDir = fs.realpathSync(
+    const cleanConfigDir = fs.realpathSync.native(
       fs.mkdtempSync(path.join(os.tmpdir(), 'dc-e2e-p017-noai-cfg-')),
     );
 
@@ -260,13 +260,13 @@ test.describe('Real Desktop E2E: Prompt 017 Inline-Completion Onboarding & Real 
     } finally {
       await app?.close();
       fixture.cleanup();
-      fs.rmSync(cleanConfigDir, { recursive: true, force: true });
+      removeDirBestEffort(cleanConfigDir);
     }
   });
 
   test('2. Real AI Commit Message via loopback Fake-LLM (real staged diff, .dcaiignore, secret redaction, zero template) + Cloud Opt-In onboarding', async () => {
     const fixture: TempFixtureWorkspace = createTempFixtureWorkspace('dc-e2e-p017-live-');
-    const configDir = fs.realpathSync(
+    const configDir = fs.realpathSync.native(
       fs.mkdtempSync(path.join(os.tmpdir(), 'dc-e2e-p017-live-cfg-')),
     );
 
@@ -513,7 +513,7 @@ test.describe('Real Desktop E2E: Prompt 017 Inline-Completion Onboarding & Real 
       await app?.close();
       await new Promise<void>((resolve) => fakeOpenAiServer.close(() => resolve()));
       fixture.cleanup();
-      fs.rmSync(configDir, { recursive: true, force: true });
+      removeDirBestEffort(configDir);
     }
   });
 });

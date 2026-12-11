@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
-import { REPO_ROOT, TempFixtureWorkspace, createTempFixtureWorkspace } from './fixture-workspace';
+import { REPO_ROOT, TempFixtureWorkspace, createTempFixtureWorkspace, removeDirBestEffort } from './fixture-workspace';
 
 function resolveDcServerBinary(): string {
   const binName = process.platform === 'win32' ? 'dc-server.exe' : 'dc-server';
@@ -23,7 +23,7 @@ function createRemoteWorkspaceFixture(): {
   cleanup(): void;
 } {
   const rawRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-e2e-p026-remote-'));
-  const rootDir = fs.realpathSync(rawRoot);
+  const rootDir = fs.realpathSync.native(rawRoot);
   const remoteNotePath = path.join(rootDir, 'remote-note.ts');
   fs.writeFileSync(
     remoteNotePath,
@@ -44,7 +44,7 @@ function createRemoteWorkspaceFixture(): {
     rootDir,
     remoteNotePath,
     cleanup() {
-      fs.rmSync(rootDir, { recursive: true, force: true });
+      removeDirBestEffort(rootDir);
     },
   };
 }
@@ -447,7 +447,7 @@ test.describe('Prompt 026: Real Remote Workspaces (dc-server, Trust, UI, Lossles
         expect(routingChecks.searchMatchCount).toBe(2);
         expect(routingChecks.multiEditLines).toBeGreaterThanOrEqual(2);
       } finally {
-        fs.rmSync(untrustedLocalDir, { recursive: true, force: true });
+        removeDirBestEffort(untrustedLocalDir);
       }
 
       // 4. Open remote file, apply an UNSAVED edit (journaled locally), SIGKILL the live dc-server

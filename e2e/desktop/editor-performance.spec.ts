@@ -143,7 +143,8 @@ if (!window.__dcPerfHookInstalled) {
   const origFetch = window.fetch.bind(window);
   window.fetch = async function(input, init) {
     const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-    const m = /^ipc:\\/\\/localhost\\/([^?]+)/.exec(url);
+    // Tauri IPC endpoint: ipc://localhost/<cmd> on macOS/Linux, http://ipc.localhost/<cmd> on Windows.
+    const m = /^(?:ipc:\\/\\/localhost|https?:\\/\\/ipc\\.localhost)\\/([^?]+)/.exec(url);
     if (!m || !window.__dcPerfRecording) {
       return origFetch(input, init);
     }

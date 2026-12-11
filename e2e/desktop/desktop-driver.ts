@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { REPO_ROOT } from './fixture-workspace';
+import { REPO_ROOT, removeDirBestEffort } from './fixture-workspace';
 
 export type DesktopDriverTransport = 'tauri-driver' | 'debug-bridge';
 
@@ -196,6 +196,66 @@ async function waitForProcessExit(child: ChildProcess, timeoutMs: number): Promi
   });
 }
 
+/**
+ * PIDs of every live descendant of `rootPid` (Windows only, empty elsewhere).
+ *
+ * Windows neither signals nor reaps the children of a terminated process: language servers,
+ * shells and agent subprocesses started by the app survive it and keep the fixture workspace
+ * locked. The tree has to be recorded while the app is still running, because afterwards the
+ * orphans can no longer be reached from the driver's PID.
+ */
+function listWindowsDescendantPids(rootPid: number | undefined): number[] {
+  if (process.platform !== 'win32' || !rootPid) return [];
+  try {
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }',
+      ],
+      { encoding: 'utf8', timeout: 20_000, windowsHide: true },
+    );
+    const childrenOf = new Map<number, number[]>();
+    for (const line of out.split(/\r?\n/)) {
+      const [pidText, parentText] = line.trim().split(/\s+/);
+      const pid = Number(pidText);
+      const parent = Number(parentText);
+      if (!Number.isInteger(pid) || !Number.isInteger(parent) || pid === parent) continue;
+      childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), pid]);
+    }
+    const descendants: number[] = [];
+    const queue = [rootPid];
+    const seen = new Set<number>(queue);
+    while (queue.length > 0) {
+      for (const child of childrenOf.get(queue.shift() as number) ?? []) {
+        if (seen.has(child)) continue;
+        seen.add(child);
+        descendants.push(child);
+        queue.push(child);
+      }
+    }
+    return descendants;
+  } catch {
+    return [];
+  }
+}
+
+/** Force-terminates the given PIDs and whatever they still spawned (Windows only). */
+function killWindowsProcesses(pids: readonly number[]): void {
+  if (process.platform !== 'win32' || pids.length === 0) return;
+  try {
+    execFileSync('taskkill', ['/F', '/T', ...pids.flatMap((pid) => ['/PID', String(pid)])], {
+      stdio: 'ignore',
+      timeout: 20_000,
+      windowsHide: true,
+    });
+  } catch {
+    // taskkill exits non-zero as soon as one PID is already gone; that is the normal case.
+  }
+}
+
 function mergeProcessEnv(
   base: NodeJS.ProcessEnv,
   extra?: Readonly<Record<string, string | undefined>>,
@@ -321,6 +381,7 @@ async function launchViaDebugBridge(
       intervalMs = 200,
     ): Promise<TResult> => pollUntilTruthy<TResult, TArgs>(evalAsync, body, args, timeoutMs, intervalMs),
     close: async () => {
+      const descendants = listWindowsDescendantPids(child.pid);
       try {
         await fetch(`${baseUrl}/quit`, {
           method: 'POST',
@@ -331,8 +392,9 @@ async function launchViaDebugBridge(
         // ignore if already closing
       }
       await waitForProcessExit(child, 5_000);
+      killWindowsProcesses(descendants);
       if (!opts.configDir) {
-        fs.rmSync(configDir, { recursive: true, force: true });
+        removeDirBestEffort(configDir);
       }
     },
   };
@@ -498,6 +560,8 @@ async function launchViaTauriDriver(
       intervalMs = 250,
     ): Promise<TResult> => pollUntilTruthy<TResult, TArgs>(evalAsync, body, args, timeoutMs, intervalMs),
     close: async () => {
+      // tauri-driver -> native WebDriver -> app -> language servers / shells / agents.
+      const descendants = listWindowsDescendantPids(driver.pid);
       try {
         await fetch(`${baseUrl}/session/${sessionId}`, {
           method: 'DELETE',
@@ -512,8 +576,9 @@ async function launchViaTauriDriver(
         // ignore
       }
       await waitForProcessExit(driver, 5_000);
+      killWindowsProcesses(descendants);
       if (!opts.configDir) {
-        fs.rmSync(configDir, { recursive: true, force: true });
+        removeDirBestEffort(configDir);
       }
     },
   };

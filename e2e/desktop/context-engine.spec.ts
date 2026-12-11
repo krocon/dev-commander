@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
-import { TempFixtureWorkspace, createTempFixtureWorkspace } from './fixture-workspace';
+import { TempFixtureWorkspace, createTempFixtureWorkspace, removeDirBestEffort } from './fixture-workspace';
 
 /**
  * Real Tauri Desktop E2E Suite for Prompt 016 (Context Engine: @-Mentions with real content,
@@ -13,7 +13,7 @@ import { TempFixtureWorkspace, createTempFixtureWorkspace } from './fixture-work
 test.describe('Real Desktop E2E: Context Engine (@-Mentions, Active Rules, .dc/memory, Persistent Chat History)', () => {
   test('@-Mention picker + token chip + preview + .dcaiignore + Active Rules + .dc/memory/*.md + Chat History across restart', async () => {
     const fixture: TempFixtureWorkspace = createTempFixtureWorkspace('dc-e2e-context-');
-    const sharedConfigDir = fs.realpathSync(
+    const sharedConfigDir = fs.realpathSync.native(
       fs.mkdtempSync(path.join(os.tmpdir(), 'dc-e2e-context-cfg-')),
     );
 
@@ -389,7 +389,7 @@ test.describe('Real Desktop E2E: Context Engine (@-Mentions, Active Rules, .dc/m
       if (app) {
         await app.close();
       }
-      fs.rmSync(sharedConfigDir, { recursive: true, force: true });
+      removeDirBestEffort(sharedConfigDir);
       fixture.cleanup();
     }
   });

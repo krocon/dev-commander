@@ -6,6 +6,23 @@ import path from 'node:path';
 export const REPO_ROOT = path.resolve(__dirname, '../..');
 const TEMPLATE_DIR = path.join(REPO_ROOT, 'e2e/fixtures/sample-workspace');
 
+/**
+ * Removes a temporary test directory without ever failing the test that owns it.
+ *
+ * On Windows a directory cannot be deleted while a process still has it as working directory or
+ * holds a handle inside it (language servers, agent subprocesses, file watchers of an app that
+ * was just closed), so the removal is retried for a few seconds. If it still fails, the leftover
+ * is reported and the directory stays behind: a temp folder on a throwaway runner must not turn
+ * a passed test into a failed one.
+ */
+export function removeDirBestEffort(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+  } catch (err) {
+    console.warn(`[desktop-e2e] could not remove ${dir}: ${String(err)}`);
+  }
+}
+
 export interface TempFixtureWorkspace {
   readonly rootDir: string;
   readonly cleanup: () => void;
@@ -82,14 +99,19 @@ export function createTempFixtureWorkspace(prefix = 'dc-desktop-e2e-'): TempFixt
     rootDir,
     cleanup: () => {
       try {
-        // Remove node_modules symlink first so rmSync never traverses into repo node_modules
+        // Remove the node_modules link first so rmSync never traverses into repo node_modules.
+        // A Windows junction is a directory reparse point and needs rmdir instead of unlink.
         if (fs.existsSync(fixtureNodeModules)) {
-          fs.unlinkSync(fixtureNodeModules);
+          if (process.platform === 'win32') {
+            fs.rmdirSync(fixtureNodeModules);
+          } else {
+            fs.unlinkSync(fixtureNodeModules);
+          }
         }
       } catch {
         // ignore
       }
-      fs.rmSync(rootDir, { recursive: true, force: true });
+      removeDirBestEffort(rootDir);
     },
     readFile: (relPath: string) => fs.readFileSync(path.join(rootDir, relPath), 'utf8'),
     writeFile: (relPath: string, content: string) => {

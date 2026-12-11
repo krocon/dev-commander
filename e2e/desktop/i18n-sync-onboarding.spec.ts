@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
+import { removeDirBestEffort } from './fixture-workspace';
 
 async function waitForWorkbenchReady(app: DesktopAppSession): Promise<void> {
   await app.waitFor(
@@ -25,9 +26,9 @@ test.describe('Prompt 029: Real Tauri Desktop E2E — Live i18n (DE/EN), Setting
   let app: DesktopAppSession | null = null;
 
   test.beforeEach(() => {
-    wsDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p029-ws-')));
-    syncFolderDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p029-sync-')));
-    editorFixtureDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p029-vscode-')));
+    wsDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p029-ws-')));
+    syncFolderDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p029-sync-')));
+    editorFixtureDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p029-vscode-')));
 
     fs.writeFileSync(
       path.join(wsDir, 'package.json'),
@@ -127,7 +128,7 @@ test.describe('Prompt 029: Real Tauri Desktop E2E — Live i18n (DE/EN), Setting
     }
     for (const dir of [wsDir, syncFolderDir, editorFixtureDir]) {
       if (dir) {
-        fs.rmSync(dir, { recursive: true, force: true });
+        removeDirBestEffort(dir);
       }
     }
   });

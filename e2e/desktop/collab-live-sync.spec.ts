@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
+import { removeDirBestEffort } from './fixture-workspace';
 
 /**
  * Prompt 028 Real Dual-Instance Tauri 2 Desktop E2E Verification:
@@ -31,7 +32,8 @@ if (!window.__dcCollabIpcLog) {
   const origFetch = window.fetch.bind(window);
   window.fetch = async function(input, init) {
     const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-    const m = /^ipc:\\/\\/localhost\\/([^?]+)/.exec(url);
+    // Tauri IPC endpoint: ipc://localhost/<cmd> on macOS/Linux, http://ipc.localhost/<cmd> on Windows.
+    const m = /^(?:ipc:\\/\\/localhost|https?:\\/\\/ipc\\.localhost)\\/([^?]+)/.exec(url);
     if (m) {
       window.__dcCollabIpcLog.push(decodeURIComponent(m[1]));
     }
@@ -73,8 +75,8 @@ test.describe('Prompt 028: Dual-Instance Real Tauri Desktop Live Share E2E', () 
   let guestApp: DesktopAppSession | null = null;
 
   test.beforeEach(() => {
-    hostWsDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p028-host-ws-')));
-    guestWsDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p028-guest-ws-')));
+    hostWsDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p028-host-ws-')));
+    guestWsDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p028-guest-ws-')));
 
     fs.writeFileSync(
       path.join(hostWsDir, 'package.json'),
@@ -113,10 +115,10 @@ test.describe('Prompt 028: Dual-Instance Real Tauri Desktop Live Share E2E', () 
       hostApp = null;
     }
     if (hostWsDir) {
-      fs.rmSync(hostWsDir, { recursive: true, force: true });
+      removeDirBestEffort(hostWsDir);
     }
     if (guestWsDir) {
-      fs.rmSync(guestWsDir, { recursive: true, force: true });
+      removeDirBestEffort(guestWsDir);
     }
   });
 
