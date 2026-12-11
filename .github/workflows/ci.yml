@@ -48,6 +48,8 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
@@ -143,6 +145,8 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
@@ -241,6 +245,8 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
@@ -266,6 +272,8 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Build native Linux dc-server binary
         run: cargo build -p dc-remote-server --bin dc-server
