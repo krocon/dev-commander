@@ -1269,6 +1269,9 @@ async fn spawn_builtin_background_task(
     });
 }
 
+/// Upper bound for relaying the events an ACP turn produced after its prompt response arrived.
+const ACP_RELAY_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[allow(clippy::too_many_arguments)]
 async fn spawn_acp_background_task(
     state: &BackendState,
@@ -1390,106 +1393,118 @@ async fn spawn_acp_background_task(
             let asst_ev = Arc::clone(&assistant_buf);
             let done_flag = Arc::new(AtomicBool::new(false));
             let done_flag_clone = Arc::clone(&done_flag);
+            let done_signal = Arc::new(tokio::sync::Notify::new());
+            let done_signal_clone = Arc::clone(&done_signal);
             let handle = tokio::spawn(async move {
                 loop {
-                    match rx.recv().await {
-                        Ok(ev) => match ev {
-                            AcpEvent::MessageDelta { text, .. } => {
-                                asst_ev.lock().await.push_str(&text);
-                                let sid = sess_ev.lock().await.id.clone();
-                                hub_ev.emit(AgentSessionHubEvent::StreamDelta {
-                                    session_id: sid,
-                                    channel: "assistant".to_string(),
-                                    text,
-                                });
+                    let ev = if done_flag_clone.load(Ordering::Relaxed) {
+                        // The turn is over: relay what it already produced, then stop.
+                        match rx.try_recv() {
+                            Ok(ev) => ev,
+                            Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                            Err(_) => break,
+                        }
+                    } else {
+                        tokio::select! {
+                            received = rx.recv() => match received {
+                                Ok(ev) => ev,
+                                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                Err(broadcast::error::RecvError::Closed) => break,
+                            },
+                            () = done_signal_clone.notified() => continue,
+                        }
+                    };
+                    match ev {
+                        AcpEvent::MessageDelta { text, .. } => {
+                            asst_ev.lock().await.push_str(&text);
+                            let sid = sess_ev.lock().await.id.clone();
+                            hub_ev.emit(AgentSessionHubEvent::StreamDelta {
+                                session_id: sid,
+                                channel: "assistant".to_string(),
+                                text,
+                            });
+                        }
+                        AcpEvent::ThoughtDelta { text, .. } => {
+                            let sid = sess_ev.lock().await.id.clone();
+                            hub_ev.emit(AgentSessionHubEvent::StreamDelta {
+                                session_id: sid,
+                                channel: "thinking".to_string(),
+                                text,
+                            });
+                        }
+                        AcpEvent::PermissionRequested { request, .. } => {
+                            let mut s = sess_ev.lock().await;
+                            let approval = PendingSessionApproval {
+                                session_id: s.id.clone(),
+                                approval_id: request.request_id.clone(),
+                                approval_kind: "acp_permission".to_string(),
+                                agent_kind: AgentSessionKind::Acp,
+                                title: request.title.clone(),
+                                tool_name: request.tool_name.clone(),
+                                command_or_diff_preview: request.preview.clone(),
+                                plan_markdown: None,
+                                budget_spent_usd: None,
+                                budget_limit_usd: None,
+                                acp_session_id: Some(s.id.clone()),
+                                acp_options: request
+                                    .options
+                                    .iter()
+                                    .map(|o| SessionApprovalOption {
+                                        option_id: o.option_id.clone(),
+                                        name: o.name.clone(),
+                                        kind: o.kind.clone(),
+                                    })
+                                    .collect(),
+                            };
+                            s.status = ManagedSessionStatus::AwaitingApproval;
+                            s.status_detail = Some(request.title.clone());
+                            s.pending_approval = Some(approval.clone());
+                            hub_ev.emit(AgentSessionHubEvent::ApprovalRequested {
+                                session_id: s.id.clone(),
+                                approval: Box::new(approval),
+                            });
+                            persist_and_emit_async(&store_ev, &hub_ev, &mut s).await;
+                        }
+                        AcpEvent::UsageUpdated { usage, .. } => {
+                            let mut s = sess_ev.lock().await;
+                            if usage.used_tokens > 0 {
+                                s.used_tokens = usage.used_tokens;
                             }
-                            AcpEvent::ThoughtDelta { text, .. } => {
-                                let sid = sess_ev.lock().await.id.clone();
-                                hub_ev.emit(AgentSessionHubEvent::StreamDelta {
-                                    session_id: sid,
-                                    channel: "thinking".to_string(),
-                                    text,
-                                });
+                            if let Some(cost) = usage.cost_amount {
+                                s.used_cost_usd = cost;
+                                s.cost_known = true;
                             }
-                            AcpEvent::PermissionRequested { request, .. } => {
-                                let mut s = sess_ev.lock().await;
-                                let approval = PendingSessionApproval {
-                                    session_id: s.id.clone(),
-                                    approval_id: request.request_id.clone(),
-                                    approval_kind: "acp_permission".to_string(),
-                                    agent_kind: AgentSessionKind::Acp,
-                                    title: request.title.clone(),
-                                    tool_name: request.tool_name.clone(),
-                                    command_or_diff_preview: request.preview.clone(),
-                                    plan_markdown: None,
-                                    budget_spent_usd: None,
-                                    budget_limit_usd: None,
-                                    acp_session_id: Some(s.id.clone()),
-                                    acp_options: request
-                                        .options
-                                        .iter()
-                                        .map(|o| SessionApprovalOption {
-                                            option_id: o.option_id.clone(),
-                                            name: o.name.clone(),
-                                            kind: o.kind.clone(),
-                                        })
-                                        .collect(),
-                                };
-                                s.status = ManagedSessionStatus::AwaitingApproval;
-                                s.status_detail = Some(request.title.clone());
-                                s.pending_approval = Some(approval.clone());
-                                hub_ev.emit(AgentSessionHubEvent::ApprovalRequested {
-                                    session_id: s.id.clone(),
-                                    approval: Box::new(approval),
-                                });
+                            persist_and_emit_async(&store_ev, &hub_ev, &mut s).await;
+                        }
+                        AcpEvent::DiffReported { .. } => {
+                            let mut s = sess_ev.lock().await;
+                            if s.status == ManagedSessionStatus::AwaitingApproval
+                                || s.pending_approval.is_some()
+                            {
+                                s.status = ManagedSessionStatus::Running;
+                                s.status_detail = None;
+                                s.pending_approval = None;
+                            }
+                            refresh_session_diff_stats_async(&mut s).await;
+                            persist_and_emit_async(&store_ev, &hub_ev, &mut s).await;
+                        }
+                        AcpEvent::ToolCallUpdate { call, .. } => {
+                            let mut s = sess_ev.lock().await;
+                            if (s.status == ManagedSessionStatus::AwaitingApproval
+                                || s.pending_approval.is_some())
+                                && call.status != "pending"
+                            {
+                                s.status = ManagedSessionStatus::Running;
+                                s.status_detail = None;
+                                s.pending_approval = None;
                                 persist_and_emit_async(&store_ev, &hub_ev, &mut s).await;
                             }
-                            AcpEvent::UsageUpdated { usage, .. } => {
-                                let mut s = sess_ev.lock().await;
-                                if usage.used_tokens > 0 {
-                                    s.used_tokens = usage.used_tokens;
-                                }
-                                if let Some(cost) = usage.cost_amount {
-                                    s.used_cost_usd = cost;
-                                    s.cost_known = true;
-                                }
-                                persist_and_emit_async(&store_ev, &hub_ev, &mut s).await;
-                            }
-                            AcpEvent::DiffReported { .. } => {
-                                let mut s = sess_ev.lock().await;
-                                if s.status == ManagedSessionStatus::AwaitingApproval
-                                    || s.pending_approval.is_some()
-                                {
-                                    s.status = ManagedSessionStatus::Running;
-                                    s.status_detail = None;
-                                    s.pending_approval = None;
-                                }
-                                refresh_session_diff_stats_async(&mut s).await;
-                                persist_and_emit_async(&store_ev, &hub_ev, &mut s).await;
-                            }
-                            AcpEvent::ToolCallUpdate { call, .. } => {
-                                let mut s = sess_ev.lock().await;
-                                if (s.status == ManagedSessionStatus::AwaitingApproval
-                                    || s.pending_approval.is_some())
-                                    && call.status != "pending"
-                                {
-                                    s.status = ManagedSessionStatus::Running;
-                                    s.status_detail = None;
-                                    s.pending_approval = None;
-                                    persist_and_emit_async(&store_ev, &hub_ev, &mut s).await;
-                                }
-                            }
-                            _ => {}
-                        },
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    }
-                    if done_flag_clone.load(Ordering::Relaxed) {
-                        break;
+                        }
+                        _ => {}
                     }
                 }
             });
-            Some((handle, done_flag))
+            Some((handle, done_flag, done_signal))
         } else {
             None
         };
@@ -1505,11 +1520,21 @@ async fn spawn_acp_background_task(
             res = acp_manager.send_prompt(&session_id, &prompt_text, &[]) => res,
         };
 
-        // Brief yield so final ACP notifications flush into the transcript buffer.
+        // Brief yield so notifications still in flight behind the prompt response arrive.
         tokio::time::sleep(Duration::from_millis(60)).await;
-        if let Some((handle, done_flag)) = relay_handle {
+        if let Some((mut handle, done_flag, done_signal)) = relay_handle {
+            // Let the relay finish everything the turn produced before reading its results. An
+            // event handler can be busy with Git or disk work for longer than the yield above
+            // (process spawns are slow on Windows); aborting it there dropped the events queued
+            // behind it, including the agent's final message.
             done_flag.store(true, Ordering::Relaxed);
-            handle.abort();
+            done_signal.notify_one();
+            if tokio::time::timeout(ACP_RELAY_DRAIN_TIMEOUT, &mut handle)
+                .await
+                .is_err()
+            {
+                handle.abort();
+            }
         }
 
         let mut final_session = session_shared.lock().await.clone();
