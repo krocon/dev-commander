@@ -613,6 +613,10 @@ mod tests {
 
     #[test]
     fn sync_language_pack_test_runners_preserves_all_builtins() {
+        // Replaces the runners in the process-wide registry the extension sync tests check.
+        let _guard = crate::extension_contributions_sync::tests::SYNC_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         sync_language_pack_test_runners();
         let list = dc_test::list_registered_test_runners();
         assert!(list.iter().any(|d| d.id == "pytest"));

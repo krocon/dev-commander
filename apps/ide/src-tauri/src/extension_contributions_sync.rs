@@ -601,4 +601,4 @@ pub fn sync_all_extension_contributions(
 
 #[cfg(test)]
 #[path = "extension_contributions_sync_tests.rs"]
-mod tests;
+pub(crate) mod tests;
