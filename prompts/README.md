@@ -1,11 +1,12 @@
 # Prompts - Dev Commander
 
-Dieser Ordner enthaelt vier Roadmaps:
+Dieser Ordner enthaelt fuenf Roadmaps:
 
 1. **Aktive Fokus-Roadmap "Git-Kontextmenue & VCS-Workflow-Paritaet" (`031` - `033`, offen)** - vollstaendiges WebStorm-/IntelliJ-`Git >`-Kontextmenue in Project Explorer, Editor-Tabs & Editor inkl. Ordner-Git-Status, sicherem Rollback, Revisions-/Branch-Vergleich, Push/Pull/Stash/Unstash-Dialogen & GitHub/GitLab-Untermenue.
 2. **Roadmap "Clone Repository" (`034` - `035`, offen)** - Projekt per `Clone Repository...` neu anlegen: Dialog nach PyCharm-/WebStorm-Vorlage (Repository URL, Clone into, Shallow Clone, Fortschritt/Abbruch), danach Hosting-Accounts (GitHub / GitHub Enterprise / GitLab) mit Repository-Browser. Siehe Abschnitt 0.1.
-3. **Roadmap "Agenten-Werkbank & Kernqualitaet" (`009` - `030`, abgeschlossen)** - Ergebnis der Analyse vom 2026-12-08 ([`ANALYSE-2026-12.md`](ANALYSE-2026-12.md)), frisch auditiert am 2026-12-10 ([`ANALYSE-2026-12-10.md`](ANALYSE-2026-12-10.md)). Weitere Ausbauideen in [`docs/followup-roadmap.md`](../docs/followup-roadmap.md).
-4. **Code-Completion-Roadmap (`001` - `008`, abgeschlossen)** - siehe Abschnitt 5 und `done/`.
+3. **Roadmap "Editor: Compare with Clipboard" (`036` - `037`, offen)** - Selektion (sonst ganze Datei) mit der Zwischenablage vergleichen: ehrlicher Clipboard-Read, eigener Diff-Dialog nach WebStorm-Vorlage, danach Uebernahme von Aenderungen in den Editor. Details in Abschnitt 0.2.
+4. **Roadmap "Agenten-Werkbank & Kernqualitaet" (`009` - `030`, abgeschlossen)** - Ergebnis der Analyse vom 2026-12-08 ([`ANALYSE-2026-12.md`](ANALYSE-2026-12.md)), frisch auditiert am 2026-12-10 ([`ANALYSE-2026-12-10.md`](ANALYSE-2026-12-10.md)). Weitere Ausbauideen in [`docs/followup-roadmap.md`](../docs/followup-roadmap.md).
+5. **Code-Completion-Roadmap (`001` - `008`, abgeschlossen)** - siehe Abschnitt 5 und `done/`.
 
 > Vor dem Start jedes Prompts zuerst `AGENTS.md`, `.agents/rules/*`, `docs/architecture.md` und `.prompts/001-workflow-and-conventions.md` lesen!
 > Design-Notizen als `prompts/NNN-<slug>.design.md` anlegen. Erledigte Prompts samt Design-Notiz nach `prompts/done/` verschieben und den Status hier aktualisieren.
@@ -32,6 +33,15 @@ Reihenfolge: **`034` -> `035`**. `034` hat keine harte Abhaengigkeit auf `031` -
 |---|---|---|---|---|---|---|
 | 034 | `034-clone-repository-dialog-url-shallow-clone-und-projekt-oeffnen.md` | `Clone Repository`-Dialog (Ansicht `Repository URL`: `Version control`, URL mit History, `Clone into` mit automatisch abgeleitetem Zielordner, Shallow Clone), Clone-Engine mit strukturiertem Fortschritt, Abbruch & Cleanup, Clone-Zielfreigabe als Trust-Modell (im `ipc:check`-Gate verankert), alle Einstiegspunkte (Welcome, Action, natives Menue, Projekt-Switcher, Git-Browser-App), geklontes Projekt oeffnen/anhaengen, Real-Desktop-E2E | P1 | `009` - `030` | M-L | Offen |
 | 035 | `035-clone-repository-hosting-accounts-und-repository-browser.md` | Sidebar-Quellen `GitHub` / `GitHub Enterprise` / `GitLab`, Accounts per `gh`/`glab`-Erkennung oder Token im OS-Keyring, durchsuchbarer Repository-Browser (GuiExpert Table), `HTTPS`/`SSH`-Umschalter, authentifizierter Clone ohne Token in URL, `argv` oder `.git/config`, Settings > Version Control > Hosting Accounts | P1 | `034` (`033` empfohlen) | L | Offen |
+
+### 0.2 Offen: Editor `Compare with Clipboard` (`036` - `037`)
+
+Reihenfolge: **`036` -> `037`**. Unabhaengig von `031` - `035`, aber nicht parallel zu `031`/`033`/`034` im selben Worktree (gemeinsame Dateien: Editor-Kontextmenue, `menu.rs`, i18n-Kataloge, Action-Katalog).
+
+| Nr. | Prompt | Fokus / Ergebnis | Prio | Braucht | Groesse | Status |
+|---|---|---|---|---|---|---|
+| 036 | `036-compare-with-clipboard-selektion-ehrlicher-clipboard-read-und-diff-dialog.md` | Vergleich der **Selektion** (sonst ganze Datei) mit der Zwischenablage, atomarer `CompareSource`-Schnappschuss mit Groessengrenze, Clipboard-Read ohne stillen Rueckfall (nativ, falls die WebView es nicht leistet), eigener Diff-Dialog (Zwischenablage links, Editor rechts, echte Zeilennummern) statt Compare-Slot im Bottom Dock, Action + natives `View`-Menue, kein toter Eintrag im Standalone, Real-Desktop-E2E | P1 | `009` - `030` | M | Offen |
+| 037 | `037-compare-with-clipboard-uebernahme-in-den-editor-aktualitaet-und-jump-to-source.md` | `>>`-Uebernahme und `Apply to Editor` als ein Undo-Schritt ueber bedingtes Ersetzen per Dokument-Revision (minimaler Edit, Zeilenenden erhalten), Banner bei veraltetem Vergleich, `Jump to Source` (`F4`), Sync-Scroll-Schalter | P2 | `036` | M | Offen |
 
 ---
 
