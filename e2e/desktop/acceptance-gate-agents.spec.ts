@@ -866,8 +866,11 @@ test.describe('Prompt 030 Acceptance Gate: End-to-End Agent Scenarios (Section 2
         allPassed: boolean;
         integratedOk: boolean;
         strategy: string;
+        sandboxAvailable: boolean;
+        gates: Record<'tests' | 'lint' | 'build', { status: string; summary: string }>;
       }>(
         `
+          const sandbox = await window.__TAURI_INTERNALS__.invoke('ai_sandbox_status', {});
           const gateRes = await window.__TAURI_INTERNALS__.invoke('agent_session_run_gates', {
             workspaceRoot: args.workspaceRoot,
             sessionId: args.winnerId,
@@ -888,10 +891,13 @@ test.describe('Prompt 030 Acceptance Gate: End-to-End Agent Scenarios (Section 2
               force: true,
             });
           }
+          const gate = (g) => ({ status: String(g?.status), summary: String(g?.summary ?? '') });
           return {
             allPassed: Boolean(gateRes.allEnabledPassed),
             integratedOk: Boolean(mergeRes.success ?? mergeRes.merged ?? true),
             strategy: String(mergeRes.strategy ?? 'merge'),
+            sandboxAvailable: Boolean(sandbox?.available),
+            gates: { tests: gate(gateRes.tests), lint: gate(gateRes.lint), build: gate(gateRes.build) },
           };
         `,
         { workspaceRoot: fixture.rootDir, winnerId, loserIds: [created[0]!.id, created[2]!.id] },
@@ -899,7 +905,21 @@ test.describe('Prompt 030 Acceptance Gate: End-to-End Agent Scenarios (Section 2
       );
       manualInterventions += 1;
 
-      expect(gateAndMerge.allPassed).toBe(true);
+      const gateDetail = JSON.stringify(gateAndMerge.gates);
+      expect(gateAndMerge.gates.tests.status, gateDetail).toBe('passed');
+      if (gateAndMerge.sandboxAvailable) {
+        expect(gateAndMerge.allPassed, gateDetail).toBe(true);
+      } else {
+        // No OS command sandbox on this host (Windows today: Job Object and restricted token, but
+        // no filesystem/network confinement). The IDE then refuses to run lint and build commands
+        // rather than run them unconfined, so those two gates fail closed. That is the designed
+        // result here, not a defect; the tests gate runs through the test runner and still passes.
+        for (const refused of [gateAndMerge.gates.lint, gateAndMerge.gates.build]) {
+          expect(refused.status, gateDetail).toBe('failed');
+          expect(refused.summary, gateDetail).toContain('without an active OS sandbox');
+        }
+        expect(gateAndMerge.allPassed, gateDetail).toBe(false);
+      }
       expect(gateAndMerge.integratedOk).toBe(true);
 
       // Verify ONLY the winning ACP session's edit landed in `main`, not the other two!
