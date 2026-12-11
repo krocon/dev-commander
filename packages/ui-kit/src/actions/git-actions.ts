@@ -89,11 +89,25 @@ export const GIT_ACTIONS: readonly ActionDefinition[] = [
   { id: 'git.applyPatch', title: 'Apply Patch...', category: 'Git', when: 'global', shortcuts: {} },
   { id: 'git.stash', title: 'Stash Changes...', category: 'Git', when: 'global', shortcuts: {} },
   {
+    id: 'git.add',
+    title: 'Add',
+    category: 'Git',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': 'Alt+Cmd+A', 'webstorm-win-linux': 'Ctrl+Alt+A', vscode: '' },
+  },
+  {
     id: 'git.rollback',
     title: 'Rollback Uncommitted Changes...',
     category: 'Git',
     when: 'global',
-    shortcuts: {},
+    shortcuts: { 'webstorm-macos': 'Alt+Cmd+Z', 'webstorm-win-linux': 'Ctrl+Alt+Z', vscode: '' },
+  },
+  {
+    id: 'git.showDiff',
+    title: 'Show Diff',
+    category: 'Git',
+    when: 'projectTree',
+    shortcuts: { 'webstorm-macos': 'Cmd+D', 'webstorm-win-linux': 'Ctrl+D', vscode: '' },
   },
   {
     id: 'git.fileHistory',

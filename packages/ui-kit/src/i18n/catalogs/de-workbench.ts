@@ -200,4 +200,18 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
   'git.rollback.confirm': 'Verwerfen',
   'git.rollback.running': 'Wird verworfen...',
   'git.rollback.unsupported': 'Dieses Git-Backend kann keine Pfade zurücksetzen.',
+
+  // Git context actions (toasts)
+  'git.toast.notARepo': 'Dieser Ordner ist kein Git-Repository',
+  'git.toast.noTarget': 'Datei oder Ordner auswählen, um sie zu Git hinzuzufügen',
+  'git.toast.added': '{path} zum Git-Staging hinzugefügt',
+  'git.toast.addedDetail': '{count, plural, one {# Datei vorgemerkt} other {# Dateien vorgemerkt}}',
+  'git.toast.nothingToAdd': 'In {path} gibt es nichts hinzuzufügen',
+  'git.toast.addFailed': 'Git Add für {path} fehlgeschlagen',
+  'git.toast.nothingToRollback': 'Keine lokalen Änderungen in {path}',
+  'git.toast.rollbackFailed': 'Verwerfen konnte nicht vorbereitet werden',
+  'git.toast.rolledBack':
+    '{count, plural, one {# Datei zurückgesetzt} other {# Dateien zurückgesetzt}}',
+  'git.toast.rolledBackDeleted':
+    '{count, plural, one {# lokale Datei gelöscht} other {# lokale Dateien gelöscht}}',
 };

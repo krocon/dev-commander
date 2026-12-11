@@ -526,6 +526,7 @@ export class WorkbenchProjectService {
       this.wb.gitBranchLabel.set('no-git');
       this.wb.activeGitRemoteUrl.set(null);
       this.wb.explorerService.setGitStatuses(new Map());
+      this.wb.explorerService.clearWorkingTree(root);
     }
 
     try {

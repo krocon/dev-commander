@@ -171,6 +171,8 @@ export const EN_ACTIONS_CATALOG: I18nCatalog = {
   'action.git.applyPatch': 'Apply Patch...',
   'action.git.stash': 'Stash Changes...',
   'action.git.rollback': 'Rollback Uncommitted Changes...',
+  'action.git.add': 'Add',
+  'action.git.showDiff': 'Show Diff',
   'action.git.fileHistory': 'Current File: Show History',
   'action.git.fileHistorySelection': 'Current File: Show History for Selection',
   'action.git.blame': 'Current File: Annotate with Git Blame',

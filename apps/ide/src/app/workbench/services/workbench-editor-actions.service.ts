@@ -67,6 +67,9 @@ export class WorkbenchEditorActionsService {
   }
 
   onExplorerAction(event: ProjectExplorerActionEvent): void {
+    if (this.wb.gitActions.handleExplorerAction(event)) {
+      return;
+    }
     switch (event.kind) {
       case 'openInFinder':
         void this.wb.backend.revealInOsFileManager(event.node.path);
@@ -130,12 +133,6 @@ export class WorkbenchEditorActionsService {
         this.wb.searchService.requestQueryFocus();
         break;
       }
-      case 'gitHistory':
-        this.wb.git.openGitFileHistoryTab(event.node.path);
-        break;
-      case 'gitShowDiff':
-        void this.wb.git.compareFileWithHead(event.node.path);
-        break;
       case 'gitAddToGitignore':
         void this.wb.projFiles.requestAddToIgnoreFile(
           event.node.path,
@@ -567,6 +564,9 @@ export class WorkbenchEditorActionsService {
 
   onEditorTabAction(ev: EditorTabActionEvent): void {
     const filePath = ev.path ?? this.wb.computed.activeFileDisplayPath();
+    if (this.wb.gitActions.handleTabAction(ev, filePath)) {
+      return;
+    }
     switch (ev.action) {
       case 'copyPathReference':
         this.openCopyPathModal(filePath, ev.line, ev.column);
@@ -681,28 +681,6 @@ export class WorkbenchEditorActionsService {
       case 'openInGitLog':
         this.wb.git.openGitSection('log');
         this.wb.lastRunMessage.set(`Git log for ${ev.title}`);
-        break;
-      case 'gitShowHistory':
-        this.wb.git.openGitFileHistoryTab(filePath);
-        break;
-      case 'gitShowHistorySelection':
-        this.wb.git.openGitFileHistoryTab(
-          filePath,
-          ev.selectionStartLine && ev.selectionEndLine
-            ? { startLine: ev.selectionStartLine, endLine: ev.selectionEndLine }
-            : undefined,
-        );
-        break;
-      case 'gitShowDiff':
-        void this.wb.git.compareFileWithHead(filePath);
-        break;
-      case 'gitCommitFile':
-        this.wb.git.openGitSection('commit');
-        this.wb.lastRunMessage.set(`Git commit staging for ${ev.title}`);
-        break;
-      case 'gitAnnotateBlame':
-        this.wb.git.openGitSection('commit', true);
-        this.wb.lastRunMessage.set(`Git blame for ${ev.title}`);
         break;
       case 'openInDefaultBrowser':
         if (filePath) {

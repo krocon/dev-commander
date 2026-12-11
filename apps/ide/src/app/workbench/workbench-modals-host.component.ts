@@ -3,6 +3,7 @@ import {
   InlineAiPromptComponent,
   McpApprovalElicitationModalsComponent,
 } from '@dev-commander/ide-workbench/ai';
+import { GitRollbackDialogComponent } from '@dev-commander/git-browser';
 import { ExtensionInstallDialogComponent } from '@dev-commander/ide-workbench/extension-dialogs';
 import { FrameworkGeneratorComponent } from '@dev-commander/ide-workbench/frameworks';
 import { LocalHistoryDialogComponent } from '@dev-commander/ide-workbench/local-history';
@@ -37,6 +38,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     CreateGistDialogComponent,
     ExtensionInstallDialogComponent,
     FrameworkGeneratorComponent,
+    GitRollbackDialogComponent,
     InlineAiPromptComponent,
     LocalHistoryDialogComponent,
     LocalHistoryLabelDialogComponent,
@@ -243,6 +245,20 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           [providerSubmit]="wb.submitCreateGist"
           (gistCreated)="wb.onGistCreated($event)"
           (closed)="wb.createGistDialogOpen.set(false)"
+        />
+      }
+    }
+
+    @if (wb.gitActions.rollbackRequest(); as rollback) {
+      @defer (when wb.gitActions.rollbackRequest() !== null) {
+        <dc-git-rollback-dialog
+          [open]="true"
+          [repoPath]="rollback.repoPath"
+          [scopeKind]="rollback.scopeKind"
+          [scopeLabel]="rollback.scopeLabel"
+          [files]="rollback.files"
+          (rolledBack)="wb.gitActions.onRollbackCompleted($event)"
+          (closed)="wb.gitActions.rollbackRequest.set(null)"
         />
       }
     }

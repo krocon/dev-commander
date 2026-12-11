@@ -71,6 +71,7 @@ import { WorkbenchProjectFilesService } from './services/workbench-project-files
 import { WorkbenchEditorTabsService } from './services/workbench-editor-tabs.service';
 import { WorkbenchEditorActionsService } from './services/workbench-editor-actions.service';
 import { WorkbenchNavigationService } from './services/workbench-navigation.service';
+import { WorkbenchGitContextActionsService } from './services/workbench-git-context-actions.service';
 import { WorkbenchGitService } from './services/workbench-git.service';
 import { WorkbenchRunDebugService } from './services/workbench-run-debug.service';
 import { WorkbenchToolsService } from './services/workbench-tools.service';
@@ -112,6 +113,7 @@ export const WORKBENCH_DOMAIN_SERVICES = [
   WorkbenchEditorActionsService,
   WorkbenchNavigationService,
   WorkbenchGitService,
+  WorkbenchGitContextActionsService,
   WorkbenchRunDebugService,
   WorkbenchToolsService,
   WorkbenchAiService,
@@ -128,6 +130,7 @@ export class IdeWorkbenchController {
   readonly actions = inject(WorkbenchEditorActionsService);
   readonly nav = inject(WorkbenchNavigationService);
   readonly git = inject(WorkbenchGitService);
+  readonly gitActions = inject(WorkbenchGitContextActionsService);
   readonly run = inject(WorkbenchRunDebugService);
   readonly tools = inject(WorkbenchToolsService);
   readonly ai = inject(WorkbenchAiService);
@@ -378,6 +381,7 @@ export class IdeWorkbenchController {
     this.actions.attach(this);
     this.nav.attach(this);
     this.git.attach(this);
+    this.gitActions.attach(this);
     this.run.attach(this);
     this.tools.attach(this);
     this.ai.attach(this);
@@ -389,6 +393,7 @@ export class IdeWorkbenchController {
     this.tabs.registerActions(this.actionCatalog);
     this.nav.registerActions(this.actionCatalog);
     this.git.registerActions(this.actionCatalog);
+    this.gitActions.registerActions(this.actionCatalog);
     this.run.registerActions(this.actionCatalog);
     this.tools.registerActions(this.actionCatalog);
     this.ai.registerActions(this.actionCatalog);

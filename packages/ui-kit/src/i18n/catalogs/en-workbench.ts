@@ -196,4 +196,17 @@ export const EN_WORKBENCH_CATALOG: I18nCatalog = {
   'git.rollback.confirm': 'Rollback',
   'git.rollback.running': 'Rolling back...',
   'git.rollback.unsupported': 'This Git backend cannot roll back paths.',
+
+  // Git context actions (toasts)
+  'git.toast.notARepo': 'This folder is not a Git repository',
+  'git.toast.noTarget': 'Select a file or folder to add to Git',
+  'git.toast.added': 'Added {path} to Git staging',
+  'git.toast.addedDetail': '{count, plural, one {# file staged} other {# files staged}}',
+  'git.toast.nothingToAdd': 'Nothing to add in {path}',
+  'git.toast.addFailed': 'Git Add failed for {path}',
+  'git.toast.nothingToRollback': 'No local changes in {path}',
+  'git.toast.rollbackFailed': 'Rollback could not be prepared',
+  'git.toast.rolledBack': '{count, plural, one {Rolled back # file} other {Rolled back # files}}',
+  'git.toast.rolledBackDeleted':
+    '{count, plural, one {# local file deleted} other {# local files deleted}}',
 };

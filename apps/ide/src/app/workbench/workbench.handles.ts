@@ -39,6 +39,11 @@ export interface GitBrowserHandle {
     options?: { readonly startLine?: number; readonly endLine?: number },
   ): void;
   openManageRemotesDialog(): Promise<void>;
+  /** Opens the commit view narrowed to a file or folder and focuses the commit message. */
+  openCommitForPath(relativePath: string, isDir: boolean): void;
+  /** Opens the changes of a folder with its first changed file in the diff preview. */
+  openChangesForPath(relativePath: string, isDir: boolean): void;
+  reloadStatus(): Promise<void>;
 }
 
 export interface FileCompareHandle {

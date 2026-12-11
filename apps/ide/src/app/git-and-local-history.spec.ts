@@ -371,6 +371,9 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
       filterByFilePath: vi.fn(),
       openFileHistory: openFileHistorySpy,
       openManageRemotesDialog: vi.fn().mockResolvedValue(undefined),
+      openCommitForPath: vi.fn(),
+      openChangesForPath: vi.fn(),
+      reloadStatus: vi.fn().mockResolvedValue(undefined),
     } satisfies GitBrowserHandle);
 
     const catalog = TestBed.inject(ActionCatalogService);
@@ -403,6 +406,8 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
       selectionStartLine: 12,
       selectionEndLine: 24,
     });
+    // The Git context actions load on first use, so the handler finishes asynchronously.
+    await wb.gitActions.idle();
     expect(openFileHistorySpy).toHaveBeenCalledWith('package.json', {
       startLine: 12,
       endLine: 24,

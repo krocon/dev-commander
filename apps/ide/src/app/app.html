@@ -214,6 +214,7 @@
               [showInlineBlame]="wb.settingsStore.committed().versionControl.showInlineBlame"
               (showInlineBlameChange)="wb.onShowInlineBlameChange($event)"
               [gitFileStatuses]="wb.explorerService.gitStatuses()"
+              [gitContextResolver]="wb.gitActions.editorGitContext"
               [gitHunks]="wb.activeEditorGitHunks()"
               [blameAnnotations]="wb.activeEditorBlameAnnotations()"
               [breakpoints]="wb.activeEditorBreakpoints()"

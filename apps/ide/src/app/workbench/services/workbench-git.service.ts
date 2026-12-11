@@ -67,7 +67,6 @@ export class WorkbenchGitService {
     catalog.registerHandler('git.createPatch', () => this.openGitSection('changelists'));
     catalog.registerHandler('git.applyPatch', () => this.openGitSection('changelists'));
     catalog.registerHandler('git.stash', () => this.openGitSection('stash'));
-    catalog.registerHandler('git.rollback', () => this.openGitSection('commit'));
     catalog.registerHandler('git.fileHistory', () => {
       this.openGitFileHistoryTab(this.wb.computed.activeFileDisplayPath());
     });
@@ -76,9 +75,6 @@ export class WorkbenchGitService {
         this.wb.computed.activeFileDisplayPath(),
         this.wb.editorRef()?.getActiveSelectionLineRange() ?? undefined,
       );
-    });
-    catalog.registerHandler('git.blame', () => {
-      this.openGitSection('commit', true);
     });
     catalog.registerHandler('git.compareWithRevision', () => {
       void this.compareFileWithHead(this.wb.computed.activeFileDisplayPath());
@@ -265,7 +261,7 @@ export class WorkbenchGitService {
           id: 'vcs.blame',
           label: 'Annotate Current File with Git Blame',
           separatorBefore: true,
-          action: () => this.openGitSection('commit', true),
+          action: () => void this.wb.actionCatalog.execute('git.blame'),
         },
       ],
       'VCS Operations',
