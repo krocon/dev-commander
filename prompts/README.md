@@ -2,7 +2,7 @@
 
 Dieser Ordner enthaelt fuenf Roadmaps:
 
-1. **Aktive Fokus-Roadmap "Git-Kontextmenue & VCS-Workflow-Paritaet" (`031` - `033`, offen)** - vollstaendiges WebStorm-/IntelliJ-`Git >`-Kontextmenue in Project Explorer, Editor-Tabs & Editor inkl. Ordner-Git-Status, sicherem Rollback, Revisions-/Branch-Vergleich, Push/Pull/Stash/Unstash-Dialogen & GitHub/GitLab-Untermenue.
+1. **Aktive Fokus-Roadmap "Git-Kontextmenue & VCS-Workflow-Paritaet" (`031` erledigt, `032` - `033` offen)** - vollstaendiges WebStorm-/IntelliJ-`Git >`-Kontextmenue in Project Explorer, Editor-Tabs & Editor inkl. Ordner-Git-Status, sicherem Rollback, Revisions-/Branch-Vergleich, Push/Pull/Stash/Unstash-Dialogen & GitHub/GitLab-Untermenue.
 2. **Roadmap "Clone Repository" (`034` - `035`, offen)** - Projekt per `Clone Repository...` neu anlegen: Dialog nach PyCharm-/WebStorm-Vorlage (Repository URL, Clone into, Shallow Clone, Fortschritt/Abbruch), danach Hosting-Accounts (GitHub / GitHub Enterprise / GitLab) mit Repository-Browser. Siehe Abschnitt 0.1.
 3. **Roadmap "Editor: Compare with Clipboard" (`036` - `037`, offen)** - Selektion (sonst ganze Datei) mit der Zwischenablage vergleichen: ehrlicher Clipboard-Read, eigener Diff-Dialog nach WebStorm-Vorlage, danach Uebernahme von Aenderungen in den Editor. Details in Abschnitt 0.2.
 4. **Roadmap "Agenten-Werkbank & Kernqualitaet" (`009` - `030`, abgeschlossen)** - Ergebnis der Analyse vom 2026-12-08 ([`ANALYSE-2026-12.md`](ANALYSE-2026-12.md)), frisch auditiert am 2026-12-10 ([`ANALYSE-2026-12-10.md`](ANALYSE-2026-12-10.md)). Weitere Ausbauideen in [`docs/followup-roadmap.md`](../docs/followup-roadmap.md).
@@ -17,11 +17,13 @@ Dieser Ordner enthaelt fuenf Roadmaps:
 
 ## 0. Aktiv: Git-Kontextmenue & VCS-Workflow-Paritaet (`031` - `033`)
 
+> **Vor `032`:** Das Initial-Bundle der IDE liegt nach `031` bei 1.499.760 Bytes, also nur 0,24 kB unter der Fehlerschwelle von `1.5MB` (`apps/ide/angular.json`). Weitere eager geladene Aenderungen brechen `pnpm build`; zuerst Spielraum schaffen (siehe `done/031-*.design.md`, A8).
+
 Reihenfolge: **`031` -> `032` -> `033`** (nach `031` koennen `032` und `033` bei Bedarf auch in getrennten Worktrees parallelisiert werden; empfohlen ist jedoch sequenziell fuer eine saubere Menue-Reihenfolge).
 
 | Nr. | Prompt | Fokus / Ergebnis | Prio | Braucht | Groesse | Status |
 |---|---|---|---|---|---|---|
-| 031 | `031-git-context-menu-core-add-commit-rollback-and-dir-status.md` | Gemeinsamer `Git >`-Menue-Builder (Explorer/Tab/Editor), Ordner-Git-Status-Aggregation, `stage_paths`/`unstage_paths`, sicheres `rollback_paths` + Rollback-Modal, `Add`, pfad-fokussiertes `Commit File/Directory...`, `Show Diff`, repariertes Inline-`Annotate with Git Blame` & `Show History`-Ordner-Fix (`--follow`) | P0 | `009` - `030` | M-L | Offen |
+| 031 | `done/031-git-context-menu-core-add-commit-rollback-and-dir-status.md` | Gemeinsamer `Git >`-Menue-Builder (Explorer/Tab/Editor), Ordner-Git-Status-Aggregation, `stage_paths`/`unstage_paths`, sicheres `rollback_paths` + Rollback-Modal, `Add`, pfad-fokussiertes `Commit File/Directory...`, `Show Diff`, repariertes Inline-`Annotate with Git Blame` & `Show History`-Ordner-Fix (`--follow`) | P0 | `009` - `030` | M-L | Erledigt (2026-12-11; Design-Notiz samt Review-Nachbesserungen in `done/031-*.design.md`, Desktop-Nachweis `e2e/desktop/git-context-menu.spec.ts`) |
 | 032 | `032-git-context-menu-revisions-branches-and-current-revision.md` | `Compare with Revision...` (echter GuiExpert-Revisions-Picker statt HEAD-Stub), `Compare with Branch or Tag...` (Datei + neuer Ordner-Diff gegen Ref), `Show Current Revision` (schreibgeschuetzter `HEAD`-Tab) | P1 | `031` | M | Offen |
 | 033 | `033-git-context-menu-sync-branching-stash-and-hosting.md` | `Push...`-/ `Pull...`-/`Rebase...`-Dialoge, `Fetch`, `Merge...`, `Branches...`, `New Branch...`, `New Tag...`, `Reset HEAD...`, `Stash Changes...` & `Unstash Changes...`-Dialoge (dynamisch deaktiviert bei 0 Stashes), `GitHub >`/`GitLab >`-Untermenue (Open/Copy Link/PR/Gist), `Manage Remotes...`, `Clone...`, `menu.rs`-Sync & Real-Desktop-E2E | P1 | `031` (`032` empfohlen) | M-L | Offen |
 

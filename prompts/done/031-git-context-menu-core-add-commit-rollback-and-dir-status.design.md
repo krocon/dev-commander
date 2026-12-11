@@ -30,6 +30,8 @@
 - **A5 - Remote-Server kennt `git.stage`/`git.unstage` (Pfadliste, je Pfad `stage_file`), aber kein Rollback.** Siehe E6.
 - **A6 - `Compare with HEAD` wird durch `Show Diff` ersetzt** (gleiche Funktion `compareFileWithHead`, WebStorm-Bezeichnung laut Prompt). Die IDs `*.compareHead` entfallen, betroffene Tests werden mitgezogen (Begruendung: der Eintrag heisst im Zielbild anders; `Compare with Revision...` folgt in `032`).
 - **A7 - Der `--follow`-Fehler auf Ordnern ist mit Git 2.51.2 nicht reproduzierbar.** `git log --follow -- site` und `-- .` liefern dort dieselben Commits wie ohne `--follow`, auch wenn eine Datei in den Ordner hineinverschoben wurde; der im Prompt verlangte Test `file_history("site", Some(20))` war deshalb schon vor der Aenderung gruen. Die Aenderung erfolgt trotzdem wie verlangt (Git dokumentiert `--follow` nur fuer eine einzelne Datei). Belegt wird sie durch den Test `follow_is_only_requested_for_single_files`, der vor der Aenderung fehlschlug; `file_history_for_directory_returns_commits` ist ein Regressionstest.
+- **A8 - Initial-Bundle-Budget war schon vor `031` fast ausgeschoepft.** Der Basis-Build (`4760559`) liegt bei 1.491.309 Bytes Initial-Total: 11,31 kB ueber der Warnschwelle (`1.48MB`) und nur 8,69 kB unter der Fehlerschwelle (`1.5MB`); die Angabe "0 Budget-Warnungen" in `docs/architecture.md` 11.3 stimmt damit nicht mehr. Die erste Fassung von `031` lag 39,72 kB ueber der Fehlerschwelle. Ursachen und Massnahmen: (1) ein Wert-Import aus `@dev-commander/git-browser/backend` zog den In-Memory-Fake samt Fixtures (ca. 42 kB) ins Start-Bundle - entfernt; (2) die Action-Handler liegen in `workbench-git-context-actions.ops.ts` und werden per `import()` beim ersten Gebrauch geladen, eager bleibt nur eine duenne Fassade (E9). Ergebnis nach den Review-Nachbesserungen (Abschnitt 4): 1.499.760 Bytes, also 0,24 kB unter der Fehlerschwelle, Warnung 19,76 kB. Das Budget wurde nicht angehoben. Der verbleibende Spielraum ist fuer `032`/`033` zu klein und muss vorher geschaffen werden (siehe Abschlussbericht).
+- **A9 - Angepasste Bestandstests.** `git-and-local-history.spec.ts` und `webstorm-parity-features.spec.ts` pruefen das Git-Untermenue jetzt ueber `buildEditorGitSubmenu` (neue Reihenfolge und Labels nach A6; die frueheren `onGit*`-Callbacks gibt es nicht mehr). In `git-and-local-history.spec.ts` wartet der Test nach der Tab-Aktion `gitShowHistorySelection` auf `gitActions.idle()`, weil der Handler lazy geladen wird (A8); die Erwartung selbst ist unveraendert. Kein Test wurde uebersprungen oder gelockert.
 
 ---
 
@@ -174,9 +176,9 @@ Mit aktiver Remote-Session gehen `git_stage_paths` / `git_unstage_paths` an die 
 
 ### E9 - IDE-Verdrahtung (`apps/ide`)
 
-Neuer Service `workbench-git-context-actions.service.ts`:
+Neuer Service `workbench-git-context-actions.service.ts` (duenne, eager geladene Fassade: Actions registrieren, Explorer-/Tab-Ereignisse erkennen, `rollbackRequest`-Signal, Resolver fuer E7) plus `workbench-git-context-actions.ops.ts` (`GitContextActionOps`, per `import()` beim ersten Gebrauch geladen, siehe A8). `idle()` liefert ein Promise auf den Abschluss aller gestarteten Aktionen.
 
-- `registerActions`: `git.add`, `git.showDiff`, `git.rollback`, `git.blame` (die beiden Stubs verlassen `workbench-git.service.ts`). Ziel einer Action ohne Menue: selektierte Explorer-Zeile, wenn der Tastaturkontext `projectTree` ist, sonst die aktive Datei.
+- `registerActions`: `git.add`, `git.showDiff`, `git.rollback`, `git.blame` (die beiden Stubs verlassen `workbench-git.service.ts`). `Add`, `Commit` und `Rollback` setzen ein bekanntes Git-Repository voraus (sonst Info-Toast, kein Backend-Aufruf); `Show Diff`, `Show History` und Blame laufen auch ohne bekannten Status und ueberlassen die Antwort dem Backend. Ziel einer Action ohne Menue: selektierte Explorer-Zeile, wenn der Tastaturkontext `projectTree` ist, sonst die aktive Datei.
 - `addPath`, `commitPath`, `showDiff`, `showHistory`, `toggleBlameFor`, `requestRollback`, `onRollbackCompleted`, `editorGitContext` (Resolver fuer E7).
 - `addPath`: `stagePaths(root, [rel || '.'])`, danach `refreshGitStatusesOnly`, `refreshActiveEditorVcsOverlays`, Git-Browser `reloadStatus`, Toast `Added site/ to Git staging`.
 - `requestRollback` setzt `rollbackRequest` (Signal) mit den betroffenen Dateien aus dem frischen `getStatus`; `WorkbenchModalsHostComponent` rendert den Dialog per `@defer`.
@@ -195,6 +197,7 @@ Neuer Service `workbench-git-context-actions.service.ts`:
 | Vitest | `apps/ide/src/app/git-context-menu-builder.spec.ts` | Reihenfolge, Labels, Disabled-Matrix, Shortcuts je Surface, Uebersetzer |
 | Vitest | `apps/ide/src/app/git-dir-status-aggregation.spec.ts` | Index und `ProjectExplorerService` (Aggregation, Prioritaet, Multi-Root, `gitContextFor`) |
 | Vitest | `apps/ide/src/app/git-rollback-dialog.spec.ts` | Checkboxen, Default `deleteUntracked === false`, Fokus/Escape, `rollbackPaths`, Fehlerpfad |
+| Vitest | `apps/ide/src/app/git-commit-scope.spec.ts` | Scope-Filter, Chip, Fokus, Datei-/Ordner-/Root-Scope, scoped Stage/Unstage All, Hinweis auf gestagete Dateien ausserhalb |
 | Vitest | `apps/ide/src/app/git-context-actions.spec.ts` | `Git > Add` am untracked Ordner (stagePaths, Status, Toast), Blame schaltet Inline-Blame ohne Bottom-Panel, Rollback synchronisiert Editor-Puffer, Commit-Scope, Keymap ohne Konflikte in allen drei Presets |
 | Desktop-E2E | `e2e/desktop/git-context-menu.spec.ts` | die fuenf Schritte aus Abschnitt 3 des Prompts gegen das echte Tauri-Binary |
 | Gate | `pnpm check` | komplett |
@@ -202,3 +205,22 @@ Neuer Service `workbench-git-context-actions.service.ts`:
 Die neuen Vitest-Specs liegen unter `apps/ide/src/app/`: `pnpm test` fuehrt nur die 67 Spec-Dateien der IDE-App aus, die 19 Specs unter `packages/*/src` laufen im Gate nicht mit.
 
 Angepasste Bestandstests (kein Abschwaechen, sondern neue IDs/Labels nach A6): `git-and-local-history.spec.ts`, `webstorm-parity-features.spec.ts`.
+
+---
+
+## 4. Nachbesserungen aus dem Abschluss-Review
+
+Ein unabhaengiger Reviewer (frischer Kontext, nur lesend) hat den gesamten Stand `4760559..0a16c85` geprueft: 1 kritischer, 5 wichtige, 10 kleinere Befunde. Die sechs ersten sind behoben, jeweils mit einem Test, der vorher fehlschlug.
+
+| Befund | Behebung | Test |
+|---|---|---|
+| `apps/tauri-bridge/src/lib.rs`: `git_paths` ohne Feature-Gate, `shell-app`, `file-compare-app` und `super-editor-app` kompilierten einzeln nicht mehr (im Workspace-Build durch Feature-Vereinigung unsichtbar) | `#[cfg(feature = "git")]` | `cargo check -p dev-commander-shell` (vorher `unresolved import dc_git`), ebenso `-file-compare`, `-super-editor`, `-git-browser` |
+| Pathspec-Magie hinter `./` (`./:!x`) kam an der Pruefung vorbei; Dateinamen mit Glob-Zeichen (`pages/[id].tsx`) wirkten in `git checkout` als Muster und setzten weitere Dateien zurueck | alle Pfad-Operationen laufen mit `GIT_LITERAL_PATHSPECS=1`; `:`- und Laufwerks-Pruefung nach dem Entfernen von `./`; kein `trim`, Backslash-Umwandlung nur unter Windows | `path_ops_reject_pathspec_magic_behind_a_dot_slash_prefix`, `path_ops_treat_glob_characters_in_file_names_literally` |
+| Projektordner unterhalb der Repo-Wurzel: `git status` meldet Pfade relativ zur Wurzel, die uebrigen Befehle relativ zum Projektordner; Rollback haette andere Dateien getroffen | `stage_paths` / `unstage_paths` / `rollback_paths` lehnen mit `InvalidInput` ab, wenn `git rev-parse --show-prefix` nicht leer ist | `path_ops_refuse_a_root_below_the_repository_toplevel` |
+| Getrackte Datei durch einen Ordner ersetzt: `git checkout HEAD -- a` haette den Ordner samt untracked Inhalt ersetzt | Rollback bricht vor jeder Aenderung ab, wenn an der Stelle einer wiederherzustellenden Datei ein Ordner liegt | `rollback_paths_refuses_when_a_directory_replaced_a_tracked_file` |
+| Angehaengte, nicht aktive Projekte: kein eigener Status; Aktionen ueberschrieben Branch-Label und Tab-Farben des aktiven Projekts und oeffneten das Git-Tool-Window mit Pfaden des anderen Repos | angehaengte Roots bekommen bei jedem Status-Refresh ihren eigenen Working Tree (nur Explorer); `applyStatus` aktualisiert fuer fremde Roots nur den Tree; `Commit`, `Show Diff` und `Show History` melden bei fremdem Root `git.toast.otherProject` statt das Tool-Window zu oeffnen | `keeps an attached second project apart: ...` (`git-context-actions.spec.ts`) |
+| Die Fassade reihte alle Aktionen hintereinander: eine haengende Aktion blockierte jede weitere, der Rollback-Dialog blieb offen | Aktionen laufen unabhaengig; `onRollbackCompleted` schliesst den Dialog synchron; ein fehlgeschlagener Chunk-Import wird beim naechsten Aufruf wiederholt | `does not let a hanging Git action block later ones ...` |
+
+Nicht behoben und als bekannte Einschraenkungen im Abschlussbericht gefuehrt: Abbrechen waehrend eines laufenden Rollbacks verliert die Abschlussmeldung; bei einem Teilfehler des Rollbacks aktualisiert der Host den Status nicht; der Commit-Scope bleibt nach Repo-Wechsel oder Commit stehen; Tabs geloeschter Dateien bleiben offen; `path_supports_follow` prueft nur den Arbeitsbaum; die Quelle einer Umbenennung ausserhalb des Scopes wird nicht wiederhergestellt; Submodule werden als zurueckgesetzt gemeldet; das Label der Loesch-Option nennt neu hinzugefuegte Dateien nicht (die Warnung schon).
+
+Zusaetzliche Entscheidung im Zuge der Nachbesserung: Explorer- und Tab-Aktionen werden in der Fassade am Praefix `git` erkannt statt ueber feste Listen, weil der Build sonst 244 Bytes ueber der Fehlerschwelle lag.
