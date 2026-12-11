@@ -553,6 +553,8 @@ fn run_pty_reader_loop<F>(
     let mut buf = [0u8; READ_CHUNK_BYTES];
     let mut utf8_pending = Vec::new();
     let mut seq = 0u64;
+    #[cfg(windows)]
+    let mut cursor_query = conpty::StartupCursorQuery::default();
 
     loop {
         match reader.read(&mut buf) {
@@ -560,6 +562,8 @@ fn run_pty_reader_loop<F>(
             Ok(n) => {
                 utf8_pending.extend_from_slice(&buf[..n]);
                 let raw = drain_valid_utf8(&mut utf8_pending);
+                #[cfg(windows)]
+                let raw = cursor_query.filter(&session, raw);
                 if raw.is_empty() {
                     continue;
                 }

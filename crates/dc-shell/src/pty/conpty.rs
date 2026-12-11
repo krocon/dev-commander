@@ -9,6 +9,14 @@
 //!
 //! The exit watcher closes that gap. Its logic is platform-neutral and unit-tested on Unix; it is
 //! only spawned on Windows.
+//!
+//! The second ConPTY specific is the startup cursor query. `portable-pty` always creates the
+//! pseudo console with `PSEUDOCONSOLE_INHERIT_CURSOR`, which makes ConPTY emit `ESC [ 6 n` on the
+//! output pipe and wait - without a timeout - for the terminal's cursor position report before it
+//! finishes initializing. Until then no client output arrives, and later requests such as
+//! closing the pseudo console block as well. A terminal emulator in the UI answers that query,
+//! but headless sessions (ACP agent terminals, task runners, tests) have nobody to do it, so
+//! [`StartupCursorQuery`] answers it in the PTY layer and removes it from the output stream.
 
 use super::PtySession;
 #[cfg(windows)]
@@ -20,6 +28,70 @@ use std::time::Duration;
 
 /// Poll interval of the child-exit watcher.
 const CHILD_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Device Status Report request ConPTY sends once at startup (`PSEUDOCONSOLE_INHERIT_CURSOR`).
+const CURSOR_QUERY: &str = "\x1b[6n";
+/// Cursor position report for a fresh pseudo console: row 1, column 1.
+#[cfg(windows)]
+const CURSOR_HOME_REPORT: &[u8] = b"\x1b[1;1R";
+/// The query is part of ConPTY's first bytes; stop looking once this much output has passed.
+const CURSOR_QUERY_SEARCH_LIMIT: usize = 16 * 1024;
+
+/// Answers ConPTY's startup cursor query on behalf of the terminal and hides it from consumers.
+///
+/// Only the first query is handled: it is the one ConPTY blocks on, and stripping it keeps a
+/// terminal emulator in the UI from answering a second time (the surplus report would reach
+/// the shell as keyboard input). Later queries, if an application sends any, pass through.
+#[derive(Default)]
+pub(super) struct StartupCursorQuery {
+    done: bool,
+    scanned: usize,
+    /// Trailing bytes of the previous chunk that may be the beginning of the query.
+    carry: String,
+}
+
+impl StartupCursorQuery {
+    /// Returns the chunk without the startup query and whether the query was found in it.
+    fn extract(&mut self, raw: String) -> (String, bool) {
+        if self.done {
+            return (raw, false);
+        }
+        let mut text = std::mem::take(&mut self.carry);
+        text.push_str(&raw);
+        if let Some(at) = text.find(CURSOR_QUERY) {
+            text.replace_range(at..at + CURSOR_QUERY.len(), "");
+            self.done = true;
+            return (text, true);
+        }
+        self.scanned += raw.len();
+        if self.scanned >= CURSOR_QUERY_SEARCH_LIMIT {
+            self.done = true;
+            return (text, false);
+        }
+        // Hold back a tail that could still grow into the query with the next chunk.
+        let held = (1..CURSOR_QUERY.len())
+            .rev()
+            .find(|len| text.ends_with(&CURSOR_QUERY[..*len]))
+            .unwrap_or(0);
+        self.carry = text.split_off(text.len() - held);
+        (text, false)
+    }
+
+    /// Filters one decoded output chunk; replies to ConPTY the moment the query shows up.
+    #[cfg(windows)]
+    pub(super) fn filter(&mut self, session: &PtySession, raw: String) -> String {
+        let (text, found) = self.extract(raw);
+        if found {
+            let mut writer_guard = session.writer.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(writer) = writer_guard.as_mut() {
+                use std::io::Write;
+                let _ = writer.write_all(CURSOR_HOME_REPORT);
+                let _ = writer.flush();
+            }
+        }
+        text
+    }
+}
 
 impl PtySession {
     /// Non-blocking check whether the child process has ended on its own. Records the exit
@@ -184,6 +256,48 @@ mod tests {
             .expect("watcher must return promptly after close_session");
         watcher.join().expect("watcher thread");
         assert!(session.closed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn startup_cursor_query_is_removed_once_and_reported_as_found() {
+        let mut query = StartupCursorQuery::default();
+        let (text, found) = query.extract("\x1b[?9001h\x1b[?1004h\x1b[6nhello".to_string());
+        assert!(found);
+        assert_eq!(text, "\x1b[?9001h\x1b[?1004hhello");
+
+        // A later query belongs to an application and is left alone.
+        let (text, found) = query.extract("a\x1b[6nb".to_string());
+        assert!(!found);
+        assert_eq!(text, "a\x1b[6nb");
+    }
+
+    #[test]
+    fn startup_cursor_query_split_across_chunks_is_still_found() {
+        let mut query = StartupCursorQuery::default();
+        let (first, found) = query.extract("init\x1b[".to_string());
+        assert!(!found);
+        assert_eq!(first, "init", "possible start of the query is held back");
+        let (second, found) = query.extract("6nrest".to_string());
+        assert!(found);
+        assert_eq!(second, "rest");
+
+        // A held-back tail that turns out to be another sequence is released unchanged.
+        let mut query = StartupCursorQuery::default();
+        let (first, _) = query.extract("x\x1b".to_string());
+        let (second, found) = query.extract("[2Jy".to_string());
+        assert!(!found);
+        assert_eq!(format!("{first}{second}"), "x\x1b[2Jy");
+    }
+
+    #[test]
+    fn startup_cursor_query_search_gives_up_after_the_first_output() {
+        let mut query = StartupCursorQuery::default();
+        let (text, found) = query.extract("x".repeat(CURSOR_QUERY_SEARCH_LIMIT));
+        assert!(!found);
+        assert_eq!(text.len(), CURSOR_QUERY_SEARCH_LIMIT);
+        let (text, found) = query.extract("late\x1b[6n".to_string());
+        assert!(!found, "a query after the startup phase is not ConPTY's");
+        assert_eq!(text, "late\x1b[6n");
     }
 
     /// Regression for the ConPTY end-of-file gap: a process that ends by itself must still
