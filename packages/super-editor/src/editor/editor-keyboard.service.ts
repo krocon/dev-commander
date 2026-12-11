@@ -21,6 +21,7 @@ export class EditorKeyboardService {
   }
 
   onEditorKeydown(event: KeyboardEvent, pane: EditorViewId = 'primary'): void {
+    this.se.imeInputSvc.onKeydownStart(event);
     const id = this.se.pointerSvc.bufferIdForPane(pane);
     const frame = this.se.pointerSvc.frameForPane(pane);
     if (!id || !frame || this.se.isComposing() || event.isComposing || event.keyCode === 229)
@@ -78,14 +79,14 @@ export class EditorKeyboardService {
       }
       if (key === 'Enter' && !mod && !event.shiftKey && !event.altKey) {
         event.preventDefault();
-        this.se.lastHandledEnterAt = performance.now();
+        this.se.imeInputSvc.expectKeyEcho('lineBreak');
         const chosen = this.se.completionItems()[this.se.completionIndex()];
         if (chosen) void this.se.completionSvc.acceptCompletion(chosen, 'insert');
         return;
       }
       if (key === 'Tab') {
         event.preventDefault();
-        this.se.lastHandledTabAt = performance.now();
+        this.se.imeInputSvc.expectKeyEcho('tab');
         const chosen = this.se.completionItems()[this.se.completionIndex()];
         if (chosen) void this.se.completionSvc.acceptCompletion(chosen, this.se.tabAcceptMode());
         return;
@@ -122,7 +123,7 @@ export class EditorKeyboardService {
         }
         if (key === 'Enter') {
           event.preventDefault();
-          this.se.lastHandledEnterAt = performance.now();
+          this.se.imeInputSvc.expectKeyEcho('lineBreak');
           const chosen = choices[this.se.snippetChoiceIndex()] ?? choices[0];
           if (chosen !== undefined) {
             void this.se.viewportSyncSvc.enqueueEdit(() =>
@@ -134,7 +135,7 @@ export class EditorKeyboardService {
       }
       if (key === 'Tab') {
         event.preventDefault();
-        this.se.lastHandledTabAt = performance.now();
+        this.se.imeInputSvc.expectKeyEcho('tab');
         void this.se.viewportSyncSvc.enqueueEdit(async () => {
           await this.se.completionSvc.advanceSnippetTabstop(event.shiftKey ? -1 : 1);
         });
@@ -195,7 +196,7 @@ export class EditorKeyboardService {
         return;
       }
       event.preventDefault();
-      this.se.lastVimHandledKeyAt = performance.now();
+      this.se.imeInputSvc.expectKeyEcho('any');
       const vimInput: VimKeyInput = {
         key,
         ctrl: event.ctrlKey,
@@ -290,7 +291,7 @@ export class EditorKeyboardService {
     }
     if (mod && event.shiftKey && !event.altKey && key === 'Enter') {
       event.preventDefault();
-      this.se.lastHandledEnterAt = performance.now();
+      this.se.imeInputSvc.expectKeyEcho('lineBreak');
       void this.se.viewportSyncSvc.enqueueEdit(async () => {
         await this.se.completionSvc.completeCurrentStatement();
       });
@@ -593,7 +594,7 @@ export class EditorKeyboardService {
         return;
       }
       if (!this.se.menusTabsSvc.guardWritable()) return;
-      this.se.lastHandledEnterAt = performance.now();
+      this.se.imeInputSvc.expectKeyEcho('lineBreak');
       void this.se.viewportSyncSvc.enqueueEdit(async () => {
         await this.se.imeInputSvc.handleEnterKey(pane);
       });
@@ -717,7 +718,7 @@ export class EditorKeyboardService {
       }
       event.preventDefault();
       if (!this.se.menusTabsSvc.guardWritable()) return;
-      this.se.lastHandledTabAt = performance.now();
+      this.se.imeInputSvc.expectKeyEcho('tab');
       if (!event.shiftKey && pane === 'primary' && this.se.render.activeNextEditProposal()) {
         void this.se.aiInlineSvc.handleNextEditTab();
         return;

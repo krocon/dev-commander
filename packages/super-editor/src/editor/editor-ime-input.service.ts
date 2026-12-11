@@ -15,6 +15,12 @@ import { sliceInlineCandidatesOnTypedText } from '../inline-completion.helper';
 import { editActiveTabstopMirrored } from '../snippet-session.helper';
 import { SuperEditorHost } from './editor-host.token';
 
+/**
+ * What the browser may still report as an `input` event for a keydown the editor has already
+ * handled: the line break of Enter, the tab character of Tab, or any text (Vim key).
+ */
+export type KeyEcho = 'lineBreak' | 'tab' | 'any';
+
 @Injectable()
 export class EditorImeInputService {
   private se!: SuperEditorHost;
@@ -25,8 +31,45 @@ export class EditorImeInputService {
     readonly text: string;
   } | null = null;
 
+  /**
+   * Echoes of the latest keystroke that have not arrived yet. Browsers dispatch an echo as part of
+   * the keydown (or `compositionend`) that caused it, so event order alone tells an echo from real
+   * input: the next keydown or keyup ends the wait. Elapsed time must not, because the main thread
+   * can stall for any length of time between the two events.
+   */
+  private keyEcho: KeyEcho | null = null;
+  private compositionEcho = '';
+
+  private readonly forgetEchoes = (): void => {
+    this.keyEcho = null;
+    this.compositionEcho = '';
+  };
+
   attach(host: SuperEditorHost): void {
     this.se = host;
+  }
+
+  /** Called for every keydown before it is handled: input from here on belongs to this key. */
+  onKeydownStart(event: KeyboardEvent): void {
+    this.keyEcho = null;
+    // Safari sends the keydown that confirmed a composition (keyCode 229) after `compositionend`.
+    if (event.keyCode !== 229 && !event.isComposing) {
+      this.compositionEcho = '';
+    }
+  }
+
+  /** The current keydown is handled, so its `input` event must not be applied as well. */
+  expectKeyEcho(echo: KeyEcho): void {
+    this.keyEcho = echo;
+    this.forgetEchoesOnKeyup();
+  }
+
+  /**
+   * Listens on the document because focus may move before the key is released, and natively
+   * because a template listener would run change detection on every keyup.
+   */
+  private forgetEchoesOnKeyup(): void {
+    document.addEventListener('keyup', this.forgetEchoes, { capture: true, once: true });
   }
 
   syncTextareaFromFrame(pane: EditorViewId, frame: ViewportFrame, srOverride?: boolean): void {
@@ -145,13 +188,13 @@ export class EditorImeInputService {
 
   onCompositionStart(): void {
     this.se.isComposing.set(true);
+    this.forgetEchoes();
     this.se.aiInlineSvc.clearNextEditProposal();
   }
 
   onCompositionEnd(event: CompositionEvent, pane: EditorViewId = 'primary'): void {
     this.se.isComposing.set(false);
     this.se.lastCompositionEndAt = event.timeStamp;
-    this.se.lastCompositionEndPerfMs = performance.now();
     const el =
       pane === 'secondary'
         ? this.se.secondaryImeInput()?.nativeElement
@@ -161,7 +204,8 @@ export class EditorImeInputService {
     const text =
       event.data ||
       (el ? extractTextareaInputDelta(prevState, el.value, 'insertCompositionText').text : '');
-    this.se.lastCommittedCompositionText = text;
+    this.compositionEcho = text;
+    this.forgetEchoesOnKeyup();
     const curFrame = this.se.pointerSvc.frameForPane(pane);
     if (curFrame) {
       this.syncTextareaFromFrame(pane, curFrame);
@@ -186,37 +230,19 @@ export class EditorImeInputService {
       el.value = '';
     }
     if (inputEv.inputType === 'insertFromPaste') return;
-    if (
-      this.se.vimEnabled() &&
-      this.se.lastVimHandledKeyAt !== null &&
-      performance.now() - this.se.lastVimHandledKeyAt < 80
-    ) {
-      return;
-    }
+    if (this.se.vimEnabled() && this.keyEcho === 'any') return;
     // WKWebView / Safari fires a duplicate `input` event right after `compositionend` with identical data.
-    if (
-      this.se.lastCompositionEndPerfMs !== null &&
-      performance.now() - this.se.lastCompositionEndPerfMs < 60 &&
-      delta.text &&
-      delta.text === this.se.lastCommittedCompositionText
-    ) {
-      this.se.lastCommittedCompositionText = '';
-      return;
+    if (delta.text) {
+      const isCompositionEcho = delta.text === this.compositionEcho;
+      this.compositionEcho = '';
+      if (isCompositionEcho) return;
     }
-    if (
-      delta.text === '\t' &&
-      this.se.lastHandledTabAt !== null &&
-      performance.now() - this.se.lastHandledTabAt < 80
-    ) {
-      return;
-    }
+    // A handled Enter or Tab has at most one echo, and it precedes any other input.
+    const keyEcho = this.keyEcho;
+    this.keyEcho = null;
+    if (keyEcho === 'tab' && delta.text === '\t') return;
     if (delta.kind === 'lineBreak') {
-      if (
-        this.se.lastHandledEnterAt !== null &&
-        performance.now() - this.se.lastHandledEnterAt < 80
-      ) {
-        return;
-      }
+      if (keyEcho === 'lineBreak') return;
       void this.se.viewportSyncSvc.enqueueEdit(async () => {
         await this.handleEnterKey(pane);
       });
