@@ -19,6 +19,8 @@ export class WorkbenchRuntimeState {
   readonly recentSelfSaves = new Map<string, number>();
   readonly dismissedConflictContent = new Map<string, string>();
   externalSyncInFlight = false;
+  /** Paths reported while a disk sync was running; `'all'` asks for every open file. */
+  queuedExternalSync: Set<string> | 'all' | null = null;
   gitStatusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   gitStatusRefreshInFlight = false;
   pendingActiveBufferTextFetch: {

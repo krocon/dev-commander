@@ -756,6 +756,9 @@ export class SuperEditorComponent {
   readonly saveActiveBuffer = this.buffersSvc.saveActiveBuffer.bind(this.buffersSvc);
   readonly saveBufferById = this.buffersSvc.saveBufferById.bind(this.buffersSvc);
   readonly reloadBufferContent = this.buffersSvc.reloadBufferContent.bind(this.buffersSvc);
+  readonly reloadBufferContentIfClean = this.buffersSvc.reloadBufferContentIfClean.bind(
+    this.buffersSvc,
+  );
   readonly getOpenBuffersSnapshot = this.buffersSvc.getOpenBuffersSnapshot.bind(this.buffersSvc);
   readonly getBufferText = this.buffersSvc.getBufferText.bind(this.buffersSvc);
   readonly executeOperation = this.buffersSvc.executeOperation.bind(this.buffersSvc);

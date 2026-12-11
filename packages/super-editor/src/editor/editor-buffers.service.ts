@@ -778,6 +778,23 @@ export class EditorBuffersService {
     return updated;
   }
 
+  /**
+   * Reloads the buffer only if it is still open and has no unsaved changes; resolves to `false`
+   * otherwise. Check and reload form one task of the edit queue, so no keystroke can land
+   * between the two.
+   */
+  async reloadBufferContentIfClean(bufferId: string, diskText: string): Promise<boolean> {
+    let clean = false;
+    await this.se.viewportSyncSvc.enqueueEdit(async () => {
+      const buffers = await this.se.backend.listBuffers();
+      clean = buffers.some((b) => b.id === bufferId && !b.dirty);
+      if (clean) {
+        await this.reloadBufferContent(bufferId, diskText);
+      }
+    });
+    return clean;
+  }
+
   async getOpenBuffersSnapshot(): Promise<readonly BufferSummary[]> {
     return this.se.backend.listBuffers();
   }
