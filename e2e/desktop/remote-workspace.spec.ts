@@ -146,10 +146,14 @@ test.describe('Prompt 026: Real Remote Workspaces (dc-server, Trust, UI, Lossles
       );
       expect(menuClicked.toLowerCase()).toContain('remote');
 
+      // The panel shows its heading first and fills in its content once the recent projects are
+      // loaded, so wait for that content instead of the first text the panel has.
       const panelText = await app.waitFor<string>(
         `
-        const panel = document.querySelector('dc-remote-k8s-panel');
-        return panel ? (panel.textContent || '') : '';
+        const text = document.querySelector('dc-remote-k8s-panel')?.textContent || '';
+        return text.includes('Open Folder on Host...') && text.includes('No recent remote projects yet.')
+          ? text
+          : '';
         `,
         {},
         10_000,
