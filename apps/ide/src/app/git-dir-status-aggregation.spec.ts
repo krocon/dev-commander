@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import {
   FlatTreeRow,
   GitStatusIndex,
+  GitStatusLookup,
   GitWorkingTreeEntry,
   ProjectExplorerActionEvent,
   ProjectExplorerComponent,
@@ -179,6 +180,36 @@ describe('Prompt 031 - directory Git status aggregation', () => {
       explorer.setWorkingTreeFiles(ROOT, []);
       expect(explorer.gitContextFor(`${ROOT}/src/a.ts`).status).toBe('clean');
       expect(explorer.gitContextFor(`${OTHER}/src/a.ts`).status).toBe('untracked');
+    });
+
+    it('does not leak the status of one root onto the same relative path in another root', async () => {
+      const explorer = await setup();
+      // The workbench feeds both the legacy map (relative + absolute keys) and the working tree.
+      explorer.setGitStatuses(
+        new Map([
+          ['README.md', 'modified'],
+          [`${ROOT}/README.md`, 'modified'],
+        ]),
+      );
+      explorer.setWorkingTreeFiles(ROOT, [modified('README.md')]);
+      expect(rowFor(explorer, 'README.md').gitStatus).toBe('modified');
+
+      const lookup = (path: string) => explorer.gitContextFor(path).status;
+      expect(lookup(`${ROOT}/README.md`)).toBe('modified');
+      expect(lookup('/workspace/second-project/README.md')).toBe('clean');
+      // Tree rows of an attached second project carry the same relative path.
+      const rows = new GitStatusLookup(
+        new Map([[ROOT, GitStatusIndex.fromEntries([modified('README.md')])]]),
+        explorer.gitStatuses(),
+      );
+      const node = (path: string) => ({
+        path,
+        relativePath: 'README.md',
+        isIgnored: false,
+        isExcluded: false,
+      });
+      expect(rows.statusFor(node(`${ROOT}/README.md`))).toBe('modified');
+      expect(rows.statusFor(node('/workspace/second-project/README.md'))).toBe('clean');
     });
 
     it('still aggregates statuses that arrive through the legacy status map', async () => {

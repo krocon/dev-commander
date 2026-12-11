@@ -186,7 +186,11 @@ export class GitStatusLookup {
         return { ...CLEAN_SUMMARY, status: 'untracked', hasUntrackedChanges: true };
       }
     }
-    return this.legacySummary(relativePath ? [path, relativePath] : [path]);
+    // Relative keys of the legacy map belong to one (unknown) root. They are only consulted
+    // while no working tree is known at all, so they cannot color another root's rows.
+    return this.legacySummary(
+      relativePath && this.trees.size === 0 ? [path, relativePath] : [path],
+    );
   }
 
   /** Status shown on a tree row (file or folder). */
