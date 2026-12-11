@@ -12,6 +12,7 @@ import { PendingCreateIgnoreFile, basenameOf } from './workbench-helpers';
 @Injectable({ providedIn: 'root' })
 export class WorkbenchProjectFilesService {
   private wb!: WorkbenchHost;
+  private externalSync: Promise<void> | null = null;
 
   attach(host: WorkbenchHost): void {
     this.wb = host;
@@ -176,76 +177,112 @@ export class WorkbenchProjectFilesService {
     }
   }
 
-  async syncOpenFilesWithDisk(changedPaths?: readonly string[]): Promise<void> {
-    if (this.wb.runtime.externalSyncInFlight) {
+  /**
+   * Brings the open files in line with the disk. A request that arrives while a sync is running
+   * is queued, and its promise resolves only after the queued files were checked as well.
+   */
+  syncOpenFilesWithDisk(changedPaths?: readonly string[]): Promise<void> {
+    this.queueExternalSync(changedPaths);
+    if (!this.wb.runtime.externalSyncInFlight || !this.externalSync) {
+      this.externalSync = this.drainExternalSyncQueue();
+    }
+    return this.externalSync;
+  }
+
+  private queueExternalSync(changedPaths?: readonly string[]): void {
+    const queued = this.wb.runtime.queuedExternalSync;
+    if (queued === 'all' || !changedPaths || changedPaths.length === 0) {
+      this.wb.runtime.queuedExternalSync = 'all';
       return;
     }
+    const paths = changedPaths.map((p) => p.replace(/\\/g, '/'));
+    this.wb.runtime.queuedExternalSync = new Set([...(queued ?? []), ...paths]);
+  }
+
+  private async drainExternalSyncQueue(): Promise<void> {
+    const runtime = this.wb.runtime;
+    const errors: unknown[] = [];
+    runtime.externalSyncInFlight = true;
+    try {
+      while (runtime.queuedExternalSync !== null) {
+        const requested = runtime.queuedExternalSync;
+        runtime.queuedExternalSync = null;
+        try {
+          await this.syncRequestedFilesWithDisk(requested);
+        } catch (err: unknown) {
+          errors.push(err); // Must not keep the requests queued behind it from being served.
+        }
+      }
+    } finally {
+      runtime.externalSyncInFlight = false;
+    }
+    if (errors.length > 0) {
+      throw errors[0];
+    }
+  }
+
+  private async syncRequestedFilesWithDisk(requested: ReadonlySet<string> | 'all'): Promise<void> {
     const editor = this.wb.editorRef();
     if (!editor) {
       return;
     }
-    this.wb.runtime.externalSyncInFlight = true;
-    try {
-      const openBuffers = await editor.getOpenBuffersSnapshot();
-      const filterSet =
-        changedPaths && changedPaths.length > 0
-          ? new Set(changedPaths.map((p) => p.replace(/\\/g, '/')))
-          : null;
-      const now = Date.now();
+    const openBuffers = await editor.getOpenBuffersSnapshot();
+    const now = Date.now();
 
-      for (const buf of openBuffers) {
-        if (!buf.path || buf.largeFileProfile?.disableFullTextSync) {
-          continue;
-        }
-        const normPath = buf.path.replace(/\\/g, '/');
-        if (filterSet && !filterSet.has(normPath)) {
-          continue;
-        }
-        const lastSelfSave = this.wb.runtime.recentSelfSaves.get(normPath);
-        if (lastSelfSave !== undefined && now - lastSelfSave < 1200) {
-          continue;
-        }
+    for (const buf of openBuffers) {
+      if (!buf.path || buf.largeFileProfile?.disableFullTextSync) {
+        continue;
+      }
+      const normPath = buf.path.replace(/\\/g, '/');
+      if (requested !== 'all' && !requested.has(normPath)) {
+        continue;
+      }
+      const lastSelfSave = this.wb.runtime.recentSelfSaves.get(normPath);
+      if (lastSelfSave !== undefined && now - lastSelfSave < 1200) {
+        continue;
+      }
 
-        const diskContent = await this.readDiskContentForWatch(buf.path, normPath);
-        if (diskContent === null) {
+      const diskContent = await this.readDiskContentForWatch(buf.path, normPath);
+      if (diskContent === null) {
+        continue;
+      }
+
+      const currentText = await editor.getBufferText(buf.id);
+      const normalizedDisk = diskContent.replace(/\r\n/g, '\n');
+      const normalizedCurrent = currentText.replace(/\r\n/g, '\n');
+      if (normalizedDisk === normalizedCurrent) {
+        continue;
+      }
+
+      if (!buf.dirty) {
+        if (!(await editor.reloadBufferContentIfClean(buf.id, diskContent))) {
+          // Edited since the snapshot was taken: look again, now as a file with unsaved changes.
+          this.queueExternalSync([buf.path]);
           continue;
         }
-
-        const currentText = await editor.getBufferText(buf.id);
-        const normalizedDisk = diskContent.replace(/\r\n/g, '\n');
-        const normalizedCurrent = currentText.replace(/\r\n/g, '\n');
-        if (normalizedDisk === normalizedCurrent) {
+        if (this.wb.activeEditorBuffer()?.id === buf.id) {
+          this.wb.activeBufferText.set(diskContent);
+        }
+        this.wb.runtime.dismissedConflictContent.delete(normPath);
+        this.wb.lastRunMessage.set(`Reloaded ${buf.title} from disk`);
+        this.wb.toastService.show(`Reloaded ${buf.title} from disk`, {
+          detail: buf.path,
+          severity: 'info',
+        });
+      } else {
+        if (this.wb.runtime.dismissedConflictContent.get(normPath) === normalizedDisk) {
           continue;
         }
-
-        if (!buf.dirty) {
-          await editor.reloadBufferContent(buf.id, diskContent);
-          if (this.wb.activeEditorBuffer()?.id === buf.id) {
-            this.wb.activeBufferText.set(diskContent);
-          }
-          this.wb.runtime.dismissedConflictContent.delete(normPath);
-          this.wb.lastRunMessage.set(`Reloaded ${buf.title} from disk`);
-          this.wb.toastService.show(`Reloaded ${buf.title} from disk`, {
-            detail: buf.path,
-            severity: 'info',
+        const existingConflict = this.wb.externalFileConflict();
+        if (!existingConflict || existingConflict.bufferId === buf.id) {
+          this.wb.externalFileConflict.set({
+            bufferId: buf.id,
+            title: buf.title,
+            path: buf.path,
+            diskContent,
           });
-        } else {
-          if (this.wb.runtime.dismissedConflictContent.get(normPath) === normalizedDisk) {
-            continue;
-          }
-          const existingConflict = this.wb.externalFileConflict();
-          if (!existingConflict || existingConflict.bufferId === buf.id) {
-            this.wb.externalFileConflict.set({
-              bufferId: buf.id,
-              title: buf.title,
-              path: buf.path,
-              diskContent,
-            });
-          }
         }
       }
-    } finally {
-      this.wb.runtime.externalSyncInFlight = false;
     }
   }
 
