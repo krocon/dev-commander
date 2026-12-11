@@ -22,7 +22,9 @@ export interface TempFixtureWorkspace {
 export function createTempFixtureWorkspace(prefix = 'dc-desktop-e2e-'): TempFixtureWorkspace {
   const rawDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   // Resolve OS symlinks (e.g. macOS `/var` -> `/private/var`) so paths match Rust canonicalize().
-  const rootDir = fs.realpathSync(rawDir);
+  // The native variant also expands Windows 8.3 short names: `os.tmpdir()` on hosted runners is
+  // `C:\\Users\\RUNNER~1\\...`, which Rust reports as `C:\\Users\\runneradmin\\...`.
+  const rootDir = fs.realpathSync.native(rawDir);
 
   fs.cpSync(TEMPLATE_DIR, rootDir, { recursive: true });
 

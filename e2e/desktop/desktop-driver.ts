@@ -492,9 +492,10 @@ async function waitForWorkbenchBoot(session: DesktopAppSession): Promise<void> {
  */
 export async function launchDesktopApp(opts: LaunchDesktopAppOptions): Promise<DesktopAppSession> {
   const binaryPath = resolveDesktopDebugBinary();
+  // Native realpath: resolves symlinks and expands Windows 8.3 short names (`RUNNER~1`).
   const configDir = opts.configDir
-    ? fs.realpathSync(opts.configDir)
-    : fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-e2e-cfg-')));
+    ? fs.realpathSync.native(opts.configDir)
+    : fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-e2e-cfg-')));
   if (opts.initialConfigFiles) {
     for (const [relName, content] of Object.entries(opts.initialConfigFiles)) {
       const target = path.join(configDir, relName);

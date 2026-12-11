@@ -202,7 +202,62 @@ pub fn build_ide_window<R: Runtime, M: Manager<R>>(
         Some(configuration) => builder.with_webview_configuration(configuration),
         None => builder,
     };
+    #[cfg(all(windows, debug_assertions, feature = "desktop-e2e"))]
+    let builder = apply_webdriver_session_env(builder);
     builder.build()
+}
+
+/// Hands the WebDriver session parameters of `msedgedriver` on to the WebView2 of an IDE window
+/// (debug-only `desktop-e2e` build on Windows; see [`webdriver_session`]).
+#[cfg(all(windows, debug_assertions, feature = "desktop-e2e"))]
+fn apply_webdriver_session_env<'a, R: Runtime, M: Manager<R>>(
+    mut builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    let driver_args = std::env::var(webdriver_session::ENV_BROWSER_ARGS).ok();
+    if let Some(args) = webdriver_session::merged_browser_args(driver_args.as_deref()) {
+        builder = builder.additional_browser_args(&args);
+    }
+    if let Some(dir) =
+        std::env::var_os(webdriver_session::ENV_USER_DATA_FOLDER).filter(|dir| !dir.is_empty())
+    {
+        builder = builder.data_directory(std::path::PathBuf::from(dir));
+    }
+    builder
+}
+
+/// WebDriver session hand-off for the debug-only `desktop-e2e` build on Windows.
+///
+/// `msedgedriver` (driven by `tauri-driver`) passes the DevTools port and the profile folder to
+/// the WebView2 of the app it launches through the `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and
+/// `WEBVIEW2_USER_DATA_FOLDER` environment variables. wry always creates the WebView2
+/// environment with explicit browser arguments and a data directory of its own. On current
+/// WebView2 runtimes (133 and later, as shipped on the `windows-2025` hosted runners) the
+/// explicit values win, the DevTools port never opens and session creation ends after 60 s with
+/// `session not created: DevToolsActivePort file doesn't exist` (actions/runner-images#14738).
+///
+/// Forwarding the driver's values into the window builder restores the hand-off. Outside a
+/// WebDriver session neither variable is set and every window is built exactly as before; the
+/// code is compiled out of standard and release builds together with the rest of the harness.
+#[cfg(any(all(windows, debug_assertions, feature = "desktop-e2e"), test))]
+mod webdriver_session {
+    #[cfg(all(windows, debug_assertions, feature = "desktop-e2e"))]
+    pub(super) const ENV_BROWSER_ARGS: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+    #[cfg(all(windows, debug_assertions, feature = "desktop-e2e"))]
+    pub(super) const ENV_USER_DATA_FOLDER: &str = "WEBVIEW2_USER_DATA_FOLDER";
+
+    /// wry's default WebView2 browser arguments (`wry::webview2`, `create_environment`).
+    /// Explicit arguments replace them wholesale, so they are repeated in front of the
+    /// driver's arguments.
+    pub(super) const WRY_DEFAULT_BROWSER_ARGS: &str =
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+
+    /// Browser arguments for a window inside a WebDriver session: wry's defaults followed by
+    /// the driver's arguments. `None` when the driver passed nothing, which keeps wry's own
+    /// default handling untouched.
+    pub(super) fn merged_browser_args(driver_args: Option<&str>) -> Option<String> {
+        let driver_args = driver_args.map(str::trim).filter(|args| !args.is_empty())?;
+        Some(format!("{WRY_DEFAULT_BROWSER_ARGS} {driver_args}"))
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -343,5 +398,24 @@ mod tests {
         assert!(main.contains(&"http://127.0.0.1:41737".to_string()));
         assert!(!main.contains(&"http://127.0.0.1:51234".to_string()));
         assert!(!main.iter().any(|s| s.contains('*')));
+    }
+
+    #[test]
+    fn webdriver_browser_args_keep_the_wry_defaults_in_front_of_the_driver_arguments() {
+        use webdriver_session::{WRY_DEFAULT_BROWSER_ARGS, merged_browser_args};
+
+        // Outside a WebDriver session nothing is overridden, so wry applies its own defaults.
+        assert_eq!(merged_browser_args(None), None);
+        assert_eq!(merged_browser_args(Some("   ")), None);
+
+        let merged = merged_browser_args(Some("  --remote-debugging-port=0 --enable-automation "))
+            .expect("driver arguments present");
+        assert_eq!(
+            merged,
+            format!("{WRY_DEFAULT_BROWSER_ARGS} --remote-debugging-port=0 --enable-automation")
+        );
+        assert!(
+            merged.starts_with("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection ")
+        );
     }
 }

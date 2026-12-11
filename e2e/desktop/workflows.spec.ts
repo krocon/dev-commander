@@ -1022,15 +1022,13 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
       );
       const tsSourcePath = path.join(fixture.rootDir, 'src/debug-ts-target.ts');
       const distDir = path.join(fixture.rootDir, 'dist');
-      const tscBin = path.join(
-        REPO_ROOT,
-        'node_modules',
-        '.bin',
-        process.platform === 'win32' ? 'tsc.cmd' : 'tsc',
-      );
+      // Run the compiler's JS entry with the current Node binary: Node refuses to spawn `.cmd`
+      // shims without a shell (`spawnSync tsc.cmd EINVAL` on Windows).
+      const tscEntry = path.join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
       execFileSync(
-        tscBin,
+        process.execPath,
         [
+          tscEntry,
           '--ignoreConfig',
           tsSourcePath,
           '--outDir',
