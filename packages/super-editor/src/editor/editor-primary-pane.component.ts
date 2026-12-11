@@ -81,11 +81,13 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
           }
 
           @if (se.crossFileNextEditProposal(); as cfProp) {
-            <dc-editor-next-edit-banner
-              [proposal]="cfProp"
-              (jumpRequested)="se.handleNextEditTab()"
-              (dismissRequested)="se.clearNextEditProposal()"
-            />
+            @defer (when se.crossFileNextEditProposal() !== null) {
+              <dc-editor-next-edit-banner
+                [proposal]="cfProp"
+                (jumpRequested)="se.handleNextEditTab()"
+                (dismissRequested)="se.clearNextEditProposal()"
+              />
+            }
           }
 
           @for (line of se.primaryLines(); track line.lineNumber) {
@@ -458,28 +460,30 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
               @if (
                 ieAnchor.bufferId === se.activeBufferId() && ieAnchor.endLine === line.lineNumber
               ) {
-                <dc-editor-inline-edit-zone
-                  #inlineEditZone
-                  [anchor]="ieAnchor"
-                  [originalCode]="se.inlineEditOriginalCode()"
-                  [proposedCode]="se.inlineEditProposedCode()"
-                  [hunks]="se.inlineEditHunks()"
-                  [streaming]="se.inlineEditStreaming()"
-                  [errorMessage]="se.inlineEditError()"
-                  [activeRulesCount]="se.inlineEditActiveRulesCount()"
-                  [modelLabel]="se.inlineEditModelLabel()"
-                  [enclosingNodeKind]="se.inlineEditEnclosingBlock()?.nodeKind ?? null"
-                  [hasEnclosingBlockOption]="se.inlineEditEnclosingBlock() !== null"
-                  [mentionOptions]="se.inlineEditMentionOptions()"
-                  (submitted)="se.onInlineEditSubmitted($event)"
-                  (scopeModeChanged)="se.onInlineEditScopeModeChanged($event)"
-                  (hunkDecision)="se.onInlineEditHunkDecision($event)"
-                  (mentionQueryChanged)="se.inlineEditMentionQueryChanged.emit($event)"
-                  (mentionRequested)="se.inlineEditMentionRequested.emit($event)"
-                  (applied)="se.onInlineEditApplied($event)"
-                  (stopRequested)="se.inlineEditStopRequested.emit()"
-                  (closed)="se.closeInlineEdit()"
-                />
+                @defer (when se.inlineEditAnchor() !== null) {
+                  <dc-editor-inline-edit-zone
+                    #inlineEditZone
+                    [anchor]="ieAnchor"
+                    [originalCode]="se.inlineEditOriginalCode()"
+                    [proposedCode]="se.inlineEditProposedCode()"
+                    [hunks]="se.inlineEditHunks()"
+                    [streaming]="se.inlineEditStreaming()"
+                    [errorMessage]="se.inlineEditError()"
+                    [activeRulesCount]="se.inlineEditActiveRulesCount()"
+                    [modelLabel]="se.inlineEditModelLabel()"
+                    [enclosingNodeKind]="se.inlineEditEnclosingBlock()?.nodeKind ?? null"
+                    [hasEnclosingBlockOption]="se.inlineEditEnclosingBlock() !== null"
+                    [mentionOptions]="se.inlineEditMentionOptions()"
+                    (submitted)="se.onInlineEditSubmitted($event)"
+                    (scopeModeChanged)="se.onInlineEditScopeModeChanged($event)"
+                    (hunkDecision)="se.onInlineEditHunkDecision($event)"
+                    (mentionQueryChanged)="se.inlineEditMentionQueryChanged.emit($event)"
+                    (mentionRequested)="se.inlineEditMentionRequested.emit($event)"
+                    (applied)="se.onInlineEditApplied($event)"
+                    (stopRequested)="se.inlineEditStopRequested.emit()"
+                    (closed)="se.closeInlineEdit()"
+                  />
+                }
               }
             }
           }
