@@ -220,3 +220,125 @@ fn remote_git_ops_preserve_ssh_while_local_ops_disable_ssh_and_gpg_hooks() {
     let signed_commit = build_hardened_git_args(&["commit", "-S", "-m", "signed"]);
     assert!(!signed_commit.iter().any(|a| a == "gpg.program=false"));
 }
+
+// ---------------------------------------------------------------------------
+// Prompt 031: multi-path staging, safe rollback and directory history
+// ---------------------------------------------------------------------------
+
+fn init_repo_with_commit() -> (tempfile::TempDir, GitRepo) {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let repo = GitRepo::init(dir.path()).expect("init repo");
+    repo.run_git(&["config", "user.name", "Tester"])
+        .expect("name");
+    repo.run_git(&["config", "user.email", "tester@example.com"])
+        .expect("email");
+    repo.run_git(&["config", "commit.gpgsign", "false"])
+        .expect("gpgsign");
+    write_file(dir.path(), "README.md", "hello\n");
+    repo.stage_file("README.md").expect("stage readme");
+    repo.commit("initial", false).expect("commit readme");
+    (dir, repo)
+}
+
+fn write_file(root: &Path, rel: &str, content: &str) {
+    let target = root.join(rel);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).expect("mkdir");
+    }
+    std::fs::write(target, content).expect("write");
+}
+
+fn paths(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
+}
+
+fn status_of(repo: &GitRepo, path: &str) -> Option<WorkingTreeFile> {
+    repo.status()
+        .expect("status")
+        .files
+        .into_iter()
+        .find(|f| f.path == path)
+}
+
+#[test]
+fn stage_paths_stages_single_file_directory_and_repo_root() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "a.txt", "a\n");
+    write_file(dir.path(), "site/index.html", "<html></html>\n");
+    write_file(dir.path(), "site/css/app.css", "body {}\n");
+    write_file(dir.path(), "other/x.txt", "x\n");
+
+    assert_eq!(repo.stage_paths(&paths(&["a.txt"])).expect("stage file"), 1);
+    assert!(status_of(&repo, "a.txt").expect("a.txt").staged);
+
+    assert_eq!(repo.stage_paths(&paths(&["site/"])).expect("stage dir"), 2);
+    assert!(status_of(&repo, "site/index.html").expect("index").staged);
+    assert!(status_of(&repo, "site/css/app.css").expect("css").staged);
+    assert_eq!(
+        status_of(&repo, "other/x.txt").expect("other").status,
+        FileStatusKind::Untracked
+    );
+
+    assert_eq!(repo.stage_paths(&paths(&["."])).expect("stage root"), 1);
+    let status = repo.status().expect("status");
+    assert_eq!(status.files.len(), 4);
+    assert!(status.files.iter().all(|f| f.staged && !f.unstaged));
+}
+
+#[test]
+fn unstage_paths_handles_head_and_unborn_head() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "site/index.html", "<html></html>\n");
+    write_file(dir.path(), "site/app.js", "void 0;\n");
+    repo.stage_paths(&paths(&["site"])).expect("stage dir");
+    repo.unstage_paths(&paths(&["site"])).expect("unstage dir");
+    for file in ["site/index.html", "site/app.js"] {
+        let entry = status_of(&repo, file).expect("still reported");
+        assert_eq!(entry.status, FileStatusKind::Untracked);
+        assert!(!entry.staged);
+    }
+
+    let unborn_dir = tempfile::TempDir::new().expect("tempdir");
+    let unborn = GitRepo::init(unborn_dir.path()).expect("init unborn");
+    write_file(unborn_dir.path(), "site/index.html", "<html></html>\n");
+    write_file(unborn_dir.path(), "site/app.js", "void 0;\n");
+    unborn.stage_paths(&paths(&["site"])).expect("stage unborn");
+    assert!(status_of(&unborn, "site/app.js").expect("staged").staged);
+    unborn
+        .unstage_paths(&paths(&["site"]))
+        .expect("unstage unborn");
+    for file in ["site/index.html", "site/app.js"] {
+        assert_eq!(
+            status_of(&unborn, file).expect("still reported").status,
+            FileStatusKind::Untracked
+        );
+        assert!(unborn_dir.path().join(file).exists());
+    }
+}
+
+#[test]
+fn path_ops_reject_traversal_and_absolute_paths() {
+    let (_dir, repo) = init_repo_with_commit();
+    let cases: [&[&str]; 6] = [
+        &["../outside"],
+        &["site/../../outside"],
+        &["/etc/passwd"],
+        &[":/"],
+        &["ok.txt", "   "],
+        &[],
+    ];
+    for case in cases {
+        let err = repo
+            .stage_paths(&paths(case))
+            .expect_err("stage must reject unsafe pathspec");
+        assert_eq!(err.code, DcErrorCode::InvalidPath, "stage {case:?}");
+        let err = repo
+            .unstage_paths(&paths(case))
+            .expect_err("unstage must reject unsafe pathspec");
+        assert_eq!(err.code, DcErrorCode::InvalidPath, "unstage {case:?}");
+    }
+    let err = repo
+        .stage_paths(&paths(&["C:\\Windows\\system.ini"]))
+        .expect_err("drive prefix rejected");
+    assert_eq!(err.code, DcErrorCode::InvalidPath);
+}

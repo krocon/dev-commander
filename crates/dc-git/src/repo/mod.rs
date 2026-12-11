@@ -3,6 +3,7 @@
 mod branches_remotes;
 mod log_history;
 mod parsers;
+mod path_ops;
 mod staging_worktree;
 #[cfg(test)]
 mod tests;
