@@ -69,7 +69,7 @@
     { badge: 'dc-editor-core', key: 'callout0', box: { left: '22.3%', top: '12.0%', width: '73.2%', height: '56.0%' } },
     { badge: 'dc-ai · dc-acp', key: 'callout1', box: { left: '75.5%', top: '8.2%', width: '21.0%', height: '86.5%' } },
     { badge: '24+ WCAG-AA', key: 'callout2', box: { left: '1.0%', top: '3.2%', width: '98.0%', height: '92.5%' } },
-    { badge: 'dc-git · Metro', key: 'callout3', box: { left: '3.8%', top: '70.5%', width: '92.5%', height: '26.5%' } },
+    { badge: 'dc-git · Metro', key: 'callout3', box: { left: '3.8%', top: '47.1%', width: '92.5%', height: '49.9%' } },
   ];
 
   const shots = [...document.querySelectorAll('.ide-shot')];
