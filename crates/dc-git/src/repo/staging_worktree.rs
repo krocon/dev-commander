@@ -1,35 +1,22 @@
 use super::*;
 
 impl GitRepo {
-    /// Discards uncommitted working-tree changes for `path` (or removes an untracked file safely).
+    /// Discards uncommitted changes for `path`. An untracked file or folder is removed file by
+    /// file; tracked content is restored through [`Self::rollback_paths`] without deleting
+    /// anything that is not under version control.
     pub fn rollback_file(&self, path: &str) -> DcResult<()> {
         validate_path_arg(path)?;
-        let normalized = path.trim().replace('\\', "/");
-        let is_tracked = self
-            .run_git_raw(&["ls-files", "--error-unmatch", "--", &normalized])?
-            .success;
-        if is_tracked {
-            let has_head = self
-                .run_git_raw(&["rev-parse", "--verify", "HEAD"])?
-                .success;
-            if has_head {
-                self.run_git(&["checkout", "HEAD", "--", &normalized])?;
-            } else {
-                self.run_git(&["checkout", "--", &normalized])?;
-            }
-            return Ok(());
-        }
-
-        // Untracked file: remove only inside confined repository root.
-        let abs = resolve_confined_relative_path(&self.root, Path::new(&normalized))?;
-        if abs.exists() {
-            let meta = std::fs::symlink_metadata(&abs).map_err(|e| DcError::from_io(e, &abs))?;
-            if meta.file_type().is_dir() {
-                std::fs::remove_dir_all(&abs).map_err(|e| DcError::from_io(e, &abs))?;
-            } else {
-                std::fs::remove_file(&abs).map_err(|e| DcError::from_io(e, &abs))?;
-            }
-        }
+        let spec = [path.to_string()];
+        let normalized = path_ops::normalize_pathspecs(&spec)?;
+        let status = self.status()?;
+        let mut affected = status
+            .files
+            .iter()
+            .filter(|file| path_ops::path_matches_spec(&file.path, &normalized[0]))
+            .peekable();
+        let only_untracked = affected.peek().is_some()
+            && affected.all(|file| file.status == FileStatusKind::Untracked);
+        self.rollback_paths(&spec, only_untracked)?;
         Ok(())
     }
 

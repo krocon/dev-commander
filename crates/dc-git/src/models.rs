@@ -172,6 +172,18 @@ pub struct MergeBranchResult {
     pub output: String,
 }
 
+/// Outcome of [`crate::GitRepo::rollback_paths`], listing every file that was touched.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackResult {
+    /// Files restored from `HEAD` in index and working tree.
+    pub reverted_files: Vec<String>,
+    /// Files removed from the index because they are not part of `HEAD`.
+    pub unstaged_files: Vec<String>,
+    /// Working copies deleted because the caller opted in to deleting untracked files.
+    pub deleted_untracked: Vec<String>,
+}
+
 /// Metadata for a Git worktree returned by `git worktree list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]

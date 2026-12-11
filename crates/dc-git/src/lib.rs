@@ -25,8 +25,8 @@ pub use graph::{GRAPH_COLOR_PALETTE_SIZE, assign_commit_lanes, build_commit_grap
 pub use models::{
     BlameLine, BranchKind, BranchRef, BranchTreeNode, ChangedFileEntry, CommitDetail, CommitEntry,
     CommitFilter, CommitGraphRow, FileStatusKind, GitStatusSummary, GraphEdge, GutterDiffHunk,
-    GutterDiffHunkKind, MergeBranchResult, PrMergeStrategy, RemoteInfo, ResetMode, StashEntry,
-    WorkingTreeFile, WorktreeInfo,
+    GutterDiffHunkKind, MergeBranchResult, PrMergeStrategy, RemoteInfo, ResetMode, RollbackResult,
+    StashEntry, WorkingTreeFile, WorktreeInfo,
 };
 pub use pr::{
     CiCheckStatus, CreatePullRequestRequest, CreatePullRequestResult, PullRequestComment,

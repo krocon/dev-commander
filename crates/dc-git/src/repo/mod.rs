@@ -24,8 +24,8 @@ use crate::graph::build_commit_graph_rows;
 use crate::models::{
     BlameLine, BranchKind, BranchRef, BranchTreeNode, ChangedFileEntry, CommitDetail, CommitEntry,
     CommitFilter, CommitGraphRow, FileStatusKind, GitStatusSummary, GutterDiffHunk,
-    GutterDiffHunkKind, MergeBranchResult, RemoteInfo, ResetMode, StashEntry, WorkingTreeFile,
-    WorktreeInfo,
+    GutterDiffHunkKind, MergeBranchResult, RemoteInfo, ResetMode, RollbackResult, StashEntry,
+    WorkingTreeFile, WorktreeInfo,
 };
 
 const FIELD_SEP: char = '\x1f';

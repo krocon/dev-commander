@@ -113,3 +113,124 @@ impl GitRepo {
         Ok(())
     }
 }
+
+/// Maximum number of file arguments passed to a single `git` invocation.
+const PATH_BATCH: usize = 200;
+
+impl GitRepo {
+    /// Discards local changes below `paths` (files, directories or `.`).
+    ///
+    /// - Files that exist in `HEAD` are restored in index and working tree.
+    /// - Files that are staged but not part of `HEAD` are removed from the index; their working
+    ///   copy is deleted only when `delete_untracked` is true.
+    /// - Untracked files are deleted only when `delete_untracked` is true. Directories are never
+    ///   removed recursively; only folders left empty by those deletions are cleaned up.
+    pub fn rollback_paths(
+        &self,
+        paths: &[String],
+        delete_untracked: bool,
+    ) -> DcResult<RollbackResult> {
+        let specs = normalize_pathspecs(paths)?;
+        let affected: Vec<WorkingTreeFile> = self
+            .status()?
+            .files
+            .into_iter()
+            .filter(|file| matches_any_spec(&file.path, &specs))
+            .collect();
+        let head_paths = self.head_paths_for(&specs, &affected)?;
+
+        let mut result = RollbackResult::default();
+        let mut delete_candidates: Vec<String> = Vec::new();
+        for file in &affected {
+            if let Some(old) = file.old_path.as_deref()
+                && head_paths.contains(old)
+                && !result.reverted_files.iter().any(|p| p == old)
+            {
+                result.reverted_files.push(old.to_string());
+            }
+            if head_paths.contains(file.path.as_str()) {
+                result.reverted_files.push(file.path.clone());
+            } else if file.status == FileStatusKind::Untracked {
+                if delete_untracked {
+                    delete_candidates.push(file.path.clone());
+                }
+            } else {
+                result.unstaged_files.push(file.path.clone());
+                if delete_untracked {
+                    delete_candidates.push(file.path.clone());
+                }
+            }
+        }
+
+        for chunk in result.unstaged_files.chunks(PATH_BATCH) {
+            let mut args = vec!["rm", "--cached", "-f", "-q", "--"];
+            args.extend(chunk.iter().map(String::as_str));
+            self.run_git(&args)?;
+        }
+        for chunk in result.reverted_files.chunks(PATH_BATCH) {
+            let mut args = vec!["checkout", "HEAD", "--"];
+            args.extend(chunk.iter().map(String::as_str));
+            self.run_git(&args)?;
+        }
+        for rel in delete_candidates {
+            if self.delete_working_copy(&rel)? {
+                result.deleted_untracked.push(rel);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Returns the subset of `HEAD` paths below `specs` plus the rename sources of `affected`.
+    fn head_paths_for(
+        &self,
+        specs: &[String],
+        affected: &[WorkingTreeFile],
+    ) -> DcResult<std::collections::HashSet<String>> {
+        let mut head_paths = std::collections::HashSet::new();
+        if !self.has_head()? {
+            return Ok(head_paths);
+        }
+        let mut args = vec!["ls-tree", "-r", "--name-only", "-z", "HEAD"];
+        if !specs.iter().any(|spec| spec == ".") {
+            args.push("--");
+            args.extend(specs.iter().map(String::as_str));
+            args.extend(affected.iter().filter_map(|f| f.old_path.as_deref()));
+        }
+        let out = self.run_git_bytes(&args)?;
+        for raw in out.split(|b| *b == 0).filter(|raw| !raw.is_empty()) {
+            head_paths.insert(String::from_utf8_lossy(raw).into_owned());
+        }
+        Ok(head_paths)
+    }
+
+    /// Deletes one working-tree file (never a directory, never through a symlink) and removes
+    /// parent folders that became empty. Returns false when nothing was deleted.
+    fn delete_working_copy(&self, rel: &str) -> DcResult<bool> {
+        let rel_path = Path::new(rel);
+        let Some(file_name) = rel_path.file_name() else {
+            return Ok(false);
+        };
+        let parent_rel = rel_path.parent().filter(|p| !p.as_os_str().is_empty());
+        let parent_abs = match parent_rel {
+            Some(parent) => resolve_confined_relative_path(&self.root, parent)?,
+            None => self.root.clone(),
+        };
+        let target = parent_abs.join(file_name);
+        let Ok(meta) = std::fs::symlink_metadata(&target) else {
+            return Ok(false);
+        };
+        if meta.file_type().is_dir() {
+            return Ok(false);
+        }
+        std::fs::remove_file(&target).map_err(|e| DcError::from_io(e, &target))?;
+
+        let mut current = parent_rel;
+        while let Some(dir) = current {
+            if std::fs::remove_dir(self.root.join(dir)).is_err() {
+                break;
+            }
+            current = dir.parent().filter(|p| !p.as_os_str().is_empty());
+        }
+        Ok(true)
+    }
+}

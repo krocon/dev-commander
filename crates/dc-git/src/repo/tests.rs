@@ -342,3 +342,213 @@ fn path_ops_reject_traversal_and_absolute_paths() {
         .expect_err("drive prefix rejected");
     assert_eq!(err.code, DcErrorCode::InvalidPath);
 }
+
+#[test]
+fn rollback_paths_restores_modified_tracked_file() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "README.md", "dirty\n");
+
+    let result = repo
+        .rollback_paths(&paths(&["README.md"]), false)
+        .expect("rollback tracked");
+
+    assert_eq!(result.reverted_files, paths(&["README.md"]));
+    assert!(result.unstaged_files.is_empty());
+    assert!(result.deleted_untracked.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("README.md")).expect("read"),
+        "hello\n"
+    );
+    assert!(repo.status().expect("status").files.is_empty());
+}
+
+#[test]
+fn rollback_paths_unstages_newly_added_file_without_head_entry() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "new.txt", "new\n");
+    repo.stage_file("new.txt").expect("stage new");
+    // A further unstaged edit on top of the staged content must not block the rollback.
+    write_file(dir.path(), "new.txt", "new and edited\n");
+
+    let kept = repo
+        .rollback_paths(&paths(&["new.txt"]), false)
+        .expect("rollback added file");
+    assert_eq!(kept.unstaged_files, paths(&["new.txt"]));
+    assert!(kept.reverted_files.is_empty());
+    assert!(kept.deleted_untracked.is_empty());
+    assert!(dir.path().join("new.txt").exists());
+    assert_eq!(
+        status_of(&repo, "new.txt").expect("reported").status,
+        FileStatusKind::Untracked
+    );
+
+    repo.stage_file("new.txt").expect("stage again");
+    let removed = repo
+        .rollback_paths(&paths(&["new.txt"]), true)
+        .expect("rollback added file with delete");
+    assert_eq!(removed.unstaged_files, paths(&["new.txt"]));
+    assert_eq!(removed.deleted_untracked, paths(&["new.txt"]));
+    assert!(!dir.path().join("new.txt").exists());
+    assert!(repo.status().expect("status").files.is_empty());
+}
+
+#[test]
+fn rollback_paths_mixed_directory_keeps_untracked_unless_opted_in() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "site/index.html", "<html>v1</html>\n");
+    repo.stage_paths(&paths(&["site"])).expect("stage site");
+    repo.commit("add site", false).expect("commit site");
+
+    write_file(dir.path(), "site/index.html", "<html>dirty</html>\n");
+    write_file(dir.path(), "site/notes.txt", "keep me\n");
+    write_file(dir.path(), "site/tmp/x.log", "log\n");
+    write_file(dir.path(), "site2/other.txt", "not in scope\n");
+
+    let safe = repo
+        .rollback_paths(&paths(&["site"]), false)
+        .expect("rollback without deleting untracked");
+    assert_eq!(safe.reverted_files, paths(&["site/index.html"]));
+    assert!(safe.deleted_untracked.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("site/index.html")).expect("read"),
+        "<html>v1</html>\n"
+    );
+    assert!(dir.path().join("site/notes.txt").exists());
+    assert!(dir.path().join("site/tmp/x.log").exists());
+
+    let mut deleting = repo
+        .rollback_paths(&paths(&["site"]), true)
+        .expect("rollback deleting untracked");
+    deleting.deleted_untracked.sort();
+    assert_eq!(
+        deleting.deleted_untracked,
+        paths(&["site/notes.txt", "site/tmp/x.log"])
+    );
+    assert!(!dir.path().join("site/notes.txt").exists());
+    assert!(
+        !dir.path().join("site/tmp").exists(),
+        "empty untracked folder is cleaned up"
+    );
+    assert!(dir.path().join("site/index.html").exists());
+    assert!(
+        dir.path().join("site2/other.txt").exists(),
+        "sibling with the same name prefix is out of scope"
+    );
+}
+
+#[test]
+fn rollback_paths_rejects_path_traversal() {
+    let parent = tempfile::TempDir::new().expect("tempdir");
+    let repo_dir = parent.path().join("repo");
+    let repo = GitRepo::init(&repo_dir).expect("init repo");
+    let outside = parent.path().join("outside.txt");
+    std::fs::write(&outside, "precious\n").expect("write outside");
+
+    for case in ["../outside.txt", "sub/../../outside.txt"] {
+        let err = repo
+            .rollback_paths(&paths(&[case]), true)
+            .expect_err("traversal must be rejected");
+        assert_eq!(err.code, DcErrorCode::InvalidPath, "{case}");
+    }
+    let absolute = outside.to_string_lossy().into_owned();
+    let err = repo
+        .rollback_paths(&[absolute], true)
+        .expect_err("absolute path must be rejected");
+    assert_eq!(err.code, DcErrorCode::InvalidPath);
+    assert_eq!(
+        std::fs::read_to_string(&outside).expect("outside intact"),
+        "precious\n"
+    );
+}
+
+#[test]
+fn rollback_paths_restores_staged_rename() {
+    let (dir, repo) = init_repo_with_commit();
+    repo.run_git(&["mv", "README.md", "DOCS.md"]).expect("mv");
+
+    let result = repo
+        .rollback_paths(&paths(&["DOCS.md"]), false)
+        .expect("rollback rename");
+
+    assert_eq!(result.reverted_files, paths(&["README.md"]));
+    assert_eq!(result.unstaged_files, paths(&["DOCS.md"]));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("README.md")).expect("restored"),
+        "hello\n"
+    );
+    assert!(status_of(&repo, "README.md").is_none());
+    assert_eq!(
+        status_of(&repo, "DOCS.md").expect("target stays").status,
+        FileStatusKind::Untracked
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rollback_paths_removes_untracked_symlink_without_touching_target() {
+    let parent = tempfile::TempDir::new().expect("tempdir");
+    let repo_dir = parent.path().join("repo");
+    let repo = GitRepo::init(&repo_dir).expect("init repo");
+    let outside = parent.path().join("outside.txt");
+    std::fs::write(&outside, "precious\n").expect("write outside");
+    std::os::unix::fs::symlink(&outside, repo_dir.join("link.txt")).expect("symlink");
+
+    let result = repo
+        .rollback_paths(&paths(&["link.txt"]), true)
+        .expect("rollback symlink");
+
+    assert_eq!(result.deleted_untracked, paths(&["link.txt"]));
+    assert!(std::fs::symlink_metadata(repo_dir.join("link.txt")).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&outside).expect("target intact"),
+        "precious\n"
+    );
+}
+
+#[test]
+fn rollback_paths_works_for_repo_root_and_unborn_head() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let repo = GitRepo::init(dir.path()).expect("init unborn");
+    write_file(dir.path(), "staged.txt", "s\n");
+    write_file(dir.path(), "loose.txt", "l\n");
+    repo.stage_file("staged.txt").expect("stage");
+
+    let result = repo
+        .rollback_paths(&paths(&["."]), false)
+        .expect("rollback root on unborn HEAD");
+
+    assert_eq!(result.unstaged_files, paths(&["staged.txt"]));
+    assert!(result.reverted_files.is_empty());
+    assert!(dir.path().join("staged.txt").exists());
+    assert!(dir.path().join("loose.txt").exists());
+}
+
+#[test]
+fn rollback_file_keeps_legacy_behaviour() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "README.md", "dirty\n");
+    repo.rollback_file("README.md").expect("rollback tracked");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("README.md")).expect("read"),
+        "hello\n"
+    );
+
+    write_file(dir.path(), "temp.txt", "tmp\n");
+    repo.rollback_file("temp.txt").expect("rollback untracked");
+    assert!(!dir.path().join("temp.txt").exists());
+
+    write_file(dir.path(), "added.txt", "added\n");
+    repo.stage_file("added.txt").expect("stage added");
+    repo.rollback_file("added.txt")
+        .expect("rollback of a newly staged file no longer fails");
+    assert!(dir.path().join("added.txt").exists());
+    assert_eq!(
+        status_of(&repo, "added.txt").expect("reported").status,
+        FileStatusKind::Untracked
+    );
+
+    write_file(dir.path(), "fresh/a.txt", "a\n");
+    write_file(dir.path(), "fresh/deep/b.txt", "b\n");
+    repo.rollback_file("fresh").expect("rollback untracked dir");
+    assert!(!dir.path().join("fresh").exists());
+}
