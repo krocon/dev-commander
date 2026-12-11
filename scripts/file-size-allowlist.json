@@ -79,7 +79,7 @@
     "crates/dc-lsp/src/lib.rs": 1696,
     "crates/dc-lsp/src/protocol.rs": 3141,
     "crates/dc-mcp/src/client.rs": 1986,
-    "crates/dc-mcp/src/server.rs": 1933,
+    "crates/dc-mcp/src/server.rs": 1911,
     "crates/dc-profile/src/cpu.rs": 1156,
     "crates/dc-remote/src/devcontainer.rs": 1058,
     "crates/dc-remote/src/ssh.rs": 1565,

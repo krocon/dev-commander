@@ -1,6 +1,8 @@
 //! Real local Streamable HTTP IDE MCP Server (`127.0.0.1:0`, Bearer token, Origin check,
 //! `POST` + `GET` SSE + `DELETE`, `0600` discovery lockfile, live call log, approval gate).
 
+mod http_io;
+
 use crate::models::{
     IdeMcpApprovalRequest, IdeMcpCallLogEntry, IdeMcpCallStatus, IdeMcpClientConfigSnippet,
     IdeMcpClientInfo, IdeMcpLockfile, IdeMcpServerConfig, IdeMcpServerEvent, IdeMcpServerStatus,
@@ -13,6 +15,7 @@ use crate::security::{
     write_ide_mcp_lockfile,
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
+use http_io::{linger_after_rejection, write_http_response};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -1083,31 +1086,6 @@ async fn read_http_request(
     })
 }
 
-async fn write_http_response(
-    stream: &mut TcpStream,
-    status_code: u16,
-    reason: &str,
-    extra_headers: &[(&str, &str)],
-    body: &[u8],
-) {
-    let mut header_buf = format!(
-        "HTTP/1.1 {status_code} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        body.len()
-    );
-    for (k, v) in extra_headers {
-        header_buf.push_str(k);
-        header_buf.push_str(": ");
-        header_buf.push_str(v);
-        header_buf.push_str("\r\n");
-    }
-    header_buf.push_str("\r\n");
-    let _ = stream.write_all(header_buf.as_bytes()).await;
-    if !body.is_empty() {
-        let _ = stream.write_all(body).await;
-    }
-    let _ = stream.flush().await;
-}
-
 async fn handle_http_connection(
     mut stream: TcpStream,
     shared: Arc<SharedServerState>,
@@ -1126,6 +1104,7 @@ async fn handle_http_connection(
                 body.as_bytes(),
             )
             .await;
+            linger_after_rejection(&mut stream).await;
             return;
         }
     };
