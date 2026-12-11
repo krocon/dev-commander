@@ -1,3 +1,4 @@
+import { EditorGitContextResolver } from './editor-context-menus.helper';
 import {
   Component,
   DestroyRef,
@@ -222,6 +223,8 @@ export class SuperEditorComponent {
   readonly visibleCols = input<number>(160);
   readonly fontSize = model<number>(13);
   readonly gitFileStatuses = input<ReadonlyMap<string, EditorGitFileStatus>>(new Map());
+  /** Git facts per file path for the `Git >` menus; without it repository commands are off. */
+  readonly gitContextResolver = input<EditorGitContextResolver | null>(null);
   readonly gitHunks = input<readonly EditorGitHunk[]>([]);
   readonly blameAnnotations = input<readonly EditorBlameAnnotation[]>([]);
   readonly breakpoints = input<readonly EditorBreakpoint[]>([]);

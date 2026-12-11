@@ -8,6 +8,13 @@ import {
   buildGitContextSubmenu,
   gitMenuShortcuts,
 } from '@dev-commander/ui-kit';
+import {
+  EDITOR_BACKEND_API,
+  EditorGitContext,
+  EditorTabActionEvent,
+  InMemoryEditorBackend,
+  SuperEditorComponent,
+} from '@dev-commander/super-editor';
 import { afterEach, describe, expect, it } from 'vitest';
 
 function target(overrides: Partial<GitContextMenuTarget> = {}): GitContextMenuTarget {
@@ -298,5 +305,116 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'Verzeichnis committen...',
     );
     await i18n.setLocale('en');
+  });
+
+  describe('Super-Editor tab and editor menus', () => {
+    async function openEditor(context: EditorGitContext | null) {
+      TestBed.configureTestingModule({
+        imports: [SuperEditorComponent],
+        providers: [{ provide: EDITOR_BACKEND_API, useValue: new InMemoryEditorBackend() }],
+      });
+      const fixture = TestBed.createComponent(SuperEditorComponent);
+      const editor = fixture.componentInstance;
+      const asked: (string | null)[] = [];
+      if (context) {
+        fixture.componentRef.setInput('gitContextResolver', (path: string | null) => {
+          asked.push(path);
+          return context;
+        });
+      }
+      fixture.componentRef.setInput('showInlineBlame', false);
+      fixture.detectChanges();
+      await editor.ready;
+      await editor.openFileAt('/repo/site/index.html', 1, 1, '<html></html>\n');
+      fixture.detectChanges();
+      const tab = editor.buffers().find((b) => b.path === '/repo/site/index.html');
+      if (!tab) {
+        throw new Error('tab not opened');
+      }
+      const events: EditorTabActionEvent[] = [];
+      editor.tabActionRequested.subscribe((ev) => events.push(ev));
+      const gitOf = (items: readonly ContextMenuItem[], id: string) => {
+        const submenu = items.find((item) => item.id === id);
+        if (!submenu?.children) {
+          throw new Error(`${id} submenu missing`);
+        }
+        return submenu.children;
+      };
+      return { fixture, editor, tab, events, asked, gitOf };
+    }
+
+    const MODIFIED: EditorGitContext = {
+      isGitRepo: true,
+      isRepoRoot: false,
+      relativePath: 'site/index.html',
+      gitStatus: 'modified',
+      hasStagedChanges: false,
+      hasUnstagedChanges: true,
+      hasUntrackedChanges: false,
+    };
+
+    it('builds the tab Git submenu from the resolver facts and emits the tab actions', async () => {
+      const { editor, tab, events, asked, gitOf } = await openEditor(MODIFIED);
+      const git = gitOf(editor.menusTabsSvc.buildTabContextMenuItems(tab), 'tab.git');
+
+      expect(asked).toContain('/repo/site/index.html');
+      expect(git.map((item) => item.id)).toEqual([
+        'tab.git.commit',
+        'tab.git.add',
+        'tab.git.addToGitignore',
+        'tab.git.blame',
+        'tab.git.showDiff',
+        'tab.git.history',
+        'tab.git.rollback',
+      ]);
+      expect(git.every((item) => !item.disabled)).toBe(true);
+      for (const id of ['tab.git.commit', 'tab.git.add', 'tab.git.showDiff', 'tab.git.rollback']) {
+        git.find((item) => item.id === id)?.action?.();
+      }
+      expect(events.map((ev) => ev.action)).toEqual([
+        'gitCommitFile',
+        'gitAdd',
+        'gitShowDiff',
+        'gitRollback',
+      ]);
+      expect(events.every((ev) => ev.path === '/repo/site/index.html')).toBe(true);
+    });
+
+    it('toggles inline blame in the editor itself when Annotate with Git Blame is picked', async () => {
+      const { editor, tab, events, gitOf } = await openEditor(MODIFIED);
+      const blameChanges: boolean[] = [];
+      editor.showInlineBlame.subscribe((value) => blameChanges.push(value));
+
+      const blame = gitOf(editor.menusTabsSvc.buildEditorContextMenuItems(), 'ed.git').find(
+        (item) => item.id === 'ed.git.blame',
+      );
+      expect(blame?.checked).toBe(false);
+      blame?.action?.();
+
+      expect(editor.showInlineBlame()).toBe(true);
+      expect(blameChanges).toEqual([true]);
+      expect(events.map((ev) => ev.action)).toEqual(['gitAnnotateBlame']);
+      const again = gitOf(editor.menusTabsSvc.buildTabContextMenuItems(tab), 'tab.git').find(
+        (item) => item.id === 'tab.git.blame',
+      );
+      expect(again?.checked).toBe(true);
+    });
+
+    it('disables the repository commands when the host provides no Git facts', async () => {
+      const { editor, tab, events, gitOf } = await openEditor(null);
+      const tabGit = gitOf(editor.menusTabsSvc.buildTabContextMenuItems(tab), 'tab.git');
+      const editorGit = gitOf(editor.menusTabsSvc.buildEditorContextMenuItems(), 'ed.git');
+
+      expect(tabGit.filter((item) => !item.disabled).map((item) => item.id)).toEqual([
+        'tab.git.addToGitignore',
+      ]);
+      expect(editorGit.filter((item) => !item.disabled).map((item) => item.id)).toEqual([
+        'ed.git.addToGitignore',
+      ]);
+      for (const item of [...tabGit, ...editorGit].filter((entry) => entry.disabled)) {
+        item.action?.();
+      }
+      expect(events).toEqual([]);
+    });
   });
 });

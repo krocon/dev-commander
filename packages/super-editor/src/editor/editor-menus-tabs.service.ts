@@ -1,14 +1,19 @@
-import { ContextMenuItem } from '@dev-commander/ui-kit';
+import { ContextMenuItem, I18nService, gitMenuShortcuts } from '@dev-commander/ui-kit';
 import { BufferSummary, EditorViewId } from '../editor-backend.models';
-import { buildEditorContextMenu, buildTabContextMenu } from '../editor-context-menus.helper';
+import {
+  buildEditorContextMenu,
+  buildEditorGitSubmenu,
+  buildTabContextMenu,
+} from '../editor-context-menus.helper';
 import { EditorTabActionKind } from '../editor-intelligence.models';
 import { tabScopeColorToken } from '../editor-render.helper';
-import { Injectable } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
 import { SuperEditorHost } from './editor-host.token';
 
 @Injectable()
 export class EditorMenusTabsService {
   private se!: SuperEditorHost;
+  private readonly i18n = inject(I18nService);
 
   attach(host: SuperEditorHost): void {
     this.se = host;
@@ -65,7 +70,6 @@ export class EditorMenusTabsService {
       orderedBuffers: this.se.render.orderedBuffers(),
       hasClosedTabs: this.se.closedTabStack.length > 0,
       isReadOnly: this.se.readOnly(),
-      showInlineBlame: this.se.showInlineBlame(),
       isTabPinned: (id) => this.se.buffersSvc.isTabPinned(id),
       hasFileTypeOverride: (id) => this.se.buffersSvc.hasFileTypeOverride(id),
       isTabIgnoredInFile: (t, file) => this.isTabIgnoredInFile(t, file),
@@ -84,9 +88,27 @@ export class EditorMenusTabsService {
       toggleReadOnly: () => this.se.buffersSvc.toggleReadOnly(),
       openFileTypePicker: (id) => this.se.buffersSvc.openFileTypePicker(id),
       revertFileTypeOverride: (id) => void this.se.buffersSvc.revertFileTypeOverride(id),
-      toggleInlineBlame: () => this.se.showInlineBlame.set(!this.se.showInlineBlame()),
       toggleIgnoreFileForTab: (t, file) => this.toggleIgnoreFileForTab(t, file),
       emitTabAction: (action, t, payload) => this.emitTabAction(action, t, payload),
+      gitMenu: this.buildGitSubmenu(tab, 'tab', null),
+    });
+  }
+
+  /** `Git >` submenu of a tab or the editor canvas, fed by the host's `gitContextResolver`. */
+  buildGitSubmenu(
+    tab: BufferSummary,
+    surface: 'tab' | 'editor',
+    selectionRange: { readonly startLine: number; readonly endLine: number } | null,
+  ): ContextMenuItem {
+    return buildEditorGitSubmenu(tab, {
+      surface,
+      context: this.se.gitContextResolver()?.(tab.path ?? null) ?? null,
+      hasSelection: selectionRange !== null,
+      showInlineBlame: this.se.showInlineBlame(),
+      t: (key) => this.i18n.t(key),
+      shortcuts: gitMenuShortcuts(this.se.keyboardDispatcher?.resolvedShortcuts() ?? new Map()),
+      toggleInlineBlame: () => this.se.showInlineBlame.set(!this.se.showInlineBlame()),
+      emit: (action, payload) => this.emitTabAction(action, tab, payload, selectionRange),
     });
   }
 
@@ -294,10 +316,15 @@ export class EditorMenusTabsService {
 
   onEditorContextMenu(event: MouseEvent): void {
     event.preventDefault();
+    const items = this.buildEditorContextMenuItems();
+    this.se.contextMenu.openAt(event.clientX, event.clientY, items, 'Editor Actions');
+  }
+
+  buildEditorContextMenuItems(): ContextMenuItem[] {
     const frame = this.se.primaryFrame();
     const activeTab = this.se.render.activeBuffer();
     const selectionRange = this.getActiveSelectionLineRange();
-    const items = buildEditorContextMenu({
+    return buildEditorContextMenu({
       openPeekDefinition: () => void this.se.intellisenseSvc.openPeekDefinition(),
       openInlineRename: () => this.se.intellisenseSvc.openInlineRename(),
       toggleCodeActions: () => void this.se.intellisenseSvc.toggleCodeActions(),
@@ -313,7 +340,6 @@ export class EditorMenusTabsService {
       pasteFromClipboard: () => void this.se.pointerSvc.pasteFromClipboard(),
       openClipboardHistory: () => this.se.clipboardHistoryOpen.set(true),
       hasSelection: selectionRange !== null,
-      showInlineBlame: this.se.showInlineBlame(),
       onLocalHistoryShow: activeTab
         ? () => this.emitTabAction('localHistoryShow', activeTab)
         : undefined,
@@ -331,28 +357,7 @@ export class EditorMenusTabsService {
       onLocalHistoryPutLabel: activeTab
         ? () => this.emitTabAction('localHistoryPutLabel', activeTab)
         : undefined,
-      onGitShowHistory: activeTab
-        ? () => this.emitTabAction('gitShowHistory', activeTab)
-        : undefined,
-      onGitShowHistorySelection:
-        activeTab && selectionRange
-          ? () =>
-              this.emitTabAction('gitShowHistorySelection', activeTab, undefined, selectionRange)
-          : undefined,
-      onGitCompareWithHead: activeTab
-        ? () => this.emitTabAction('gitCompareWithHead', activeTab)
-        : undefined,
-      onGitCommitFile: activeTab ? () => this.emitTabAction('gitCommitFile', activeTab) : undefined,
-      onGitAddToGitignore:
-        activeTab && activeTab.title.toLowerCase() !== '.gitignore'
-          ? () => this.emitTabAction('addToIgnoreFile', activeTab, '.gitignore')
-          : undefined,
-      onGitAnnotateBlame: activeTab
-        ? () => {
-            this.se.showInlineBlame.set(!this.se.showInlineBlame());
-            this.emitTabAction('gitAnnotateBlame', activeTab);
-          }
-        : undefined,
+      gitMenu: activeTab ? this.buildGitSubmenu(activeTab, 'editor', selectionRange) : undefined,
       compareWithClipboard: () => {
         void Promise.all([
           this.se.clipboard.readText(),
@@ -379,6 +384,5 @@ export class EditorMenusTabsService {
       foldAll: () => this.se.searchA11ySvc.foldAll(),
       unfoldAll: () => this.se.searchA11ySvc.unfoldAll(),
     });
-    this.se.contextMenu.openAt(event.clientX, event.clientY, items, 'Editor Actions');
   }
 }

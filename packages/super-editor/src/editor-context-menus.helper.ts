@@ -1,4 +1,10 @@
-import { ContextMenuItem } from '@dev-commander/ui-kit';
+import {
+  ContextMenuItem,
+  GitContextMenuCommand,
+  GitContextMenuShortcuts,
+  GitMenuFileStatus,
+  buildGitContextSubmenu,
+} from '@dev-commander/ui-kit';
 import { BufferSummary } from './editor-backend.models';
 import { EditorTabActionKind } from './editor-intelligence.models';
 import { IGNORE_FILE_TARGETS } from './editor-render.helper';
@@ -7,7 +13,6 @@ export interface TabContextMenuCallbacks {
   readonly orderedBuffers: readonly BufferSummary[];
   readonly hasClosedTabs: boolean;
   readonly isReadOnly: boolean;
-  readonly showInlineBlame: boolean;
   readonly isTabPinned: (bufferId: string) => boolean;
   readonly hasFileTypeOverride: (bufferId: string) => boolean;
   readonly isTabIgnoredInFile: (tab: BufferSummary, ignoreFile: string) => boolean;
@@ -26,13 +31,88 @@ export interface TabContextMenuCallbacks {
   readonly toggleReadOnly: () => void;
   readonly openFileTypePicker: (bufferId: string) => void;
   readonly revertFileTypeOverride: (bufferId: string) => void;
-  readonly toggleInlineBlame: () => void;
   readonly toggleIgnoreFileForTab: (tab: BufferSummary, ignoreFile: string) => void;
   readonly emitTabAction: (
     action: EditorTabActionKind,
     tab: BufferSummary,
     payload?: string,
   ) => void;
+  /** Pre-built `Git >` submenu (see `buildEditorGitSubmenu`); omitted hosts show none. */
+  readonly gitMenu?: ContextMenuItem;
+}
+
+/** Git facts about one file, supplied by the host that knows the repository. */
+export interface EditorGitContext {
+  readonly isGitRepo: boolean;
+  readonly isRepoRoot: boolean;
+  readonly relativePath: string;
+  readonly gitStatus: GitMenuFileStatus;
+  readonly hasStagedChanges: boolean;
+  readonly hasUnstagedChanges: boolean;
+  readonly hasUntrackedChanges: boolean;
+}
+
+export type EditorGitContextResolver = (path: string | null) => EditorGitContext | null;
+
+export interface EditorGitMenuDeps {
+  readonly surface: 'tab' | 'editor';
+  /** `null` when the host has no Git integration: repository commands are disabled. */
+  readonly context: EditorGitContext | null;
+  readonly hasSelection: boolean;
+  readonly showInlineBlame: boolean;
+  readonly t: (key: string) => string;
+  readonly shortcuts?: GitContextMenuShortcuts;
+  readonly toggleInlineBlame: () => void;
+  readonly emit: (action: EditorTabActionKind, payload?: string) => void;
+}
+
+/** Builds the `Git >` submenu of an editor tab or the editor canvas from the shared builder. */
+export function buildEditorGitSubmenu(
+  tab: Pick<BufferSummary, 'title' | 'path'>,
+  deps: EditorGitMenuDeps,
+): ContextMenuItem {
+  const run = (command: GitContextMenuCommand): void => {
+    switch (command) {
+      case 'commit':
+        return deps.emit('gitCommitFile');
+      case 'add':
+        return deps.emit('gitAdd');
+      case 'addToGitignore':
+        return deps.emit('addToIgnoreFile', '.gitignore');
+      case 'removeFromGitignore':
+        return deps.emit('removeFromIgnoreFile', '.gitignore');
+      case 'blame':
+        deps.toggleInlineBlame();
+        return deps.emit('gitAnnotateBlame');
+      case 'showDiff':
+        return deps.emit('gitShowDiff');
+      case 'showHistory':
+        return deps.emit('gitShowHistory');
+      case 'showHistorySelection':
+        return deps.emit('gitShowHistorySelection');
+      case 'rollback':
+        return deps.emit('gitRollback');
+    }
+  };
+  const context = deps.context;
+  return buildGitContextSubmenu(
+    {
+      surface: deps.surface,
+      isGitRepo: context?.isGitRepo ?? false,
+      isDir: false,
+      isRepoRoot: context?.isRepoRoot ?? false,
+      isDotGitignore: tab.title.toLowerCase() === '.gitignore',
+      fileName: tab.title,
+      relativePath: context?.relativePath ?? '',
+      gitStatus: context?.gitStatus ?? 'clean',
+      hasStagedChanges: context?.hasStagedChanges ?? false,
+      hasUnstagedChanges: context?.hasUnstagedChanges ?? false,
+      hasUntrackedChanges: context?.hasUntrackedChanges ?? false,
+      hasSelection: deps.hasSelection,
+      showInlineBlame: deps.showInlineBlame,
+    },
+    { t: deps.t, shortcuts: deps.shortcuts, run },
+  );
 }
 
 export interface EditorContextMenuCallbacks {
@@ -48,18 +128,13 @@ export interface EditorContextMenuCallbacks {
   readonly foldAll: () => void;
   readonly unfoldAll: () => void;
   readonly hasSelection?: boolean;
-  readonly showInlineBlame?: boolean;
   readonly onLocalHistoryShow?: () => void;
   readonly onLocalHistoryShowSelection?: () => void;
   readonly onLocalHistoryShowProject?: () => void;
   readonly onLocalHistoryRecentChanges?: () => void;
   readonly onLocalHistoryPutLabel?: () => void;
-  readonly onGitShowHistory?: () => void;
-  readonly onGitShowHistorySelection?: () => void;
-  readonly onGitCompareWithHead?: () => void;
-  readonly onGitCommitFile?: () => void;
-  readonly onGitAddToGitignore?: () => void;
-  readonly onGitAnnotateBlame?: () => void;
+  /** Pre-built `Git >` submenu (see `buildEditorGitSubmenu`); omitted hosts show none. */
+  readonly gitMenu?: ContextMenuItem;
   readonly onNewAgentTaskFromSelection?: () => void;
 }
 
@@ -330,49 +405,7 @@ export function buildTabContextMenu(
         },
       ],
     },
-    {
-      id: 'tab.git',
-      label: 'Git',
-      icon: 'git-branch',
-      children: [
-        {
-          id: 'tab.git.commit',
-          label: 'Commit File...',
-          icon: 'git-commit',
-          action: () => cb.emitTabAction('gitCommitFile', tab),
-        },
-        {
-          id: 'tab.git.addToGitignore',
-          label: 'Add to .gitignore',
-          icon: 'eye-off',
-          disabled: tab.title.toLowerCase() === '.gitignore',
-          action: () => cb.emitTabAction('addToIgnoreFile', tab, '.gitignore'),
-        },
-        {
-          id: 'tab.git.history',
-          label: 'Show History',
-          icon: 'history',
-          separatorBefore: true,
-          action: () => cb.emitTabAction('gitShowHistory', tab),
-        },
-        {
-          id: 'tab.git.compareHead',
-          label: 'Compare with HEAD',
-          icon: 'git-diff',
-          action: () => cb.emitTabAction('gitCompareWithHead', tab),
-        },
-        {
-          id: 'tab.git.blame',
-          label: 'Annotate with Git Blame',
-          icon: 'user',
-          checked: cb.showInlineBlame,
-          action: () => {
-            cb.toggleInlineBlame();
-            cb.emitTabAction('gitAnnotateBlame', tab);
-          },
-        },
-      ],
-    },
+    ...(cb.gitMenu ? [cb.gitMenu] : []),
     {
       id: 'tab.renameFile',
       label: 'Rename File...',
@@ -542,64 +575,7 @@ export function buildEditorContextMenu(cb: EditorContextMenuCallbacks): ContextM
           } satisfies ContextMenuItem,
         ]
       : []),
-    ...(cb.onGitShowHistory || cb.onGitCompareWithHead || cb.onGitCommitFile
-      ? [
-          {
-            id: 'ed.git',
-            label: 'Git',
-            icon: 'git-branch',
-            children: [
-              {
-                id: 'ed.git.showHistory',
-                label: 'Show History',
-                icon: 'history',
-                disabled: !cb.onGitShowHistory,
-                action: () => cb.onGitShowHistory?.(),
-              },
-              {
-                id: 'ed.git.showHistorySelection',
-                label: 'Show History for Selection',
-                icon: 'history',
-                disabled: !cb.hasSelection || !cb.onGitShowHistorySelection,
-                action: () => cb.onGitShowHistorySelection?.(),
-              },
-              {
-                id: 'ed.git.compareHead',
-                label: 'Compare with HEAD',
-                icon: 'git-diff',
-                separatorBefore: true,
-                disabled: !cb.onGitCompareWithHead,
-                action: () => cb.onGitCompareWithHead?.(),
-              },
-              {
-                id: 'ed.git.commit',
-                label: 'Commit File...',
-                icon: 'git-commit',
-                disabled: !cb.onGitCommitFile,
-                action: () => cb.onGitCommitFile?.(),
-              },
-              ...(cb.onGitAddToGitignore
-                ? [
-                    {
-                      id: 'ed.git.addToGitignore',
-                      label: 'Add to .gitignore',
-                      icon: 'eye-off',
-                      action: () => cb.onGitAddToGitignore?.(),
-                    } satisfies ContextMenuItem,
-                  ]
-                : []),
-              {
-                id: 'ed.git.blame',
-                label: 'Annotate with Git Blame',
-                icon: 'user',
-                checked: cb.showInlineBlame,
-                disabled: !cb.onGitAnnotateBlame,
-                action: () => cb.onGitAnnotateBlame?.(),
-              },
-            ],
-          } satisfies ContextMenuItem,
-        ]
-      : []),
+    ...(cb.gitMenu ? [cb.gitMenu] : []),
     {
       id: 'ed.compareClip',
       label: 'Compare with Clipboard',

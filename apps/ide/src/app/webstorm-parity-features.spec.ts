@@ -16,6 +16,7 @@ import {
   buildJsDocCodeAction,
   buildJsDocInsertionAtLine,
   buildJsDocTagCompletions,
+  buildEditorGitSubmenu,
   buildTabContextMenu,
   computeJsDocEnterAction,
   computeMinimapLayout,
@@ -23,6 +24,7 @@ import {
   computeTodoCommentLines,
   resolveMinimapPalette,
 } from '@dev-commander/super-editor';
+import { I18nService } from '@dev-commander/ui-kit';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
@@ -664,7 +666,6 @@ describe('WebStorm parity features: Open In, TODO Panel, Create JSDoc, Colored M
           orderedBuffers: [],
           hasClosedTabs: false,
           isReadOnly: false,
-          showInlineBlame: false,
           isTabPinned: () => false,
           hasFileTypeOverride: () => false,
           isTabIgnoredInFile: () => false,
@@ -683,11 +684,29 @@ describe('WebStorm parity features: Open In, TODO Panel, Create JSDoc, Colored M
           toggleReadOnly: noop,
           openFileTypePicker: noop,
           revertFileTypeOverride: noop,
-          toggleInlineBlame: noop,
           toggleIgnoreFileForTab: noop,
-          emitTabAction: (action, _tab, payload) => tabEmits.push(`${action}:${payload ?? ''}`),
+          emitTabAction: noop,
+          gitMenu: buildEditorGitSubmenu(
+            { title: 'secrets.env', path: '/workspace/mein-haus/secrets.env' },
+            {
+              surface: 'tab',
+              context: null,
+              hasSelection: false,
+              showInlineBlame: false,
+              t: (key) => TestBed.inject(I18nService).t(key),
+              toggleInlineBlame: noop,
+              emit: (action, payload) => tabEmits.push(`${action}:${payload ?? ''}`),
+            },
+          ),
         },
       );
+      // Without Git facts (no repository known) only the .gitignore entry stays available.
+      expect(
+        tabMenu
+          .find((i) => i.id === 'tab.git')
+          ?.children?.filter((c) => !c.disabled)
+          .map((c) => c.id),
+      ).toEqual(['tab.git.addToGitignore']);
       const tabGitAdd = tabMenu
         .find((i) => i.id === 'tab.git')
         ?.children?.find((c) => c.id === 'tab.git.addToGitignore');
@@ -708,10 +727,20 @@ describe('WebStorm parity features: Open In, TODO Panel, Create JSDoc, Colored M
         compareWithClipboard: noop,
         foldAll: noop,
         unfoldAll: noop,
-        onGitCommitFile: noop,
-        onGitAddToGitignore: () => {
-          editorAddClicked = true;
-        },
+        gitMenu: buildEditorGitSubmenu(
+          { title: 'secrets.env', path: '/workspace/mein-haus/secrets.env' },
+          {
+            surface: 'editor',
+            context: null,
+            hasSelection: false,
+            showInlineBlame: false,
+            t: (key) => TestBed.inject(I18nService).t(key),
+            toggleInlineBlame: noop,
+            emit: (action, payload) => {
+              editorAddClicked = action === 'addToIgnoreFile' && payload === '.gitignore';
+            },
+          },
+        ),
       });
       const edGitAdd = edMenu
         .find((i) => i.id === 'ed.git')

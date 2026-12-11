@@ -9,8 +9,12 @@ import {
   LocalHistoryRevertEvent,
   WORKSPACE_BACKEND_API,
 } from '@dev-commander/ide-workbench/tokens';
-import { buildEditorContextMenu, buildTabContextMenu } from '@dev-commander/super-editor';
-import { ActionCatalogService, ContextMenuItem } from '@dev-commander/ui-kit';
+import {
+  buildEditorContextMenu,
+  buildEditorGitSubmenu,
+  buildTabContextMenu,
+} from '@dev-commander/super-editor';
+import { ActionCatalogService, ContextMenuItem, I18nService } from '@dev-commander/ui-kit';
 import { vi } from 'vitest';
 import { IdeWorkbenchController } from './workbench/ide-workbench.controller';
 import type { GitBrowserHandle } from './workbench/workbench.handles';
@@ -230,6 +234,9 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
   });
 
   it('exposes WebStorm Local History and Git submenus in Editor & Tab context menus and wires workbench actions', async () => {
+    TestBed.configureTestingModule({
+      providers: [IdeWorkbenchController],
+    });
     const noop = () => undefined;
     const called: string[] = [];
     const editorItemsNoSel = buildEditorContextMenu({
@@ -249,11 +256,26 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
       onLocalHistoryShowProject: () => called.push('lh.proj'),
       onLocalHistoryRecentChanges: () => called.push('lh.recent'),
       onLocalHistoryPutLabel: () => called.push('lh.label'),
-      onGitShowHistory: () => called.push('git.hist'),
-      onGitShowHistorySelection: () => called.push('git.sel'),
-      onGitCompareWithHead: () => called.push('git.head'),
-      onGitCommitFile: () => called.push('git.commit'),
-      onGitAnnotateBlame: () => called.push('git.blame'),
+      gitMenu: buildEditorGitSubmenu(
+        { title: 'app.ts', path: '/workspace/dev-commander/app.ts' },
+        {
+          surface: 'editor',
+          context: {
+            isGitRepo: true,
+            isRepoRoot: false,
+            relativePath: 'app.ts',
+            gitStatus: 'modified',
+            hasStagedChanges: false,
+            hasUnstagedChanges: true,
+            hasUntrackedChanges: false,
+          },
+          hasSelection: false,
+          showInlineBlame: false,
+          t: (key) => TestBed.inject(I18nService).t(key),
+          toggleInlineBlame: () => called.push('blame.toggle'),
+          emit: (action, payload) => called.push(payload ? `${action}:${payload}` : action),
+        },
+      ),
     });
 
     const lhMenu = editorItemsNoSel.find((i: ContextMenuItem) => i.id === 'ed.localHistory');
@@ -268,13 +290,30 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
 
     const gitMenu = editorItemsNoSel.find((i: ContextMenuItem) => i.id === 'ed.git');
     expect(gitMenu?.children?.map((c) => c.label)).toEqual([
+      'Commit File...',
+      'Add',
+      'Add to .gitignore',
+      'Annotate with Git Blame',
+      'Show Diff',
       'Show History',
       'Show History for Selection',
-      'Compare with HEAD',
-      'Commit File...',
-      'Annotate with Git Blame',
+      'Rollback...',
     ]);
-    expect(gitMenu?.children?.[1]?.disabled).toBe(true);
+    expect(gitMenu?.children?.[6]?.disabled).toBe(true);
+    for (const child of gitMenu?.children ?? []) {
+      child.action?.();
+    }
+    expect(called).toEqual([
+      'gitCommitFile',
+      'gitAdd',
+      'addToIgnoreFile:.gitignore',
+      'blame.toggle',
+      'gitAnnotateBlame',
+      'gitShowDiff',
+      'gitShowHistory',
+      'gitRollback',
+    ]);
+    called.length = 0;
 
     const tabMenu = buildTabContextMenu(
       {
@@ -292,7 +331,6 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
         orderedBuffers: [],
         hasClosedTabs: false,
         isReadOnly: false,
-        showInlineBlame: false,
         isTabPinned: () => false,
         hasFileTypeOverride: () => false,
         isTabIgnoredInFile: () => false,
@@ -311,7 +349,6 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
         toggleReadOnly: noop,
         openFileTypePicker: noop,
         revertFileTypeOverride: noop,
-        toggleInlineBlame: noop,
         toggleIgnoreFileForTab: noop,
         emitTabAction: (action) => called.push(action),
       },
@@ -320,9 +357,6 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
     expect(tabLh?.children?.length).toBe(4);
 
     // Verify IdeWorkbenchController wires all Local History & Git History actions
-    TestBed.configureTestingModule({
-      providers: [IdeWorkbenchController],
-    });
     const wb = TestBed.inject(IdeWorkbenchController);
     await wb.init();
     const openFileHistorySpy = vi.fn();

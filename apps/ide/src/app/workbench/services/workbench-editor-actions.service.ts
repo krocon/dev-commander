@@ -693,7 +693,7 @@ export class WorkbenchEditorActionsService {
             : undefined,
         );
         break;
-      case 'gitCompareWithHead':
+      case 'gitShowDiff':
         void this.wb.git.compareFileWithHead(filePath);
         break;
       case 'gitCommitFile':
