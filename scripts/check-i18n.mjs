@@ -52,6 +52,7 @@ const ENFORCED_TEMPLATES = [
   'packages/ide-workbench/src/settings/pages/settings-appearance-page.component.ts',
   'packages/ide-workbench/src/settings/pages/settings-sync-page.component.ts',
   'packages/ide-workbench/src/onboarding/onboarding-wizard.component.ts',
+  'packages/git-browser/src/git-rollback-dialog.component.ts',
 ];
 
 function collectFiles(dirPath, exts, out = []) {

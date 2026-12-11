@@ -53,6 +53,7 @@ import {
   GitHistoryRestoreEvent,
 } from './git-file-history-tab.component';
 import { GitBrowserOpsService } from './git-browser-ops.service';
+import { GitBrowserScopeService } from './git-browser-scope.service';
 import { GitBrowserStagingAiService } from './git-browser-staging-ai.service';
 import {
   CONVENTIONAL_TEMPLATES,
@@ -98,6 +99,7 @@ export type { GitBrowserTab, GitFileHistoryTabEntry, WorkingPreviewMode };
   providers: [
     GitBrowserOpsService,
     GitBrowserStagingAiService,
+    GitBrowserScopeService,
     { provide: GIT_BROWSER_HOST, useExisting: forwardRef(() => GitBrowserComponent) },
   ],
   host: {
@@ -164,6 +166,7 @@ export class GitBrowserComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly ops = inject(GitBrowserOpsService);
   private readonly stagingAi = inject(GitBrowserStagingAiService);
+  private readonly scope = inject(GitBrowserScopeService);
   private readonly logViewRef = viewChild(GitLogViewComponent);
 
   readonly repoPath = input<string>('/workspace/dev-commander');
@@ -422,6 +425,7 @@ export class GitBrowserComponent {
   constructor() {
     this.ops.attach(this);
     this.stagingAi.attach(this);
+    this.scope.attach(this);
 
     this.destroyRef.onDestroy(() => {
       this.ops.dispose();
@@ -974,6 +978,10 @@ export class GitBrowserComponent {
 
   loadRepositoryState = (repo: string) => this.ops.loadRepositoryState(repo);
   reloadStatus = () => this.ops.reloadStatus();
+  openCommitForPath = (path: string, isDir: boolean) =>
+    void this.scope.openForPath(path, isDir, 'message');
+  openChangesForPath = (path: string, isDir: boolean) =>
+    void this.scope.openForPath(path, isDir, 'diff');
   loadCommitLog = (repo: string, filter: CommitFilter) => this.ops.loadCommitLog(repo, filter);
 
   notify(message: string, isError: boolean): void {

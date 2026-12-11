@@ -172,4 +172,32 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
   'git.menu.showHistory': 'Verlauf anzeigen',
   'git.menu.showHistorySelection': 'Verlauf für Auswahl anzeigen',
   'git.menu.rollback': 'Änderungen verwerfen...',
+
+  // Git commit view path scope
+  'git.scope.label': 'Bereich: {path}',
+  'git.scope.clear': 'Bereichsfilter aufheben',
+  'git.scope.empty': 'Keine Änderungen in diesem Bereich.',
+  'git.scope.outsideStaged':
+    '{count, plural, one {# vorgemerkte Datei außerhalb dieses Bereichs wird mit committet} other {# vorgemerkte Dateien außerhalb dieses Bereichs werden mit committet}}',
+
+  // Git rollback dialog
+  'git.rollback.title': 'Änderungen verwerfen',
+  'git.rollback.scope.file': 'Datei: {name}',
+  'git.rollback.scope.directory': 'Ordner: {name}',
+  'git.rollback.scope.repository': 'Gesamtes Repository',
+  'git.rollback.intro':
+    'Die ausgewählten lokalen Änderungen werden verworfen und die Dateien auf den letzten Commit zurückgesetzt.',
+  'git.rollback.empty': 'In diesem Bereich gibt es keine lokalen Änderungen.',
+  'git.rollback.selectedCount':
+    '{count, plural, =0 {Keine Dateien ausgewählt} one {# Datei ausgewählt} other {# Dateien ausgewählt}}',
+  'git.rollback.selectAll': 'Alle auswählen',
+  'git.rollback.selectNone': 'Keine auswählen',
+  'git.rollback.fileListAria': 'Zurückzusetzende Dateien',
+  'git.rollback.untrackedKept': 'nicht versioniert, bleibt erhalten',
+  'git.rollback.deleteUntracked': 'Lokale Kopien nicht versionierter Dateien löschen',
+  'git.rollback.deleteWarning':
+    'Ausgewählte nicht versionierte und neu hinzugefügte Dateien werden von der Festplatte gelöscht. Das lässt sich nicht rückgängig machen.',
+  'git.rollback.confirm': 'Verwerfen',
+  'git.rollback.running': 'Wird verworfen...',
+  'git.rollback.unsupported': 'Dieses Git-Backend kann keine Pfade zurücksetzen.',
 };

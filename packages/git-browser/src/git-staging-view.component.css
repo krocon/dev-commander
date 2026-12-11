@@ -195,3 +195,61 @@
   width: 14px;
   flex-shrink: 0;
 }
+
+.dc-gb-scope-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--dc-border-subtle);
+  flex-shrink: 0;
+}
+
+.dc-gb-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 1px 3px 1px 7px;
+  border: 1px solid var(--dc-accent);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-selected);
+  color: var(--dc-text);
+  font-size: 12px;
+}
+
+.dc-gb-scope-text {
+  font-family: var(--dc-font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dc-gb-scope-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dc-radius-sm);
+  background: transparent;
+  color: var(--dc-text);
+  cursor: pointer;
+}
+
+.dc-gb-scope-clear:hover {
+  background: var(--dc-bg-hover);
+}
+
+.dc-gb-scope-clear:focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}
+
+.dc-gb-scope-hint {
+  color: var(--dc-text-muted);
+  font-size: 11px;
+}

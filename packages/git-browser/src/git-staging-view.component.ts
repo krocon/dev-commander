@@ -1,6 +1,7 @@
-import { Component, inject } from '@angular/core';
+import { Component, ElementRef, effect, inject, viewChild } from '@angular/core';
 import { FileCompareComponent } from '@dev-commander/file-compare';
-import { DcFileIconComponent, DcIconComponent } from '@dev-commander/ui-kit';
+import { DcFileIconComponent, DcIconComponent, I18nService } from '@dev-commander/ui-kit';
+import { GitBrowserScopeService } from './git-browser-scope.service';
 import { GIT_BROWSER_HOST } from './git-browser.renderers';
 
 @Component({
@@ -25,7 +26,7 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
                 type="button"
                 class="dc-gb-btn compact"
                 title="Stage all modified files"
-                (click)="gb.stageAll()"
+                (click)="scope.stageAll()"
               >
                 <dc-icon name="plus" [size]="12" />
                 <span>Stage All</span>
@@ -34,7 +35,7 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
                 type="button"
                 class="dc-gb-btn compact"
                 title="Unstage all staged files"
-                (click)="gb.unstageAll()"
+                (click)="scope.unstageAll()"
               >
                 <dc-icon name="minus" [size]="12" />
                 <span>Unstage All</span>
@@ -42,11 +43,38 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
             </div>
           </div>
 
+          @if (scope.scope(); as activeScope) {
+            <div class="dc-gb-scope-bar">
+              <span class="dc-gb-scope-chip" data-testid="git-scope-chip">
+                <dc-icon [name]="activeScope.isDir ? 'folder' : 'file'" [size]="12" tone="accent" />
+                <span class="dc-gb-scope-text">{{
+                  i18n.t('git.scope.label', { path: scope.scopeLabel() })
+                }}</span>
+                <button
+                  type="button"
+                  class="dc-gb-scope-clear"
+                  [attr.aria-label]="i18n.t('git.scope.clear')"
+                  [title]="i18n.t('git.scope.clear')"
+                  (click)="scope.clear()"
+                >
+                  <dc-icon name="close" [size]="11" />
+                </button>
+              </span>
+              @if (scope.outsideStagedCount() > 0) {
+                <span class="dc-gb-scope-hint" data-testid="git-scope-outside-hint" role="note">{{
+                  i18n.t('git.scope.outsideStaged', { count: scope.outsideStagedCount() })
+                }}</span>
+              }
+            </div>
+          }
+
           <div class="dc-gb-staging-list">
             @if (gb.status().files.length === 0) {
               <div class="dc-gb-empty">Working tree is clean.</div>
+            } @else if (scope.visibleFiles().length === 0) {
+              <div class="dc-gb-empty">{{ i18n.t('git.scope.empty') }}</div>
             } @else {
-              @for (file of gb.status().files; track file.path) {
+              @for (file of scope.visibleFiles(); track file.path) {
                 <div
                   class="dc-gb-stage-row"
                   [class.selected]="gb.activeWorkingDiff()?.path === file.path"
@@ -148,6 +176,7 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
             }
 
             <textarea
+              #commitMessage
               class="dc-gb-textarea"
               rows="4"
               aria-label="Commit message"
@@ -379,4 +408,19 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
 })
 export class GitStagingViewComponent {
   readonly gb = inject(GIT_BROWSER_HOST);
+  readonly scope = inject(GitBrowserScopeService);
+  readonly i18n = inject(I18nService);
+  private readonly commitMessage = viewChild<ElementRef<HTMLTextAreaElement>>('commitMessage');
+  private handledFocusRequest = 0;
+
+  constructor() {
+    effect(() => {
+      const request = this.scope.focusMessageRequest();
+      const field = this.commitMessage()?.nativeElement;
+      if (field && request > this.handledFocusRequest) {
+        this.handledFocusRequest = request;
+        field.focus();
+      }
+    });
+  }
 }

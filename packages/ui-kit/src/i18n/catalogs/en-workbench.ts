@@ -168,4 +168,32 @@ export const EN_WORKBENCH_CATALOG: I18nCatalog = {
   'git.menu.showHistory': 'Show History',
   'git.menu.showHistorySelection': 'Show History for Selection',
   'git.menu.rollback': 'Rollback...',
+
+  // Git commit view path scope
+  'git.scope.label': 'Scope: {path}',
+  'git.scope.clear': 'Clear scope filter',
+  'git.scope.empty': 'No changes in this scope.',
+  'git.scope.outsideStaged':
+    '{count, plural, one {# staged file outside this scope is committed too} other {# staged files outside this scope are committed too}}',
+
+  // Git rollback dialog
+  'git.rollback.title': 'Rollback Changes',
+  'git.rollback.scope.file': 'File: {name}',
+  'git.rollback.scope.directory': 'Folder: {name}',
+  'git.rollback.scope.repository': 'Entire repository',
+  'git.rollback.intro':
+    'The selected local changes are discarded and the files are reset to the last commit.',
+  'git.rollback.empty': 'There are no local changes in this scope.',
+  'git.rollback.selectedCount':
+    '{count, plural, =0 {No files selected} one {# file selected} other {# files selected}}',
+  'git.rollback.selectAll': 'Select All',
+  'git.rollback.selectNone': 'Select None',
+  'git.rollback.fileListAria': 'Files to roll back',
+  'git.rollback.untrackedKept': 'untracked, stays on disk',
+  'git.rollback.deleteUntracked': 'Delete local copies of untracked files',
+  'git.rollback.deleteWarning':
+    'Selected untracked and newly added files are deleted from disk. This cannot be undone.',
+  'git.rollback.confirm': 'Rollback',
+  'git.rollback.running': 'Rolling back...',
+  'git.rollback.unsupported': 'This Git backend cannot roll back paths.',
 };
