@@ -203,6 +203,7 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
 
   // Git context actions (toasts)
   'git.toast.notARepo': 'Dieser Ordner ist kein Git-Repository',
+  'git.toast.otherProject': 'Zu Projekt {name} wechseln, um diese Git-Ansicht zu nutzen',
   'git.toast.noTarget': 'Datei oder Ordner auswählen, um sie zu Git hinzuzufügen',
   'git.toast.added': '{path} zum Git-Staging hinzugefügt',
   'git.toast.addedDetail': '{count, plural, one {# Datei vorgemerkt} other {# Dateien vorgemerkt}}',

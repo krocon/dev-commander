@@ -37,15 +37,20 @@ function statusOf(files: readonly WorkingTreeFile[]): GitStatusSummary {
 
 /** Boots the real IDE shell with a controllable Git backend double. */
 async function bootIde(initialFiles: readonly WorkingTreeFile[]) {
-  const state = { files: [...initialFiles] as WorkingTreeFile[], failWith: null as Error | null };
+  const state = {
+    files: [...initialFiles] as WorkingTreeFile[],
+    /** Working trees of further (attached) project roots, keyed by root path. */
+    byRoot: new Map<string, WorkingTreeFile[]>(),
+    failWith: null as Error | null,
+  };
   const under = (file: string, paths: readonly string[]) =>
     paths.some((p) => p === '.' || file === p || file.startsWith(`${p}/`));
   const git = {
-    getStatus: vi.fn(async () => {
+    getStatus: vi.fn(async (repo: string) => {
       if (state.failWith) {
         throw state.failWith;
       }
-      return statusOf(state.files);
+      return statusOf(state.byRoot.get(repo) ?? state.files);
     }),
     listRemotes: vi.fn(async () => []),
     gutterDiffHunks: vi.fn(async () => []),
@@ -509,5 +514,109 @@ describe('Prompt 031 - IDE Git context actions: menu commands and keymap', () =>
     dispatcher.setProfile('webstorm-macos');
     expect(dispatcher.resolvedShortcuts().get('edit.duplicateLine')).toBe('Cmd+D');
     expect(find('edit.duplicateLine')?.when).toBe('editor');
+  });
+
+  it('keeps an attached second project apart: own status, own repository, no mixed Git views', async () => {
+    const ide = await bootIde([MODIFIED_README]);
+    const SECOND = '/workspace/second-project';
+    ide.state.byRoot.set(SECOND, [
+      { path: 'src/b.ts', status: 'untracked', staged: false, unstaged: true },
+    ]);
+    const second = await ide.explorer.attachProject(SECOND);
+    if (!second) {
+      throw new Error('second project could not be attached');
+    }
+    if (ide.app.wb.activeProjectRoot() !== ide.root) {
+      await ide.explorer.setActiveProject(ide.explorer.openProjects()[0].id);
+    }
+    expect(ide.app.wb.activeProjectRoot()).toBe(ide.root);
+    await ide.refresh();
+    await ide.settle();
+
+    // The attached root has its own status, the active root keeps its own.
+    expect(ide.explorer.gitContextFor(`${SECOND}/src`).status).toBe('untracked');
+    expect(ide.explorer.gitContextFor(`${SECOND}/src`).isGitRepo).toBe(true);
+    expect(ide.explorer.gitContextFor(`${ide.root}/README.md`).status).toBe('modified');
+    expect(ide.explorer.gitContextFor(`${ide.root}/src`).status).toBe('clean');
+
+    const branchBefore = ide.app.wb.gitBranchLabel();
+    const node: ProjectTreeNode = {
+      path: `${SECOND}/src`,
+      name: 'src',
+      relativePath: 'src',
+      isDir: true,
+      isSymlink: false,
+      size: 0,
+      fileKind: 'directory',
+      extension: '',
+      isHidden: false,
+      isIgnored: false,
+      isExcluded: false,
+      directoryMark: null,
+      hasChildren: true,
+    };
+    const act = async (kind: ProjectExplorerActionKind) => {
+      ide.app.wb.onExplorerAction({ kind, projectId: second.id, node });
+      await ide.settle();
+    };
+    vi.spyOn(ide.app.wb.git, 'openGitSection').mockImplementation((tab, _blame, afterReady) => {
+      ide.handle.setTab(tab);
+      afterReady?.(ide.handle);
+    });
+
+    // Add runs in the second repository and does not replace the active project's Git state.
+    await act('gitAdd');
+    expect(ide.git.stagePaths).toHaveBeenLastCalledWith(SECOND, ['src']);
+    expect(ide.app.wb.gitBranchLabel()).toBe(branchBefore);
+    expect(ide.explorer.gitStatuses().get('README.md')).toBe('modified');
+    expect(ide.explorer.gitStatuses().has('src/b.ts')).toBe(false);
+
+    // The Git tool window shows the active project only: no scope of the other repository.
+    await act('gitCommit');
+    await act('gitShowDiff');
+    await act('gitHistory');
+    expect(ide.handle.openCommitForPath).not.toHaveBeenCalled();
+    expect(ide.handle.openChangesForPath).not.toHaveBeenCalled();
+    expect(ide.handle.openFileHistory).not.toHaveBeenCalled();
+    expect(
+      ide.toastTitles().filter((t) => t === 'Switch to project second-project to use this Git view')
+        .length,
+    ).toBe(3);
+
+    // Rollback is prepared with the second repository as its root.
+    await act('gitRollback');
+    expect(ide.app.wb.gitActions.rollbackRequest()?.repoPath).toBe(SECOND);
+    expect(ide.app.wb.gitActions.rollbackRequest()?.files.map((f) => f.path)).toEqual(['src/b.ts']);
+    expect(ide.app.wb.gitBranchLabel()).toBe(branchBefore);
+  });
+
+  it('does not let a hanging Git action block later ones and closes the rollback dialog at once', async () => {
+    const ide = await bootIde([UNTRACKED_IN_APPS, MODIFIED_README]);
+    vi.spyOn(ide.app.wb.projFiles, 'syncOpenFilesWithDisk').mockResolvedValue();
+    // An Add that never comes back (e.g. a stuck git process).
+    ide.git.stagePaths.mockImplementationOnce(() => new Promise<number>(() => undefined));
+    ide.app.wb.onExplorerAction({
+      kind: 'gitAdd',
+      projectId: ide.explorer.openProjects()[0].id,
+      node: ide.node('apps'),
+    });
+
+    ide.app.wb.onExplorerAction({
+      kind: 'gitRollback',
+      projectId: ide.explorer.openProjects()[0].id,
+      node: ide.node('README.md'),
+    });
+    for (let i = 0; i < 50 && ide.app.wb.gitActions.rollbackRequest() === null; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(ide.app.wb.gitActions.rollbackRequest()?.scopeLabel).toBe('README.md');
+
+    // The dialog reports completion: it must disappear right away, not after queued work.
+    ide.app.wb.gitActions.onRollbackCompleted({
+      result: { revertedFiles: ['README.md'], unstagedFiles: [], deletedUntracked: [] },
+      paths: ['README.md'],
+      deleteUntracked: false,
+    });
+    expect(ide.app.wb.gitActions.rollbackRequest()).toBeNull();
   });
 });

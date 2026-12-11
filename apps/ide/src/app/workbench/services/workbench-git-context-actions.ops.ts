@@ -1,4 +1,5 @@
 import type { GitRollbackCompletedEvent } from '@dev-commander/git-browser';
+import type { GitStatusSummary } from '@dev-commander/git-browser/backend';
 import { GitPathContext, ProjectExplorerActionEvent } from '@dev-commander/ide-workbench/tokens';
 import { EditorTabActionEvent } from '@dev-commander/super-editor/core';
 import { I18nService } from '@dev-commander/ui-kit';
@@ -34,6 +35,27 @@ export class GitContextActionOps {
     private readonly i18n: I18nService,
     private readonly rollbackRequest: WritableSignal<GitRollbackRequest | null>,
   ) {}
+
+  /**
+   * Attached projects other than the active one get their own working tree in the explorer
+   * (folder colors, Git menu state). Branch label and tab colors stay with the active project.
+   */
+  async refreshAttachedRoots(activeRoot: string): Promise<void> {
+    for (const project of this.wb.explorerService.openProjects()) {
+      const root = project.rootPath;
+      if (!root || root === activeRoot) {
+        continue;
+      }
+      try {
+        const status = await this.wb.gitBackend.getStatus(root);
+        this.wb.explorerService.setWorkingTreeFiles(root, status.files);
+      } catch (err: unknown) {
+        if (/not a git repository/i.test(err instanceof Error ? err.message : String(err))) {
+          this.wb.explorerService.clearWorkingTree(root);
+        }
+      }
+    }
+  }
 
   /** `git.add` from the keymap or the command palette. */
   addCurrent(): Promise<void> | void {
@@ -92,6 +114,7 @@ export class GitContextActionOps {
         });
         return;
       default:
+        this.wb.lastRunMessage.set('Unsupported Git action');
         return;
     }
   }
@@ -122,6 +145,7 @@ export class GitContextActionOps {
         this.wb.lastRunMessage.set(`Git blame: ${ev.title}`);
         return;
       default:
+        this.wb.lastRunMessage.set('Unsupported Git action');
         return;
     }
   }
@@ -169,7 +193,7 @@ export class GitContextActionOps {
   /** Opens the commit view narrowed to the file or folder. */
   commitPath(target: GitActionTarget): void {
     const resolved = this.resolve(target, true);
-    if (!resolved) {
+    if (!resolved || !this.requireActiveProject(resolved)) {
       return;
     }
     this.wb.git.openGitSection('commit', false, (git) =>
@@ -181,7 +205,7 @@ export class GitContextActionOps {
   /** File: side-by-side diff against HEAD. Folder or root: the changes list of that folder. */
   showDiff(target: GitActionTarget): void {
     const resolved = this.resolve(target);
-    if (!resolved) {
+    if (!resolved || !this.requireActiveProject(resolved)) {
       return;
     }
     if (!resolved.isDir) {
@@ -199,7 +223,7 @@ export class GitContextActionOps {
     range?: { readonly startLine: number; readonly endLine: number },
   ): void {
     const resolved = this.resolve(target);
-    if (!resolved) {
+    if (!resolved || !this.requireActiveProject(resolved)) {
       return;
     }
     this.wb.git.openGitSection('log', false, (git) =>
@@ -227,7 +251,7 @@ export class GitContextActionOps {
     const { root, rel, label } = resolved;
     try {
       const status = await this.wb.gitBackend.getStatus(root);
-      this.wb.git.applyGitStatusSummary(root, status);
+      this.applyStatus(root, status);
       const files = status.files.filter((file) => isWithinGitPath(file.path, rel));
       if (files.length === 0) {
         this.wb.toastService.show(this.i18n.t('git.toast.nothingToRollback', { path: label }), {
@@ -250,9 +274,10 @@ export class GitContextActionOps {
   }
 
   /** Called by the rollback dialog after the backend finished. */
-  async onRollbackCompleted(ev: GitRollbackCompletedEvent): Promise<void> {
-    const request = this.rollbackRequest();
-    this.rollbackRequest.set(null);
+  async onRollbackCompleted(
+    ev: GitRollbackCompletedEvent,
+    request: GitRollbackRequest | null,
+  ): Promise<void> {
     const root = request?.repoPath ?? this.wb.computed.activeProjectRoot();
     const { revertedFiles, unstagedFiles, deletedUntracked } = ev.result;
     const touched = [...new Set([...revertedFiles, ...unstagedFiles, ...deletedUntracked])];
@@ -331,11 +356,38 @@ export class GitContextActionOps {
     return owner?.rootPath ?? this.wb.computed.activeProjectRoot();
   }
 
+  /**
+   * Branch label, tab colors and changed-file list belong to the active project. A status of
+   * another (attached) root only updates that root's working tree in the explorer.
+   */
+  private applyStatus(root: string, status: GitStatusSummary): void {
+    if (root === this.wb.computed.activeProjectRoot()) {
+      this.wb.git.applyGitStatusSummary(root, status);
+    } else {
+      this.wb.explorerService.setWorkingTreeFiles(root, status.files);
+    }
+  }
+
+  /**
+   * The Git tool window and the compare view are bound to the active project. For a path of
+   * another attached project they would show the wrong repository, so the user is told to
+   * switch instead.
+   */
+  private requireActiveProject(resolved: ResolvedTarget): boolean {
+    if (resolved.root === this.wb.computed.activeProjectRoot()) {
+      return true;
+    }
+    this.wb.toastService.show(
+      this.i18n.t('git.toast.otherProject', { name: basenameOf(resolved.root) }),
+      { severity: 'info' },
+    );
+    return false;
+  }
+
   /** Refreshes explorer status, editor gutter/blame overlays and the Git tool window. */
   private async afterWorkingTreeChange(root: string): Promise<void> {
     try {
-      const status = await this.wb.gitBackend.getStatus(root);
-      this.wb.git.applyGitStatusSummary(root, status);
+      this.applyStatus(root, await this.wb.gitBackend.getStatus(root));
     } catch {
       this.wb.git.scheduleGitStatusRefresh(0);
     }

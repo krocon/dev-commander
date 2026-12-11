@@ -179,6 +179,9 @@ export class WorkbenchGitService {
         return;
       }
       this.applyGitStatusSummary(root, status);
+      if (this.wb.explorerService.openProjects().length > 1) {
+        this.wb.gitActions.refreshAttachedRoots(root);
+      }
     } catch (err: unknown) {
       // Keep the existing status on transient git failures (e.g. index.lock contention); only a
       // folder that is no repository at all loses its working tree.

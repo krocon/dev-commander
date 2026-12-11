@@ -199,6 +199,7 @@ export const EN_WORKBENCH_CATALOG: I18nCatalog = {
 
   // Git context actions (toasts)
   'git.toast.notARepo': 'This folder is not a Git repository',
+  'git.toast.otherProject': 'Switch to project {name} to use this Git view',
   'git.toast.noTarget': 'Select a file or folder to add to Git',
   'git.toast.added': 'Added {path} to Git staging',
   'git.toast.addedDetail': '{count, plural, one {# file staged} other {# files staged}}',
