@@ -390,6 +390,9 @@ describe('Prompt 022: Editor Accessibility, Bidi/Text Correctness, Font Metrics,
       textarea.dispatchEvent(helpEv);
       fixture.detectChanges();
       expect(editor.accessibilityHelpOpen()).toBe(true);
+      // The dialog loads through @defer.
+      await fixture.whenStable();
+      fixture.detectChanges();
       const helpDialog = fixture.nativeElement.querySelector('#dc-editor-a11y-help-dialog');
       expect(helpDialog).toBeTruthy();
       expect(helpDialog.textContent).toContain('Tab Moves Focus');

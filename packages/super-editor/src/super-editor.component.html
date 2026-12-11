@@ -307,17 +307,19 @@
   }
 
   @if (accessibilityHelpOpen()) {
-    <dc-editor-accessibility-help-dialog
-      [open]="accessibilityHelpOpen()"
-      [screenReaderOptimized]="effectiveScreenReaderMode()"
-      [tabFocusMode]="tabFocusMode()"
-      [tabSize]="activeTabSize()"
-      [vimEnabled]="vimEnabled()"
-      [vimModeLabel]="vimModeBadgeLabel()"
-      (closed)="closeAccessibilityHelp()"
-      (toggleScreenReaderMode)="screenReaderModeToggleRequested.emit()"
-      (toggleTabFocusMode)="toggleTabFocusMode()"
-    />
+    @defer (when accessibilityHelpOpen()) {
+      <dc-editor-accessibility-help-dialog
+        [open]="accessibilityHelpOpen()"
+        [screenReaderOptimized]="effectiveScreenReaderMode()"
+        [tabFocusMode]="tabFocusMode()"
+        [tabSize]="activeTabSize()"
+        [vimEnabled]="vimEnabled()"
+        [vimModeLabel]="vimModeBadgeLabel()"
+        (closed)="closeAccessibilityHelp()"
+        (toggleScreenReaderMode)="screenReaderModeToggleRequested.emit()"
+        (toggleTabFocusMode)="toggleTabFocusMode()"
+      />
+    }
   }
 
   <!-- Clickable Status Strip (hidden when host IDE provides a unified status bar) -->

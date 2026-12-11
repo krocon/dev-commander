@@ -246,6 +246,9 @@ describe('Prompt 017: Next-Edit, Streamed Inline-Edit (Rope Anchors), AI Git & T
       modelLabel: 'Loopback LLM / test',
     });
     fixture.detectChanges();
+    // The inline edit zone loads through @defer.
+    await fixture.whenStable();
+    fixture.detectChanges();
 
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('[data-testid="inline-edit-zone"]')).not.toBeNull();
@@ -624,6 +627,9 @@ describe('Prompt 017: Next-Edit, Streamed Inline-Edit (Rope Anchors), AI Git & T
       latencyMs: 25,
     };
     editor.setNextEditProposal(crossProp);
+    fixture.detectChanges();
+    // The banner loads through @defer.
+    await fixture.whenStable();
     fixture.detectChanges();
 
     const el = fixture.nativeElement as HTMLElement;

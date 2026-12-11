@@ -1,8 +1,5 @@
 import { Injectable } from '@angular/core';
-import {
-  TerminalAiSuggestion,
-  synthesizeTerminalCommand,
-} from '@dev-commander/shell-console/ai-agent';
+import type { TerminalAiSuggestion } from '@dev-commander/shell-console/ai-agent';
 import type {
   AppInfo,
   CopyReferenceOption,
@@ -248,6 +245,7 @@ export class IdeBackendApi {
     cwd: string,
   ): Promise<TerminalAiSuggestion> {
     if (!this.isDesktop) {
+      const { synthesizeTerminalCommand } = await import('@dev-commander/shell-console/ai-agent');
       return synthesizeTerminalCommand(goal, shell, cwd);
     }
     const platform =
