@@ -621,3 +621,133 @@ fn follow_is_only_requested_for_single_files() {
     assert!(!repo.path_supports_follow("."));
     assert!(!repo.path_supports_follow("./"));
 }
+
+// --- Final review fixes (Prompt 031) ---------------------------------------------------------
+
+#[test]
+fn path_ops_reject_pathspec_magic_behind_a_dot_slash_prefix() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "new1.txt", "1\n");
+    write_file(dir.path(), "new2.txt", "2\n");
+    for case in [
+        "./:!new1.txt",
+        "./:/",
+        ":(glob)**",
+        "./:(exclude)new1.txt",
+        "./C:/x",
+    ] {
+        for result in [
+            repo.stage_paths(&paths(&[case])).map(|_| ()),
+            repo.unstage_paths(&paths(&[case])),
+            repo.rollback_paths(&paths(&[case]), true).map(|_| ()),
+        ] {
+            let err = result.expect_err("pathspec magic must be rejected");
+            assert_eq!(err.code, DcErrorCode::InvalidPath, "{case}");
+        }
+    }
+    let status = repo.status().expect("status");
+    assert!(status.files.iter().all(|f| !f.staged), "nothing was staged");
+    assert!(dir.path().join("new1.txt").exists() && dir.path().join("new2.txt").exists());
+}
+
+#[test]
+fn path_ops_treat_glob_characters_in_file_names_literally() {
+    let (dir, repo) = init_repo_with_commit();
+    for name in ["pages/[id].tsx", "pages/i.tsx", "pages/d.tsx"] {
+        write_file(dir.path(), name, "v1\n");
+    }
+    repo.stage_paths(&paths(&["pages"])).expect("stage pages");
+    repo.commit("add pages", false).expect("commit pages");
+    for name in ["pages/[id].tsx", "pages/i.tsx", "pages/d.tsx"] {
+        write_file(dir.path(), name, "dirty\n");
+    }
+
+    assert_eq!(
+        repo.stage_paths(&paths(&["pages/[id].tsx"]))
+            .expect("stage bracket file"),
+        1
+    );
+    let staged: Vec<String> = repo
+        .status()
+        .expect("status")
+        .files
+        .into_iter()
+        .filter(|f| f.staged)
+        .map(|f| f.path)
+        .collect();
+    assert_eq!(staged, paths(&["pages/[id].tsx"]));
+    repo.unstage_paths(&paths(&["pages/[id].tsx"]))
+        .expect("unstage bracket file");
+
+    let result = repo
+        .rollback_paths(&paths(&["pages/[id].tsx"]), false)
+        .expect("rollback literal name");
+    assert_eq!(result.reverted_files, paths(&["pages/[id].tsx"]));
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).expect("read");
+    assert_eq!(read("pages/[id].tsx"), "v1\n");
+    assert_eq!(
+        read("pages/i.tsx"),
+        "dirty\n",
+        "a file that only matches as a glob stays"
+    );
+    assert_eq!(
+        read("pages/d.tsx"),
+        "dirty\n",
+        "a file that only matches as a glob stays"
+    );
+}
+
+#[test]
+fn path_ops_refuse_a_root_below_the_repository_toplevel() {
+    let (dir, _top) = init_repo_with_commit();
+    write_file(dir.path(), "notes.txt", "untracked at top level\n");
+    write_file(dir.path(), "sub/notes.txt", "tracked in sub\n");
+    let top = GitRepo::new(dir.path().to_path_buf());
+    top.stage_paths(&paths(&["sub"])).expect("stage sub");
+    top.commit("add sub", false).expect("commit sub");
+    write_file(dir.path(), "sub/notes.txt", "edited in sub\n");
+
+    let sub = GitRepo::new(dir.path().join("sub"));
+    for result in [
+        sub.rollback_paths(&paths(&["."]), true).map(|_| ()),
+        sub.stage_paths(&paths(&["."])).map(|_| ()),
+        sub.unstage_paths(&paths(&["."])),
+    ] {
+        let err = result.expect_err("a root below the repository top level is refused");
+        assert_eq!(err.code, DcErrorCode::InvalidInput);
+        assert!(err.message.contains("repository root"), "{}", err.message);
+    }
+    assert!(dir.path().join("notes.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("sub/notes.txt")).expect("read"),
+        "edited in sub\n"
+    );
+}
+
+#[test]
+fn rollback_paths_refuses_when_a_directory_replaced_a_tracked_file() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "a", "tracked file\n");
+    write_file(dir.path(), "other.txt", "v1\n");
+    repo.stage_paths(&paths(&["."])).expect("stage");
+    repo.commit("add a", false).expect("commit");
+    std::fs::remove_file(dir.path().join("a")).expect("remove a");
+    write_file(dir.path(), "a/u.txt", "precious untracked\n");
+    write_file(dir.path(), "other.txt", "dirty\n");
+
+    for spec in ["a", "."] {
+        let err = repo
+            .rollback_paths(&paths(&[spec]), false)
+            .expect_err("restoring `a` would replace the directory and its untracked file");
+        assert_eq!(err.code, DcErrorCode::InvalidInput, "{spec}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a/u.txt")).expect("untracked survives"),
+        "precious untracked\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("other.txt")).expect("read"),
+        "dirty\n",
+        "nothing is rolled back when the request is refused"
+    );
+}

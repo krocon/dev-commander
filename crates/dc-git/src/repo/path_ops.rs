@@ -14,21 +14,15 @@ pub(super) fn normalize_pathspecs(paths: &[String]) -> DcResult<Vec<String>> {
 }
 
 fn normalize_pathspec(raw: &str) -> DcResult<String> {
-    let mut spec = raw.trim().replace('\\', "/");
-    if spec.is_empty() || spec.contains('\0') {
+    if raw.trim().is_empty() || raw.contains('\0') {
         return Err(invalid_pathspec("path must not be empty", raw));
     }
-    let bytes = spec.as_bytes();
-    let has_drive_prefix = bytes.len() >= 2
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && bytes.get(2).is_none_or(|b| *b == b'/');
-    if spec.starts_with('/') || spec.starts_with(':') || has_drive_prefix {
-        return Err(invalid_pathspec(
-            "path must be relative to the repository root",
-            raw,
-        ));
-    }
+    // Backslashes are separators on Windows only; elsewhere they are legal file name characters.
+    let mut spec = if cfg!(windows) {
+        raw.replace('\\', "/")
+    } else {
+        raw.to_string()
+    };
     while let Some(rest) = spec.strip_prefix("./") {
         spec = rest.to_string();
     }
@@ -37,6 +31,20 @@ fn normalize_pathspec(raw: &str) -> DcResult<String> {
     }
     if spec.is_empty() {
         spec.push('.');
+    }
+    // Checked after stripping `./`, so `./:!x` or `./C:/x` cannot slip through. Git runs with
+    // literal pathspecs as well (see `run_git_literal`), this is defense in depth.
+    let bytes = spec.as_bytes();
+    let has_drive_prefix = bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes.get(2).is_none_or(|b| *b == b'/' || *b == b'\\');
+    if spec.starts_with('/') || spec.starts_with('\\') || spec.starts_with(':') || has_drive_prefix
+    {
+        return Err(invalid_pathspec(
+            "path must be relative to the repository root",
+            raw,
+        ));
     }
     if spec != "."
         && spec
@@ -83,10 +91,56 @@ impl GitRepo {
             .success)
     }
 
+    /// Runs `git` with literal pathspecs: glob characters (`pages/[id].tsx`) and pathspec magic
+    /// (`:!x`, `:(glob)**`) in a path are never interpreted, a path only ever names itself or
+    /// the directory below it.
+    fn run_git_literal(&self, args: &[&str]) -> DcResult<Vec<u8>> {
+        let mut cmd = Command::new("git");
+        apply_hardened_git_args(&mut cmd, args);
+        let output = cmd
+            .current_dir(&self.root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .output()
+            .map_err(|err| DcError::from_io(err, &self.root))?;
+        if output.status.success() {
+            return Ok(output.stdout);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let message = if stderr.is_empty() {
+            format!("git {} failed", args.first().copied().unwrap_or_default())
+        } else {
+            stderr
+        };
+        Err(DcError::with_path(
+            DcErrorCode::Internal,
+            message,
+            &self.root,
+        ))
+    }
+
+    /// `git status` reports paths relative to the repository top level while every other
+    /// command here runs relative to `self.root`. When the two differ, a path would address a
+    /// different file than the one the status listed, so path operations are refused.
+    fn ensure_root_is_toplevel(&self) -> DcResult<()> {
+        let out = self.run_git_raw(&["rev-parse", "--show-prefix"])?;
+        if out.success && !String::from_utf8_lossy(&out.stdout).trim().is_empty() {
+            return Err(DcError::with_path(
+                DcErrorCode::InvalidInput,
+                "This folder lies inside a Git repository but is not the repository root. \
+                 Open the repository root to stage, unstage or roll back paths.",
+                &self.root,
+            ));
+        }
+        Ok(())
+    }
+
     /// Stages files, directories or the repository root (`.`) and returns how many changed
     /// working-tree entries below `paths` were added to the index.
     pub fn stage_paths(&self, paths: &[String]) -> DcResult<usize> {
         let specs = normalize_pathspecs(paths)?;
+        self.ensure_root_is_toplevel()?;
         let affected = self
             .status()?
             .files
@@ -95,7 +149,7 @@ impl GitRepo {
             .count();
         let mut args = vec!["add", "--"];
         args.extend(specs.iter().map(String::as_str));
-        self.run_git(&args)?;
+        self.run_git_literal(&args)?;
         Ok(affected)
     }
 
@@ -103,13 +157,14 @@ impl GitRepo {
     /// working tree untouched (handles both a normal and an unborn `HEAD`).
     pub fn unstage_paths(&self, paths: &[String]) -> DcResult<()> {
         let specs = normalize_pathspecs(paths)?;
+        self.ensure_root_is_toplevel()?;
         let mut args = if self.has_head()? {
             vec!["reset", "-q", "HEAD", "--"]
         } else {
             vec!["rm", "--cached", "-r", "-q", "--"]
         };
         args.extend(specs.iter().map(String::as_str));
-        self.run_git(&args)?;
+        self.run_git_literal(&args)?;
         Ok(())
     }
 }
@@ -131,6 +186,7 @@ impl GitRepo {
         delete_untracked: bool,
     ) -> DcResult<RollbackResult> {
         let specs = normalize_pathspecs(paths)?;
+        self.ensure_root_is_toplevel()?;
         let affected: Vec<WorkingTreeFile> = self
             .status()?
             .files
@@ -162,15 +218,32 @@ impl GitRepo {
             }
         }
 
+        // `git checkout HEAD -- a` replaces a directory `a/` that took the place of the tracked
+        // file `a`, together with everything in it. Refuse before anything is changed.
+        if let Some(blocked) = result
+            .reverted_files
+            .iter()
+            .find(|rel| self.root.join(rel.as_str()).is_dir())
+        {
+            return Err(DcError::with_path(
+                DcErrorCode::InvalidInput,
+                format!(
+                    "Cannot roll back '{blocked}': a folder now exists in place of the tracked \
+                     file. Move or remove the folder first."
+                ),
+                self.root.join(blocked),
+            ));
+        }
+
         for chunk in result.unstaged_files.chunks(PATH_BATCH) {
             let mut args = vec!["rm", "--cached", "-f", "-q", "--"];
             args.extend(chunk.iter().map(String::as_str));
-            self.run_git(&args)?;
+            self.run_git_literal(&args)?;
         }
         for chunk in result.reverted_files.chunks(PATH_BATCH) {
             let mut args = vec!["checkout", "HEAD", "--"];
             args.extend(chunk.iter().map(String::as_str));
-            self.run_git(&args)?;
+            self.run_git_literal(&args)?;
         }
         for rel in delete_candidates {
             if self.delete_working_copy(&rel)? {
@@ -196,7 +269,7 @@ impl GitRepo {
             args.extend(specs.iter().map(String::as_str));
             args.extend(affected.iter().filter_map(|f| f.old_path.as_deref()));
         }
-        let out = self.run_git_bytes(&args)?;
+        let out = self.run_git_literal(&args)?;
         for raw in out.split(|b| *b == 0).filter(|raw| !raw.is_empty()) {
             head_paths.insert(String::from_utf8_lossy(raw).into_owned());
         }
