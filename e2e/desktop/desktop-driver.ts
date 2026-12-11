@@ -100,7 +100,11 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-type EvalAsync = <TResult, TArgs>(body: string, args?: TArgs, timeoutMs?: number) => Promise<TResult>;
+type EvalAsync = <TResult, TArgs>(
+  body: string,
+  args?: TArgs,
+  timeoutMs?: number,
+) => Promise<TResult>;
 
 /**
  * Collects uncaught errors, unhandled rejections and `console.error` output of the WebView in
@@ -135,6 +139,7 @@ const PAGE_DIAGNOSTICS_SCRIPT = `
   const text = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
   return {
     url: location.href,
+    viewport: window.innerWidth + 'x' + window.innerHeight,
     errors: Array.isArray(window.__dcE2eErrors) ? window.__dcE2eErrors.slice(-8) : [],
     text: text.slice(0, 1500),
   };
@@ -143,12 +148,11 @@ const PAGE_DIAGNOSTICS_SCRIPT = `
 /** Best-effort page snapshot for timeout messages, so a CI log explains itself. */
 async function describePage(evalAsync: EvalAsync): Promise<string> {
   try {
-    const page = await evalAsync<{ url: string; errors: string[]; text: string }, null>(
-      PAGE_DIAGNOSTICS_SCRIPT,
-      null,
-      5_000,
-    );
-    return `\n  page: ${page.url}\n  webview errors: ${JSON.stringify(page.errors)}\n  visible text: ${page.text}`;
+    const page = await evalAsync<
+      { url: string; viewport: string; errors: string[]; text: string },
+      null
+    >(PAGE_DIAGNOSTICS_SCRIPT, null, 5_000);
+    return `\n  page: ${page.url} (viewport ${page.viewport})\n  webview errors: ${JSON.stringify(page.errors)}\n  visible text: ${page.text}`;
   } catch (err) {
     return `\n  (page diagnostics unavailable: ${String(err).slice(0, 300)})`;
   }
@@ -379,7 +383,8 @@ async function launchViaDebugBridge(
       args?: TArgs,
       timeoutMs = 30_000,
       intervalMs = 200,
-    ): Promise<TResult> => pollUntilTruthy<TResult, TArgs>(evalAsync, body, args, timeoutMs, intervalMs),
+    ): Promise<TResult> =>
+      pollUntilTruthy<TResult, TArgs>(evalAsync, body, args, timeoutMs, intervalMs),
     close: async () => {
       const descendants = listWindowsDescendantPids(child.pid);
       try {
@@ -558,7 +563,8 @@ async function launchViaTauriDriver(
       args?: TArgs,
       timeoutMs = 30_000,
       intervalMs = 250,
-    ): Promise<TResult> => pollUntilTruthy<TResult, TArgs>(evalAsync, body, args, timeoutMs, intervalMs),
+    ): Promise<TResult> =>
+      pollUntilTruthy<TResult, TArgs>(evalAsync, body, args, timeoutMs, intervalMs),
     close: async () => {
       // tauri-driver -> native WebDriver -> app -> language servers / shells / agents.
       const descendants = listWindowsDescendantPids(driver.pid);

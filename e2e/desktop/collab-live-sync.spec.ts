@@ -76,7 +76,9 @@ test.describe('Prompt 028: Dual-Instance Real Tauri Desktop Live Share E2E', () 
 
   test.beforeEach(() => {
     hostWsDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p028-host-ws-')));
-    guestWsDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p028-guest-ws-')));
+    guestWsDir = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'dc-p028-guest-ws-')),
+    );
 
     fs.writeFileSync(
       path.join(hostWsDir, 'package.json'),
@@ -375,6 +377,32 @@ test.describe('Prompt 028: Dual-Instance Real Tauri Desktop Live Share E2E', () 
       10_000,
       100,
     );
+    // A rendered row only holds the columns that are on screen. Line 1 is long by now; in a
+    // narrow window (the Windows CI display is 1024px wide) the editor scrolls it horizontally
+    // and the row text starts mid-line. The undo result is therefore read from the buffer.
+    const firstLineOfSharedBuffer = `
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      const bufs = await invoke('editor_list_buffers', {});
+      const shared = bufs.find((b) => (b.path || '').includes('shared.ts') || b.title === 'shared.ts');
+      const text = shared ? await invoke('editor_get_text', { bufferId: shared.id }) : '';
+      const line1 = String(text).split('\\n')[0];
+    `;
+    const readFirstLines = async (): Promise<{ host: unknown; guest: unknown }> => {
+      const script = `
+        ${firstLineOfSharedBuffer}
+        return {
+          buffer: line1,
+          renderedRow: document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.textContent || '',
+          viewport: window.innerWidth + 'x' + window.innerHeight,
+        };
+      `;
+      const [host, guest] = await Promise.all([
+        hostApp.evalAsync<unknown>(script).catch((err: unknown) => `unavailable: ${String(err)}`),
+        guestApp.evalAsync<unknown>(script).catch((err: unknown) => `unavailable: ${String(err)}`),
+      ]);
+      return { host, guest };
+    };
+    const beforeHostUndo = await readFirstLines();
     await hostApp.evalAsync(`
       const textarea = document.querySelector('dc-super-editor textarea.se-ime-capture');
       if (!textarea) throw new Error('Host IME textarea missing');
@@ -393,7 +421,7 @@ test.describe('Prompt 028: Dual-Instance Real Tauri Desktop Live Share E2E', () 
     await Promise.all([
       guestApp.waitFor(
         `
-        const line1 = document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.textContent || '';
+        ${firstLineOfSharedBuffer}
         return !line1.includes('HOST_UNDO_TOKEN_') && line1.includes('GUEST_KEEP_');
         `,
         {},
@@ -402,14 +430,21 @@ test.describe('Prompt 028: Dual-Instance Real Tauri Desktop Live Share E2E', () 
       ),
       hostApp.waitFor(
         `
-        const line1 = document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.textContent || '';
+        ${firstLineOfSharedBuffer}
         return !line1.includes('HOST_UNDO_TOKEN_') && line1.includes('GUEST_KEEP_');
         `,
         {},
         10_000,
         100,
       ),
-    ]);
+    ]).catch(async (err: unknown) => {
+      // Says what the undo actually removed, on both sides.
+      const afterHostUndo = await readFirstLines();
+      throw new Error(
+        `${String(err)}\n  line 1 before host undo: ${JSON.stringify(beforeHostUndo)}\n  line 1 after host undo: ${JSON.stringify(afterHostUndo)}`,
+        { cause: err },
+      );
+    });
 
     // 9. Host A switches Guest B to ReadOnly -> Host blocks subsequent edits & saves!
     await hostApp.evalAsync(`

@@ -251,8 +251,9 @@ test.describe('Real Desktop E2E: Parallel Agent Sessions, Worktrees, Review, Tes
         5_000,
         100,
       );
-      await app.waitFor(
-        `
+      await app
+        .waitFor(
+          `
           const agTxt = document.querySelector('dc-ai-agent-panel')?.textContent || '';
           const gridText = document.querySelector('dc-agent-sessions-panel dc-data-grid')?.textContent || '';
           const pendingBanner = document.querySelector('[data-testid="agent-sessions-pending-approvals"]');
@@ -264,10 +265,33 @@ test.describe('Real Desktop E2E: Parallel Agent Sessions, Worktrees, Review, Tes
             completedMatches >= 2
           );
         `,
-        {},
-        20_000,
-        250,
-      );
+          {},
+          20_000,
+          250,
+        )
+        .catch(async (err: unknown) => {
+          // The generic page snapshot stops before these panels; report what they show.
+          const state = await app
+            ?.evalAsync<unknown>(
+              `
+              const squash = (text) => (text || '').replace(/\\s+/g, ' ').trim();
+              const sessions = await window.__TAURI_INTERNALS__.invoke('agent_session_list', {
+                workspaceRoot: args.workspaceRoot,
+              });
+              return {
+                pendingBanner: squash(document.querySelector('[data-testid="agent-sessions-pending-approvals"]')?.textContent),
+                grid: squash(document.querySelector('dc-agent-sessions-panel dc-data-grid')?.textContent).slice(0, 600),
+                agentPanelTail: squash(document.querySelector('dc-ai-agent-panel')?.textContent).slice(-1500),
+                sessions: sessions.map((s) => ({ title: s.title, status: s.status, detail: s.statusDetail ?? null })),
+              };
+            `,
+              { workspaceRoot: fixture.rootDir },
+            )
+            .catch((diagErr: unknown) => `unavailable: ${String(diagErr)}`);
+          throw new Error(`${String(err)}\n  follow-up state: ${JSON.stringify(state)}`, {
+            cause: err,
+          });
+        });
 
       // Main workspace `src/math.ts` MUST still be 100% untouched before Merge!
       expect(fixture.readFile('src/math.ts')).toBe(originalMath);
