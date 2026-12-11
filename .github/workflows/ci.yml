@@ -208,6 +208,28 @@ jobs:
             exit 0
           }
 
+      - name: Give the Windows desktop a 1920x1080 display
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          # The hosted runner's display is 1024x768, and Windows does not let a window grow beyond
+          # the screen. The IDE window (1440x900 by default) is therefore much smaller here than
+          # under xvfb or on macOS, which changes what panels and long editor lines can show.
+          # Best effort: if the resolution cannot be changed, the tests still run.
+          try {
+            Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop | Out-Null
+          } catch {
+            Write-Warning "Could not change the display resolution: $_"
+          }
+          try {
+            Add-Type -AssemblyName System.Windows.Forms
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            Write-Host "Display: $($bounds.Width)x$($bounds.Height)"
+          } catch {
+            Write-Warning "Could not read the display resolution: $_"
+          }
+          exit 0
+
       - name: Run Real Tauri Desktop E2E (Linux via xvfb-run + tauri-driver)
         if: runner.os == 'Linux'
         env:
