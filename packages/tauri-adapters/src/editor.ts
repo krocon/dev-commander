@@ -26,6 +26,9 @@ import {
   SpellIssue,
   StickyLine,
   StructureSymbol,
+  TagLineDepths,
+  TextContextLimits,
+  TextContextSlice,
   ViewportFrame,
   VimKeyInput,
   VimKeyResponse,
@@ -615,6 +618,10 @@ export class TauriEditorBackend implements EditorBackendApi {
     });
   }
 
+  async getTagDepths(bufferId: string, lines: readonly number[]): Promise<TagLineDepths> {
+    return invokeCommand<TagLineDepths>('editor_get_tag_depths', { bufferId, lines });
+  }
+
   async replaceAllText(bufferId: string, text: string): Promise<ViewportFrame> {
     return invokeCommand<ViewportFrame>('editor_apply_edit', {
       bufferId,
@@ -667,6 +674,18 @@ export class TauriEditorBackend implements EditorBackendApi {
     return invokeCommand<RecentEditEntry[]>('editor_get_recent_edits', {
       bufferId,
       limit,
+    });
+  }
+
+  async getTextContext(
+    bufferId: string,
+    position: EditorPosition | null,
+    limits: TextContextLimits,
+  ): Promise<TextContextSlice> {
+    return invokeCommand<TextContextSlice>('editor_get_text_context', {
+      bufferId,
+      position,
+      limits,
     });
   }
 

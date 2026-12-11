@@ -6,6 +6,10 @@ pub mod common;
 pub mod diff;
 #[cfg(feature = "editor")]
 pub mod editor;
+#[cfg(feature = "editor")]
+pub mod editor_structure;
+#[cfg(feature = "editor")]
+pub mod editor_text_context;
 #[cfg(feature = "git")]
 pub mod git;
 #[cfg(feature = "shell")]

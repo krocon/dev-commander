@@ -9,13 +9,18 @@ import {
   EditorInlineCompletionRequest,
   EditorIntelligenceProvider,
   InMemoryEditorBackend,
+  MAX_TEXT_CONTEXT_PART_CHARS,
   SuperEditorComponent,
+  ViewportFrame,
   advancePositionByText,
   extractFirstInlineLine,
+  extractImportLines,
   extractNextInlineWord,
   extractPrefixAndSuffixAtPosition,
   sliceInlineCandidatesOnTypedText,
+  sliceTextContext,
   splitInlineGhostText,
+  textContextFromFrame,
 } from '@dev-commander/super-editor';
 import { ActionCatalogService, KeyboardDispatcherService } from '@dev-commander/ui-kit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -118,6 +123,62 @@ describe('Prompt 007: Full-Line (Offline FIM) & AI Inline Ghost-Text Completion'
       line: 3,
       column: 6,
     });
+  });
+
+  it('cuts bounded inline context from text or a ViewportFrame without splitting characters, and extracts import lines', () => {
+    const text = 'import a from "a";\nuse b;\nconst s = "😀😀";\nlast';
+    const all = { maxPrefixChars: 100, maxSuffixChars: 100, headLines: 2, headMaxChars: 100 };
+
+    // Columns count Unicode scalars (as in Rust): column 13 sits between the two emoji.
+    const ctx = sliceTextContext(text, { line: 3, column: 13 }, all);
+    expect(ctx.prefix.endsWith('const s = "😀')).toBe(true);
+    expect(ctx.suffix).toBe('😀";\nlast');
+    expect(ctx.head).toBe('import a from "a";\nuse b;');
+    expect(extractImportLines(ctx.head)).toEqual(['import a from "a";', 'use b;']);
+
+    // A UTF-16 cut that lands inside a surrogate pair drops the broken half instead of emitting it.
+    const tight = sliceTextContext(
+      text,
+      { line: 3, column: 13 },
+      { maxPrefixChars: 1, maxSuffixChars: 1, headLines: 0, headMaxChars: 0 },
+    );
+    expect(tight).toEqual({ prefix: '', suffix: '', head: '' });
+
+    // Every part is clamped to the hard cap, whatever the caller asks for.
+    const huge = sliceTextContext(
+      'x'.repeat(100_000),
+      { line: 1, column: 50_001 },
+      { maxPrefixChars: 1e9, maxSuffixChars: 1e9, headLines: 1e9, headMaxChars: 1e9 },
+    );
+    expect(huge.prefix.length).toBe(MAX_TEXT_CONTEXT_PART_CHARS);
+    expect(huge.suffix.length).toBe(MAX_TEXT_CONTEXT_PART_CHARS);
+    expect(huge.head.length).toBe(MAX_TEXT_CONTEXT_PART_CHARS);
+
+    // Frame fallback for backends without getTextContext: lines 40..42 of a document.
+    const frame = {
+      firstLine: 40,
+      firstCol: 0,
+      lines: [
+        { lineNumber: 40, text: 'function f() {' },
+        { lineNumber: 41, text: '  return 1;' },
+        { lineNumber: 42, text: '}' },
+      ],
+    } as unknown as ViewportFrame;
+    expect(textContextFromFrame(frame, { line: 41, column: 3 }, all)).toEqual({
+      prefix: 'function f() {\n  ',
+      suffix: 'return 1;\n}',
+      head: '',
+    });
+    expect(textContextFromFrame(frame, { line: 7, column: 1 }, all)).toBeNull();
+    expect(
+      textContextFromFrame({ ...frame, firstCol: 12 }, { line: 41, column: 3 }, all),
+    ).toBeNull();
+    expect(
+      textContextFromFrame({ ...frame, foldedLineStarts: [40] }, { line: 41, column: 3 }, all),
+    ).toBeNull();
+    expect(
+      textContextFromFrame({ ...frame, firstLine: 1 }, { line: 2, column: 3 }, all)?.head,
+    ).toBe('function f() {\n  return 1;');
   });
 
   it('debounces async ghost requests, cancels stale requests via AbortSignal on new keystrokes, and avoids stale flicker', async () => {
@@ -429,7 +490,6 @@ describe('Prompt 007: Full-Line (Offline FIM) & AI Inline Ghost-Text Completion'
         bufferId: 'b1',
         filePath: 'src/a.ts',
         language: 'typeScript',
-        text: 'export function',
         prefix: 'export function',
         suffix: '',
         position: { line: 1, column: 16 },

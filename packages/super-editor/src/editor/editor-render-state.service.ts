@@ -33,6 +33,7 @@ import {
 } from '../ide-features';
 import { formatImageByteSize, imageFormatLabel, isRasterImagePath } from '../preview-images';
 import { SuperEditorHost } from './editor-host.token';
+import { STICKY_LINES_MAX } from '../viewport-structure.helper';
 
 @Injectable()
 export class EditorRenderStateService {
@@ -357,29 +358,47 @@ export class EditorRenderStateService {
     return buf ? this.se.buffersSvc.tabGitStatus(buf) : 'clean';
   });
 
+  /**
+   * Full text of the active buffer while `maintainsFullTextMirror()` keeps it in sync (Markdown /
+   * SVG preview, backends without folds), otherwise `''`. `activeBufferFullText` itself can still
+   * hold the last mirror for a moment after the predicate turned false, so derived render state
+   * reads the document through this and falls back to the viewport or to backend-provided data
+   * when there is no mirror.
+   */
+  readonly mirroredFullText = computed<string>(() => {
+    const id = this.se.activeBufferId();
+    return id !== null && this.se.viewportSyncSvc.maintainsFullTextMirror(id)
+      ? this.se.activeBufferFullText()
+      : '';
+  });
+
   readonly foldRanges = computed<readonly FoldRange[]>(() => {
     const fromLsp = this.se.lspFoldRanges();
     if (fromLsp.length > 0) return fromLsp;
     const fromBackend = this.se.backendFoldRanges();
     if (fromBackend.length > 0) return fromBackend;
     const frame = this.se.primaryFrame();
-    const text = this.se.activeBufferFullText();
+    const text = this.mirroredFullText();
     if (!frame || !text) return [];
     return computeFoldRangesClient(text, frame.language);
   });
 
+  /**
+   * Sticky Scroll headers above the top visible line: computed from the mirrored text where one
+   * is maintained, otherwise the headers the backend answered (`EditorViewportStructureService`).
+   */
   readonly activeStickyLines = computed<readonly StickyLine[]>(() => {
     const frame = this.se.primaryFrame();
-    const text = this.se.activeBufferFullText();
-    if (
-      !frame ||
-      !text ||
-      this.se.primaryFirstLine() <= 1 ||
-      this.fullTextSyncDisabledByProfile()
-    ) {
+    const topLine = this.se.primaryFirstLine();
+    if (!frame || topLine <= 1 || this.fullTextSyncDisabledByProfile()) {
       return [];
     }
-    return computeStickyLinesClient(text, frame.language, this.se.primaryFirstLine(), 4);
+    const text = this.mirroredFullText();
+    if (text) {
+      return computeStickyLinesClient(text, frame.language, topLine, STICKY_LINES_MAX);
+    }
+    // An answer for an earlier scroll position may still name headers that are visible again.
+    return this.se.viewportStructureSvc.stickyLines().filter((l) => l.lineNumber < topLine);
   });
 
   readonly activeInlayHints = computed<readonly EditorInlayHint[]>(() => {
@@ -388,7 +407,7 @@ export class EditorRenderStateService {
       return [];
     }
     const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
-    const text = this.se.activeBufferFullText();
+    const text = this.mirroredFullText();
     if (text) {
       return this.se.intelligence.provideInlayHints(text, frame.language, filePath);
     }
@@ -396,7 +415,12 @@ export class EditorRenderStateService {
       return [];
     }
     const viewportText = frame.lines.map((l) => l.text).join('\n');
-    const rawHints = this.se.intelligence.provideInlayHints(viewportText, frame.language, filePath);
+    const rawHints = this.se.intelligence.provideInlayHints(
+      viewportText,
+      frame.language,
+      filePath,
+      frame.lines.map((l) => l.lineNumber),
+    );
     const mapped: EditorInlayHint[] = [];
     for (const hint of rawHints) {
       const actualLine = frame.lines[hint.lineNumber - 1]?.lineNumber;
@@ -413,7 +437,7 @@ export class EditorRenderStateService {
       return [];
     }
     const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
-    const text = this.se.activeBufferFullText();
+    const text = this.mirroredFullText();
     if (text) {
       return this.se.intelligence.provideCodeLenses(text, frame.language, filePath);
     }
@@ -425,6 +449,7 @@ export class EditorRenderStateService {
       viewportText,
       frame.language,
       filePath,
+      frame.lines.map((l) => l.lineNumber),
     );
     const mapped: EditorCodeLens[] = [];
     for (const lens of rawLenses) {
@@ -469,7 +494,8 @@ export class EditorRenderStateService {
       return asyncCandidates[idx] ?? asyncCandidates[0] ?? null;
     }
     if (!this.se.intelligence.provideInlineCompletionsAsync) {
-      const text = this.se.activeBufferFullText();
+      // Synchronous providers complete from the text up to the caret, which the frame holds.
+      const text = this.se.imeInputSvc.viewportIntelligenceText(frame);
       if (!text) return null;
       const syncGhost = this.se.intelligence.provideGhostCompletion(
         text,
@@ -571,7 +597,20 @@ export class EditorRenderStateService {
       return map;
     }
     const maxLevels = Math.max(1, Math.min(6, Math.round(this.se.tagTreeLevels())));
-    const spans = analyzeHtmlTagTree(this.se.activeBufferFullText(), maxLevels);
+    const text = this.mirroredFullText();
+    if (!text) {
+      // No mirrored text (regular HTML/XML editing): depths per line answered by the backend.
+      const snapshot = this.se.viewportStructureSvc.tagDepths();
+      if (snapshot?.bufferId === this.se.activeBufferId()) {
+        for (const [line, depth] of snapshot.depthByLine) {
+          if (depth > 0) {
+            map.set(line, Math.min(maxLevels, depth));
+          }
+        }
+      }
+      return map;
+    }
+    const spans = analyzeHtmlTagTree(text, maxLevels);
     for (const span of spans) {
       const clampedDepth = Math.min(maxLevels, Math.max(1, span.depth));
       for (let ln = span.startLine; ln <= span.endLine; ln += 1) {
@@ -677,7 +716,7 @@ export class EditorRenderStateService {
   readonly minimapSampleLines = computed(() => {
     const sliced = this.se.minimapLinesState();
     if (sliced.length > 0) return sliced;
-    const text = this.se.activeBufferFullText();
+    const text = this.mirroredFullText();
     if (text) {
       const all = text.split('\n');
       if (all.length <= 600) return all;

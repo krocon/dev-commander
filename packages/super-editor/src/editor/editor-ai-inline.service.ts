@@ -1,13 +1,35 @@
 import { Injectable, signal } from '@angular/core';
-import { EditorPosition, EditorViewId, ViewportFrame } from '../editor-backend.models';
+import {
+  BufferSummary,
+  EditorPosition,
+  EditorViewId,
+  TextContextLimits,
+  TextContextSlice,
+  ViewportFrame,
+} from '../editor-backend.models';
 import { compareEditorPos } from '../editor-hit-test';
-import { EditorInlineCompletionRequest } from '../editor-intelligence.models';
+import {
+  EditorInlineCompletionRequest,
+  EditorInlineCompletionTabContext,
+  EditorNextEditRequest,
+} from '../editor-intelligence.models';
 import {
   extractFirstInlineLine,
+  extractImportLines,
   extractNextInlineWord,
   extractPrefixAndSuffixAtPosition,
   sliceInlineCandidatesOnTypedText,
 } from '../inline-completion.helper';
+import {
+  INLINE_COMPLETION_CONTEXT_LIMITS,
+  INLINE_COMPLETION_TAB_HEAD_LIMITS,
+  NEXT_EDIT_CONTEXT_LIMITS,
+  NEXT_EDIT_TAB_HEAD_LIMITS,
+  NEXT_EDIT_WINDOW_LINES,
+  lineWindowFromTextContext,
+  textContextFromFrame,
+  wholeLinesOfHead,
+} from '../text-context.helper';
 import type {
   InlineEditApplyEvent,
   InlineEditMentionChip,
@@ -21,9 +43,19 @@ import {
 import { isNextEditProposalFresh, resolveNextEditTabAction } from '../next-edit.helper';
 import { SuperEditorHost } from './editor-host.token';
 
+type NextEditOpenFile = NonNullable<EditorNextEditRequest['openFiles']>[number];
+
 @Injectable()
 export class EditorAiInlineService {
   private se!: SuperEditorHost;
+  /**
+   * First lines of other open tabs, keyed by requested line count plus buffer id and valid for
+   * one buffer state. Inline completion and Next-Edit read different amounts, hence the key.
+   */
+  private readonly tabHeadCache = new Map<
+    string,
+    { readonly version: string; readonly head: string }
+  >();
 
   attach(host: SuperEditorHost): void {
     this.se = host;
@@ -61,6 +93,11 @@ export class EditorAiInlineService {
     }, 280);
   }
 
+  /**
+   * Runs 280 ms after every edit while Next-Edit is enabled, so it must stay off the full
+   * document: the line window around the caret is cut from one bounded `getTextContext` excerpt
+   * and the other tabs contribute only their (cached) first lines.
+   */
   async fetchNextEditPrediction(): Promise<void> {
     if (
       this.se.destroyed ||
@@ -76,45 +113,28 @@ export class EditorAiInlineService {
       return;
     }
     const versionAtStart = this.se.searchA11ySvc.getBufferVersion(buf.id);
-    const fullText = await this.se.imeInputSvc.ensureIntelligenceText(true);
+    const caret: EditorPosition = { line: frame.caret.line, column: frame.caret.column };
+    const [context, openFiles] = await Promise.all([
+      this.loadCaretContext(buf.id, frame, caret, NEXT_EDIT_CONTEXT_LIMITS),
+      this.loadNextEditOpenFiles(buf.id),
+    ]);
+    // `null`: the caret line alone exceeds the excerpt (minified code) or the buffer is gone.
+    const window = context
+      ? lineWindowFromTextContext(
+          context,
+          caret.line,
+          NEXT_EDIT_WINDOW_LINES,
+          NEXT_EDIT_CONTEXT_LIMITS,
+        )
+      : null;
     if (
+      !window ||
       this.se.destroyed ||
       this.se.activeBufferId() !== buf.id ||
       this.se.searchA11ySvc.getBufferVersion(buf.id) !== versionAtStart ||
       this.se.render.nextEditSuppressed()
     ) {
       return;
-    }
-    const allLines = fullText.split('\n');
-    const winStart = Math.max(1, frame.caret.line - 60);
-    const winEnd = Math.min(allLines.length, frame.caret.line + 60);
-    const documentWindow = allLines.slice(winStart - 1, winEnd).join('\n');
-
-    const openFiles: {
-      readonly bufferId: string;
-      readonly filePath: string;
-      readonly language: string;
-      readonly documentVersion: number;
-      readonly startLine: number;
-      readonly content: string;
-    }[] = [];
-    for (const other of this.se
-      .buffers()
-      .filter((b) => b.id !== buf.id && !b.truncated)
-      .slice(0, 2)) {
-      try {
-        const text = await this.se.backend.getBufferText(other.id);
-        openFiles.push({
-          bufferId: other.id,
-          filePath: other.path ?? other.title,
-          language: other.language,
-          documentVersion: this.se.searchA11ySvc.getBufferVersion(other.id),
-          startLine: 1,
-          content: text.split('\n').slice(0, 60).join('\n'),
-        });
-      } catch {
-        // Ignore unreadable open tab.
-      }
     }
 
     if (this.se.nextEditAbortController) {
@@ -132,10 +152,10 @@ export class EditorAiInlineService {
           filePath: buf.path ?? buf.title,
           language: frame.language,
           documentVersion: versionAtStart,
-          caretLine: frame.caret.line,
-          caretColumn: frame.caret.column,
-          windowStartLine: winStart,
-          documentWindow,
+          caretLine: caret.line,
+          caretColumn: caret.column,
+          windowStartLine: window.startLine,
+          documentWindow: window.text,
           openFiles,
         },
         controller.signal,
@@ -158,6 +178,27 @@ export class EditorAiInlineService {
     } catch {
       // Never disrupt typing on failed Next-Edit prediction.
     }
+  }
+
+  /** First lines of up to two other open tabs as cross-file Next-Edit targets. */
+  private async loadNextEditOpenFiles(activeBufferId: string): Promise<NextEditOpenFile[]> {
+    const openFiles = await Promise.all(
+      this.otherOpenTabs(activeBufferId, 2).map(async (other): Promise<NextEditOpenFile | null> => {
+        const head = await this.tabHead(other, NEXT_EDIT_TAB_HEAD_LIMITS);
+        // Unreadable tab (closed concurrently, backend without `getTextContext`): leave it out.
+        return head === null
+          ? null
+          : {
+              bufferId: other.id,
+              filePath: other.path ?? other.title,
+              language: other.language,
+              documentVersion: this.se.searchA11ySvc.getBufferVersion(other.id),
+              startLine: 1,
+              content: wholeLinesOfHead(head, NEXT_EDIT_TAB_HEAD_LIMITS),
+            };
+      }),
+    );
+    return openFiles.filter((file): file is NextEditOpenFile => file !== null);
   }
 
   async handleNextEditTab(): Promise<boolean> {
@@ -478,18 +519,24 @@ export class EditorAiInlineService {
     this.se.ghostDismissed.set(markDismissed);
   }
 
-  scheduleInlineCompletion(): void {
-    this.cancelPendingInlineCompletion();
-    if (
+  /** Conditions under which no inline completion may be scheduled or requested. */
+  private inlineCompletionSuppressed(): boolean {
+    return (
       this.se.destroyed ||
       !this.se.intelligence.provideInlineCompletionsAsync ||
+      this.se.intelligence.isInlineCompletionActive?.() === false ||
       !this.se.inlineCompletionEnabled() ||
       this.se.largeFileMode() ||
       this.se.readOnly() ||
       !this.se.editorFocused() ||
       this.se.completionOpen() ||
       this.se.activeSnippetSession() !== null
-    ) {
+    );
+  }
+
+  scheduleInlineCompletion(): void {
+    this.cancelPendingInlineCompletion();
+    if (this.inlineCompletionSuppressed()) {
       return;
     }
     this.se.ghostDismissed.set(false);
@@ -500,17 +547,14 @@ export class EditorAiInlineService {
     }, delay);
   }
 
+  /**
+   * Runs after every typing pause, so it must stay off the full document: prefix/suffix/imports
+   * come from one bounded `getTextContext` excerpt and the other tabs contribute only their
+   * (cached) first lines. Nothing is fetched while no inline provider is active.
+   */
   async fetchInlineCompletions(): Promise<void> {
-    if (
-      this.se.destroyed ||
-      !this.se.intelligence.provideInlineCompletionsAsync ||
-      !this.se.inlineCompletionEnabled() ||
-      this.se.largeFileMode() ||
-      this.se.readOnly() ||
-      !this.se.editorFocused() ||
-      this.se.completionOpen() ||
-      this.se.activeSnippetSession() !== null
-    ) {
+    const intelligence = this.se.intelligence;
+    if (!intelligence.provideInlineCompletionsAsync || this.inlineCompletionSuppressed()) {
       return;
     }
     const buf = this.se.render.activeBuffer();
@@ -523,83 +567,51 @@ export class EditorAiInlineService {
       line: frame.caret.line,
       column: frame.caret.column,
     };
-    const fullText = await this.se.imeInputSvc.ensureIntelligenceText(true);
+    const versionAtStart = this.se.searchA11ySvc.getBufferVersion(buf.id);
+    const [context, openTabs] = await Promise.all([
+      this.loadCaretContext(buf.id, frame, caretAtStart, INLINE_COMPLETION_CONTEXT_LIMITS),
+      this.loadOpenTabHeaders(buf.id),
+    ]);
+    const caretNow = this.se.primaryFrame()?.caret;
     if (
+      !context ||
       this.se.destroyed ||
       this.se.activeBufferId() !== buf.id ||
       this.se.completionOpen() ||
       this.se.activeSnippetSession() !== null ||
-      this.se.ghostDismissed()
+      this.se.ghostDismissed() ||
+      // An edit or caret move while the context was loading made it stale; a keystroke has
+      // already scheduled its own request, which must not be cancelled from here.
+      this.se.ghostDebounceTimer !== null ||
+      this.se.searchA11ySvc.getBufferVersion(buf.id) !== versionAtStart ||
+      caretNow?.line !== caretAtStart.line ||
+      caretNow.column !== caretAtStart.column
     ) {
       return;
     }
 
-    const { prefix, suffix } = extractPrefixAndSuffixAtPosition(fullText, caretAtStart);
     const requestId = `inline-${++this.se.ghostRequestSeq}`;
     const controller = new AbortController();
     this.cancelPendingInlineCompletion();
     this.se.ghostAbortController = controller;
     this.se.ghostActiveRequestId = requestId;
 
-    const openTabs: {
-      readonly path: string;
-      readonly language: string;
-      readonly header: string;
-    }[] = [];
-    for (const other of this.se
-      .buffers()
-      .filter((o) => o.id !== buf.id && !o.truncated)
-      .slice(0, 3)) {
-      let header = other.title;
-      try {
-        const otherText = await this.se.backend.getBufferText(other.id);
-        const snippet = otherText.split('\n').slice(0, 12).join('\n').slice(0, 400).trim();
-        if (snippet.length > 0) {
-          header = snippet;
-        }
-      } catch {
-        // Keep title fallback.
-      }
-      openTabs.push({
-        path: other.path ?? other.title,
-        language: other.language,
-        header,
-      });
-    }
-
-    const imports = fullText
-      .split('\n')
-      .slice(0, 80)
-      .map((l) => l.trim())
-      .filter(
-        (l) =>
-          l.startsWith('import ') ||
-          l.startsWith('use ') ||
-          l.startsWith('pub use ') ||
-          l.startsWith('from '),
-      )
-      .slice(0, 16);
-
     const req: EditorInlineCompletionRequest = {
       requestId,
       bufferId: buf.id,
       filePath: buf.path ?? buf.title,
       language: frame.language,
-      text: fullText,
-      prefix,
-      suffix,
+      prefix: context.prefix,
+      suffix: context.suffix,
       position: caretAtStart,
       multiline: true,
       maxCandidates: 3,
       openTabs,
-      imports,
+      imports: extractImportLines(context.head),
     };
 
     try {
-      const items = await this.se.intelligence.provideInlineCompletionsAsync(
-        req,
-        controller.signal,
-      );
+      const items = await intelligence.provideInlineCompletionsAsync(req, controller.signal);
       if (
         controller.signal.aborted ||
         this.se.destroyed ||
@@ -631,6 +643,83 @@ export class EditorAiInlineService {
         this.se.ghostActiveRequestId = null;
         this.se.ghostAbortController = null;
       }
+    }
+  }
+
+  /**
+   * Bounded excerpt around the caret (plus the file head when `limits` ask for it) instead of the
+   * full document. `null` when it cannot be read: buffer closed concurrently, or a backend
+   * without `getTextContext` whose current frame does not map to document lines.
+   */
+  private async loadCaretContext(
+    bufferId: string,
+    frame: ViewportFrame,
+    caret: EditorPosition,
+    limits: TextContextLimits,
+  ): Promise<TextContextSlice | null> {
+    if (!this.se.backend.getTextContext) {
+      return textContextFromFrame(frame, caret, limits);
+    }
+    try {
+      return await this.se.backend.getTextContext(bufferId, caret, limits);
+    } catch {
+      // Buffer closed concurrently: skip this request.
+      return null;
+    }
+  }
+
+  /** Other open tabs that may accompany a request, and cache cleanup for tabs that are gone. */
+  private otherOpenTabs(activeBufferId: string, max: number): BufferSummary[] {
+    const open = this.se.buffers();
+    for (const key of [...this.tabHeadCache.keys()]) {
+      if (!open.some((o) => key.endsWith(`:${o.id}`))) {
+        this.tabHeadCache.delete(key);
+      }
+    }
+    return open.filter((o) => o.id !== activeBufferId && !o.truncated).slice(0, max);
+  }
+
+  /** First lines of up to three other open tabs; refetched only when such a tab changes. */
+  private async loadOpenTabHeaders(
+    activeBufferId: string,
+  ): Promise<EditorInlineCompletionTabContext[]> {
+    return Promise.all(
+      this.otherOpenTabs(activeBufferId, 3).map(async (other) => ({
+        path: other.path ?? other.title,
+        language: other.language,
+        // An empty tab (or a backend without `getTextContext`) is described by its title.
+        header:
+          (await this.tabHead(other, INLINE_COMPLETION_TAB_HEAD_LIMITS))?.trim() || other.title,
+      })),
+    );
+  }
+
+  /**
+   * First lines of another open tab as `limits` describe them, read once per buffer state.
+   * `null` when the tab cannot be read; nothing is cached then.
+   */
+  private async tabHead(other: BufferSummary, limits: TextContextLimits): Promise<string | null> {
+    if (!this.se.backend.getTextContext) {
+      return null;
+    }
+    const key = `${limits.headLines}:${other.id}`;
+    const version = [
+      this.se.searchA11ySvc.getBufferVersion(other.id),
+      other.lineCount,
+      other.totalBytes ?? -1,
+      other.dirty,
+    ].join(':');
+    const cached = this.tabHeadCache.get(key);
+    if (cached?.version === version) {
+      return cached.head;
+    }
+    try {
+      const { head } = await this.se.backend.getTextContext(other.id, null, limits);
+      this.tabHeadCache.set(key, { version, head });
+      return head;
+    } catch {
+      // Tab closed concurrently.
+      return null;
     }
   }
 

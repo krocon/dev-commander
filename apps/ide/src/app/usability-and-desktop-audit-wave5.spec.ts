@@ -158,6 +158,7 @@ import {
 import { vi } from 'vitest';
 import { App } from './app';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
+import { LSP_DECORATION_REFRESH_DELAY_MS } from './core/backend/debounced-text-refresh';
 import { LspEditorIntelligenceProvider } from './core/backend/lsp-intelligence.provider';
 import {
   extractCrossPlatformBasename,
@@ -1762,6 +1763,8 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
 
       // Same-length edit past char 64 invalidates LspEditorIntelligenceProvider inlay cache
       const provider = TestBed.inject(LspEditorIntelligenceProvider);
+      // Let the provider's workspace-revision effect (which clears its caches) run first.
+      TestBed.tick();
       const prefix = 'const a = 1; '.repeat(6); // > 64 chars
       const doc1 = `${prefix}const tail = 100;`;
       const doc2 = `${prefix}const tail = 200;`;
@@ -1770,7 +1773,9 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
 
       provider.provideInlayHints(doc1, 'typeScript', '/workspace/src/a.ts');
       expect(requestInlayHints).toHaveBeenCalledTimes(1);
+      // The changed document is noticed (hash differs); its re-request is debounced.
       provider.provideInlayHints(doc2, 'typeScript', '/workspace/src/a.ts');
+      await new Promise((r) => setTimeout(r, LSP_DECORATION_REFRESH_DELAY_MS + 50));
       expect(requestInlayHints).toHaveBeenCalledTimes(2);
     });
 

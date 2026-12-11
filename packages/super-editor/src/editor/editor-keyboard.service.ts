@@ -738,12 +738,17 @@ export class EditorKeyboardService {
           return;
         }
         if (pane === 'primary') {
-          const currentText = this.se.activeBufferFullText();
-          const emmetItems = buildEmmetCompletionItems(
-            currentText || (curRow?.text ?? ''),
-            frame.language,
-            frame.caret,
-          );
+          // Emmet reads the text up to the caret. The frame holds it without a full-text
+          // transfer; a frame with folded lines still contributes the caret line itself.
+          const emmetText =
+            this.se.imeInputSvc.viewportIntelligenceText(frame) ??
+            (frame.firstCol === 0 && curRow
+              ? '\n'.repeat(frame.caret.line - 1) + curRow.text
+              : null);
+          const emmetItems =
+            emmetText === null
+              ? []
+              : buildEmmetCompletionItems(emmetText, frame.language, frame.caret);
           if (emmetItems.length > 0 && emmetItems[0]) {
             void this.se.completionSvc.acceptCompletion(emmetItems[0], 'insert');
             return;

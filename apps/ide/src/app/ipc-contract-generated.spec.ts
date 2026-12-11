@@ -119,7 +119,11 @@ import {
   type SpawnShellRequest,
   type SshHostConfig,
   type SpellIssue,
+  type StickyLine,
+  type TagLineDepths,
   type TerminalErrorFixResult,
+  type TextContextLimits,
+  type TextContextSlice,
   type ViewportFrame,
   type VimKeyResponse,
   type TestDiscoveryResult,
@@ -301,7 +305,7 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(capturedGistRequest).toEqual(gistReqFixture);
   });
 
-  it('2. TauriEditorBackend deserializes real Rust BufferSummaryDto, ViewportFrame, EditorDerivedEvent, VimKeyResponse, and SpellIssue', async () => {
+  it('2. TauriEditorBackend deserializes real Rust BufferSummaryDto, ViewportFrame, EditorDerivedEvent, TextContextSlice, StickyLine, TagLineDepths, VimKeyResponse, and SpellIssue', async () => {
     const summary = RUST_IPC_CONTRACT_FIXTURES.editor.bufferSummary satisfies BufferSummaryDto;
     const frameFixture = RUST_IPC_CONTRACT_FIXTURES.editor.viewportFrame satisfies ViewportFrame;
     const derivedFixture = RUST_IPC_CONTRACT_FIXTURES.editor
@@ -309,11 +313,27 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const vimResponseFixture = RUST_IPC_CONTRACT_FIXTURES.editor
       .vimKeyResponse satisfies VimKeyResponse;
     const spellIssueFixture = RUST_IPC_CONTRACT_FIXTURES.editor.spellIssue satisfies SpellIssue;
+    const textContextLimits = RUST_IPC_CONTRACT_FIXTURES.editor
+      .textContextLimits satisfies TextContextLimits;
+    const textContextFixture = RUST_IPC_CONTRACT_FIXTURES.editor
+      .textContext satisfies TextContextSlice;
 
     let unsubPayload: Record<string, unknown> | undefined;
+    const stickyFixture = RUST_IPC_CONTRACT_FIXTURES.editor.stickyLines satisfies StickyLine[];
+    const tagDepthFixture = RUST_IPC_CONTRACT_FIXTURES.editor.tagDepths satisfies TagLineDepths;
+    let textContextPayload: Record<string, unknown> | undefined;
+    const structurePayloads: Record<string, Record<string, unknown> | undefined> = {};
     mockTauri((cmd, args, emitChannel) => {
       if (cmd === 'editor_list_buffers') return [summary];
       if (cmd === 'editor_get_frame') return frameFixture;
+      if (cmd === 'editor_get_text_context') {
+        textContextPayload = args;
+        return textContextFixture;
+      }
+      if (cmd === 'editor_get_buffer_sticky_lines' || cmd === 'editor_get_tag_depths') {
+        structurePayloads[cmd] = args;
+        return cmd === 'editor_get_tag_depths' ? tagDepthFixture : stickyFixture;
+      }
       if (cmd === 'editor_vim_set_enabled') return frameFixture;
       if (cmd === 'editor_vim_key') return vimResponseFixture;
       if (cmd === 'editor_check_spelling') return [spellIssueFixture];
@@ -362,6 +382,41 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(spellIssues[0]?.word).toBe('funtion');
     expect(await backend.addSpellWord('devcommander')).toEqual(['devcommander']);
     expect(await backend.ignoreSpellWord('buf-1', 'funtion')).toBe(true);
+
+    // Bounded excerpt: the adapter forwards position + limits 1:1 and never asks for the full text.
+    const context = await backend.getTextContext(
+      'buf-1',
+      { line: 2, column: 3 },
+      textContextLimits,
+    );
+    expect(textContextPayload).toEqual({
+      bufferId: 'buf-1',
+      position: { line: 2, column: 3 },
+      limits: textContextLimits,
+    });
+    expect(context.prefix.endsWith('{\n  ')).toBe(true);
+    expect(context.suffix.startsWith('return a + b;')).toBe(true);
+    expect(context.head).toBe('export function add(a: number, b: number) {');
+
+    // Viewport structure: scope headers from the session tree and one depth per requested line,
+    // exactly as Rust serializes them for the fixture buffers.
+    const sticky = await backend.getBufferStickyLines('buf-ts', 4, 4);
+    expect(structurePayloads['editor_get_buffer_sticky_lines']).toEqual({
+      bufferId: 'buf-ts',
+      topLine: 4,
+      maxSticky: 4,
+    });
+    expect(sticky.map((l) => [l.lineNumber, l.text, l.kind, l.depth])).toEqual([
+      [1, 'export class Greeter {', 'class', 0],
+      [2, '  greet(): string {', 'method', 1],
+    ]);
+    const tagDepths = await backend.getTagDepths('buf-html', [2, 3, 4, 5]);
+    expect(structurePayloads['editor_get_tag_depths']).toEqual({
+      bufferId: 'buf-html',
+      lines: [2, 3, 4, 5],
+    });
+    expect(tagDepths.depths).toEqual([2, 3, 2, 1]);
+    expect(tagDepths.documentRevision).toBe(0);
 
     const received: unknown[] = [];
     const unsub = await backend.subscribeDerivedEvents('buf-1', (ev) => received.push(ev));

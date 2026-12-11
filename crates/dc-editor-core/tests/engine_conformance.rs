@@ -1,7 +1,8 @@
 //! Shared Rust <-> TypeScript editor engine conformance test runner (Prompt 021 Requirement E).
 //!
 //! Reads `tests/conformance/editor-engine-conformance.json` and executes every vector
-//! against `dc_editor_core::EditorSession` and `evaluate_large_file_profile`.
+//! against `dc_editor_core::EditorSession`, `evaluate_large_file_profile` and
+//! `Document::text_context`.
 //! The exact same JSON file is executed against `InMemoryEditorBackend` in Vitest
 //! (`apps/ide/src/app/editor-engine-conformance.spec.ts`).
 
@@ -9,7 +10,7 @@ use std::path::PathBuf;
 
 use dc_editor_core::{
     Document, EditorPosition, EditorSession, LargeFileTier, MoveDirection, MoveGranularity,
-    evaluate_large_file_profile,
+    TextContextLimits, TextContextSlice, evaluate_large_file_profile,
 };
 use serde::Deserialize;
 
@@ -18,7 +19,28 @@ use serde::Deserialize;
 struct ConformanceSuite {
     schema_version: u32,
     large_file_profile_vectors: Vec<LargeFileProfileVector>,
+    text_context_vectors: Vec<TextContextVector>,
+    tag_depth_vectors: Vec<TagDepthVector>,
     session_cases: Vec<SessionCase>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TagDepthVector {
+    name: String,
+    text: String,
+    lines: Vec<usize>,
+    expected: Vec<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextContextVector {
+    name: String,
+    text: String,
+    position: Option<EditorPosition>,
+    limits: TextContextLimits,
+    expected: TextContextSlice,
 }
 
 #[derive(Debug, Deserialize)]
@@ -238,6 +260,43 @@ fn conformance_large_file_profile_matrix() {
         assert_eq!(
             actual.viewport_folds_only, exp.viewport_folds_only,
             "case {} viewport_folds_only",
+            vec.name
+        );
+    }
+}
+
+#[test]
+fn conformance_text_context_vectors() {
+    let suite = load_suite();
+    assert!(
+        !suite.text_context_vectors.is_empty(),
+        "textContextVectors must not be empty"
+    );
+
+    for vec in &suite.text_context_vectors {
+        let doc = Document::from_text(&vec.text);
+        assert_eq!(
+            doc.text_context(vec.position, vec.limits),
+            vec.expected,
+            "text context mismatch for vector '{}'",
+            vec.name
+        );
+    }
+}
+
+#[test]
+fn conformance_tag_depth_vectors() {
+    let suite = load_suite();
+    assert!(
+        !suite.tag_depth_vectors.is_empty(),
+        "tagDepthVectors must not be empty"
+    );
+
+    for vec in &suite.tag_depth_vectors {
+        assert_eq!(
+            dc_editor_core::tag_depths_for_lines(&vec.text, &vec.lines),
+            vec.expected,
+            "tag depth mismatch for vector '{}'",
             vec.name
         );
     }

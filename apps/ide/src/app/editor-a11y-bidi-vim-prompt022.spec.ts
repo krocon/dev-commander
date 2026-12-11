@@ -233,6 +233,7 @@ describe('Prompt 022: Editor Accessibility, Bidi/Text Correctness, Font Metrics,
         provideCodeActions: vi.fn(async () => []),
         provideCodeLenses: vi.fn(() => []),
         provideInlayHints: vi.fn(() => []),
+        provideGhostCompletion: vi.fn(() => null),
         providePeekLocations: vi.fn(async () => [
           {
             filePath: '/workspace/lib.ts',

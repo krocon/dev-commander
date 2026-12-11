@@ -22,6 +22,7 @@ mod devtools_profiler_commands;
 #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
 mod e2e_harness;
 mod editor_commands;
+mod editor_structure_commands;
 mod extension_contributions_sync;
 mod extension_host_commands;
 #[cfg(test)]
@@ -219,6 +220,7 @@ pub fn run() {
             editor_commands::editor_path_completions,
             editor_commands::editor_get_enclosing_block,
             editor_commands::editor_get_recent_edits,
+            editor_commands::editor_get_text_context,
             editor_commands::editor_subscribe_derived,
             editor_commands::editor_unsubscribe_derived,
             editor_commands::editor_vim_set_enabled,
@@ -228,7 +230,8 @@ pub fn run() {
             editor_commands::editor_spell_ignore_word,
             editor_commands::editor_get_buffer_outline,
             editor_commands::editor_get_buffer_folds,
-            editor_commands::editor_get_buffer_sticky_lines,
+            editor_structure_commands::editor_get_buffer_sticky_lines,
+            editor_structure_commands::editor_get_tag_depths,
             commands::workspace_search,
             commands::workspace_replace_in_files,
             commands::list_workspace_files,

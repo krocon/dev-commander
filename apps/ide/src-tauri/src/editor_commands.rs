@@ -17,12 +17,12 @@ use dc_editor_core::{
     HippieCompletionResult, IndentStyle, LanguageId, LargeFileProfile, LineEnding,
     LiveTemplateEntry, MoveDirection, MoveGranularity, ParsedSnippet, PathCompletionItem,
     RecentEditEntry, ScoredCompletion, SearchMatch, SearchOptions, SnippetContext, SpellIssue,
-    StatementCompletionEdit, StickyLine, SymbolNode, ViewportFrame, VimKeyInput, VimKeyResponse,
-    add_user_spell_word, analyze_expected_type, check_session_spelling, collect_hippie_candidates,
-    complete_current_statement, complete_words, compute_fold_ranges, compute_fold_ranges_windowed,
-    compute_sticky_lines, extract_structure_outline, load_user_live_templates,
-    load_user_spell_dictionary, minimap_slice_from_rope, parse_rope_snapshot_cancellable,
-    parse_snippet, parse_syntax_tree, resolve_path_completions, save_rope_atomic,
+    StatementCompletionEdit, SymbolNode, TextContextLimits, TextContextSlice, ViewportFrame,
+    VimKeyInput, VimKeyResponse, add_user_spell_word, analyze_expected_type,
+    check_session_spelling, collect_hippie_candidates, complete_current_statement, complete_words,
+    compute_fold_ranges, compute_fold_ranges_windowed, extract_structure_outline,
+    load_user_live_templates, load_user_spell_dictionary, minimap_slice_from_rope,
+    parse_rope_snapshot_cancellable, parse_snippet, resolve_path_completions, save_rope_atomic,
     save_user_live_templates, search_rope,
 };
 use dc_lsp::{
@@ -2269,37 +2269,6 @@ pub async fn editor_get_buffer_folds(
 }
 
 #[tauri::command]
-pub async fn editor_get_buffer_sticky_lines(
-    buffer_id: String,
-    top_line: usize,
-    max_sticky: Option<usize>,
-    state: State<'_, BackendState>,
-) -> DcResult<Vec<StickyLine>> {
-    let editors = Arc::clone(&state.editors);
-    tokio::task::spawn_blocking(move || {
-        let (rope, lang, line_count, profile) = editors.with_session(&buffer_id, |session| {
-            Ok((
-                session.document().rope().clone(),
-                session.language(),
-                session.line_count(),
-                session.large_file_profile(),
-            ))
-        })?;
-        if line_count > 25_000 || profile.disable_treesitter {
-            return Ok(Vec::new());
-        }
-        let tree = parse_syntax_tree(&rope.to_string(), lang);
-        Ok(compute_sticky_lines(
-            &tree,
-            top_line,
-            max_sticky.unwrap_or(5),
-        ))
-    })
-    .await
-    .map_err(join_err)?
-}
-
-#[tauri::command]
 pub async fn editor_rank_completions(
     language: String,
     prefix: String,
@@ -2479,6 +2448,30 @@ pub async fn editor_get_enclosing_block(
     tokio::task::spawn_blocking(move || {
         editors.with_session(&buffer_id, |session| {
             Ok(session.enclosing_block_at(position))
+        })
+    })
+    .await
+    .map_err(join_err)?
+}
+
+/// Bounded text excerpt (prefix/suffix around `position`, leading lines) for typing-driven
+/// consumers such as AI inline completion, which must never pull the whole document over IPC.
+/// Remote buffers are answered from the local mirror, so this adds no network roundtrip either.
+#[tauri::command]
+pub async fn editor_get_text_context(
+    buffer_id: String,
+    position: Option<EditorPosition>,
+    limits: TextContextLimits,
+    state: State<'_, BackendState>,
+) -> DcResult<TextContextSlice> {
+    let editors = if state.connection.is_remote() {
+        state.connection.editor_mirror().store()
+    } else {
+        Arc::clone(&state.editors)
+    };
+    tokio::task::spawn_blocking(move || {
+        editors.with_session(&buffer_id, |session| {
+            Ok(session.text_context(position, limits))
         })
     })
     .await

@@ -32,6 +32,10 @@ import type {
   BufferSummaryDto,
   EditorDerivedEvent,
   SpellIssue,
+  StickyLine,
+  TagLineDepths,
+  TextContextLimits,
+  TextContextSlice,
   ViewportFrame,
   VimKeyResponse,
   CdpStreamMessage,
@@ -183,6 +187,10 @@ export interface RustIpcContractFixtures {
     bufferSummary: BufferSummaryDto;
     viewportFrame: ViewportFrame;
     derivedEvent: EditorDerivedEvent;
+    textContextLimits: TextContextLimits;
+    textContext: TextContextSlice;
+    stickyLines: StickyLine[];
+    tagDepths: TagLineDepths;
     vimKeyResponse: VimKeyResponse;
     spellIssue: SpellIssue;
   };
@@ -615,6 +623,35 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       bufferId: 'buf-1',
       documentRevision: 1,
       lines: ['export function add(a: number, b: number) {'],
+    },
+    textContextLimits: {
+      maxPrefixChars: 4000,
+      maxSuffixChars: 1500,
+      headLines: 1,
+      headMaxChars: 400,
+    },
+    textContext: {
+      prefix: 'export function add(a: number, b: number) {\n  ',
+      suffix: 'return a + b;\n}\n',
+      head: 'export function add(a: number, b: number) {',
+    },
+    stickyLines: [
+      {
+        lineNumber: 1,
+        text: 'export class Greeter {',
+        kind: 'class',
+        depth: 0,
+      },
+      {
+        lineNumber: 2,
+        text: '  greet(): string {',
+        kind: 'method',
+        depth: 1,
+      },
+    ],
+    tagDepths: {
+      depths: [2, 3, 2, 1],
+      documentRevision: 0,
     },
     vimKeyResponse: {
       frame: {

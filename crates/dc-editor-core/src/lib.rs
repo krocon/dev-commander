@@ -31,6 +31,8 @@ pub mod ssr;
 pub mod statement_complete;
 pub mod sticky;
 pub mod structured;
+pub mod tag_depth;
+pub mod text_context;
 pub mod text_safety;
 pub mod treesitter;
 pub mod vim;
@@ -142,7 +144,15 @@ pub use spellcheck::{
 };
 pub use ssr::{SsrMatch, structural_replace, structural_search};
 pub use statement_complete::{StatementCompletionEdit, complete_current_statement};
-pub use sticky::{StickyLine, compute_sticky_lines};
+pub use sticky::{
+    StickyLine, buffer_sticky_lines, compute_sticky_lines, compute_sticky_lines_from_ts,
+};
+pub use tag_depth::{
+    MAX_TAG_DEPTH, MAX_TAG_DEPTH_LINES, TagLineDepths, buffer_tag_depths, tag_depths_for_lines,
+};
+pub use text_context::{
+    MAX_TEXT_CONTEXT_HEAD_LINES, MAX_TEXT_CONTEXT_PART_CHARS, TextContextLimits, TextContextSlice,
+};
 pub use text_safety::{
     TextSafetyFinding, TextSafetyIssueKind, is_rtl_char, line_has_rtl, scan_line_text_safety,
 };

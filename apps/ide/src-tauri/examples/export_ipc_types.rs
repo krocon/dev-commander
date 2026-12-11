@@ -20,6 +20,8 @@ use ts_rs::{Config, TS, TypeVisitor};
 
 include!("../src/command_manifest.rs");
 
+mod ipc_export_editor;
+
 struct TypeCollector {
     cfg: Config,
     decls: BTreeMap<String, (TypeId, String)>,
@@ -108,27 +110,7 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_core::CrashReportSubmitResult>();
 
     // 2. Super-Editor
-    c.register::<BufferSummaryDto>();
-    c.register::<dc_editor_core::EnclosingBlockRange>();
-    c.register::<dc_editor_core::RecentEditEntry>();
-    c.register::<dc_editor_core::ViewportFrame>();
-    c.register::<dc_editor_core::EditorDerivedEvent>();
-    c.register::<dc_editor_core::LargeFileTier>();
-    c.register::<dc_editor_core::LargeFileProfile>();
-    c.register::<dc_editor_core::MatchingBracketPair>();
-    c.register::<dc_editor_core::BracketColorSpan>();
-    c.register::<dc_editor_core::FoldKind>();
-    c.register::<dc_editor_core::FoldRange>();
-    c.register::<dc_editor_core::SearchMatch>();
-    c.register::<dc_editor_core::SsrMatch>();
-    c.register::<dc_editor_core::TextSafetyIssueKind>();
-    c.register::<dc_editor_core::TextSafetyFinding>();
-    c.register::<dc_editor_core::SpellIssue>();
-    c.register::<dc_editor_core::VimMode>();
-    c.register::<dc_editor_core::VimKeyInput>();
-    c.register::<dc_editor_core::VimHostAction>();
-    c.register::<dc_editor_core::VimStatusDto>();
-    c.register::<dc_editor_core::VimKeyResponse>();
+    ipc_export_editor::register_types(&mut c);
 
     // 3. File-Compare / Diff
     c.register::<dc_diff::FullDiffResult>();
@@ -648,6 +630,9 @@ fn build_contract_fixtures() -> Result<Value, String> {
         "export function add(a: number, b: number) {\n  return a + b;\n}\n",
     );
     let viewport_frame = editor_session.viewport_frame(1, 20, 0, 120);
+    let (text_context_limits, text_context) =
+        ipc_export_editor::text_context_fixtures(&editor_session);
+    let (sticky_lines, tag_depths) = ipc_export_editor::structure_fixtures()?;
     let derived_event = dc_editor_core::EditorDerivedEvent::MinimapUpdated {
         buffer_id: "buf-1".to_string(),
         document_revision: 1,
@@ -2284,6 +2269,10 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "bufferSummary": ser(&buffer_summary)?,
             "viewportFrame": ser(&viewport_frame)?,
             "derivedEvent": ser(&derived_event)?,
+            "textContextLimits": ser(&text_context_limits)?,
+            "textContext": ser(&text_context)?,
+            "stickyLines": ser(&sticky_lines)?,
+            "tagDepths": ser(&tag_depths)?,
             "vimKeyResponse": ser(&dc_editor_core::VimKeyResponse {
                 frame: viewport_frame.clone(),
                 handled: true,
@@ -2664,7 +2653,7 @@ fn run() -> Result<(), String> {
                BreakpointSpec,\n\
                BufferSummaryDto,\n\
                EditorDerivedEvent,\n\
-               SpellIssue,\n\
+               SpellIssue, StickyLine, TagLineDepths, TextContextLimits, TextContextSlice,\n\
                ViewportFrame,\n\
                VimKeyResponse,\n\
                CdpStreamMessage,\n\
@@ -2790,7 +2779,7 @@ fn run() -> Result<(), String> {
                  safeDeleteReport: SafeDeleteReport;\n\
                  createGistResult: CreateGistResult;\n\
                }};\n\
-               editor: {{ bufferSummary: BufferSummaryDto; viewportFrame: ViewportFrame; derivedEvent: EditorDerivedEvent; vimKeyResponse: VimKeyResponse; spellIssue: SpellIssue }};\n\
+               editor: {{ bufferSummary: BufferSummaryDto; viewportFrame: ViewportFrame; derivedEvent: EditorDerivedEvent; textContextLimits: TextContextLimits; textContext: TextContextSlice; stickyLines: StickyLine[]; tagDepths: TagLineDepths; vimKeyResponse: VimKeyResponse; spellIssue: SpellIssue }};\n\
                diff: {{ fullDiffResult: FullDiffResult; mergeResult: MergeResult }};\n\
                git: {{ status: GitStatusSummary }};\n\
                shell: {{ profile: ShellProfile; sessionInfo: ShellSessionInfo }};\n\

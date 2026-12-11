@@ -506,16 +506,38 @@ export class EditorIntellisenseService {
   openInlineRename(): void {
     const frame = this.se.primaryFrame();
     if (!frame) return;
-    const lineAt = (lineNumber: number): string => {
-      const frameLine =
-        frame.firstCol === 0
-          ? frame.lines.find((l) => l.lineNumber === lineNumber)?.text
-          : undefined;
-      if (frameLine !== undefined) {
-        return frameLine;
-      }
-      return this.se.activeBufferFullText().split('\n')[lineNumber - 1] ?? '';
-    };
+    const frameLineAt = (lineNumber: number): string | undefined =>
+      frame.firstCol === 0 ? frame.lines.find((l) => l.lineNumber === lineNumber)?.text : undefined;
+    if (frameLineAt(frame.caret.line) !== undefined) {
+      this.openInlineRenameWithLines(frame, (lineNumber) => frameLineAt(lineNumber) ?? '');
+      return;
+    }
+    // The frame does not show the caret line (horizontal scroll, caret outside the viewport).
+    // Rename is a discrete command, so the document is read on demand; `commitInlineRename`
+    // reuses that read for the same revision.
+    const bufferId = this.se.activeBufferId();
+    void this.se.imeInputSvc
+      .ensureIntelligenceText()
+      .then((text) => {
+        const caretNow = this.se.primaryFrame()?.caret;
+        if (
+          this.se.destroyed ||
+          this.se.activeBufferId() !== bufferId ||
+          caretNow?.line !== frame.caret.line ||
+          caretNow.column !== frame.caret.column
+        ) {
+          return;
+        }
+        const lines = text.split('\n');
+        this.openInlineRenameWithLines(frame, (lineNumber) => lines[lineNumber - 1] ?? '');
+      })
+      .catch(() => undefined);
+  }
+
+  private openInlineRenameWithLines(
+    frame: ViewportFrame,
+    lineAt: (lineNumber: number) => string,
+  ): void {
     const sliceScalars = (text: string, startCol1: number, endCol1: number): string => {
       const scalars = Array.from(text);
       const startIdx = Math.max(0, Math.min(startCol1 - 1, scalars.length));

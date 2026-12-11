@@ -299,6 +299,7 @@ export class EditorBuffersService {
       this.se.caretIntelligenceTimer = null;
     }
     this.se.activeBufferId.set(bufferId);
+    this.se.viewportStructureSvc.onBufferSelected();
     this.se.activeBufferFullText.set('');
     const savedScroll = this.se.bufferScrollPositions.get(bufferId);
     this.se.primaryFirstLine.set(savedScroll?.firstLine ?? 1);
@@ -695,7 +696,8 @@ export class EditorBuffersService {
     if (this.se.backend.replaceAllText) {
       frame = await this.se.backend.replaceAllText(id, nextText);
     } else {
-      const lines = this.se.activeBufferFullText().split('\n');
+      // Backend without `replaceAllText`: the end of the document is read on demand.
+      const lines = (await this.se.backend.getBufferText(id)).split('\n');
       const lastLine = Math.max(1, lines.length);
       const lastCol = (lines[lastLine - 1]?.length ?? 0) + 1;
       frame = await this.se.backend.replaceRange(
@@ -853,13 +855,24 @@ export class EditorBuffersService {
     await this.se.intellisenseSvc.refreshBufferList();
   }
 
+  /**
+   * Refreshes the full-text mirror in `activeBufferFullText`. Only a buffer for which
+   * `maintainsFullTextMirror()` holds has one (Markdown/SVG preview, a backend without folds).
+   * For every other buffer the signal stays empty, so the many discrete edit actions that call
+   * this never transfer the document; whoever needs text there reads the ViewportFrame or
+   * fetches on demand (`ensureIntelligenceText`, `getTextContext`).
+   */
   async syncActiveBufferText(): Promise<void> {
     const id = this.se.activeBufferId();
-    if (!id || this.se.render.fullTextSyncDisabledByProfile()) {
-      if (!id) this.se.activeBufferFullText.set('');
+    if (!id || !this.se.viewportSyncSvc.maintainsFullTextMirror(id)) {
+      this.se.activeBufferFullText.set('');
       return;
     }
-    this.se.activeBufferFullText.set(await this.se.backend.getBufferText(id));
+    const text = await this.se.backend.getBufferText(id);
+    // A tab switch while the text was loading must not leave it behind for the next buffer.
+    if (this.se.activeBufferId() === id) {
+      this.se.activeBufferFullText.set(text);
+    }
   }
 
   async refreshPrimaryFrame(): Promise<void> {

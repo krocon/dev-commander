@@ -314,26 +314,20 @@ export class EditorCompletionService {
     const frame = this.se.primaryFrame();
     if (!frame) return;
     const reqSeq = ++this.se.completionQuerySeq;
-    // For typing-driven popups (auto-popup / Basic completion and the re-query of an incomplete
-    // list on the next keystroke) derive line-aligned text from the current ViewportFrame instead
-    // of issuing a full-document `editor_get_text` IPC. Only a full-text mirror that is actively
-    // kept in sync (Markdown/SVG preview) takes precedence; an incidental `activeBufferFullText`
-    // snapshot cached by inline completion, signature help or code actions must not, otherwise
-    // every popup after the first typing pause would transfer the whole document again.
-    const activeId = this.se.activeBufferId();
-    const hasMaintainedFullText =
-      activeId !== null && this.se.viewportSyncSvc.maintainsFullTextMirror(activeId);
-    const canUseViewportContext =
-      (options?.triggerKind === 1 || options?.triggerKind === 3) &&
-      !options?.smartMode &&
-      !hasMaintainedFullText &&
-      Boolean(this.se.intelligence.provideCompletionList) &&
-      frame.firstCol === 0 &&
-      (frame.foldedLineStarts?.length ?? 0) === 0 &&
-      frame.lines.length > 0;
-    const text = canUseViewportContext
-      ? '\n'.repeat(Math.max(0, frame.firstLine - 1)) + frame.lines.map((l) => l.text).join('\n')
-      : await this.se.imeInputSvc.ensureIntelligenceText(true);
+    // Popups that a keystroke opens or refreshes (auto-popup / Basic completion, a trigger
+    // character, the re-query of an incomplete list) derive line-aligned text from the current
+    // ViewportFrame instead of issuing a full-document `editor_get_text` IPC; the full text is
+    // only fetched when the frame cannot represent the document. A maintained full-text mirror
+    // (Markdown/SVG preview) is deliberately not preferred: it is refreshed 180 ms after an edit,
+    // so at this point it lacks the character that was just typed, and reading the document
+    // fresh instead would cost one full transfer per keystroke.
+    const viewportText =
+      options?.triggerKind !== undefined &&
+      !options.smartMode &&
+      Boolean(this.se.intelligence.provideCompletionList)
+        ? this.se.imeInputSvc.viewportIntelligenceText(frame)
+        : null;
+    const text = viewportText ?? (await this.se.imeInputSvc.ensureIntelligenceText(true));
     const curLine = text.split('\n')[frame.caret.line - 1] ?? '';
     const before = curLine.slice(0, frame.caret.column - 1);
     const prefixMatch = /([@A-Za-z0-9_$.]*)$/.exec(before);

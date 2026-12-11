@@ -510,6 +510,42 @@ export interface RecentEditEntry {
   readonly timestampMs: number;
 }
 
+/**
+ * Limits for {@link EditorBackendApi.getTextContext}. A limit of `0` skips that part; backends
+ * additionally clamp every part to a hard cap, so the answer never grows with the document.
+ */
+export interface TextContextLimits {
+  /** Characters kept immediately before the position. */
+  readonly maxPrefixChars: number;
+  /** Characters kept immediately after the position. */
+  readonly maxSuffixChars: number;
+  /** Leading document lines returned in `head`. */
+  readonly headLines: number;
+  /** Characters kept from those leading lines. */
+  readonly headMaxChars: number;
+}
+
+/** Bounded excerpt of a buffer: text around a position plus the top of the file. */
+export interface TextContextSlice {
+  readonly prefix: string;
+  readonly suffix: string;
+  readonly head: string;
+}
+
+/**
+ * Tag nesting depths of an HTML/XML buffer for the lines passed to
+ * {@link EditorBackendApi.getTagDepths}.
+ */
+export interface TagLineDepths {
+  /**
+   * Depth of the deepest tag covering each requested line (`1..6`), in request order; `0` for a
+   * line outside every tag. Empty when the buffer is not HTML/XML or is in large-file mode.
+   */
+  readonly depths: readonly number[];
+  /** Document revision the depths were computed for. */
+  readonly documentRevision: number;
+}
+
 export interface EditorBackendApi {
   listBuffers(): Promise<BufferSummary[]>;
   createBuffer(options: CreateBufferOptions): Promise<BufferSummary>;
@@ -522,6 +558,16 @@ export interface EditorBackendApi {
   saveBuffer(bufferId: string, targetPath?: string): Promise<BufferSummary>;
   reloadBuffer?(bufferId: string, diskText: string): Promise<BufferSummary>;
   getBufferText(bufferId: string): Promise<string>;
+  /**
+   * Bounded excerpt of a buffer (text around `position`, first lines of the file) for consumers
+   * that run while the user types, such as AI inline completion. Unlike `getBufferText` the
+   * payload does not grow with the document. Pass `null` as position to read only the head.
+   */
+  getTextContext?(
+    bufferId: string,
+    position: EditorPosition | null,
+    limits: TextContextLimits,
+  ): Promise<TextContextSlice>;
   /**
    * Loads a local image as a `data:` URL for inline previews (Markdown READMEs). Resolves to
    * `null` when the file is missing, too large, or not an image. Optional: backends without
@@ -682,11 +728,23 @@ export interface EditorBackendApi {
       readonly visibleCols: number;
     },
   ): Promise<() => void>;
+  /**
+   * Scope headers (class, function, heading, ...) that enclose 1-based `topLine`, outermost
+   * first. Sticky Scroll reads them here for buffers whose text is not mirrored in the editor,
+   * so scrolling never transfers the document.
+   */
   getBufferStickyLines?(
     bufferId: string,
     topLine: number,
     maxSticky?: number,
   ): Promise<StickyLine[]>;
+  /**
+   * Tag nesting depth of each of the 1-based `lines` of an HTML/XML buffer (tag-tree
+   * highlighting). Lines need not be contiguous; backends answer at most
+   * `MAX_TAG_DEPTH_LINES` of them. Nesting depends on the tags above the viewport, so the
+   * backend computes it and only one small number per line is transferred.
+   */
+  getTagDepths?(bufferId: string, lines: readonly number[]): Promise<TagLineDepths>;
   replaceAllText?(bufferId: string, text: string): Promise<ViewportFrame>;
   setDecorations(
     bufferId: string,

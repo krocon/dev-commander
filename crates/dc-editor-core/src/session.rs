@@ -31,6 +31,7 @@ use crate::read_only_encoding::{
 use crate::semantic::{
     SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType, merge_semantic_over_syntax,
 };
+use crate::text_context::{TextContextLimits, TextContextSlice};
 use crate::text_safety::{TextSafetyFinding, line_has_rtl, scan_line_text_safety};
 use crate::treesitter::{
     BackgroundParseJob, EnclosingBlockRange, IncrementalTsState, ts_compute_bracket_color_spans,
@@ -701,6 +702,17 @@ impl EditorSession {
     /// Returns up to `limit` most recent edit history entries on this buffer in chronological order.
     pub fn recent_edits(&self, limit: usize) -> Vec<RecentEditEntry> {
         self.document.recent_edits(limit)
+    }
+
+    /// Bounded text excerpt around `position` plus the document head (see
+    /// [`Document::text_context`]); the replacement for full-text transfers in typing-driven
+    /// consumers such as AI inline completion.
+    pub fn text_context(
+        &self,
+        position: Option<EditorPosition>,
+        limits: TextContextLimits,
+    ) -> TextContextSlice {
+        self.document.text_context(position, limits)
     }
 
     /// Resolves the enclosing Tree-sitter AST block at `caret` (e.g. function, method, struct,

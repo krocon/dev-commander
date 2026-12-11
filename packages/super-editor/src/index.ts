@@ -2,6 +2,8 @@ export * from './completion-ranking.helper';
 export * from './emmet-completion.helper';
 export * from './hippie-completion.helper';
 export * from './inline-completion.helper';
+export * from './text-context.helper';
+export * from './viewport-structure.helper';
 export * from './inline-edit.helper';
 export * from './next-edit.helper';
 export * from './live-templates.registry';

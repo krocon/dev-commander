@@ -150,6 +150,112 @@
       }
     }
   ],
+  "tagDepthVectors": [
+    {
+      "name": "nested-page-with-doctype-void-tag-and-trailing-line",
+      "text": "<!DOCTYPE html>\n<html>\n  <body>\n    <main>\n      <p>one</p>\n      <br>\n    </main>\n  </body>\n</html>\n",
+      "lines": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      "expected": [0, 1, 2, 3, 4, 4, 3, 2, 1, 0]
+    },
+    {
+      "name": "folded-viewport-unordered-repeated-and-past-end-lines",
+      "text": "<!DOCTYPE html>\n<html>\n  <body>\n    <main>\n      <p>one</p>\n      <br>\n    </main>\n  </body>\n</html>\n",
+      "lines": [9, 2, 5, 5, 400, 3],
+      "expected": [1, 1, 4, 4, 0, 2]
+    },
+    {
+      "name": "depth-clamped-to-six-levels",
+      "text": "<a>\n<b>\n<c>\n<d>\n<e>\n<f>\n<g>\n<h>\nx\n</h>\n</g>\n</f>\n</e>\n</d>\n</c>\n</b>\n</a>",
+      "lines": [1, 2, 3, 4, 5, 6, 7, 8, 9, 17],
+      "expected": [1, 2, 3, 4, 5, 6, 6, 6, 6, 1]
+    },
+    {
+      "name": "unclosed-tag-dropped-by-mismatched-close-does-not-count",
+      "text": "<ul>\n<li>\nx\n</ul>\ny",
+      "lines": [1, 2, 3, 4, 5],
+      "expected": [1, 1, 1, 1, 0]
+    },
+    {
+      "name": "never-closed-tag-reaches-the-last-line",
+      "text": "<section>\n<p>\nx\n</p>\ny",
+      "lines": [1, 2, 3, 4, 5],
+      "expected": [1, 2, 2, 2, 1]
+    },
+    {
+      "name": "comments-processing-instructions-and-comparisons-are-not-tags",
+      "text": "<?xml version=\"1.0\"?>\n<!-- <fake>\n still comment -->\n<root>\n  if a < 5 && b > 3\n  <item key=\"a>b\"/>\n  <Mixed>\n  </MIXED>\n</root>",
+      "lines": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+      "expected": [0, 0, 0, 1, 1, 2, 2, 2, 1]
+    },
+    {
+      "name": "multi-line-open-tag-and-self-closing-xml",
+      "text": "<project\n    name=\"demo\"\n    version=\"1\">\n  <dependency\n      id=\"x\" />\n  <name>a</name>\n</project>\n",
+      "lines": [1, 2, 3, 4, 5, 6, 7, 8],
+      "expected": [1, 1, 1, 2, 2, 2, 1, 0]
+    }
+  ],
+  "textContextVectors": [
+    {
+      "name": "prefix-suffix-and-head-around-caret",
+      "text": "import a;\nimport b;\nconst x = 1;\nreturn x;\n",
+      "position": { "line": 3, "column": 11 },
+      "limits": { "maxPrefixChars": 1000, "maxSuffixChars": 1000, "headLines": 2, "headMaxChars": 1000 },
+      "expected": {
+        "prefix": "import a;\nimport b;\nconst x = ",
+        "suffix": "1;\nreturn x;\n",
+        "head": "import a;\nimport b;"
+      }
+    },
+    {
+      "name": "limits-cut-each-part",
+      "text": "import a;\nimport b;\nconst x = 1;\nreturn x;\n",
+      "position": { "line": 3, "column": 11 },
+      "limits": { "maxPrefixChars": 4, "maxSuffixChars": 2, "headLines": 2, "headMaxChars": 6 },
+      "expected": { "prefix": "x = ", "suffix": "1;", "head": "import" }
+    },
+    {
+      "name": "head-only-without-position",
+      "text": "import a;\nimport b;\nconst x = 1;\nreturn x;\n",
+      "position": null,
+      "limits": { "maxPrefixChars": 1000, "maxSuffixChars": 1000, "headLines": 1, "headMaxChars": 1000 },
+      "expected": { "prefix": "", "suffix": "", "head": "import a;" }
+    },
+    {
+      "name": "zero-limits-return-nothing",
+      "text": "alpha\nbeta",
+      "position": { "line": 1, "column": 3 },
+      "limits": { "maxPrefixChars": 0, "maxSuffixChars": 0, "headLines": 0, "headMaxChars": 0 },
+      "expected": { "prefix": "", "suffix": "", "head": "" }
+    },
+    {
+      "name": "more-head-lines-than-document-keeps-trailing-newline",
+      "text": "alpha\nbeta\n",
+      "position": null,
+      "limits": { "maxPrefixChars": 0, "maxSuffixChars": 0, "headLines": 50, "headMaxChars": 1000 },
+      "expected": { "prefix": "", "suffix": "", "head": "alpha\nbeta\n" }
+    },
+    {
+      "name": "out-of-range-position-clamps-to-document-end",
+      "text": "first\nzweite",
+      "position": { "line": 99, "column": 99 },
+      "limits": { "maxPrefixChars": 2, "maxSuffixChars": 2, "headLines": 1, "headMaxChars": 3 },
+      "expected": { "prefix": "te", "suffix": "", "head": "fir" }
+    },
+    {
+      "name": "column-past-line-end-clamps-before-the-line-break",
+      "text": "ab\ncd",
+      "position": { "line": 1, "column": 40 },
+      "limits": { "maxPrefixChars": 10, "maxSuffixChars": 10, "headLines": 0, "headMaxChars": 0 },
+      "expected": { "prefix": "ab", "suffix": "\ncd", "head": "" }
+    },
+    {
+      "name": "non-ascii-bmp-columns-count-characters",
+      "text": "gr\u00fc\u00dfe \u00e4\u00f6\u00fc\nend",
+      "position": { "line": 1, "column": 7 },
+      "limits": { "maxPrefixChars": 3, "maxSuffixChars": 2, "headLines": 1, "headMaxChars": 4 },
+      "expected": { "prefix": "\u00dfe ", "suffix": "\u00e4\u00f6", "head": "gr\u00fc\u00df" }
+    }
+  ],
   "sessionCases": [
     {
       "name": "insert-newline-delete-and-revision",

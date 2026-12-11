@@ -120,6 +120,7 @@ import { EditorPointerService } from './editor/editor-pointer.service';
 import { EditorMenusTabsService } from './editor/editor-menus-tabs.service';
 import { EditorKeyboardService } from './editor/editor-keyboard.service';
 import { EditorImeInputService } from './editor/editor-ime-input.service';
+import { EditorViewportStructureService } from './editor/editor-viewport-structure.service';
 import { EditorViewportSyncService } from './editor/editor-viewport-sync.service';
 
 export type { MarkdownPreviewMode };
@@ -160,6 +161,7 @@ export type { MarkdownPreviewMode };
     EditorKeyboardService,
     EditorImeInputService,
     EditorViewportSyncService,
+    EditorViewportStructureService,
     { provide: SUPER_EDITOR_HOST, useExisting: forwardRef(() => SuperEditorComponent) },
   ],
   templateUrl: './super-editor.component.html',
@@ -196,6 +198,7 @@ export class SuperEditorComponent {
   readonly keyboardSvc = inject(EditorKeyboardService);
   readonly imeInputSvc = inject(EditorImeInputService);
   readonly viewportSyncSvc = inject(EditorViewportSyncService);
+  readonly viewportStructureSvc = inject(EditorViewportStructureService);
   private readonly primaryPaneRef = viewChild(EditorPrimaryPaneComponent);
   private readonly secondaryPaneRef = viewChild<EditorSecondaryPaneHandle>('secondaryPane');
 
@@ -693,6 +696,7 @@ export class SuperEditorComponent {
     this.keyboardSvc.attach(this);
     this.imeInputSvc.attach(this);
     this.viewportSyncSvc.attach(this);
+    this.viewportStructureSvc.attach(this);
     registerSuperEditorEffects(this);
   }
 

@@ -33,6 +33,11 @@ export function registerSuperEditorEffects(se: SuperEditorHost): void {
     se.activeFrameChange.emit(frame);
   });
   effect(() => {
+    // Sticky Scroll headers and HTML/XML tag depths of buffers without a full-text mirror come
+    // from the backend: re-evaluate them whenever the viewport, the document, or a setting moves.
+    se.viewportStructureSvc.sync();
+  });
+  effect(() => {
     const secFrame = se.secondaryFrame();
     const secId = se.secondaryBufferId();
     if (secFrame && secId && secFrame.documentRevision !== undefined) {

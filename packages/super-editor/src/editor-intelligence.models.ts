@@ -480,12 +480,16 @@ export interface EditorInlineCompletionRecentEdit {
   readonly snippet: string;
 }
 
+/**
+ * Context for one inline (ghost text) completion. The editor never materializes the whole
+ * document for it: `prefix` / `suffix` are bounded windows around the caret, `imports` and
+ * `openTabs` come from the first lines of the respective files.
+ */
 export interface EditorInlineCompletionRequest {
   readonly requestId: string;
   readonly bufferId: string;
   readonly filePath: string;
   readonly language: LanguageId;
-  readonly text: string;
   readonly prefix: string;
   readonly suffix: string;
   readonly position: EditorPosition;
@@ -587,21 +591,36 @@ export interface EditorIntelligenceProvider {
   ): Promise<EditorSelectionRangeNode | null>;
   provideDocumentLinks?(filePath: string): Promise<readonly EditorDocumentLink[]>;
   refreshSemanticTokens?(filePath: string): Promise<boolean>;
+  /**
+   * Inlay hints for `text`, which is the whole document or, for a buffer without a full-text
+   * mirror, only its visible lines. In the second case `lineNumbers[i]` is the document line of
+   * the i-th line of `text`, for providers whose source (a language server) addresses the
+   * document. The answer always carries 1-based line numbers relative to `text`.
+   */
   provideInlayHints(
     text: string,
     language: LanguageId,
     filePath?: string,
+    lineNumbers?: readonly number[],
   ): readonly EditorInlayHint[];
+  /** Code lenses for `text`; `text`, `lineNumbers` and the answer as for `provideInlayHints`. */
   provideCodeLenses(
     text: string,
     language: LanguageId,
     filePath?: string,
+    lineNumbers?: readonly number[],
   ): readonly EditorCodeLens[];
   provideGhostCompletion(text: string, language: LanguageId, pos: EditorPosition): string | null;
   provideInlineCompletionsAsync?(
     request: EditorInlineCompletionRequest,
     abortSignal: AbortSignal,
   ): Promise<readonly EditorInlineCompletion[]>;
+  /**
+   * Whether `provideInlineCompletionsAsync` can currently produce anything (a model/provider is
+   * switched on). While this returns `false` the editor neither schedules a request nor gathers
+   * its context from the backend. Providers without the hook count as active.
+   */
+  isInlineCompletionActive?(): boolean;
   cancelInlineCompletion?(requestId: string): void | Promise<void>;
   provideNextEditAsync?(
     request: EditorNextEditRequest,

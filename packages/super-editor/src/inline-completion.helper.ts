@@ -160,6 +160,21 @@ export function extractPrefixAndSuffixAtPosition(
   return { prefix, suffix };
 }
 
+/** Import-like lines among the first lines of a file, sent along as extra FIM context. */
+export function extractImportLines(head: string, maxImports = 16): string[] {
+  return head
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        line.startsWith('import ') ||
+        line.startsWith('use ') ||
+        line.startsWith('pub use ') ||
+        line.startsWith('from '),
+    )
+    .slice(0, maxImports);
+}
+
 /** Advances a 1-based editor position by inserted text containing optional newlines. */
 export function advancePositionByText(pos: EditorPosition, insertedText: string): EditorPosition {
   if (!insertedText) {

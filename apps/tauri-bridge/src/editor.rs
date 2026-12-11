@@ -1585,37 +1585,6 @@ pub async fn editor_get_buffer_folds(
 }
 
 #[tauri::command]
-pub async fn editor_get_buffer_sticky_lines(
-    buffer_id: String,
-    top_line: usize,
-    max_sticky: Option<usize>,
-    state: State<'_, StandaloneBridgeState>,
-) -> DcResult<Vec<StickyLine>> {
-    let editors = Arc::clone(&state.editors);
-    tokio::task::spawn_blocking(move || {
-        let (rope, lang, line_count, profile) = editors.with_session(&buffer_id, |session| {
-            Ok((
-                session.document().rope().clone(),
-                session.language(),
-                session.line_count(),
-                session.large_file_profile(),
-            ))
-        })?;
-        if line_count > 25_000 || profile.disable_treesitter {
-            return Ok(Vec::new());
-        }
-        let tree = parse_syntax_tree(&rope.to_string(), lang);
-        Ok(compute_sticky_lines(
-            &tree,
-            top_line,
-            max_sticky.unwrap_or(5),
-        ))
-    })
-    .await
-    .map_err(join_err)?
-}
-
-#[tauri::command]
 pub async fn editor_get_outline(text: String, language: LanguageId) -> DcResult<Vec<SymbolNode>> {
     tokio::task::spawn_blocking(move || extract_structure_outline(&text, language))
         .await

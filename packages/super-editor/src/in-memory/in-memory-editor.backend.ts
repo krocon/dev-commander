@@ -1,5 +1,11 @@
 import { codePointLength } from '../editor-hit-test';
-import { computeFoldRangesClient, FoldRange, StickyLine, StructureSymbol } from '../ide-features';
+import {
+  computeFoldRangesClient,
+  computeStickyLinesClient,
+  FoldRange,
+  StickyLine,
+  StructureSymbol,
+} from '../ide-features';
 import {
   ImageAssetData,
   binaryFileCategoryLabel,
@@ -30,6 +36,9 @@ import {
   SearchOptions,
   SelectionCopyPayload,
   SpellIssue,
+  TagLineDepths,
+  TextContextLimits,
+  TextContextSlice,
   VimKeyInput,
   VimKeyResponse,
   VimStatusDto,
@@ -38,6 +47,8 @@ import {
   detectLineEndingFromText,
   evaluateLargeFileProfileClient,
 } from '../editor-backend.models';
+import { tagDepthsForLines } from '../viewport-structure.helper';
+import { sliceTextContext } from '../text-context.helper';
 import {
   BufferSnapshot,
   MemoryBuffer,
@@ -346,6 +357,14 @@ export class InMemoryEditorBackend implements EditorBackendApi {
 
   async getBufferText(bufferId: string): Promise<string> {
     return this.requireBuffer(bufferId).text;
+  }
+
+  async getTextContext(
+    bufferId: string,
+    position: EditorPosition | null,
+    limits: TextContextLimits,
+  ): Promise<TextContextSlice> {
+    return sliceTextContext(this.requireBuffer(bufferId).text, position, limits);
   }
 
   async getViewportFrame(
@@ -725,6 +744,24 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   async getBufferFolds(bufferId: string): Promise<FoldRange[]> {
     const buf = this.requireBuffer(bufferId);
     return computeFoldRangesClient(buf.text, buf.language);
+  }
+
+  async getBufferStickyLines(
+    bufferId: string,
+    topLine: number,
+    maxSticky = 5,
+  ): Promise<StickyLine[]> {
+    const buf = this.requireBuffer(bufferId);
+    return computeStickyLinesClient(buf.text, buf.language, topLine, maxSticky);
+  }
+
+  async getTagDepths(bufferId: string, lines: readonly number[]): Promise<TagLineDepths> {
+    const buf = this.requireBuffer(bufferId);
+    const applicable = buf.language === 'html' || buf.language === 'xml';
+    return {
+      depths: applicable ? tagDepthsForLines(buf.text, lines) : [],
+      documentRevision: buf.revision,
+    };
   }
 
   async replaceAllText(bufferId: string, text: string): Promise<ViewportFrame> {

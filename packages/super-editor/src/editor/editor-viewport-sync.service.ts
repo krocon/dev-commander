@@ -444,10 +444,13 @@ export class EditorViewportSyncService {
    * Whether `activeBufferFullText` is an actively maintained mirror for `bufferId` (Markdown/SVG
    * split preview, or a backend that neither pushes nor computes folds).
    *
-   * Every other non-empty `activeBufferFullText` is an incidental snapshot left behind by an
-   * on-demand consumer (`ensureIntelligenceText`: inline completion, signature help, code actions).
-   * It goes stale with the next edit, so hot-path code must decide on this predicate and never on
-   * whether the signal happens to be populated.
+   * `syncActiveBufferText()` fills the signal only while this holds and empties it otherwise, so
+   * a buffer without a mirror never has its document transferred by the discrete edit actions
+   * that call it. The predicate can still turn false between two syncs (a derived-event
+   * subscription arriving), which is why derived render state reads `render.mirroredFullText`
+   * and never decides on whether the signal happens to be populated. On-demand consumers
+   * (`ensureIntelligenceText`, inline completion and Next-Edit via `getTextContext`) do not write
+   * the signal.
    */
   maintainsFullTextMirror(bufferId: string): boolean {
     return (

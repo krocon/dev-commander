@@ -134,7 +134,8 @@ pub fn analyze_html_tag_tree(input: &str, max_depth: usize) -> Vec<HtmlTagDepthS
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == ':')
                 .collect();
 
-            if tag_name.is_empty() {
+            // A tag name starts with an ASCII letter; `a < 5 && b > 3` is text, not a tag.
+            if !tag_name.starts_with(|c: char| c.is_ascii_alphabetic()) {
                 continue;
             }
             let lower_name = tag_name.to_ascii_lowercase();
@@ -658,6 +659,14 @@ mod tests {
         assert!(spans.iter().any(|s| s.tag_name == "li" && s.depth == 6));
         assert!(spans.iter().any(|s| s.tag_name == "span" && s.depth == 6));
         assert!(spans.iter().any(|s| s.tag_name == "br"));
+    }
+
+    #[test]
+    fn does_not_treat_comparisons_in_text_as_tags() {
+        let spans = analyze_html_tag_tree("<p>\nif a < 5 && b > 3\n</p>", 6);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].tag_name, "p");
+        assert_eq!((spans[0].start_line, spans[0].end_line), (1, 3));
     }
 
     #[test]

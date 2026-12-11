@@ -88,6 +88,7 @@ export const IDE_IPC_COMMANDS = [
   'editor_path_completions',
   'editor_get_enclosing_block',
   'editor_get_recent_edits',
+  'editor_get_text_context',
   'editor_subscribe_derived',
   'editor_unsubscribe_derived',
   'editor_vim_set_enabled',
@@ -98,6 +99,7 @@ export const IDE_IPC_COMMANDS = [
   'editor_get_buffer_outline',
   'editor_get_buffer_folds',
   'editor_get_buffer_sticky_lines',
+  'editor_get_tag_depths',
   'workspace_search',
   'workspace_replace_in_files',
   'list_workspace_files',
@@ -1390,6 +1392,34 @@ export interface AssertionDiff {
   actual: string;
   operator?: string | null;
 }
+
+export type AstNodeKind =
+  | 'document'
+  | 'module'
+  | 'class'
+  | 'interface'
+  | 'struct'
+  | 'enum'
+  | 'trait'
+  | 'impl'
+  | 'function'
+  | 'method'
+  | 'property'
+  | 'variable'
+  | 'constant'
+  | 'importGroup'
+  | 'block'
+  | 'statement'
+  | 'ruleSet'
+  | 'atRule'
+  | 'sqlStatement'
+  | 'jsonObject'
+  | 'jsonArray'
+  | 'jsonPair'
+  | 'tag'
+  | 'heading'
+  | 'codeFence'
+  | 'comment';
 
 export interface AutoClosingPair {
   open: string;
@@ -6268,6 +6298,22 @@ export interface StatusBarItemState {
   tooltip?: string | null;
 }
 
+export interface StickyLine {
+  /**
+   * 1-based line number of the scope header in the document.
+   */
+  lineNumber: number;
+  /**
+   * Display text of the header line (trimmed of trailing whitespace).
+   */
+  text: string;
+  kind: AstNodeKind;
+  /**
+   * 0-based nesting depth among the returned sticky lines.
+   */
+  depth: number;
+}
+
 export interface StructuredTestFailure {
   testId: string;
   name: string;
@@ -6396,6 +6442,19 @@ export interface TableSchema {
   kind: string;
   columns: ColumnSchema[];
   indexes: IndexSchema[];
+}
+
+export interface TagLineDepths {
+  /**
+   * Depth of the deepest tag covering each requested line (`1..=6`), in request order;
+   * `0` for a line outside every tag. Empty when the buffer is not HTML/XML or runs in a
+   * degraded large-file tier.
+   */
+  depths: number[];
+  /**
+   * Document revision the depths were computed for.
+   */
+  documentRevision: number;
 }
 
 export interface TerminalAiSuggestion {
@@ -6543,6 +6602,31 @@ export interface TestStackFrame {
 }
 
 export type TestStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'error';
+
+export interface TextContextLimits {
+  /**
+   * Characters kept immediately before the position.
+   */
+  maxPrefixChars: number;
+  /**
+   * Characters kept immediately after the position.
+   */
+  maxSuffixChars: number;
+  /**
+   * Leading document lines returned in `head`.
+   */
+  headLines: number;
+  /**
+   * Characters kept from those leading lines.
+   */
+  headMaxChars: number;
+}
+
+export interface TextContextSlice {
+  prefix: string;
+  suffix: string;
+  head: string;
+}
 
 export interface TextSafetyFinding {
   lineNumber: number;

@@ -1,14 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EditorPosition,
   InMemoryEditorBackend,
   MoveDirection,
   MoveGranularity,
+  TextContextLimits,
+  TextContextSlice,
   evaluateLargeFileProfileClient,
+  tagDepthsForLines,
 } from '@dev-commander/super-editor';
 import rawConformanceSuite from '../../../../tests/conformance/editor-engine-conformance.json';
 
 interface ConformanceSuite {
   readonly schemaVersion: number;
+  readonly textContextVectors: readonly {
+    readonly name: string;
+    readonly text: string;
+    readonly position: EditorPosition | null;
+    readonly limits: TextContextLimits;
+    readonly expected: TextContextSlice;
+  }[];
+  readonly tagDepthVectors: readonly {
+    readonly name: string;
+    readonly text: string;
+    readonly lines: readonly number[];
+    readonly expected: readonly number[];
+  }[];
   readonly largeFileProfileVectors: readonly {
     readonly name: string;
     readonly byteLen: number;
@@ -97,6 +114,39 @@ function loadConformanceSuite(): ConformanceSuite {
 
 describe('Prompt 021 (Requirement E): Shared Rust <-> TS Editor Engine Conformance Suite', () => {
   const suite = loadConformanceSuite();
+
+  it('matches Rust Document::text_context across every bounded text-context vector', async () => {
+    expect(suite.textContextVectors.length).toBeGreaterThan(0);
+
+    for (const vec of suite.textContextVectors) {
+      const backend = new InMemoryEditorBackend();
+      const buf = await backend.createBuffer({ title: 'ctx.txt', text: vec.text });
+      expect(
+        await backend.getTextContext(buf.id, vec.position, vec.limits),
+        `text context mismatch for vector '${vec.name}'`,
+      ).toEqual(vec.expected);
+    }
+  });
+
+  it('matches Rust tag_depths_for_lines across every HTML/XML tag-depth vector', async () => {
+    expect(suite.tagDepthVectors.length).toBeGreaterThan(0);
+
+    for (const vec of suite.tagDepthVectors) {
+      expect(
+        tagDepthsForLines(vec.text, vec.lines),
+        `tag depth mismatch for vector '${vec.name}'`,
+      ).toEqual(vec.expected);
+
+      // The in-memory backend answers `getTagDepths` with exactly these depths for markup buffers.
+      const backend = new InMemoryEditorBackend();
+      const buf = await backend.createBuffer({
+        title: 'page.html',
+        language: 'html',
+        text: vec.text,
+      });
+      expect((await backend.getTagDepths(buf.id, vec.lines)).depths).toEqual(vec.expected);
+    }
+  });
 
   it('matches Rust evaluate_large_file_profile across every tier vector', () => {
     expect(suite.schemaVersion).toBe(1);

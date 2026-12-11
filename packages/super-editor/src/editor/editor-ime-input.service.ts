@@ -18,6 +18,12 @@ import { SuperEditorHost } from './editor-host.token';
 @Injectable()
 export class EditorImeInputService {
   private se!: SuperEditorHost;
+  /** Last one-off full-text read, reusable only while the buffer is still at that revision. */
+  private lastIntelligenceText: {
+    readonly bufferId: string;
+    readonly version: number;
+    readonly text: string;
+  } | null = null;
 
   attach(host: SuperEditorHost): void {
     this.se = host;
@@ -657,7 +663,9 @@ export class EditorImeInputService {
       if (isTriggerChar) {
         this.se.aiInlineSvc.cancelAutoPopupTimer();
         if (text === '/') {
-          const full = await this.ensureIntelligenceText(true);
+          // Path detection only reads the caret line, which the frame of this edit holds.
+          const full =
+            this.viewportIntelligenceText(frame) ?? (await this.ensureIntelligenceText(true));
           if (detectPathCompletionContext(full, frame.language, frame.caret)) {
             void this.se.completionSvc.triggerCompletions({
               triggerKind: 2,
@@ -692,7 +700,9 @@ export class EditorImeInputService {
           this.se.aiInlineSvc.closeCompletionPopup();
         }
         if (this.se.showParameterInfoPopup() && !this.se.render.fullTextSyncDisabledByProfile()) {
-          const full = await this.ensureIntelligenceText();
+          // Typed `(` / `,`: the call site is on the caret line, so the viewport is enough.
+          const full =
+            this.viewportIntelligenceText(frame) ?? (await this.ensureIntelligenceText(true));
           const filePath =
             this.se.render.activeBuffer()?.path ??
             this.se.render.activeBuffer()?.title ??
@@ -722,18 +732,47 @@ export class EditorImeInputService {
     }
   }
 
+  /**
+   * Full document for a one-off intelligence request (hover, code actions, rename, manual
+   * completion). The text goes to the caller only: `activeBufferFullText` belongs to the mirror
+   * that `maintainsFullTextMirror()` keeps in sync, and a one-off read left behind there would be
+   * mistaken for that mirror and go stale with the next edit. Without `forceFresh` the previous
+   * read is reused for as long as the buffer is still at the same revision.
+   */
   async ensureIntelligenceText(forceFresh = false): Promise<string> {
     const id = this.se.activeBufferId();
     if (!id || this.se.render.fullTextSyncDisabledByProfile()) return '';
-    if (!forceFresh) {
-      const cached = this.se.activeBufferFullText();
-      if (cached) return cached;
+    const version = this.se.searchA11ySvc.getBufferVersion(id);
+    const last = this.lastIntelligenceText;
+    if (!forceFresh && last?.bufferId === id && last.version === version) {
+      return last.text;
     }
     const text = await this.se.backend.getBufferText(id);
-    if (!this.se.destroyed && this.se.activeBufferId() === id) {
-      this.se.activeBufferFullText.set(text);
-    }
+    this.lastIntelligenceText =
+      this.se.searchA11ySvc.getBufferVersion(id) === version
+        ? { bufferId: id, version, text }
+        : null;
     return text;
+  }
+
+  /**
+   * Line-aligned stand-in for the document, built from the current ViewportFrame, for requests
+   * that a keystroke fires at a position inside the visible window (completion popups including
+   * trigger characters, path detection, signature help, Emmet on Tab). Costs no IPC. `null` when
+   * the frame cannot represent document lines (horizontal scroll, folded lines); callers then
+   * fall back to `ensureIntelligenceText`.
+   */
+  viewportIntelligenceText(frame: ViewportFrame): string | null {
+    if (
+      frame.firstCol !== 0 ||
+      (frame.foldedLineStarts?.length ?? 0) > 0 ||
+      frame.lines.length === 0
+    ) {
+      return null;
+    }
+    return (
+      '\n'.repeat(Math.max(0, frame.firstLine - 1)) + frame.lines.map((l) => l.text).join('\n')
+    );
   }
 
   scheduleMetadataRefresh(): void {

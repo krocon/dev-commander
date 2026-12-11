@@ -1,7 +1,14 @@
-import { Injectable, effect, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, effect, inject, signal } from '@angular/core';
 import { CODE_ANALYSIS_BACKEND_API } from '@dev-commander/ide-workbench/tokens';
 import { SettingsStoreService } from '@dev-commander/ide-workbench/settings-store';
 import { LazyWorkbenchServices } from '../../workbench/services/lazy-workbench-services';
+import { DebouncedTextRefresh } from './debounced-text-refresh';
+import {
+  decorationsInText,
+  textLineSpan,
+  toEditorCodeLens,
+  toEditorInlayHint,
+} from './lsp-text-decorations';
 import {
   extractDebugHoverExpression,
   extractHoverSymbol,
@@ -189,9 +196,9 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
   private readonly fallback = new DefaultEditorIntelligenceProvider();
   private readonly localFrecency = new ClientCompletionFrecencyScorer();
   private readonly inlayCache = new Map<string, readonly EditorInlayHint[]>();
-  private readonly inlayFetchKey = new Map<string, string>();
+  private readonly inlayRefresh = new DebouncedTextRefresh();
   private readonly lensCache = new Map<string, readonly EditorCodeLens[]>();
-  private readonly lensFetchKey = new Map<string, string>();
+  private readonly lensRefresh = new DebouncedTextRefresh();
   private readonly cacheRevision = signal(0);
   private completionRequestSeq = 0;
 
@@ -200,6 +207,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
       this.lsp.workspaceRevision();
       this.clearCaches();
     });
+    inject(DestroyRef).onDestroy(() => this.clearCaches());
     if (this.lsp.isDesktopLive()) {
       void this.lsp.loadLiveTemplates().then((entries) => {
         if (entries.length > 0) {
@@ -220,9 +228,11 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
 
   clearCaches(): void {
     this.inlayCache.clear();
-    this.inlayFetchKey.clear();
+    this.inlayRefresh.clear();
     this.lensCache.clear();
-    this.lensFetchKey.clear();
+    this.lensRefresh.clear();
+    // Pending debounced refreshes were just dropped: make open editors ask again.
+    this.cacheRevision.update((v) => v + 1);
   }
 
   private isLanguageLspEnabled(language: LanguageId): boolean {
@@ -893,35 +903,28 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     text: string,
     language: LanguageId,
     filePath?: string,
+    lineNumbers?: readonly number[],
   ): readonly EditorInlayHint[] {
     this.cacheRevision();
     if (this.lsp.isDesktopLive() && filePath) {
+      const span = textLineSpan(text, lineNumbers);
       const cached = this.inlayCache.get(filePath);
-      const key = hashTextContentFnv1a(text);
-      if (this.inlayFetchKey.get(filePath) !== key) {
-        this.inlayFetchKey.set(filePath, key);
-        const lineCount = Math.max(1, text.split('\n').length);
+      // Debounced: the hashed viewport text changes with every keystroke and scroll step.
+      const textKey = `${span.firstLine}:${hashTextContentFnv1a(text)}`;
+      this.inlayRefresh.request(filePath, textKey, () => {
         void this.lsp
           .requestInlayHints(filePath, {
-            start: { line: 1, column: 1 },
-            end: { line: lineCount, column: 1_000_000 },
+            start: { line: span.firstLine, column: 1 },
+            end: { line: span.lastLine, column: 1_000_000 },
           })
           .then((hints) => {
-            this.inlayCache.set(
-              filePath,
-              hints.map((h) => ({
-                lineNumber: h.position.line,
-                column: h.position.column,
-                label: h.label,
-                kind: h.kind === 'parameter' ? 'parameter' : 'type',
-              })),
-            );
+            this.inlayCache.set(filePath, hints.map(toEditorInlayHint));
             this.cacheRevision.update((v) => v + 1);
           })
           .catch(() => undefined);
-      }
+      });
       if (cached && cached.length > 0) {
-        return cached;
+        return decorationsInText(cached, span);
       }
     }
     return this.fallback.provideInlayHints(text, language);
@@ -931,30 +934,22 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     text: string,
     language: LanguageId,
     filePath?: string,
+    lineNumbers?: readonly number[],
   ): readonly EditorCodeLens[] {
     this.cacheRevision();
     if (this.lsp.isDesktopLive() && filePath) {
       const cached = this.lensCache.get(filePath);
-      const key = hashTextContentFnv1a(text);
-      if (this.lensFetchKey.get(filePath) !== key) {
-        this.lensFetchKey.set(filePath, key);
+      this.lensRefresh.request(filePath, hashTextContentFnv1a(text), () => {
         void this.lsp
           .requestCodeLens(filePath)
           .then((lenses) => {
-            this.lensCache.set(
-              filePath,
-              lenses.map((l) => ({
-                lineNumber: l.range.start.line,
-                label: l.title,
-                commandId: l.command ?? 'editor.peekReferences',
-              })),
-            );
+            this.lensCache.set(filePath, lenses.map(toEditorCodeLens));
             this.cacheRevision.update((v) => v + 1);
           })
           .catch(() => undefined);
-      }
+      });
       if (cached && cached.length > 0) {
-        return cached;
+        return decorationsInText(cached, textLineSpan(text, lineNumbers));
       }
     }
     return this.fallback.provideCodeLenses(text, language);
@@ -962,6 +957,11 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
 
   provideGhostCompletion(): string | null {
     return null;
+  }
+
+  /** Lets the editor skip the request and its context round trips while inline AI is off. */
+  isInlineCompletionActive(): boolean {
+    return this.aiService !== null && this.aiService.inlineCompletionMode() !== 'disabled';
   }
 
   async provideInlineCompletionsAsync(
