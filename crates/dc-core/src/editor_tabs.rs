@@ -313,8 +313,8 @@ fn compute_relative_posix(root: &Path, target: &Path) -> Option<String> {
         return (!s.is_empty()).then_some(s);
     }
 
-    let root_canon = std::fs::canonicalize(root).ok();
-    let target_canon = std::fs::canonicalize(target).ok();
+    let root_canon = crate::canonicalize(root).ok();
+    let target_canon = crate::canonicalize(target).ok();
     if let (Some(r), Some(t)) = (root_canon, target_canon)
         && let Ok(rel) = t.strip_prefix(&r)
     {

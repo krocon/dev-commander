@@ -193,7 +193,7 @@ pub fn compute_jdtls_data_dir(
     workspace_root: &Path,
     cache_base_override: Option<&Path>,
 ) -> PathBuf {
-    let normalized = std::fs::canonicalize(workspace_root)
+    let normalized = dc_core::canonicalize(workspace_root)
         .unwrap_or_else(|_| workspace_root.to_path_buf())
         .to_string_lossy()
         .replace('\\', "/");
@@ -627,7 +627,7 @@ fn discover_best_jdk(probe: &JavaEnvProbeConfig<'_>) -> Option<JdkInstallation> 
     if let Some(path_env) = probe.path_env {
         for dir in std::env::split_paths(path_env) {
             if let Some(bin) = resolve_executable_in_dir(&dir, "java") {
-                let resolved = std::fs::canonicalize(&bin).unwrap_or_else(|_| bin.clone());
+                let resolved = dc_core::canonicalize(&bin).unwrap_or_else(|_| bin.clone());
                 let home = resolved
                     .parent()
                     .and_then(Path::parent)

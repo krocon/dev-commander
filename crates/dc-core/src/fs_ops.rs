@@ -157,7 +157,7 @@ fn resolve_path_via_nearest_ancestor(path: &Path) -> PathBuf {
     let mut current = path;
     let mut tail = Vec::new();
     loop {
-        if let Ok(canon) = std::fs::canonicalize(current) {
+        if let Ok(canon) = crate::canonicalize(current) {
             let mut out = canon;
             for seg in tail.into_iter().rev() {
                 out.push(seg);
@@ -354,8 +354,8 @@ pub fn copy_path_reference(
     let relative = match target_path.strip_prefix(project_root) {
         Ok(rel) => rel.to_path_buf(),
         Err(_) => {
-            let root_canon = std::fs::canonicalize(project_root).ok();
-            let target_canon = std::fs::canonicalize(target_path).ok();
+            let root_canon = crate::canonicalize(project_root).ok();
+            let target_canon = crate::canonicalize(target_path).ok();
             match (root_canon, target_canon) {
                 (Some(r), Some(t)) => match t.strip_prefix(&r) {
                     Ok(rel) => rel.to_path_buf(),

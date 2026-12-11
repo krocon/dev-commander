@@ -19,7 +19,7 @@ const MAX_READ_BYTES: usize = 4 * 1024 * 1024;
 /// Rejects symlinks on the target file, any intermediate directory inside `root`, and any escape
 /// outside `canonicalize(root)`.
 pub(crate) fn read_text_confined(root: &Path, path: &Path) -> Option<String> {
-    let canon_root = std::fs::canonicalize(root).ok()?;
+    let canon_root = dc_core::canonicalize(root).ok()?;
     let rel = path.strip_prefix(root).ok()?;
     let mut cur = root.to_path_buf();
     for comp in rel.components() {
@@ -35,7 +35,7 @@ pub(crate) fn read_text_confined(root: &Path, path: &Path) -> Option<String> {
             _ => return None,
         }
     }
-    let canon_target = std::fs::canonicalize(path).ok()?;
+    let canon_target = dc_core::canonicalize(path).ok()?;
     if !canon_target.starts_with(&canon_root) {
         return None;
     }

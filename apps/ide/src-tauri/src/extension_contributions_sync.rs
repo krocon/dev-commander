@@ -90,10 +90,10 @@ pub(crate) fn is_safe_server_command(cmd: &str, config_dir: &Path) -> bool {
         return false;
     }
     let binaries_root = config_dir.join("extensions").join("binaries");
-    let Ok(canonical_root) = std::fs::canonicalize(&binaries_root) else {
+    let Ok(canonical_root) = dc_core::canonicalize(&binaries_root) else {
         return false;
     };
-    let Ok(canonical_bin) = std::fs::canonicalize(path) else {
+    let Ok(canonical_bin) = dc_core::canonicalize(path) else {
         return false;
     };
     if !canonical_bin.starts_with(&canonical_root) || !canonical_bin.is_file() {

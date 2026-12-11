@@ -201,7 +201,7 @@ pub fn resolve_path_completions(
     };
 
     // Always verify workspace_root and confine file_path first
-    let canon_root = std::fs::canonicalize(workspace_root)
+    let canon_root = dc_core::canonicalize(workspace_root)
         .map_err(|err| dc_core::DcError::from_io(err, workspace_root))?;
     let confined_file = resolve_confined_path(&canon_root, file_path)?;
     let current_dir = confined_file

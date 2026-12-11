@@ -58,11 +58,11 @@ fn normalize_auth_path(path: &Path) -> PathBuf {
     }
     let normalized: PathBuf = stack.iter().collect();
 
-    if let Ok(canon) = std::fs::canonicalize(&normalized) {
+    if let Ok(canon) = dc_core::canonicalize(&normalized) {
         return canon;
     }
     if let (Some(parent), Some(file_name)) = (normalized.parent(), normalized.file_name())
-        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+        && let Ok(canon_parent) = dc_core::canonicalize(parent)
     {
         return canon_parent.join(file_name);
     }

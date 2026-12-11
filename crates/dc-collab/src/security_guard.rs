@@ -42,7 +42,7 @@ impl CollabPathGuard {
                 patterns.push(trimmed.to_string());
             }
         }
-        let canonical_workspace_root = std::fs::canonicalize(&workspace_root).ok();
+        let canonical_workspace_root = dc_core::canonicalize(&workspace_root).ok();
         Self {
             workspace_root: Some(workspace_root),
             canonical_workspace_root,
@@ -141,7 +141,7 @@ impl CollabPathGuard {
 
             // Also verify the canonicalized target relative to canonical root against `.dccollabignore`
             // so an internal symlink like `src/link.ts -> ../.env` is ALWAYS blocked!
-            if let Ok(canon_root) = std::fs::canonicalize(root)
+            if let Ok(canon_root) = dc_core::canonicalize(root)
                 && let Ok(canon_rel) = confined.strip_prefix(&canon_root)
             {
                 let canon_rel_str = path_to_posix(canon_rel);
@@ -176,7 +176,7 @@ impl CollabPathGuard {
             ));
         }
         if let (Some(root), Some(abs_path)) = (&self.workspace_root, &confined)
-            && let Ok(canon_root) = std::fs::canonicalize(root)
+            && let Ok(canon_root) = dc_core::canonicalize(root)
             && let Ok(canon_rel) = abs_path.strip_prefix(&canon_root)
             && Self::is_collab_ignore_file(&path_to_posix(canon_rel))
         {
@@ -192,8 +192,8 @@ impl CollabPathGuard {
     /// Converts an absolute host file path inside `workspace_root` to a validated POSIX `rel_path`.
     pub fn relativize_host_path(&self, abs_path: &Path) -> Option<String> {
         let root = self.workspace_root.as_deref()?;
-        let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let canon_file = std::fs::canonicalize(abs_path).unwrap_or_else(|_| abs_path.to_path_buf());
+        let canon_root = dc_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canon_file = dc_core::canonicalize(abs_path).unwrap_or_else(|_| abs_path.to_path_buf());
         let rel = canon_file.strip_prefix(&canon_root).ok()?;
         let posix = path_to_posix(rel);
         if posix.is_empty() || !self.policy.is_file_allowed(&posix) {

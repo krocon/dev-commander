@@ -1594,8 +1594,8 @@ fn resolve_mcp_mention(
         && let Ok(parsed) = reqwest::Url::parse(uri)
         && let Ok(file_path) = parsed.to_file_path()
     {
-        let ws_canon = ws.canonicalize().unwrap_or_else(|_| ws.to_path_buf());
-        let file_canon = file_path.canonicalize().unwrap_or(file_path);
+        let ws_canon = dc_core::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
+        let file_canon = dc_core::canonicalize(&file_path).unwrap_or(file_path);
         if let Ok(rel) = file_canon.strip_prefix(&ws_canon) {
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             if ignore.is_ignored(&rel_str) {
@@ -1743,7 +1743,7 @@ fn to_workspace_rel(workspace_root: Option<&Path>, raw: &str) -> String {
         if let Ok(stripped) = p.strip_prefix(ws) {
             return stripped.to_string_lossy().replace('\\', "/");
         }
-        if let (Ok(cws), Ok(cp)) = (fs::canonicalize(ws), fs::canonicalize(p))
+        if let (Ok(cws), Ok(cp)) = (dc_core::canonicalize(ws), dc_core::canonicalize(p))
             && let Ok(stripped) = cp.strip_prefix(&cws)
         {
             return stripped.to_string_lossy().replace('\\', "/");

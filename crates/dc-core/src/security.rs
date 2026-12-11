@@ -278,7 +278,7 @@ fn normalize_trust_path_depth(path: &Path, depth: u8) -> DcResult<PathBuf> {
             }
             Component::RootDir => {
                 resolved.push(comp.as_os_str());
-                if let Ok(canon) = std::fs::canonicalize(&resolved) {
+                if let Ok(canon) = crate::canonicalize(&resolved) {
                     resolved = canon;
                 }
             }
@@ -296,7 +296,7 @@ fn normalize_trust_path_depth(path: &Path, depth: u8) -> DcResult<PathBuf> {
                             parent.join(target)
                         };
                         resolved = normalize_trust_path_depth(&next_path, depth + 1)?;
-                    } else if let Ok(canon) = std::fs::canonicalize(&resolved) {
+                    } else if let Ok(canon) = crate::canonicalize(&resolved) {
                         resolved = canon;
                     }
                 }
@@ -304,7 +304,7 @@ fn normalize_trust_path_depth(path: &Path, depth: u8) -> DcResult<PathBuf> {
             Component::ParentDir => {
                 // `PathBuf::pop()` removes only normal segments and is a safe no-op at root.
                 resolved.pop();
-                if let Ok(canon) = std::fs::canonicalize(&resolved) {
+                if let Ok(canon) = crate::canonicalize(&resolved) {
                     resolved = canon;
                 }
             }

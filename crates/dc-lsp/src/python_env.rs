@@ -221,10 +221,10 @@ pub fn detect_python_environment_with_env(
     let mut restricted_skipped_local_venvs = Vec::new();
 
     let canonical_ws =
-        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
 
     let is_inside_workspace = |candidate: &Path| -> bool {
-        let resolved = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+        let resolved = dc_core::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
         resolved.starts_with(&canonical_ws) || candidate.starts_with(workspace_root)
     };
 
@@ -235,7 +235,7 @@ pub fn detect_python_environment_with_env(
                           source: PythonEnvSource,
                           is_virtual_env: bool,
                           venv_root: Option<&Path>| {
-        let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let key = dc_core::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if !seen.insert(key) {
             return;
         }

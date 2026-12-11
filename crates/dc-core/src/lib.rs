@@ -14,6 +14,7 @@ pub mod keymap;
 pub mod layout;
 pub mod local_history;
 pub mod packages;
+pub mod paths;
 pub mod profiles;
 pub mod recovery;
 pub mod refactor;
@@ -106,6 +107,7 @@ pub use packages::{
     find_linked_files, generate_framework_files, load_run_configurations, save_run_configurations,
     scan_workspace_packages, write_generated_files,
 };
+pub use paths::canonicalize;
 pub use profiles::{
     IdeProfile, NamedLayoutPreset, PROFILES_FILE_NAME, ProfileStoreState, SETTINGS_ARCHIVE_VERSION,
     SettingsArchive, SettingsImportPreview, assign_project_profile, builtin_ide_profiles,

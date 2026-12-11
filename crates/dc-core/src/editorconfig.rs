@@ -71,7 +71,7 @@ fn resolve_editorconfig_with_boundary(
 
     let (abs_path, canonical_boundary) = if let Some(root) = workspace_root {
         let confined = resolve_confined_path(root, file_path)?;
-        let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canon_root = crate::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         (confined, Some(canon_root))
     } else if file_path.is_absolute() {
         (file_path.to_path_buf(), None)

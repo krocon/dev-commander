@@ -23,7 +23,7 @@ fn normalize_cov_path(raw: &str, workspace_root: Option<&Path>) -> String {
             if let Some(stripped) = norm.strip_prefix(&prefix) {
                 return normalize_rel_path(stripped);
             }
-            if let Ok(canon) = fs::canonicalize(root) {
+            if let Ok(canon) = dc_core::canonicalize(root) {
                 let canon_norm = normalize_rel_path(&canon.to_string_lossy())
                     .trim_end_matches('/')
                     .to_string();

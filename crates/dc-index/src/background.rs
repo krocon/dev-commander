@@ -97,7 +97,7 @@ pub fn start_background_indexer_with_embeddings(
         ));
     }
 
-    let canonical_root = std::fs::canonicalize(&workspace_root).unwrap_or(workspace_root);
+    let canonical_root = dc_core::canonicalize(&workspace_root).unwrap_or(workspace_root);
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let cancel_for_task = Arc::clone(&cancel_flag);
     let rt_handle = tokio::runtime::Handle::current();
@@ -170,7 +170,7 @@ pub fn start_background_indexer_with_embeddings(
                             break;
                         }
                         let raw_abs = Path::new(&ev.path);
-                        let canon_abs = std::fs::canonicalize(raw_abs)
+                        let canon_abs = dc_core::canonicalize(raw_abs)
                             .unwrap_or_else(|_| raw_abs.to_path_buf());
                         if is_ignored_watch_path(&canonical_root, &canon_abs) {
                             continue;

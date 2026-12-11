@@ -750,7 +750,7 @@ fn mirror_paths_match(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+    if let (Ok(ca), Ok(cb)) = (dc_core::canonicalize(a), dc_core::canonicalize(b)) {
         return ca == cb;
     }
     false

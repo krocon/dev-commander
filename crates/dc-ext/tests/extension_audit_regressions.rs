@@ -600,7 +600,7 @@ fn hoch_a_rejects_file_uris_percent_encoding_nested_protected_paths_and_unprivil
     )
     .expect("valid workspace edit must succeed");
     assert_eq!(ok_res.proposed_edits.len(), 1);
-    let expected_canon = fs::canonicalize(ws.join("ok.rs")).expect("canonical ok.rs");
+    let expected_canon = dc_core::canonicalize(ws.join("ok.rs")).expect("canonical ok.rs");
     assert_eq!(
         PathBuf::from(&ok_res.proposed_edits[0].file_path),
         expected_canon,

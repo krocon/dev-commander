@@ -154,8 +154,8 @@ pub fn apply_safe_move_file(
 /// before deleting the file.
 pub fn check_safe_delete(workspace_root: &Path, target_path: &Path) -> DcResult<SafeDeleteReport> {
     validate_workspace_root(workspace_root)?;
-    let canon_root = std::fs::canonicalize(workspace_root)
-        .map_err(|err| DcError::from_io(err, workspace_root))?;
+    let canon_root =
+        crate::canonicalize(workspace_root).map_err(|err| DcError::from_io(err, workspace_root))?;
     let confined_target = resolve_confined_path(workspace_root, target_path)?;
     let root = normalize_lexical_path(workspace_root);
     let target_abs = match confined_target.strip_prefix(&canon_root) {
@@ -235,8 +235,8 @@ fn compute_safe_move_plan(
     new_path: &Path,
 ) -> DcResult<ComputedMovePlan> {
     validate_workspace_root(workspace_root)?;
-    let canon_root = std::fs::canonicalize(workspace_root)
-        .map_err(|err| DcError::from_io(err, workspace_root))?;
+    let canon_root =
+        crate::canonicalize(workspace_root).map_err(|err| DcError::from_io(err, workspace_root))?;
     let confined_old = resolve_confined_path(workspace_root, old_path)?;
     let confined_new = resolve_confined_path(workspace_root, new_path)?;
     let root = normalize_lexical_path(workspace_root);

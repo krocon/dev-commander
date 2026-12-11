@@ -77,7 +77,7 @@ pub fn resolve_confined_path(root: &Path, candidate: &Path) -> DcResult<PathBuf>
             root,
         ));
     }
-    let canon_root = std::fs::canonicalize(root).map_err(|err| DcError::from_io(err, root))?;
+    let canon_root = crate::canonicalize(root).map_err(|err| DcError::from_io(err, root))?;
 
     let raw = candidate.to_string_lossy();
     let trimmed = raw.trim();
@@ -147,7 +147,7 @@ pub fn resolve_confined_path(root: &Path, candidate: &Path) -> DcResult<PathBuf>
     let canon_ancestor = loop {
         match std::fs::symlink_metadata(current) {
             Ok(_) => {
-                let canonical = std::fs::canonicalize(current).map_err(|_| {
+                let canonical = crate::canonicalize(current).map_err(|_| {
                     DcError::with_path(
                         DcErrorCode::PermissionDenied,
                         "Unable to verify symlink or ancestor target inside root",
@@ -230,7 +230,7 @@ pub fn resolve_confined_relative_path(root: &Path, candidate: &Path) -> DcResult
         }
     }
     let resolved = resolve_confined_path(root, candidate)?;
-    let canon_root = std::fs::canonicalize(root).map_err(|err| DcError::from_io(err, root))?;
+    let canon_root = crate::canonicalize(root).map_err(|err| DcError::from_io(err, root))?;
     if resolved == canon_root {
         return Err(DcError::with_path(
             DcErrorCode::InvalidPath,
@@ -262,7 +262,7 @@ where
     }
 
     let effective_path = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path).map_err(|_| {
+        Ok(meta) if meta.file_type().is_symlink() => crate::canonicalize(path).map_err(|_| {
             DcError::with_path(
                 DcErrorCode::InvalidPath,
                 "Refusing to overwrite through a dangling symlink",

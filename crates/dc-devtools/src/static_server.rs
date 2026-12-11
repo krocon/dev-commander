@@ -119,7 +119,7 @@ impl StaticPreviewServer {
                     &root_dir_for_check,
                 ));
             }
-            std::fs::canonicalize(&root_dir_for_check)
+            dc_core::canonicalize(&root_dir_for_check)
                 .map_err(|err| DcError::from_io(err, &root_dir_for_check))
         })
         .await
@@ -150,7 +150,7 @@ impl StaticPreviewServer {
                             for ev in events {
                                 let changed_path = PathBuf::from(&ev.path);
                                 let canon_ev =
-                                    std::fs::canonicalize(&changed_path).unwrap_or(changed_path);
+                                    dc_core::canonicalize(&changed_path).unwrap_or(changed_path);
                                 let rel = canon_ev
                                     .strip_prefix(&root_for_watch)
                                     .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -380,7 +380,7 @@ fn resolve_safe_path(
         // Canonical directory redirect (`/subdir` -> `/subdir/`) so relative `./app.js` assets work!
         if raw_path != "/" && !raw_path.ends_with('/') {
             let canonical_dir =
-                std::fs::canonicalize(&candidate).map_err(|_| PathResolutionError::Forbidden)?;
+                dc_core::canonicalize(&candidate).map_err(|_| PathResolutionError::Forbidden)?;
             if !canonical_dir.starts_with(canonical_root) {
                 return Err(PathResolutionError::Forbidden);
             }
@@ -391,7 +391,7 @@ fn resolve_safe_path(
         candidate.push(index_file);
     }
 
-    let canonical_target = match std::fs::canonicalize(&candidate) {
+    let canonical_target = match dc_core::canonicalize(&candidate) {
         Ok(path) => path,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(PathResolutionError::NotFound);

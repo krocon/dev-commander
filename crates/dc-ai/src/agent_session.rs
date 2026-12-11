@@ -354,7 +354,7 @@ pub struct AgentRollbackResult {
 /// Computes a deterministic, traversal-free hex hash identifying a workspace root directory.
 pub fn workspace_storage_hash(workspace_root: &Path) -> String {
     let canonical =
-        fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
     let normalized = canonical.to_string_lossy().replace('\\', "/");
     let mut hasher = Sha256::new();
     hasher.update(normalized.as_bytes());

@@ -289,7 +289,7 @@ pub fn load_project_custom_servers_confined(
 }
 
 fn canonical_workspace_key(workspace_root: &Path) -> String {
-    std::fs::canonicalize(workspace_root)
+    dc_core::canonicalize(workspace_root)
         .unwrap_or_else(|_| workspace_root.to_path_buf())
         .to_string_lossy()
         .into_owned()

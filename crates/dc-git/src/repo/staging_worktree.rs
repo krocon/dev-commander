@@ -313,14 +313,14 @@ impl GitRepo {
             self.run_git(&["worktree", "add", &path_str, trimmed_branch])?;
         }
 
-        let canonical_target = std::fs::canonicalize(path.as_ref()).ok();
+        let canonical_target = dc_core::canonicalize(path.as_ref()).ok();
         let list = self.list_worktrees()?;
         if let Some(found) = list.iter().find(|wt| {
             let wt_path = Path::new(&wt.path);
             wt_path == path.as_ref()
                 || canonical_target
                     .as_ref()
-                    .is_some_and(|c| std::fs::canonicalize(wt_path).ok().as_ref() == Some(c))
+                    .is_some_and(|c| dc_core::canonicalize(wt_path).ok().as_ref() == Some(c))
         }) {
             return Ok(found.clone());
         }

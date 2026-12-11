@@ -103,7 +103,7 @@ pub fn validate_sync_target_path(
     }
 
     if let Some(cfg_dir) = config_dir {
-        let canon_cfg = std::fs::canonicalize(cfg_dir).unwrap_or_else(|_| cfg_dir.to_path_buf());
+        let canon_cfg = crate::canonicalize(cfg_dir).unwrap_or_else(|_| cfg_dir.to_path_buf());
         if canonical_probe == canon_cfg || canonical_probe.starts_with(&canon_cfg) {
             return Err(DcError::with_path(
                 DcErrorCode::PermissionDenied,
@@ -117,7 +117,7 @@ pub fn validate_sync_target_path(
 }
 
 fn canonicalize_nearest_existing(path: &Path) -> PathBuf {
-    if let Ok(c) = std::fs::canonicalize(path) {
+    if let Ok(c) = crate::canonicalize(path) {
         return c;
     }
     let mut suffix = Vec::new();
@@ -126,7 +126,7 @@ fn canonicalize_nearest_existing(path: &Path) -> PathBuf {
         suffix.push(name.to_os_string());
         if let Some(parent) = cur.parent() {
             cur = parent;
-            if let Ok(mut canon) = std::fs::canonicalize(cur) {
+            if let Ok(mut canon) = crate::canonicalize(cur) {
                 for seg in suffix.into_iter().rev() {
                     canon.push(seg);
                 }

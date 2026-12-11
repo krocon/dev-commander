@@ -119,7 +119,7 @@ impl AcpTerminalManager {
 
         let effective_cwd = match cwd {
             Some(requested) => resolve_confined_path(&self.workspace_root, requested)?,
-            None => std::fs::canonicalize(&self.workspace_root)
+            None => dc_core::canonicalize(&self.workspace_root)
                 .unwrap_or_else(|_| self.workspace_root.clone()),
         };
 

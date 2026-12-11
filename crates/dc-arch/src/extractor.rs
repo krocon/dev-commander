@@ -1412,7 +1412,7 @@ fn load_tsconfig_chain(
     cfg_path: &Path,
     visited: &mut HashSet<std::path::PathBuf>,
 ) -> (String, BTreeMap<String, Vec<String>>) {
-    let canon = std::fs::canonicalize(cfg_path).unwrap_or_else(|_| cfg_path.to_path_buf());
+    let canon = dc_core::canonicalize(cfg_path).unwrap_or_else(|_| cfg_path.to_path_buf());
     if !visited.insert(canon) {
         return (String::new(), BTreeMap::new());
     }

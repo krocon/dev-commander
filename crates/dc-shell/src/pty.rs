@@ -745,7 +745,7 @@ mod tests {
     #[test]
     fn real_pty_echo_pwd_resize_exit_and_zero_zombies() {
         let temp = TempDir::new().expect("temp dir");
-        let canonical_temp = std::fs::canonicalize(temp.path()).expect("canonicalize temp");
+        let canonical_temp = dc_core::canonicalize(temp.path()).expect("canonicalize temp");
         let manager = PtyManager::new();
         let (tx, rx) = mpsc::channel::<ShellOutputChunk>();
 

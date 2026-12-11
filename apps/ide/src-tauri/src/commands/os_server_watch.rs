@@ -319,7 +319,7 @@ fn handle_static_http_client(mut stream: std::net::TcpStream, canonical_root: &s
         candidate = candidate.join("index.html");
     }
 
-    let Ok(canonical_file) = std::fs::canonicalize(&candidate) else {
+    let Ok(canonical_file) = dc_core::canonicalize(&candidate) else {
         let _ = stream.write_all(
             b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nNot Found",
         );
@@ -360,7 +360,7 @@ pub(super) fn spawn_static_server(
             root_dir,
         ));
     }
-    let canonical_root = std::fs::canonicalize(root_dir).map_err(|err| {
+    let canonical_root = dc_core::canonicalize(root_dir).map_err(|err| {
         DcError::new(
             DcErrorCode::IoError,
             format!("Failed to resolve web server root: {err}"),
@@ -434,7 +434,7 @@ pub async fn start_static_web_server(
                 &target_root,
             ));
         }
-        std::fs::canonicalize(&target_root).map_err(|err| {
+        dc_core::canonicalize(&target_root).map_err(|err| {
             DcError::new(
                 DcErrorCode::IoError,
                 format!("Failed to resolve web server root: {err}"),

@@ -120,7 +120,7 @@ fn validate_project_directory(root_path: &Path) -> DcResult<std::path::PathBuf> 
             root_path,
         ));
     }
-    let resolved = std::fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
+    let resolved = crate::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
     Ok(resolved)
 }
 

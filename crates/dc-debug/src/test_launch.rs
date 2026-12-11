@@ -33,9 +33,8 @@ fn confine_test_file_path(workspace_root: &Path, file_path: &Path) -> DcResult<P
     }
     // Lexical check when file/workspace is virtual (e.g. unit test paths not yet on disk).
     if file_path.is_absolute() {
-        let canon_ws = workspace_root
-            .canonicalize()
-            .unwrap_or_else(|_| workspace_root.to_path_buf());
+        let canon_ws =
+            dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
         if !joined.starts_with(workspace_root) && !joined.starts_with(&canon_ws) {
             return Err(DcError::with_path(
                 DcErrorCode::InvalidPath,
@@ -500,12 +499,9 @@ fn escape_go_regex_segment(seg: &str) -> String {
 }
 
 fn find_nearest_cargo_package(file_path: &Path, workspace_root: &Path) -> Option<String> {
-    let canon_ws = workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| workspace_root.to_path_buf());
-    let canon_file = file_path
-        .canonicalize()
-        .unwrap_or_else(|_| file_path.to_path_buf());
+    let canon_ws =
+        dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let canon_file = dc_core::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
     if !canon_file.starts_with(&canon_ws) && !file_path.starts_with(workspace_root) {
         return None;
     }

@@ -34,8 +34,8 @@ fn now_epoch_ms() -> u64 {
 
 fn rel_display_path(workspace_root: &Path, target: &Path) -> String {
     let ws_canon =
-        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-    let target_canon = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+        dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let target_canon = dc_core::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
     target_canon
         .strip_prefix(&ws_canon)
         .unwrap_or(&target_canon)

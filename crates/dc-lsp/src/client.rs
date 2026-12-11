@@ -2915,7 +2915,7 @@ struct TrackedDocumentState {
 }
 
 fn normalize_root_key(path: &Path) -> String {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = dc_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     canonical
         .to_string_lossy()
         .replace('\\', "/")

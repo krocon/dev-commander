@@ -152,7 +152,7 @@ fn resolve_confined_not_ignored(
         return Err("Refusing to access file excluded by .dcaiignore / .aiignore".to_string());
     }
     let abs = state.resolve_confined(trimmed).map_err(|e| e.message)?;
-    let root_canon = std::fs::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
+    let root_canon = dc_core::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
     let rel_canon = abs
         .strip_prefix(&root_canon)
         .or_else(|_| abs.strip_prefix(ws))
@@ -197,7 +197,7 @@ fn is_uri_ignored_with_canon(
     let Some(target) = file_uri_to_path(uri) else {
         return false;
     };
-    let target_canon = std::fs::canonicalize(&target).unwrap_or(target);
+    let target_canon = dc_core::canonicalize(&target).unwrap_or(target);
     let rel = target_canon
         .strip_prefix(root_canon)
         .or_else(|_| target_canon.strip_prefix(ws))
@@ -484,7 +484,7 @@ async fn handle_agent_tool_execute(
                 None => {
                     let all_diags = state.lsp.all_diagnostics();
                     tokio::task::spawn_blocking(move || {
-                        let root_canon = std::fs::canonicalize(&ws).unwrap_or_else(|_| ws.clone());
+                        let root_canon = dc_core::canonicalize(&ws).unwrap_or_else(|_| ws.clone());
                         all_diags
                             .into_iter()
                             .filter(|d| {
@@ -539,7 +539,7 @@ async fn handle_agent_tool_execute(
                 .merged_locations(&uri, None, kind, LspPosition { line, column: col })
                 .await?;
             let locs = tokio::task::spawn_blocking(move || {
-                let root_canon = std::fs::canonicalize(&ws).unwrap_or_else(|_| ws.clone());
+                let root_canon = dc_core::canonicalize(&ws).unwrap_or_else(|_| ws.clone());
                 raw_locs
                     .into_iter()
                     .filter(|loc| {

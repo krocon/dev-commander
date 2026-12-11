@@ -306,8 +306,8 @@ impl CollabRuntimeRegistry {
             return Some(normalize_rel_path(&stripped.to_string_lossy()));
         }
         if let (Ok(canon_root), Ok(canon_p)) = (
-            std::fs::canonicalize(&root),
-            std::fs::canonicalize(abs_or_rel),
+            dc_core::canonicalize(&root),
+            dc_core::canonicalize(abs_or_rel),
         ) && let Ok(stripped) = canon_p.strip_prefix(&canon_root)
         {
             return Some(normalize_rel_path(&stripped.to_string_lossy()));

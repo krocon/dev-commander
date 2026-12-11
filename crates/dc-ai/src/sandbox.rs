@@ -595,7 +595,7 @@ mod platform {
         if !Path::new(SANDBOX_EXEC_BIN).is_file() {
             return Err("macOS sandbox-exec is unavailable on this host".to_string());
         }
-        let canonical_root = std::fs::canonicalize(&policy.writable_root).map_err(|err| {
+        let canonical_root = dc_core::canonicalize(&policy.writable_root).map_err(|err| {
             format!(
                 "Failed to canonicalize sandbox workspace root '{}': {err}",
                 policy.writable_root.display()
@@ -646,7 +646,7 @@ mod platform {
         if !Path::new(SANDBOX_EXEC_BIN).is_file() {
             return Err("macOS sandbox-exec is unavailable on this host".to_string());
         }
-        let canonical_root = std::fs::canonicalize(&policy.writable_root).map_err(|err| {
+        let canonical_root = dc_core::canonicalize(&policy.writable_root).map_err(|err| {
             format!(
                 "Failed to canonicalize sandbox workspace root '{}': {err}",
                 policy.writable_root.display()
@@ -1008,7 +1008,7 @@ mod platform {
         program: &str,
         args: &[String],
     ) -> Result<SandboxExecutionOutput, String> {
-        let canonical_root = std::fs::canonicalize(&policy.writable_root).map_err(|err| {
+        let canonical_root = dc_core::canonicalize(&policy.writable_root).map_err(|err| {
             format!(
                 "Failed to canonicalize sandbox workspace root '{}': {err}",
                 policy.writable_root.display()
@@ -1113,7 +1113,7 @@ mod platform {
         cancel_notify: Arc<Notify>,
         done_notify: Arc<Notify>,
     ) -> Result<Arc<Mutex<BgJobState>>, String> {
-        let canonical_root = std::fs::canonicalize(&policy.writable_root).map_err(|err| {
+        let canonical_root = dc_core::canonicalize(&policy.writable_root).map_err(|err| {
             format!(
                 "Failed to canonicalize sandbox workspace root '{}': {err}",
                 policy.writable_root.display()
@@ -1569,7 +1569,7 @@ mod platform {
         program: &str,
         args: &[String],
     ) -> Result<SandboxExecutionOutput, String> {
-        let canonical_root = std::fs::canonicalize(&policy.writable_root).map_err(|err| {
+        let canonical_root = dc_core::canonicalize(&policy.writable_root).map_err(|err| {
             format!(
                 "Failed to canonicalize sandbox workspace root '{}': {err}",
                 policy.writable_root.display()
@@ -1594,7 +1594,7 @@ mod platform {
         _cancel_notify: Arc<Notify>,
         done_notify: Arc<Notify>,
     ) -> Result<Arc<Mutex<BgJobState>>, String> {
-        let canonical_root = std::fs::canonicalize(&policy.writable_root).map_err(|err| {
+        let canonical_root = dc_core::canonicalize(&policy.writable_root).map_err(|err| {
             format!(
                 "Failed to canonicalize sandbox workspace root '{}': {err}",
                 policy.writable_root.display()

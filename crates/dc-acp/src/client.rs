@@ -157,7 +157,7 @@ impl AcpSession {
 
         let ws_for_canon = config.workspace_root.clone();
         let workspace_canon = tokio::task::spawn_blocking(move || {
-            std::fs::canonicalize(&ws_for_canon).unwrap_or(ws_for_canon)
+            dc_core::canonicalize(&ws_for_canon).unwrap_or(ws_for_canon)
         })
         .await
         .map_err(|err| DcError::new(DcErrorCode::IoError, err.to_string()))?;

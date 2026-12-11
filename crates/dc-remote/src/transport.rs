@@ -331,17 +331,17 @@ fn validate_direct_stdio_binary_name(bin: &Path) -> DcResult<()> {
 /// the locally resolved bundled `dc-server` binary or the same directory as `current_exe`.
 fn validate_direct_stdio_binary_strict(bin: &Path, exe_dir: Option<&Path>) -> DcResult<()> {
     validate_direct_stdio_binary_name(bin)?;
-    let canon_bin = std::fs::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf());
+    let canon_bin = dc_core::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf());
     let bin_parent = canon_bin.parent();
 
     if let Some(dir) = exe_dir {
-        let canon_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let canon_dir = dc_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         if bin_parent == Some(canon_dir.as_path()) {
             return Ok(());
         }
     }
     if let Ok(resolved) = resolve_local_dc_server_binary(None) {
-        let canon_resolved = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+        let canon_resolved = dc_core::canonicalize(&resolved).unwrap_or(resolved);
         if canon_bin == canon_resolved {
             return Ok(());
         }

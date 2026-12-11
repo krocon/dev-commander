@@ -163,7 +163,7 @@ pub fn build_agent_branch_name(title: &str, session_id: &str) -> String {
 /// Computes a short deterministic hex hash for a repository root path.
 pub fn repo_worktree_hash(workspace_root: &Path) -> String {
     let canonical =
-        fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
     let normalized = canonical.to_string_lossy().replace('\\', "/");
     let mut hasher = Sha256::new();
     hasher.update(normalized.as_bytes());
@@ -217,7 +217,7 @@ pub fn resolve_worktree_path(
     };
 
     let ws_canon =
-        fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
     let repo_dir = base_dir.join(repo_worktree_hash(&ws_canon));
     let target = repo_dir.join(session_id);
 
@@ -249,7 +249,7 @@ fn canonicalize_with_ancestor_walk(path: &Path) -> PathBuf {
     let mut missing = Vec::new();
     let mut cur = path;
     loop {
-        if let Ok(canon) = fs::canonicalize(cur) {
+        if let Ok(canon) = dc_core::canonicalize(cur) {
             let mut out = canon;
             for part in missing.into_iter().rev() {
                 out.push(part);
@@ -325,7 +325,7 @@ fn copy_confined_entry(source_root: &Path, dest_root: &Path, rel: &Path) -> DcRe
     if raw_meta.is_dir() {
         let mut copied_any = false;
         let mut visited_dirs = std::collections::HashSet::new();
-        if let Ok(canon) = fs::canonicalize(&confined_src) {
+        if let Ok(canon) = dc_core::canonicalize(&confined_src) {
             visited_dirs.insert(canon);
         }
         let mut stack = vec![rel.to_path_buf()];
@@ -354,7 +354,7 @@ fn copy_confined_entry(source_root: &Path, dest_root: &Path, rel: &Path) -> DcRe
                 }
                 let child_src = resolve_confined_path(source_root, &child_rel)?;
                 if child_link_meta.is_dir() {
-                    if let Ok(canon) = fs::canonicalize(&child_src)
+                    if let Ok(canon) = dc_core::canonicalize(&child_src)
                         && !visited_dirs.insert(canon)
                     {
                         continue;

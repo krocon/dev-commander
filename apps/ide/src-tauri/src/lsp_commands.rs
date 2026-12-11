@@ -1123,7 +1123,7 @@ mod tests {
 
         let old_non_canon_uri = dc_lsp::path_to_file_uri(&file_a_non_canon);
         let old_canon_uri = dc_lsp::path_to_file_uri(
-            &std::fs::canonicalize(&file_a_canon).unwrap_or_else(|_| file_a_canon.clone()),
+            &dc_core::canonicalize(&file_a_canon).unwrap_or_else(|_| file_a_canon.clone()),
         );
         let new_uri = dc_lsp::path_to_file_uri(&file_b_non_canon);
         assert!(state.lsp.ropes().get_open(&old_non_canon_uri).is_some());
@@ -1168,13 +1168,13 @@ mod tests {
         assert!(file_b_canon.exists(), "b.ts must exist on disk");
 
         // 1. Open session path was migrated to `b.ts` and preserves BOTH dirty draft + post-rename edit!
-        let canon_b = std::fs::canonicalize(&file_b_canon).unwrap_or_else(|_| file_b_canon.clone());
+        let canon_b = dc_core::canonicalize(&file_b_canon).unwrap_or_else(|_| file_b_canon.clone());
         {
             let handle = state.editors.get(&opened.id).expect("session");
             let sess = handle.lock().expect("lock editor");
             let sess_path = sess.document().path().expect("session has path");
             assert_eq!(
-                std::fs::canonicalize(sess_path).unwrap_or_else(|_| sess_path.to_path_buf()),
+                dc_core::canonicalize(sess_path).unwrap_or_else(|_| sess_path.to_path_buf()),
                 canon_b,
                 "open session path must be updated to b.ts"
             );

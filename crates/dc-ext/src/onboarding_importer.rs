@@ -361,10 +361,10 @@ pub fn is_known_editor_config_dir(editor: OnboardingSourceEditor, candidate: &Pa
     let Some(known) = default_editor_config_dir(editor) else {
         return false;
     };
-    let Ok(canon_known) = std::fs::canonicalize(&known) else {
+    let Ok(canon_known) = dc_core::canonicalize(&known) else {
         return false;
     };
-    let Ok(canon_cand) = std::fs::canonicalize(candidate) else {
+    let Ok(canon_cand) = dc_core::canonicalize(candidate) else {
         return false;
     };
     canon_cand == canon_known

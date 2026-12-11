@@ -247,7 +247,7 @@ pub fn resolve_extension_fs_path(
     if scope == ExtensionFsScope::Workspace {
         let rules = ExtensionIgnoreRules::load_from_workspace(workspace_root)?;
         let canonical_root =
-            fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+            dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
         let rel_for_ignore = resolved
             .strip_prefix(&canonical_root)
             .ok()
@@ -382,7 +382,7 @@ pub fn validate_extension_text_edit_path(
     };
 
     let canonical_root =
-        fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
     let rel = resolved
         .strip_prefix(&canonical_root)
         .ok()
@@ -433,7 +433,7 @@ pub fn write_extension_fs_file(
         resolve_extension_fs_path(scope, workspace_root, extension_data_dir, relative_path)?;
     if scope == ExtensionFsScope::Workspace {
         let canonical_root =
-            fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+            dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
         let rel = resolved
             .strip_prefix(&canonical_root)
             .ok()

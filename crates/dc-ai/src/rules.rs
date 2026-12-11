@@ -718,7 +718,7 @@ fn walk_confined_rule_files(
     let mut results = Vec::new();
     let mut stack = vec![start_dir.to_path_buf()];
     let canonical_ws =
-        fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
 
     while let Some(dir) = stack.pop() {
         if results.len() >= limit {
@@ -771,7 +771,7 @@ fn normalize_referenced_paths(
     workspace_root: Option<&Path>,
     referenced_paths: &[String],
 ) -> Vec<String> {
-    let canonical_ws = workspace_root.and_then(|ws| fs::canonicalize(ws).ok());
+    let canonical_ws = workspace_root.and_then(|ws| dc_core::canonicalize(ws).ok());
     let mut out = BTreeSet::new();
     for raw in referenced_paths {
         let trimmed = raw.trim();
@@ -787,7 +787,7 @@ fn normalize_referenced_paths(
                         canonical_ws
                             .as_ref()
                             .and_then(|cws| {
-                                fs::canonicalize(p)
+                                dc_core::canonicalize(p)
                                     .ok()
                                     .and_then(|cp| cp.strip_prefix(cws).ok().map(Path::to_path_buf))
                             })
@@ -797,7 +797,7 @@ fn normalize_referenced_paths(
                     .and_then(|stripped| {
                         if stripped.as_os_str().is_empty() {
                             canonical_ws.as_ref().and_then(|cws| {
-                                fs::canonicalize(p).ok().and_then(|cp| {
+                                dc_core::canonicalize(p).ok().and_then(|cp| {
                                     cp.strip_prefix(cws)
                                         .ok()
                                         .map(|s| s.to_string_lossy().replace('\\', "/"))

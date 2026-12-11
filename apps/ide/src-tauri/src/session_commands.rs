@@ -212,7 +212,7 @@ impl SessionHubRuntime {
 
     pub fn worktree_gate_lock(&self, worktree_root: &Path) -> Arc<AsyncMutex<()>> {
         let key =
-            std::fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
+            dc_core::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
         let mut guard = self
             .worktree_gate_locks
             .lock()
@@ -2221,7 +2221,7 @@ impl TempWorktreeNodeModulesGuard {
         if !source_nm.exists() {
             return Self { link_path: None };
         }
-        let resolved_source = std::fs::canonicalize(&source_nm).unwrap_or(source_nm);
+        let resolved_source = dc_core::canonicalize(&source_nm).unwrap_or(source_nm);
         if create_dir_symlink(&resolved_source, &target_nm).is_ok() {
             Self {
                 link_path: Some(target_nm),

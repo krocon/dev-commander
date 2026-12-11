@@ -29,7 +29,7 @@ pub(crate) fn paths_match(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+    if let (Ok(ca), Ok(cb)) = (dc_core::canonicalize(a), dc_core::canonicalize(b)) {
         return ca == cb;
     }
     false
@@ -570,7 +570,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let file_path = dir.path().join("math.ts");
         std::fs::write(&file_path, "export const v = 1;\n").expect("write");
-        let canon = std::fs::canonicalize(&file_path).expect("canon");
+        let canon = dc_core::canonicalize(&file_path).expect("canon");
 
         let state = BackendState::default();
         let doc = Document::from_text("export const v = 1;\n").with_path(&canon);

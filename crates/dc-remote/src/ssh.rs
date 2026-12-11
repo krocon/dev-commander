@@ -213,7 +213,7 @@ fn read_ssh_config_with_includes(
     if depth > MAX_SSH_INCLUDE_DEPTH {
         return Ok(String::new());
     }
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = dc_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if !visited.insert(canonical) {
         return Ok(String::new());
     }

@@ -663,7 +663,7 @@ fn compute_rel_path(root: &Path, path: &Path) -> String {
     if let Ok(rel) = path.strip_prefix(root) {
         return normalize_slashes(&rel.to_string_lossy());
     }
-    if let Ok(canon_root) = std::fs::canonicalize(root)
+    if let Ok(canon_root) = crate::canonicalize(root)
         && let Ok(rel) = path.strip_prefix(&canon_root)
     {
         return normalize_slashes(&rel.to_string_lossy());

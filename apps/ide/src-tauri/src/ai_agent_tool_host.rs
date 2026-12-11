@@ -19,7 +19,7 @@ fn paths_match_host(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+    if let (Ok(ca), Ok(cb)) = (dc_core::canonicalize(a), dc_core::canonicalize(b)) {
         return ca == cb;
     }
     false
@@ -73,8 +73,8 @@ impl IdeAgentToolHost {
 
     fn rel_display_path(workspace_root: &Path, target: &Path) -> String {
         let root_canon =
-            std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-        let target_canon = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+            dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        let target_canon = dc_core::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
         target_canon
             .strip_prefix(&root_canon)
             .unwrap_or(&target_canon)
@@ -115,14 +115,14 @@ impl AgentToolHost for IdeAgentToolHost {
                     }
                     diags
                 } else {
-                    let root_canon = std::fs::canonicalize(workspace_root)
+                    let root_canon = dc_core::canonicalize(workspace_root)
                         .unwrap_or_else(|_| workspace_root.to_path_buf());
                     self.lsp
                         .all_diagnostics()
                         .into_iter()
                         .filter(|d| {
                             file_uri_to_path(&d.uri).is_some_and(|p| {
-                                let canon = std::fs::canonicalize(&p).unwrap_or(p);
+                                let canon = dc_core::canonicalize(&p).unwrap_or(p);
                                 canon.starts_with(&root_canon)
                             })
                         })

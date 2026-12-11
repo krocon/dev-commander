@@ -256,7 +256,7 @@ async fn real_rust_lldb_dap_breakpoint_step_variables_evaluate() {
         ..LaunchConfiguration::default()
     };
 
-    let canonical_src = std::fs::canonicalize(&src_path).unwrap_or(src_path);
+    let canonical_src = dc_core::canonicalize(&src_path).unwrap_or(src_path);
     let bp = BreakpointSpec::new("bp-rs-1", canonical_src.to_string_lossy().into_owned(), 4);
     let spec = AdapterLaunchSpec::from_transport(
         native_adapter.transport,
@@ -371,7 +371,7 @@ async fn real_vscode_js_debug_node_and_ts_sourcemap() {
 
     // Write a real TypeScript file + compile with sourceMap using workspace tsc!
     // Canonicalize root so macOS `/var` -> `/private/var` symlinks match `outFiles` and breakpoint paths.
-    let root = std::fs::canonicalize(temp.path()).unwrap_or_else(|_| temp.path().to_path_buf());
+    let root = dc_core::canonicalize(temp.path()).unwrap_or_else(|_| temp.path().to_path_buf());
     let src_dir = root.join("src");
     let dist_dir = root.join("dist");
     std::fs::create_dir_all(&src_dir).expect("src dir");
@@ -414,7 +414,7 @@ async fn real_vscode_js_debug_node_and_ts_sourcemap() {
     );
 
     let js_path = dist_dir.join("target.js");
-    let canonical_ts = std::fs::canonicalize(&ts_path).unwrap_or(ts_path);
+    let canonical_ts = dc_core::canonicalize(&ts_path).unwrap_or(ts_path);
     let canonical_ts_str = canonical_ts.to_string_lossy().into_owned();
 
     let manager = Arc::new(DebugSessionManager::new());

@@ -357,11 +357,11 @@ fn strip_prefix_flexible(project_root: &Path, target_path: &Path) -> DcResult<Pa
         return Ok(rel.to_path_buf());
     }
 
-    let root_canon = std::fs::canonicalize(project_root).ok();
-    let target_canon = std::fs::canonicalize(target_path).ok().or_else(|| {
+    let root_canon = crate::canonicalize(project_root).ok();
+    let target_canon = crate::canonicalize(target_path).ok().or_else(|| {
         let parent = target_path.parent()?;
         let name = target_path.file_name()?;
-        std::fs::canonicalize(parent).ok().map(|p| p.join(name))
+        crate::canonicalize(parent).ok().map(|p| p.join(name))
     });
 
     if let (Some(root_c), Some(target_c)) = (root_canon, target_canon)

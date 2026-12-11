@@ -102,7 +102,7 @@ pub(crate) fn workspace_index_db_path(
     workspace_root: &std::path::Path,
 ) -> PathBuf {
     let canonical =
-        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
     WorkspaceIndexStore::default_cache_db_path(config_dir, &canonical)
 }
 

@@ -118,7 +118,7 @@ impl RemoteServerState {
                 "Remote workspace root must not be empty",
             ));
         }
-        let canonical = std::fs::canonicalize(&root).unwrap_or(root);
+        let canonical = dc_core::canonicalize(&root).unwrap_or(root);
         if let Ok(mut guard) = self.workspace_root.write() {
             *guard = canonical.clone();
         }
@@ -259,11 +259,11 @@ impl RemoteServerState {
             return;
         };
         let target_canon =
-            std::fs::canonicalize(canonical_path).unwrap_or_else(|_| canonical_path.to_path_buf());
+            dc_core::canonicalize(canonical_path).unwrap_or_else(|_| canonical_path.to_path_buf());
         self.editors.for_each_session(|_, session| {
             let matches = session.document().path().is_some_and(|p| {
                 p == canonical_path
-                    || std::fs::canonicalize(p)
+                    || dc_core::canonicalize(p)
                         .map(|c| c == target_canon)
                         .unwrap_or(false)
             });

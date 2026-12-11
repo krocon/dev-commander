@@ -55,7 +55,7 @@ pub fn validate_acp_file_access(
 
     let confined = resolve_confined_path(workspace_root, requested_path)?;
     let root_canon =
-        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
     let rel_path = confined
         .strip_prefix(&root_canon)
         .unwrap_or(&confined)
@@ -195,8 +195,8 @@ pub fn handle_write_text_file(
 /// Converts a workspace path (absolute or relative) into a clean workspace-relative display path.
 pub fn to_workspace_rel_path(workspace_root: &Path, path: &Path) -> String {
     let root_canon =
-        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-    let target_canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        dc_core::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let target_canon = dc_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     target_canon
         .strip_prefix(&root_canon)
         .unwrap_or(&target_canon)
