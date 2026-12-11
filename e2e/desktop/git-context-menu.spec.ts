@@ -57,16 +57,19 @@ async function openGitSubmenu(app: DesktopAppSession, rowPath: string): Promise<
   );
 }
 
-/** Returns label -> enabled for every entry of the open `Git >` submenu. */
-async function readGitSubmenu(app: DesktopAppSession): Promise<Record<string, boolean>> {
-  return app.evalAsync<Record<string, boolean>>(
+/**
+ * Returns label -> enabled for every entry of the open `Git >` submenu, in menu order.
+ *
+ * The entries cross the driver as an array: WebDriver does not keep the key order of an object.
+ */
+async function readGitSubmenu(app: DesktopAppSession): Promise<Map<string, boolean>> {
+  const entries = await app.evalAsync<[string, boolean][]>(
     `
       ${MENU_HELPERS}
-      const out = {};
-      for (const el of menuItems(1)) out[itemText(el)] = !el.disabled;
-      return out;
+      return menuItems(1).map((el) => [itemText(el), !el.disabled]);
     `,
   );
+  return new Map(entries);
 }
 
 async function clickGitEntry(app: DesktopAppSession, label: string): Promise<void> {
@@ -130,7 +133,7 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
       // 2. Git > Add on the folder runs a real `git add`.
       await openGitSubmenu(app, sitePath);
       const folderMenu = await readGitSubmenu(app);
-      expect(Object.keys(folderMenu)).toEqual([
+      expect([...folderMenu.keys()]).toEqual([
         'Commit Directory...',
         'Add',
         'Add to .gitignore',
@@ -139,9 +142,9 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
         'Show History',
         'Rollback...',
       ]);
-      expect(folderMenu['Add']).toBe(true);
-      expect(folderMenu['Annotate with Git Blame']).toBe(false);
-      expect(folderMenu['Show History']).toBe(false);
+      expect(folderMenu.get('Add')).toBe(true);
+      expect(folderMenu.get('Annotate with Git Blame')).toBe(false);
+      expect(folderMenu.get('Show History')).toBe(false);
       await clickGitEntry(app, 'Add');
 
       await expect
@@ -274,9 +277,9 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
       );
       await openGitSubmenu(app, sitePath);
       const committedMenu = await readGitSubmenu(app);
-      expect(committedMenu['Show History']).toBe(true);
-      expect(committedMenu['Add']).toBe(false);
-      expect(committedMenu['Rollback...']).toBe(false);
+      expect(committedMenu.get('Show History')).toBe(true);
+      expect(committedMenu.get('Add')).toBe(false);
+      expect(committedMenu.get('Rollback...')).toBe(false);
       await clickGitEntry(app, 'Show History');
       await app.waitFor(
         `
