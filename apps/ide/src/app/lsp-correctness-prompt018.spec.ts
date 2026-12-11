@@ -584,11 +584,13 @@ describe('Prompt 018: LSP Correctness, Multi-Server, Semantic Frames & Full 3.17
     navFixture.componentInstance.setMode('symbol');
     navFixture.componentInstance.query.set('Rocket');
     navFixture.detectChanges();
-    await new Promise((r) => setTimeout(r, 25));
-    navFixture.detectChanges();
-    expect(
-      navFixture.componentInstance.rows().some((r) => r.title.includes('RocketLauncher')),
-    ).toBe(true);
+    // The browser search backend behind the symbol list is imported lazily.
+    await vi.waitFor(() => {
+      navFixture.detectChanges();
+      expect(
+        navFixture.componentInstance.rows().some((r) => r.title.includes('RocketLauncher')),
+      ).toBe(true);
+    });
   });
 
   it('uses Unicode scalar slicing after Emoji in rename & completion, rejects null prepareRename, handles resourceOp-only rename, wires declaration, and sets full inlay hint end column', async () => {
