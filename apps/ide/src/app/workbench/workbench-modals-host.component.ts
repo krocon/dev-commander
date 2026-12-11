@@ -172,13 +172,16 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
       }
     }
 
-    @if (wb.commandPaletteOpen()) {
-      <dc-command-palette
-        [open]="wb.commandPaletteOpen()"
-        [extraItems]="wb.paletteExtraItems()"
-        (queryChange)="wb.onCommandPaletteQueryChange($event)"
-        (closed)="wb.closeCommandPalette()"
-      />
+    <!-- Prefetched on idle so the palette takes keyboard focus without a load delay. -->
+    @defer (when wb.commandPaletteOpen(); prefetch on idle) {
+      @if (wb.commandPaletteOpen()) {
+        <dc-command-palette
+          [open]="wb.commandPaletteOpen()"
+          [extraItems]="wb.paletteExtraItems()"
+          (queryChange)="wb.onCommandPaletteQueryChange($event)"
+          (closed)="wb.closeCommandPalette()"
+        />
+      }
     }
 
     @if (wb.quickNavOpen()) {

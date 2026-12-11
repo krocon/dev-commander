@@ -570,6 +570,9 @@ describe('App', () => {
       fixture.detectChanges();
       await app.wb.refreshPaletteWorkspaceFiles('index.html', 80);
       fixture.detectChanges();
+      // The palette loads through @defer.
+      await fixture.whenStable();
+      fixture.detectChanges();
 
       const inputEl = fixture.nativeElement.querySelector(
         'input[aria-label="Search Everywhere"]',
