@@ -1,3 +1,4 @@
+import { afterAll, vi } from 'vitest';
 import { registerSyncLocaleCatalog } from '@dev-commander/ui-kit';
 import { EN_CATALOG } from '@dev-commander/ui-kit/i18n-en';
 
@@ -26,3 +27,14 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
   }
   globalThis.ResizeObserver = ResizeObserverStub;
 }
+
+/**
+ * Wait for dynamic imports that are still loading when a spec file ends.
+ *
+ * The Angular test builder runs Vitest without isolation, so all spec files of a worker share one
+ * module cache. When a file ends, Vitest rejects the module loads it still has pending
+ * (`EnvironmentTeardownError`), and the rejected import stays cached: every later spec file of that
+ * worker that needs the same chunk then fails too. Components with `@defer` start such imports as
+ * soon as they render, so any spec can end in the middle of one.
+ */
+afterAll(() => vi.dynamicImportSettled());

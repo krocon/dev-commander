@@ -234,6 +234,9 @@ fn init_repo_with_commit() -> (tempfile::TempDir, GitRepo) {
         .expect("email");
     repo.run_git(&["config", "commit.gpgsign", "false"])
         .expect("gpgsign");
+    // Git for Windows defaults to `core.autocrlf=true`, which rewrites LF to CRLF on checkout.
+    repo.run_git(&["config", "core.autocrlf", "false"])
+        .expect("autocrlf");
     write_file(dir.path(), "README.md", "hello\n");
     repo.stage_file("README.md").expect("stage readme");
     repo.commit("initial", false).expect("commit readme");

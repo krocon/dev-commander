@@ -200,16 +200,15 @@ async function waitForProcessExit(child: ChildProcess, timeoutMs: number): Promi
   });
 }
 
-/**
- * PIDs of every live descendant of `rootPid` (Windows only, empty elsewhere).
- *
- * Windows neither signals nor reaps the children of a terminated process: language servers,
- * shells and agent subprocesses started by the app survive it and keep the fixture workspace
- * locked. The tree has to be recorded while the app is still running, because afterwards the
- * orphans can no longer be reached from the driver's PID.
- */
-function listWindowsDescendantPids(rootPid: number | undefined): number[] {
-  if (process.platform !== 'win32' || !rootPid) return [];
+interface WindowsProcess {
+  readonly pid: number;
+  readonly parentPid: number;
+  readonly startedMs: number;
+}
+
+/** Every running process with its start time (Windows only, empty elsewhere). */
+function listWindowsProcesses(): WindowsProcess[] {
+  if (process.platform !== 'win32') return [];
   try {
     const out = execFileSync(
       'powershell.exe',
@@ -217,40 +216,77 @@ function listWindowsDescendantPids(rootPid: number | undefined): number[] {
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }',
+        'Get-CimInstance Win32_Process | Where-Object { $_.CreationDate } | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" }',
       ],
       { encoding: 'utf8', timeout: 20_000, windowsHide: true },
     );
-    const childrenOf = new Map<number, number[]>();
-    for (const line of out.split(/\r?\n/)) {
-      const [pidText, parentText] = line.trim().split(/\s+/);
-      const pid = Number(pidText);
-      const parent = Number(parentText);
-      if (!Number.isInteger(pid) || !Number.isInteger(parent) || pid === parent) continue;
-      childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), pid]);
-    }
-    const descendants: number[] = [];
-    const queue = [rootPid];
-    const seen = new Set<number>(queue);
-    while (queue.length > 0) {
-      for (const child of childrenOf.get(queue.shift() as number) ?? []) {
-        if (seen.has(child)) continue;
-        seen.add(child);
-        descendants.push(child);
-        queue.push(child);
-      }
-    }
-    return descendants;
+    return out
+      .split(/\r?\n/)
+      .map((line) => line.trim().split(/\s+/).map(Number))
+      .filter((cols) => cols.length === 3 && cols.every(Number.isInteger))
+      .map(([pid, parentPid, startedMs]) => ({ pid, parentPid, startedMs }));
   } catch {
     return [];
   }
 }
 
-/** Force-terminates the given PIDs and whatever they still spawned (Windows only). */
-function killWindowsProcesses(pids: readonly number[]): void {
-  if (process.platform !== 'win32' || pids.length === 0) return;
+/**
+ * All descendants of `roots` in `processes`.
+ *
+ * Windows reuses PIDs and never updates a process's parent PID, so a parent PID alone can point to
+ * an unrelated, younger process. A real child never starts before its parent.
+ */
+function descendantsOf(
+  roots: readonly WindowsProcess[],
+  processes: readonly WindowsProcess[],
+): WindowsProcess[] {
+  const found = new Map<number, WindowsProcess>();
+  const queue = [...roots];
+  for (let parent = queue.shift(); parent; parent = queue.shift()) {
+    for (const child of processes) {
+      const isChild = child.parentPid === parent.pid && child.startedMs >= parent.startedMs;
+      if (!isChild || child.pid === parent.pid || found.has(child.pid)) continue;
+      found.set(child.pid, child);
+      queue.push(child);
+    }
+  }
+  return [...found.values()];
+}
+
+/**
+ * Every live descendant of `rootPid` (Windows only, empty elsewhere).
+ *
+ * Windows neither signals nor reaps the children of a terminated process: language servers,
+ * shells and agent subprocesses started by the app survive it and keep the fixture workspace
+ * locked. The tree has to be recorded while the app is still running, because afterwards the
+ * orphans can no longer be reached from the driver's PID.
+ */
+function listWindowsDescendants(rootPid: number | undefined): WindowsProcess[] {
+  if (process.platform !== 'win32' || !rootPid) return [];
+  const processes = listWindowsProcesses();
+  return descendantsOf(
+    processes.filter((p) => p.pid === rootPid),
+    processes,
+  );
+}
+
+/**
+ * Force-terminates the recorded processes that still run and whatever they spawned (Windows only).
+ *
+ * A PID is only killed if it still belongs to the recorded process; by now it may have been handed
+ * to another one, such as the test runner. For the same reason `taskkill /T` is not used: it walks
+ * the tree by parent PID alone.
+ */
+function killWindowsProcesses(recorded: readonly WindowsProcess[]): void {
+  if (process.platform !== 'win32' || recorded.length === 0) return;
+  const processes = listWindowsProcesses();
+  const alive = processes.filter((p) =>
+    recorded.some((r) => r.pid === p.pid && r.startedMs === p.startedMs),
+  );
+  const targets = new Set([...alive, ...descendantsOf(alive, processes)].map((p) => p.pid));
+  if (targets.size === 0) return;
   try {
-    execFileSync('taskkill', ['/F', '/T', ...pids.flatMap((pid) => ['/PID', String(pid)])], {
+    execFileSync('taskkill', ['/F', ...[...targets].flatMap((pid) => ['/PID', String(pid)])], {
       stdio: 'ignore',
       timeout: 20_000,
       windowsHide: true,
@@ -386,7 +422,7 @@ async function launchViaDebugBridge(
     ): Promise<TResult> =>
       pollUntilTruthy<TResult, TArgs>(evalAsync, body, args, timeoutMs, intervalMs),
     close: async () => {
-      const descendants = listWindowsDescendantPids(child.pid);
+      const descendants = listWindowsDescendants(child.pid);
       try {
         await fetch(`${baseUrl}/quit`, {
           method: 'POST',
@@ -567,7 +603,7 @@ async function launchViaTauriDriver(
       pollUntilTruthy<TResult, TArgs>(evalAsync, body, args, timeoutMs, intervalMs),
     close: async () => {
       // tauri-driver -> native WebDriver -> app -> language servers / shells / agents.
-      const descendants = listWindowsDescendantPids(driver.pid);
+      const descendants = listWindowsDescendants(driver.pid);
       try {
         await fetch(`${baseUrl}/session/${sessionId}`, {
           method: 'DELETE',

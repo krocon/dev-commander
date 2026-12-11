@@ -766,6 +766,8 @@ async fn e2e_git_stage_directory_and_rollback_paths_on_remote_server() {
     run_git(&["config", "user.email", "remote-e2e@example.com"]);
     run_git(&["config", "user.name", "Remote E2E"]);
     run_git(&["config", "commit.gpgsign", "false"]);
+    // Git for Windows defaults to `core.autocrlf=true`, which rewrites LF to CRLF on checkout.
+    run_git(&["config", "core.autocrlf", "false"]);
     std::fs::write(ws.path().join("tracked.txt"), "v1\n").expect("write tracked");
     run_git(&["add", "tracked.txt"]);
     run_git(&["commit", "-m", "initial"]);

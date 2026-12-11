@@ -180,18 +180,21 @@ async fn host_authoritatively_enforces_roles_terminal_write_and_agent_approval()
             }],
         )
         .expect("raw send");
-    sleep(Duration::from_millis(120)).await;
-    assert_eq!(
-        host.document_text("src/lib.rs").expect("host doc"),
-        "pub fn answer() -> i32 { 42 }\n"
-    );
-    assert!(
+    let rejected = wait_until(Duration::from_secs(3), || {
         guest
             .last_error()
             .as_deref()
-            .is_some_and(|e| e.to_lowercase().contains("read-only")),
+            .is_some_and(|e| e.to_lowercase().contains("read-only"))
+    })
+    .await;
+    assert!(
+        rejected,
         "Expected read-only error from host, got {:?}",
         guest.last_error()
+    );
+    assert_eq!(
+        host.document_text("src/lib.rs").expect("host doc"),
+        "pub fn answer() -> i32 { 42 }\n"
     );
 
     // 2) ReadOnly guest cannot save, rename, write terminal, or approve agent.

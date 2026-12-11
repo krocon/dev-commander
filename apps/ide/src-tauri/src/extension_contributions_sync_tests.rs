@@ -17,7 +17,7 @@ use tempfile::TempDir;
 
 /// Serializes tests mutating process-wide extension contribution registries (`dc-lsp`, `dc-debug`,
 /// `dc-mcp`, `dc-acp`, `dc-test`).
-static SYNC_TEST_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static SYNC_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
