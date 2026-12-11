@@ -16,6 +16,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
+#[cfg(any(windows, test))]
+mod conpty;
+#[cfg(windows)]
+use conpty::terminate_session_process;
+
 const DEFAULT_COLS: u16 = 120;
 const DEFAULT_ROWS: u16 = 32;
 const MAX_DIMENSION: u16 = 500;
@@ -346,6 +351,9 @@ impl PtyManager {
             *thread_guard = Some(join_handle);
         }
 
+        #[cfg(windows)]
+        conpty::spawn_exit_watcher(&session)?;
+
         {
             let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             map.insert(session_id, session);
@@ -522,20 +530,6 @@ fn terminate_session_process(session: &PtySession) -> DcResult<()> {
         return Ok(());
     }
 
-    let mut child_guard = session.child.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(child) = child_guard.as_mut() {
-        child.kill().map_err(|err| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("failed to terminate shell process: {err}"),
-            )
-        })?;
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn terminate_session_process(session: &PtySession) -> DcResult<()> {
     let mut child_guard = session.child.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(child) = child_guard.as_mut() {
         child.kill().map_err(|err| {

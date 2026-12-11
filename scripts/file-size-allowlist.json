@@ -84,7 +84,7 @@
     "crates/dc-remote/src/devcontainer.rs": 1058,
     "crates/dc-remote/src/ssh.rs": 1565,
     "crates/dc-shell/src/ansi.rs": 1114,
-    "crates/dc-shell/src/pty.rs": 1080,
+    "crates/dc-shell/src/pty.rs": 1074,
     "crates/dc-sql/src/drivers.rs": 1121,
     "crates/dc-sql/src/sql_tools.rs": 1564,
     "crates/dc-test/src/discovery.rs": 1801,

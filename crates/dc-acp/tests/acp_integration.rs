@@ -388,8 +388,16 @@ async fn terminal_create_wait_output_kill_and_release() {
         }
     }
     assert!(saw_term_event, "expected TerminalOutput event");
+    #[cfg(unix)]
     assert!(
         text.contains("TERM_DONE:code=0:out=ACP_TERM_OK"),
+        "expected terminal output & exit code 0, got: {text}"
+    );
+    // ConPTY frames the command output with VT control sequences (cursor visibility, window
+    // title), so on Windows the marker is part of the captured text, not all of it.
+    #[cfg(windows)]
+    assert!(
+        text.contains("TERM_DONE:code=0:out=") && text.contains("ACP_TERM_OK"),
         "expected terminal output & exit code 0, got: {text}"
     );
     assert!(
