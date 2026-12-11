@@ -157,6 +157,7 @@ if __name__ == "__main__":
 
 test.describe('Prompt 025: Polyglot Test Runner (pytest + Go) & Structured Agent Test Loop', () => {
   test('discovers and runs pytest fixture in Test Explorer, shows gutter status, Fix with Agent, IDE-MCP structured run_tests, and real Go coverage', async () => {
+    test.setTimeout(180_000);
     const hostPython = findHostBinary(['python3', 'python'], ['--version']);
     test.skip(!hostPython, 'python3 is required for the real pytest Desktop E2E test');
 
@@ -567,7 +568,9 @@ test.describe('Prompt 025: Polyglot Test Runner (pytest + Go) & Structured Agent
             return false;
           `,
           {},
-          25_000,
+          // The first coverage run compiles the Go standard library into an empty build cache;
+          // on hosted Windows runners that alone can take longer than 25 s.
+          90_000,
           300,
         );
         expect(covText).not.toBe(false);
