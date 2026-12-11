@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2024 + git CLI, Tauri 2, Angular 22 zoneless (signals), Vitest, Playwright desktop E2E.
 
-**Spec:** `prompts/031-git-context-menu-core-add-commit-rollback-and-dir-status.md` and its design note `prompts/031-git-context-menu-core-add-commit-rollback-and-dir-status.design.md` (decisions E1-E9, IPC contracts, ID table, rule table). Executors read both; this plan does not repeat them.
+**Spec:** `prompts/done/031-git-context-menu-core-add-commit-rollback-and-dir-status.md` and its design note `prompts/done/031-git-context-menu-core-add-commit-rollback-and-dir-status.design.md` (decisions E1-E9, IPC contracts, ID table, rule table). Executors read both; this plan does not repeat them.
 
 ## Global Constraints
 
