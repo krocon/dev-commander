@@ -650,6 +650,10 @@ pub fn builtin_runner_descriptors() -> Vec<TestRunnerDescriptor> {
 pub struct TestRunnerRegistry {
     descriptors: BTreeMap<String, TestRunnerDescriptor>,
     custom_adapters: BTreeMap<String, Arc<dyn TestRunnerAdapter>>,
+    /// Declarative runners from language packs, as last synced.
+    pack_runners: Vec<TestRunnerDescriptor>,
+    /// Declarative runners from standalone extensions (`contributes.testRunners`), as last synced.
+    extension_runners: Vec<TestRunnerDescriptor>,
 }
 
 impl Default for TestRunnerRegistry {
@@ -667,6 +671,8 @@ impl TestRunnerRegistry {
         Self {
             descriptors,
             custom_adapters: BTreeMap::new(),
+            pack_runners: Vec::new(),
+            extension_runners: Vec::new(),
         }
     }
 
@@ -717,18 +723,39 @@ impl TestRunnerRegistry {
         self.custom_adapters.insert(id, adapter);
     }
 
-    /// Replaces all language-pack-contributed runners while keeping all built-in runners intact.
+    /// Replaces the language pack runners. Built-in and extension runners stay registered.
     pub fn sync_language_pack_runners(&mut self, runners: Vec<TestRunnerDescriptor>) {
-        let pack_ids: Vec<String> = self
+        self.pack_runners = runners;
+        self.rebuild_declarative_runners();
+    }
+
+    /// Replaces the runners of standalone extensions. Built-in and language pack runners stay
+    /// registered. Pass an empty list when the extensions are disabled or the workspace is
+    /// restricted.
+    pub fn sync_extension_runners(&mut self, runners: Vec<TestRunnerDescriptor>) {
+        self.extension_runners = runners;
+        self.rebuild_declarative_runners();
+    }
+
+    /// Re-registers the declarative runners of both syncs. A built-in ID always wins, and a
+    /// language pack runner wins over an extension runner with the same ID.
+    fn rebuild_declarative_runners(&mut self) {
+        let declarative_ids: Vec<String> = self
             .descriptors
             .iter()
             .filter(|(_, d)| d.source == TestRunnerSource::LanguagePack)
             .map(|(k, _)| k.clone())
             .collect();
-        for id in pack_ids {
+        for id in declarative_ids {
             self.descriptors.remove(&id);
             self.custom_adapters.remove(&id);
         }
+        let runners: Vec<TestRunnerDescriptor> = self
+            .pack_runners
+            .iter()
+            .chain(&self.extension_runners)
+            .cloned()
+            .collect();
         for runner in runners {
             if !self.descriptors.contains_key(&runner.id) {
                 let _ = self.try_register_declarative(runner);

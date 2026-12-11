@@ -173,6 +173,12 @@ args = ["acp.js"]
             "standalone extension test runner must be registered"
         );
     }
+    // Listing the runners re-syncs the language pack runners; the extension runner must stay.
+    crate::test_runner_helpers::sync_language_pack_test_runners();
+    assert!(
+        dc_test::resolve_custom_test_runner("acme-standalone-runner").is_some(),
+        "listing test runners must keep the extension test runner"
+    );
 
     // Verify MCP (014): `ext:acme.multi-points:acme-mcp` appears in `load_mcp_servers` AND is NOT persisted on `save_mcp_servers`!
     let mcp_list = dc_mcp::load_mcp_servers(&cfg).expect("load mcp");

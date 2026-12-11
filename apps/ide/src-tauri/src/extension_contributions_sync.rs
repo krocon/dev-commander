@@ -262,6 +262,7 @@ pub fn sync_all_extension_contributions(
         dc_acp::sync_extension_acp_agents(Vec::new());
         if let Ok(mut reg) = global_test_runner_registry().write() {
             reg.sync_language_pack_runners(Vec::new());
+            reg.sync_extension_runners(Vec::new());
         }
         return;
     }
@@ -449,7 +450,8 @@ pub fn sync_all_extension_contributions(
     dc_debug::sync_extension_debug_adapters(dap_entries);
 
     // 3. Prompt 025: Declarative Test Runners (Language Packs + standalone `contributes.testRunners`)
-    let mut runner_descriptors = Vec::new();
+    let mut pack_runners = Vec::new();
+    let mut extension_runners = Vec::new();
     let mut seen_runner_ids: BTreeSet<String> = BTreeSet::new();
     for status in list_language_packs() {
         if !status.manifest.enabled {
@@ -459,7 +461,7 @@ pub fn sync_all_extension_contributions(
             if validate_language_pack_test_runner(spec).is_ok()
                 && seen_runner_ids.insert(spec.id.clone())
             {
-                runner_descriptors.push(crate::test_runner_helpers::descriptor_from_pack_runner(
+                pack_runners.push(crate::test_runner_helpers::descriptor_from_pack_runner(
                     &status.manifest.id,
                     spec,
                 ));
@@ -492,14 +494,16 @@ pub fn sync_all_extension_contributions(
             if validate_language_pack_test_runner(spec).is_ok()
                 && seen_runner_ids.insert(spec.id.clone())
             {
-                runner_descriptors.push(crate::test_runner_helpers::descriptor_from_pack_runner(
+                extension_runners.push(crate::test_runner_helpers::descriptor_from_pack_runner(
                     owner_lang, spec,
                 ));
             }
         }
     }
     if let Ok(mut reg) = global_test_runner_registry().write() {
-        reg.sync_language_pack_runners(runner_descriptors);
+        // Separate syncs: re-syncing the language packs alone keeps the extension runners.
+        reg.sync_language_pack_runners(pack_runners);
+        reg.sync_extension_runners(extension_runners);
     }
 
     // 4. Prompt 014: Extension MCP Servers (Trusted Mode only + strict command validation)
