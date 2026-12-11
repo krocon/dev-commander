@@ -1,6 +1,5 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { getCurrentWebview } from '@tauri-apps/api/webview';
 
 export type DesktopDragDropPayload =
   | { readonly type: 'enter'; readonly paths: readonly string[] }
@@ -87,6 +86,8 @@ export async function listenDragDropEvent(
   if (!isDesktopRuntime()) {
     return () => undefined;
   }
+  // Loaded on demand: the webview module pulls the whole Tauri window API into the start bundle.
+  const { getCurrentWebview } = await import('@tauri-apps/api/webview');
   return getCurrentWebview().onDragDropEvent((event) => {
     const p = event.payload;
     if (p.type === 'enter' || p.type === 'drop') {
