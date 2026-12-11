@@ -737,4 +737,50 @@ describe('Session restore: workbench restart', () => {
     expect(app.wb.showWelcomeScreen()).toBe(false);
     expect(openTabPaths(fixture)).toEqual([`${projectWithManifest}/Cargo.toml`]);
   });
+
+  it('keeps a file opened in the meantime active when the default root file finishes loading late', async () => {
+    const project = '/projects/late-default';
+    const userFile = `${project}/opened-by-user.ts`;
+    const fixture = await startDesktopApp();
+    const app = fixture.componentInstance;
+
+    await app.explorerService.openProject(project);
+    await app.explorerService.createFile(project, 'package.json');
+    await app.explorerService.createFile(project, 'opened-by-user.ts');
+    await app.wb.loadProjectAtPath(ROOT, false);
+    await settle(fixture);
+    app.layoutService.updateProjectSession(project, {
+      openFiles: [],
+      activeFile: null,
+      expandedPaths: [],
+    });
+
+    // Hold the default root file back until the other file is open, as a slow disk would.
+    const editorBackend = TestBed.inject(EDITOR_BACKEND_API);
+    const realOpen = editorBackend.openBuffer.bind(editorBackend);
+    let releaseDefaultFile: () => void = () => undefined;
+    const defaultFileHeld = new Promise<void>((resolve) => {
+      releaseDefaultFile = resolve;
+    });
+    let defaultFileRequested = false;
+    vi.spyOn(editorBackend, 'openBuffer').mockImplementation(async (path, text) => {
+      if (path.endsWith('/late-default/package.json')) {
+        defaultFileRequested = true;
+        await defaultFileHeld;
+      }
+      return realOpen(path, text);
+    });
+
+    const switching = app.wb.loadProjectAtPath(project, false);
+    await vi.waitFor(() => expect(defaultFileRequested).toBe(true));
+    await app.wb.openFileInEditor(userFile, 1, 1);
+    releaseDefaultFile();
+    await switching;
+    await settle(fixture);
+
+    const editor = app.wb.editorRef()!;
+    const active = editor.buffers().find((b) => b.id === editor.activeBufferId());
+    expect(active?.path).toBe(userFile);
+    expect(openTabPaths(fixture)).toContain(userFile);
+  });
 });

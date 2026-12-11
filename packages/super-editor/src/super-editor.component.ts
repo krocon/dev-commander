@@ -714,6 +714,7 @@ export class SuperEditorComponent {
   readonly reopenClosedTab = this.buffersSvc.reopenClosedTab.bind(this.buffersSvc);
   readonly openBuffer = this.buffersSvc.openBuffer.bind(this.buffersSvc);
   readonly openFileAt = this.buffersSvc.openFileAt.bind(this.buffersSvc);
+  readonly openFallbackFile = this.buffersSvc.openFallbackFile.bind(this.buffersSvc);
   readonly goToPosition = this.buffersSvc.goToPosition.bind(this.buffersSvc);
   readonly scrollPrimaryToLine = this.buffersSvc.scrollPrimaryToLine.bind(this.buffersSvc);
   readonly openSplit = this.buffersSvc.openSplit.bind(this.buffersSvc);

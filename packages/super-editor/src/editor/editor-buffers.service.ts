@@ -188,6 +188,26 @@ export class EditorBuffersService {
     return this.se.buffers().find((b) => b.id === targetId) ?? this.se.buffers()[0];
   }
 
+  /**
+   * Opens `path` as a fallback for an editor that shows nothing yet. Unlike `openFileAt` it never
+   * takes the active tab from a buffer that was opened while `path` was still loading: the
+   * fallback then stays a background tab. Returns the buffer only when it became the active one.
+   */
+  async openFallbackFile(path: string): Promise<BufferSummary | null> {
+    if (this.se.buffers().length > 0) {
+      return null;
+    }
+    const summary = await this.openBackendBuffer(path);
+    await this.se.intellisenseSvc.refreshBufferList();
+    const active = this.se.activeBufferId();
+    if (active && active !== summary.id) {
+      return null;
+    }
+    await this.selectBuffer(summary.id);
+    queueMicrotask(() => this.se.pointerSvc.focusImeInput());
+    return this.se.buffers().find((b) => b.id === summary.id) ?? null;
+  }
+
   async goToPosition(line: number, column = 1): Promise<void> {
     const id = this.se.activeBufferId();
     if (!id) return;

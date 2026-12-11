@@ -298,8 +298,16 @@ export class WorkbenchProjectService {
     }
     const candidates = rankDefaultRootFiles(entries).slice(0, 5);
     for (const candidate of candidates) {
+      // The default file only fills an empty editor. A file opened while this start-up step was
+      // still waiting (for the directory listing or for the default file itself) keeps its tab.
+      if (editor.buffers().length > 0) {
+        return null;
+      }
       try {
-        await editor.openFileAt(candidate.path, 1, 1);
+        const opened = await editor.openFallbackFile(candidate.path);
+        if (!opened || editor.activeBufferId() !== opened.id) {
+          return null;
+        }
         await this.wb.openFileInEditor(candidate.path, 1, 1);
         return candidate.path;
       } catch {
