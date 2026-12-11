@@ -11,6 +11,7 @@ pub mod claude_cli;
 pub mod credentials;
 pub mod git_workflows;
 pub mod inline_completion;
+mod line_endings;
 pub mod live_workflows;
 pub mod local_models;
 pub mod mcp;

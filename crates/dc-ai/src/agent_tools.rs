@@ -751,6 +751,10 @@ pub fn prepare_edit_file(
         (disk.clone(), disk)
     };
 
+    // Models write `\n`; a CRLF checkout must still match, and keeps its line endings.
+    let (old_s, new_s) =
+        crate::line_endings::adapt_edit_to_file(&current_base, old_string, new_string);
+    let (old_string, new_string) = (old_s.as_ref(), new_s.as_ref());
     let match_count = current_base.matches(old_string).count();
     if match_count == 0 {
         return Err(format!(
