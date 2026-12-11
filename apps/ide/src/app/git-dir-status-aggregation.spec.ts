@@ -1,0 +1,269 @@
+import { TestBed } from '@angular/core/testing';
+import {
+  FlatTreeRow,
+  GitStatusIndex,
+  GitWorkingTreeEntry,
+  ProjectExplorerActionEvent,
+  ProjectExplorerComponent,
+  ProjectExplorerService,
+} from '@dev-commander/ide-workbench';
+import { describe, expect, it } from 'vitest';
+
+const untracked = (path: string): GitWorkingTreeEntry => ({
+  path,
+  status: 'untracked',
+  staged: false,
+  unstaged: true,
+});
+const modified = (path: string, staged = false): GitWorkingTreeEntry => ({
+  path,
+  status: 'modified',
+  staged,
+  unstaged: !staged,
+});
+
+describe('Prompt 031 - directory Git status aggregation', () => {
+  describe('GitStatusIndex', () => {
+    it('bubbles an untracked file up to its folders and the repository root', () => {
+      const index = GitStatusIndex.fromEntries([untracked('site/css/app.css')]);
+
+      expect(index.summary('site/css/app.css')).toEqual({
+        status: 'untracked',
+        hasStagedChanges: false,
+        hasUnstagedChanges: false,
+        hasUntrackedChanges: true,
+      });
+      expect(index.summary('site/css')?.status).toBe('untracked');
+      expect(index.summary('site')?.status).toBe('untracked');
+      expect(index.summary('site')?.hasUntrackedChanges).toBe(true);
+      expect(index.summary('')?.status).toBe('untracked');
+      expect(index.summary('src')).toBeNull();
+    });
+
+    it('prefers conflict > modified > deleted > renamed > added > untracked for folders', () => {
+      const entries: GitWorkingTreeEntry[] = [untracked('site/new.txt')];
+      const expectDir = (status: string) =>
+        expect(GitStatusIndex.fromEntries(entries).summary('site')?.status).toBe(status);
+
+      expectDir('untracked');
+      entries.push({ path: 'site/a.txt', status: 'added', staged: true, unstaged: false });
+      expectDir('added');
+      entries.push({ path: 'site/r.txt', status: 'renamed', staged: true, unstaged: false });
+      expectDir('renamed');
+      entries.push({ path: 'site/d.txt', status: 'deleted', staged: false, unstaged: true });
+      expectDir('deleted');
+      entries.push(modified('site/index.html'));
+      expectDir('modified');
+      entries.push({ path: 'site/c.txt', status: 'conflicted', staged: false, unstaged: true });
+      expectDir('conflict');
+
+      const summary = GitStatusIndex.fromEntries(entries).summary('site');
+      expect(summary).toEqual({
+        status: 'conflict',
+        hasStagedChanges: true,
+        hasUnstagedChanges: true,
+        hasUntrackedChanges: true,
+      });
+    });
+
+    it('never bubbles ignored or clean entries and keeps sibling prefixes apart', () => {
+      const index = GitStatusIndex.fromStatusMap(
+        new Map([
+          ['dist/out.js', 'ignored'],
+          ['docs/readme.md', 'clean'],
+          ['site2/x.txt', 'modified'],
+        ]),
+      );
+      expect(index.summary('dist')).toBeNull();
+      expect(index.summary('docs')).toBeNull();
+      expect(index.summary('dist/out.js')?.status).toBe('ignored');
+      expect(index.summary('site')).toBeNull();
+      expect(index.summary('site2')?.status).toBe('modified');
+    });
+
+    it('lists the affected files below a path and inherits untracked folders downwards', () => {
+      const index = GitStatusIndex.fromEntries([
+        untracked('site/index.html'),
+        modified('site/app.js'),
+        modified('site2/other.js'),
+        untracked('fresh/'),
+      ]);
+      expect([...index.affectedPaths('site')].sort()).toEqual(['site/app.js', 'site/index.html']);
+      expect(index.affectedPaths('site/app.js')).toEqual(['site/app.js']);
+      expect(index.affectedPaths('').length).toBe(4);
+      expect(index.summary('fresh')?.status).toBe('untracked');
+      expect(index.hasUntrackedAncestor('fresh/deep/file.txt')).toBe(true);
+      expect(index.hasUntrackedAncestor('site/deep/file.txt')).toBe(false);
+    });
+  });
+
+  describe('ProjectExplorerService', () => {
+    const ROOT = '/workspace/dev-commander';
+
+    async function setup(): Promise<ProjectExplorerService> {
+      TestBed.configureTestingModule({});
+      const explorer = TestBed.inject(ProjectExplorerService);
+      await explorer.initialize();
+      await explorer.restoreExpandedDirectories([ROOT, `${ROOT}/apps`, `${ROOT}/apps/ide`]);
+      explorer.setGitStatuses(new Map());
+      return explorer;
+    }
+    const rowFor = (explorer: ProjectExplorerService, relativePath: string): FlatTreeRow => {
+      const row = explorer.visibleRows().find((r) => r.node.relativePath === relativePath);
+      if (!row) {
+        throw new Error(`row ${relativePath} is not visible`);
+      }
+      return row;
+    };
+
+    it('colors folders with untracked or modified children', async () => {
+      const explorer = await setup();
+      expect(rowFor(explorer, 'apps').gitStatus).toBe('clean');
+
+      explorer.setWorkingTreeFiles(ROOT, [untracked('apps/ide/src/new-file.ts')]);
+      expect(rowFor(explorer, 'apps').gitStatus).toBe('untracked');
+      expect(rowFor(explorer, 'apps/ide').gitStatus).toBe('untracked');
+      expect(rowFor(explorer, 'crates').gitStatus).toBe('clean');
+
+      explorer.setWorkingTreeFiles(ROOT, [
+        untracked('apps/ide/src/new-file.ts'),
+        modified('apps/ide/src/app.component.ts'),
+      ]);
+      expect(rowFor(explorer, 'apps').gitStatus).toBe('modified');
+      expect(rowFor(explorer, 'README.md').gitStatus).toBe('clean');
+    });
+
+    it('describes files, folders and the repository root for the Git menu', async () => {
+      const explorer = await setup();
+      expect(explorer.gitContextFor(`${ROOT}/apps`).isGitRepo).toBe(false);
+
+      explorer.setWorkingTreeFiles(ROOT, [
+        untracked('apps/ide/src/new-file.ts'),
+        modified('apps/ide/src/app.component.ts', true),
+      ]);
+
+      expect(explorer.gitContextFor(`${ROOT}/apps`)).toEqual({
+        isGitRepo: true,
+        isRepoRoot: false,
+        relativePath: 'apps',
+        status: 'modified',
+        hasStagedChanges: true,
+        hasUnstagedChanges: false,
+        hasUntrackedChanges: true,
+        affectedPaths: ['apps/ide/src/new-file.ts', 'apps/ide/src/app.component.ts'],
+      });
+      const root = explorer.gitContextFor(ROOT);
+      expect(root.isRepoRoot).toBe(true);
+      expect(root.relativePath).toBe('');
+      expect(root.status).toBe('modified');
+      const clean = explorer.gitContextFor(`${ROOT}/README.md`);
+      expect(clean.status).toBe('clean');
+      expect(clean.isGitRepo).toBe(true);
+      expect(clean.affectedPaths).toEqual([]);
+
+      explorer.clearWorkingTree(ROOT);
+      expect(explorer.gitContextFor(`${ROOT}/apps`).isGitRepo).toBe(false);
+      expect(rowFor(explorer, 'apps').gitStatus).toBe('clean');
+    });
+
+    it('keeps the working trees of two project roots apart', async () => {
+      const explorer = await setup();
+      const OTHER = '/workspace/second-project';
+      explorer.setWorkingTreeFiles(ROOT, [modified('src/a.ts')]);
+      explorer.setWorkingTreeFiles(OTHER, [untracked('src/a.ts')]);
+
+      expect(explorer.gitContextFor(`${ROOT}/src/a.ts`).status).toBe('modified');
+      expect(explorer.gitContextFor(`${OTHER}/src/a.ts`).status).toBe('untracked');
+      expect(explorer.gitContextFor(`${OTHER}/src`).status).toBe('untracked');
+
+      explorer.setWorkingTreeFiles(ROOT, []);
+      expect(explorer.gitContextFor(`${ROOT}/src/a.ts`).status).toBe('clean');
+      expect(explorer.gitContextFor(`${OTHER}/src/a.ts`).status).toBe('untracked');
+    });
+
+    it('still aggregates statuses that arrive through the legacy status map', async () => {
+      const explorer = await setup();
+      explorer.setGitStatuses(
+        new Map([
+          ['apps/ide/src/app.component.ts', 'modified'],
+          [`${ROOT}/apps/ide/src/app.component.ts`, 'modified'],
+        ]),
+      );
+      expect(rowFor(explorer, 'apps').gitStatus).toBe('modified');
+      expect(explorer.gitStatuses().get('apps/ide/src/app.component.ts')).toBe('modified');
+    });
+  });
+
+  describe('ProjectExplorerComponent Git submenu', () => {
+    const ROOT = '/workspace/dev-commander';
+
+    it('offers the shared menu and enables Add for a folder with untracked files', async () => {
+      await TestBed.configureTestingModule({
+        imports: [ProjectExplorerComponent],
+      }).compileComponents();
+      const fixture = TestBed.createComponent(ProjectExplorerComponent);
+      fixture.detectChanges();
+      const explorer = TestBed.inject(ProjectExplorerService);
+      await explorer.initialize();
+      explorer.setGitStatuses(new Map());
+      explorer.setWorkingTreeFiles(ROOT, [untracked('apps/ide/src/new-file.ts')]);
+      const emitted: ProjectExplorerActionEvent[] = [];
+      fixture.componentInstance.actionRequested.subscribe((ev) => emitted.push(ev));
+
+      const rows = explorer.visibleRows();
+      const appsRow = rows.find((r) => r.node.relativePath === 'apps');
+      const readmeRow = rows.find((r) => r.node.relativePath === 'README.md');
+      if (!appsRow || !readmeRow) {
+        throw new Error('fixture rows missing');
+      }
+      const gitOf = (row: FlatTreeRow) =>
+        fixture.componentInstance.buildContextMenuItems(row).find((m) => m.id === 'explorer.git');
+
+      const folderGit = gitOf(appsRow);
+      expect(folderGit?.children?.map((c) => c.id)).toEqual([
+        'explorer.gitCommit',
+        'explorer.gitAdd',
+        'explorer.gitAddToGitignore',
+        'explorer.gitBlame',
+        'explorer.gitShowDiff',
+        'explorer.gitHistory',
+        'explorer.gitRollback',
+      ]);
+      const child = (id: string) => folderGit?.children?.find((c) => c.id === id);
+      expect(child('explorer.gitCommit')?.label).toBe('Commit Directory...');
+      expect(child('explorer.gitAdd')?.disabled).toBe(false);
+      expect(child('explorer.gitBlame')?.disabled).toBe(true);
+      expect(child('explorer.gitHistory')?.disabled).toBe(true);
+
+      child('explorer.gitAdd')?.action?.();
+      child('explorer.gitCommit')?.action?.();
+      child('explorer.gitShowDiff')?.action?.();
+      child('explorer.gitRollback')?.action?.();
+      expect(emitted.map((ev) => ev.kind)).toEqual([
+        'gitAdd',
+        'gitCommit',
+        'gitShowDiff',
+        'gitRollback',
+      ]);
+      expect(emitted.every((ev) => ev.node === appsRow.node)).toBe(true);
+
+      const cleanGit = gitOf(readmeRow);
+      const cleanChild = (id: string) => cleanGit?.children?.find((c) => c.id === id);
+      expect(cleanChild('explorer.gitAdd')?.disabled).toBe(true);
+      expect(cleanChild('explorer.gitRollback')?.disabled).toBe(true);
+      expect(cleanChild('explorer.gitCommit')?.label).toBe('Commit File...');
+      expect(cleanChild('explorer.gitBlame')?.disabled).toBe(false);
+      emitted.length = 0;
+      cleanChild('explorer.gitBlame')?.action?.();
+      cleanChild('explorer.gitHistory')?.action?.();
+      expect(emitted.map((ev) => ev.kind)).toEqual(['gitBlame', 'gitHistory']);
+
+      // Without a known repository every repository command is disabled.
+      explorer.clearWorkingTree();
+      const noRepo = gitOf(readmeRow);
+      expect(noRepo?.children?.filter((c) => !c.disabled).map((c) => c.id)).toEqual([
+        'explorer.gitAddToGitignore',
+      ]);
+    });
+  });
+});

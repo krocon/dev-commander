@@ -1,6 +1,7 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { isRasterImagePath, isUnsupportedBinaryPath } from '@dev-commander/super-editor/core';
 import { SettingsStoreService } from '../settings/settings-store.service';
+import { GitStatusLookup, GitWorkingTreeStore } from './project-explorer-git-index';
 import { BrowserWorkspaceBackendFake } from './project-explorer.in-memory';
 import {
   DeleteResult,
@@ -10,13 +11,14 @@ import {
   FlatTreeRow,
   FsChangeEvent,
   GitFileStatus,
-  HistoryAction,
   HistorySnapshot,
   ProjectMetadata,
   ProjectTreeNode,
   WORKSPACE_BACKEND_API,
   WorkspaceBackendApi,
   WorkspaceState,
+  GitPathContext,
+  GitWorkingTreeEntry,
 } from './project-explorer.models';
 
 const README_NAME_PRIORITY: readonly string[] = [
@@ -452,6 +454,7 @@ export class ProjectExplorerService {
   readonly scrollRequest = this.scrollRequestSignal.asReadonly();
   readonly filterQuery = this.filterQuerySignal.asReadonly();
   readonly gitStatuses = this.gitStatusMap.asReadonly();
+  private readonly gitTrees = new GitWorkingTreeStore(this.gitStatusMap);
   readonly historyOpen = this.historyOpenSignal.asReadonly();
   readonly historyTargetPath = this.historyTargetPathSignal.asReadonly();
   readonly historySnapshots = this.historySnapshotsSignal.asReadonly();
@@ -473,7 +476,7 @@ export class ProjectExplorerService {
     const expanded = this.expandedSet();
     const loading = this.loadingSet();
     const childrenByPath = this.childrenMap();
-    const gitMap = this.gitStatusMap();
+    const gitMap = this.gitTrees.lookup();
     const query = this.filterQuerySignal().trim().toLowerCase();
     const dirSettings = this.settingsStore?.committed().directories;
     const hideIgnored = dirSettings?.hideIgnoredFiles ?? false;
@@ -669,6 +672,7 @@ export class ProjectExplorerService {
       this.childrenMap.set(new Map());
       this.selectedPathSignal.set(null);
       this.gitStatusMap.set(new Map());
+      this.gitTrees.clear();
       await this.expandDirectory(project.id, project.rootPath);
       return project;
     } catch (err) {
@@ -732,6 +736,7 @@ export class ProjectExplorerService {
         this.childrenMap.set(new Map());
         this.selectedPathSignal.set(null);
         this.gitStatusMap.set(new Map());
+        this.gitTrees.clear();
       }
     } catch (err) {
       this.reportError(err);
@@ -767,6 +772,7 @@ export class ProjectExplorerService {
       this.childrenMap.set(new Map());
       this.selectedPathSignal.set(null);
       this.gitStatusMap.set(new Map());
+      this.gitTrees.clear();
     } catch (err) {
       this.reportError(err);
     }
@@ -929,6 +935,20 @@ export class ProjectExplorerService {
 
   setGitStatuses(statuses: ReadonlyMap<string, GitFileStatus>): void {
     this.gitStatusMap.set(new Map(statuses));
+  }
+
+  /** Stores the working tree of one project root; folders aggregate their descendants. */
+  setWorkingTreeFiles(root: string, files: readonly GitWorkingTreeEntry[]): void {
+    this.gitTrees.setTree(root, files);
+  }
+
+  /** Forgets the working tree of `root` (not a Git repository) or of every root. */
+  clearWorkingTree(root?: string): void {
+    this.gitTrees.clear(root);
+  }
+
+  gitContextFor(path: string): GitPathContext {
+    return this.gitTrees.lookup().contextFor(path);
   }
 
   async createFile(parentDir: string, fileName: string, content = ''): Promise<string | null> {
@@ -1283,34 +1303,8 @@ export class ProjectExplorerService {
     );
   }
 
-  private resolveGitStatus(
-    node: ProjectTreeNode,
-    gitMap: ReadonlyMap<string, GitFileStatus>,
-  ): GitFileStatus {
-    const normPath = normalizePath(node.path);
-    const normRel = normalizePath(node.relativePath);
-    const direct =
-      gitMap.get(node.path) ??
-      gitMap.get(normPath) ??
-      gitMap.get(node.relativePath) ??
-      gitMap.get(normRel);
-    if (direct) {
-      return direct;
-    }
-    // If an entire directory is reported untracked (e.g. `new-dir/`), propagate to descendants.
-    for (const [key, status] of gitMap) {
-      if (status !== 'untracked') {
-        continue;
-      }
-      const prefix = key.endsWith('/') ? key : `${key}/`;
-      if (normPath.startsWith(prefix) || (normRel.length > 0 && normRel.startsWith(prefix))) {
-        return 'untracked';
-      }
-    }
-    if (node.isIgnored || node.isExcluded) {
-      return 'ignored';
-    }
-    return 'clean';
+  private resolveGitStatus(node: ProjectTreeNode, gitMap: GitStatusLookup): GitFileStatus {
+    return gitMap.statusFor(node);
   }
 
   private collectMatchingDescendants(
@@ -1321,7 +1315,7 @@ export class ProjectExplorerService {
     childrenByPath: ReadonlyMap<string, readonly ProjectTreeNode[]>,
     expanded: ReadonlySet<string>,
     loading: ReadonlySet<string>,
-    gitMap: ReadonlyMap<string, GitFileStatus>,
+    gitMap: GitStatusLookup,
     out: FlatTreeRow[],
   ): void {
     const children = childrenByPath.get(parentPath) ?? [];

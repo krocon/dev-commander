@@ -18,12 +18,15 @@ import {
   DcFileIconComponent,
   DcIconComponent,
   I18nService,
+  KeyboardDispatcherService,
+  gitMenuShortcuts,
 } from '@dev-commander/ui-kit';
 import {
   type ExplorerPendingDeleteState,
   type ExplorerPendingMoveState,
   ProjectExplorerOverlaysComponent,
 } from './project-explorer-overlays.component';
+import { buildExplorerGitSubmenu } from './project-explorer-git-menu';
 import {
   DirectoryMark,
   FlatTreeRow,
@@ -724,6 +727,7 @@ type PendingMoveState = ExplorerPendingMoveState;
 export class ProjectExplorerComponent implements OnInit {
   readonly explorer = inject(ProjectExplorerService);
   readonly i18n = inject(I18nService);
+  private readonly keyboard = inject(KeyboardDispatcherService);
   private readonly contextMenu = inject(ContextMenuService);
   private readonly settingsStore = inject(SettingsStoreService, { optional: true });
   readonly dropTargetPath = signal<string | null>(null);
@@ -1457,49 +1461,12 @@ export class ProjectExplorerComponent implements OnInit {
           },
         ],
       },
-      {
-        id: 'explorer.git',
-        label: 'Git',
-        icon: 'git-branch',
-        children: [
-          {
-            id: 'explorer.gitAddToGitignore',
-            label: 'Add to .gitignore',
-            icon: 'eye-off',
-            disabled: row.depth === 0 || row.node.name === '.gitignore',
-            action: () =>
-              this.actionRequested.emit({
-                kind: 'gitAddToGitignore',
-                projectId: row.projectId,
-                node: row.node,
-              }),
-          },
-          {
-            id: 'explorer.gitHistory',
-            label: 'Show History',
-            icon: 'history',
-            separatorBefore: true,
-            action: () =>
-              this.actionRequested.emit({
-                kind: 'gitHistory',
-                projectId: row.projectId,
-                node: row.node,
-              }),
-          },
-          {
-            id: 'explorer.gitCompareHead',
-            label: 'Compare with HEAD',
-            icon: 'git-diff',
-            disabled: row.node.isDir,
-            action: () =>
-              this.actionRequested.emit({
-                kind: 'gitCompareWithHead',
-                projectId: row.projectId,
-                node: row.node,
-              }),
-          },
-        ],
-      },
+      buildExplorerGitSubmenu(row, this.explorer.gitContextFor(row.node.path), {
+        t: (key) => this.i18n.t(key),
+        shortcuts: gitMenuShortcuts(this.keyboard.resolvedShortcuts()),
+        emit: (kind) =>
+          this.actionRequested.emit({ kind, projectId: row.projectId, node: row.node }),
+      }),
       {
         id: 'explorer.reload',
         label: 'Reload from Disk',

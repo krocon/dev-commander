@@ -133,7 +133,7 @@ export class WorkbenchEditorActionsService {
       case 'gitHistory':
         this.wb.git.openGitFileHistoryTab(event.node.path);
         break;
-      case 'gitCompareWithHead':
+      case 'gitShowDiff':
         void this.wb.git.compareFileWithHead(event.node.path);
         break;
       case 'gitAddToGitignore':

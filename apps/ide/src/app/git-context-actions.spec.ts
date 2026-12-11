@@ -1,5 +1,105 @@
-import { InMemoryGitBackend } from '@dev-commander/git-browser/backend';
-import { describe, expect, it } from 'vitest';
+import { TestBed } from '@angular/core/testing';
+import {
+  GIT_BACKEND_API,
+  GitBackendApi,
+  GitStatusSummary,
+  InMemoryGitBackend,
+  WorkingTreeFile,
+} from '@dev-commander/git-browser/backend';
+import { ProjectExplorerService } from '@dev-commander/ide-workbench';
+import { EDITOR_BACKEND_API, InMemoryEditorBackend } from '@dev-commander/super-editor';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { App } from './app';
+import { IdeBackendApi } from './core/backend/ide-backend.api';
+
+function statusOf(files: readonly WorkingTreeFile[]): GitStatusSummary {
+  return {
+    branch: 'main',
+    headHash: 'abc1234',
+    detached: false,
+    ahead: 0,
+    behind: 0,
+    hasConflicts: false,
+    files: [...files],
+  };
+}
+
+/** Boots the real IDE shell with a controllable Git backend double. */
+async function bootIde(initialFiles: readonly WorkingTreeFile[]) {
+  const state = { files: [...initialFiles] as WorkingTreeFile[], failWith: null as Error | null };
+  const git = {
+    getStatus: vi.fn(async () => {
+      if (state.failWith) {
+        throw state.failWith;
+      }
+      return statusOf(state.files);
+    }),
+    listRemotes: vi.fn(async () => []),
+    gutterDiffHunks: vi.fn(async () => []),
+    blameFile: vi.fn(async () => []),
+  } satisfies Partial<GitBackendApi>;
+  TestBed.configureTestingModule({
+    imports: [App],
+    providers: [
+      IdeBackendApi,
+      { provide: EDITOR_BACKEND_API, useValue: new InMemoryEditorBackend() },
+      { provide: GIT_BACKEND_API, useValue: git },
+    ],
+  });
+  const fixture = TestBed.createComponent(App);
+  const app = fixture.componentInstance;
+  vi.spyOn(TestBed.inject(IdeBackendApi), 'watchWorkspaceFiles').mockResolvedValue();
+  fixture.detectChanges();
+  await app.wb.editorRef()?.ready;
+  const explorer = TestBed.inject(ProjectExplorerService);
+  const root = app.wb.activeProjectRoot();
+  const refresh = async () => {
+    await app.wb.git.refreshGitStatusesOnly(root);
+    fixture.detectChanges();
+  };
+  return { fixture, app, explorer, git, state, root, refresh };
+}
+
+describe('Prompt 031 - IDE Git context actions', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it('feeds the working tree into the explorer so folders carry their Git status', async () => {
+    const ide = await bootIde([
+      { path: 'site/index.html', status: 'untracked', staged: false, unstaged: true },
+    ]);
+    await ide.refresh();
+
+    const site = ide.explorer.gitContextFor(`${ide.root}/site`);
+    expect(site.isGitRepo).toBe(true);
+    expect(site.status).toBe('untracked');
+    expect(site.hasUntrackedChanges).toBe(true);
+    expect(site.affectedPaths).toEqual(['site/index.html']);
+    expect(ide.explorer.gitContextFor(ide.root).isRepoRoot).toBe(true);
+  });
+
+  it('treats a folder without repository as non-Git and keeps the tree on transient errors', async () => {
+    const ide = await bootIde([
+      { path: 'site/index.html', status: 'untracked', staged: false, unstaged: true },
+    ]);
+    await ide.refresh();
+    expect(ide.explorer.gitContextFor(`${ide.root}/site`).isGitRepo).toBe(true);
+
+    ide.state.failWith = new Error("fatal: Unable to create '.git/index.lock': File exists.");
+    await ide.refresh();
+    expect(ide.explorer.gitContextFor(`${ide.root}/site`).status).toBe('untracked');
+
+    ide.state.failWith = new Error(
+      'fatal: not a git repository (or any of the parent directories): .git',
+    );
+    await ide.refresh();
+    const after = ide.explorer.gitContextFor(`${ide.root}/site`);
+    expect(after.isGitRepo).toBe(false);
+    expect(after.status).toBe('clean');
+  });
+});
 
 describe('Prompt 031 - Git path operations (browser fake backend)', () => {
   const REPO = '/workspace/dev-commander';

@@ -1,4 +1,5 @@
 export * from './project-explorer/project-explorer.models';
+export * from './project-explorer/project-explorer-git-index';
 export * from './project-explorer/project-explorer.service';
 export * from './project-explorer/project-explorer.component';
 export * from './structure/structure-panel.component';

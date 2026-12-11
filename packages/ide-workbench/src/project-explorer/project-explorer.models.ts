@@ -26,6 +26,32 @@ export type FileKind =
 export type GitFileStatus =
   'clean' | 'modified' | 'added' | 'untracked' | 'ignored' | 'conflict' | 'deleted' | 'renamed';
 
+/** One changed file of a repository working tree (repository-relative path). */
+export interface GitWorkingTreeEntry {
+  readonly path: string;
+  readonly status: Exclude<GitFileStatus, 'conflict' | 'clean' | 'ignored'> | 'conflicted';
+  readonly staged: boolean;
+  readonly unstaged: boolean;
+}
+
+/** Git status of a file, or the aggregate of everything below a folder. */
+export interface GitPathSummary {
+  readonly status: GitFileStatus;
+  readonly hasStagedChanges: boolean;
+  readonly hasUnstagedChanges: boolean;
+  readonly hasUntrackedChanges: boolean;
+}
+
+/** Git facts about one absolute path, as needed by the Git context menu and its actions. */
+export interface GitPathContext extends GitPathSummary {
+  readonly isGitRepo: boolean;
+  readonly isRepoRoot: boolean;
+  /** Path relative to the repository root, empty for the root itself. */
+  readonly relativePath: string;
+  /** Changed files at or below the path (repository-relative). */
+  readonly affectedPaths: readonly string[];
+}
+
 export type HistoryAction =
   | 'save'
   | 'rename'
@@ -124,8 +150,13 @@ export type ProjectExplorerActionKind =
   | 'runHtmlServer'
   | 'showNpmScripts'
   | 'gitHistory'
-  | 'gitCompareWithHead'
+  | 'gitAdd'
+  | 'gitCommit'
+  | 'gitBlame'
+  | 'gitShowDiff'
+  | 'gitRollback'
   | 'gitAddToGitignore'
+  | 'gitRemoveFromGitignore'
   | 'localHistoryShow'
   | 'localHistoryProject'
   | 'localHistoryRecentChanges'

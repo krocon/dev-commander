@@ -134,6 +134,7 @@ export class WorkbenchGitService {
       }
     }
     this.wb.explorerService.setGitStatuses(statusMap);
+    this.wb.explorerService.setWorkingTreeFiles(root, status.files);
     const changedPaths = new Set<string>();
     for (const [pathKey, gitStatus] of statusMap.entries()) {
       if (gitStatus !== 'clean' && gitStatus !== 'ignored') {
@@ -182,8 +183,13 @@ export class WorkbenchGitService {
         return;
       }
       this.applyGitStatusSummary(root, status);
-    } catch {
-      // Keep existing status map on transient git command failures (e.g. index.lock contention).
+    } catch (err: unknown) {
+      // Keep the existing status on transient git failures (e.g. index.lock contention); only a
+      // folder that is no repository at all loses its working tree.
+      if (/not a git repository/i.test(err instanceof Error ? err.message : String(err))) {
+        this.wb.explorerService.clearWorkingTree(root);
+        this.wb.explorerService.setGitStatuses(new Map());
+      }
     } finally {
       this.wb.runtime.gitStatusRefreshInFlight = false;
     }
