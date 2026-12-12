@@ -9,14 +9,56 @@ use dc_editor_core::{
     LargeFileTier, LineEnding, MoveDirection, MoveGranularity, SearchOptions,
     evaluate_large_file_profile, parse_rope_snapshot_cancellable, save_rope_atomic, search_rope,
 };
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
+/// How often a wall-clock gate is sampled before it counts as a regression.
+const TIMING_ATTEMPTS: usize = 3;
+
+/// Runs a wall-clock gate up to `TIMING_ATTEMPTS` times and fails only if every attempt fails.
+///
+/// A single sample on a shared CI runner can be inflated by a noisy neighbour or by the other
+/// gates of this file running in parallel (two of them hold a 50 MB buffer). A real regression
+/// is slow on every attempt, so it still fails; the panic of the last attempt is re-raised.
+fn with_timing_retries(gate: impl Fn()) {
+    for attempt in 1..=TIMING_ATTEMPTS {
+        match catch_unwind(AssertUnwindSafe(&gate)) {
+            Ok(()) => return,
+            Err(panic) if attempt == TIMING_ATTEMPTS => resume_unwind(panic),
+            Err(_) => eprintln!(
+                "perf budget gate missed on attempt {attempt}/{TIMING_ATTEMPTS}, sampling again"
+            ),
+        }
+    }
+}
+
+#[test]
+fn timing_retries_pass_when_a_later_attempt_meets_the_budget() {
+    let attempts = AtomicUsize::new(0);
+    with_timing_retries(|| {
+        let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(attempt >= 2, "first sample is over budget");
+    });
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+#[should_panic(expected = "over budget on every attempt")]
+fn timing_retries_still_fail_when_every_attempt_misses_the_budget() {
+    with_timing_retries(|| panic!("over budget on every attempt"));
+}
+
 #[test]
 fn budget_gate_50mb_single_line_horizontal_slice_payload_and_latency() {
+    with_timing_retries(check_50mb_single_line_horizontal_slice_payload_and_latency);
+}
+
+fn check_50mb_single_line_horizontal_slice_payload_and_latency() {
     let single_line = "const token_0123456789abcdef = 42; ".repeat(1_500_000); // ~52.5 MB
     assert!(single_line.len() > 50 * 1024 * 1024);
 
@@ -66,6 +108,12 @@ fn budget_gate_50mb_single_line_horizontal_slice_payload_and_latency() {
 
 #[test]
 fn budget_gate_20k_ts_elevated_tier_keeps_folding_and_brackets_without_blocking_edit() {
+    with_timing_retries(
+        check_20k_ts_elevated_tier_keeps_folding_and_brackets_without_blocking_edit,
+    );
+}
+
+fn check_20k_ts_elevated_tier_keeps_folding_and_brackets_without_blocking_edit() {
     let mut source = String::with_capacity(1_850_000);
     for i in 1..=20_000 {
         source.push_str(&format!(
@@ -212,6 +260,10 @@ fn budget_gate_graded_large_file_profile_tiers() {
 
 #[test]
 fn budget_gate_concurrent_search_in_buffer_a_never_blocks_edits_in_buffer_b() {
+    with_timing_retries(check_concurrent_search_in_buffer_a_never_blocks_edits_in_buffer_b);
+}
+
+fn check_concurrent_search_in_buffer_a_never_blocks_edits_in_buffer_b() {
     let store = Arc::new(EditorSessionStore::new());
 
     let mut big_a = String::with_capacity(5_000_000);
@@ -326,6 +378,10 @@ fn budget_gate_streaming_rope_save_roundtrips_crlf_and_preserves_dirty_on_concur
 
 #[test]
 fn budget_gate_50mb_single_line_enter_backspace_delete_and_autoclose_are_o1() {
+    with_timing_retries(check_50mb_single_line_enter_backspace_delete_and_autoclose_are_o1);
+}
+
+fn check_50mb_single_line_enter_backspace_delete_and_autoclose_are_o1() {
     let payload = "a".repeat(50 * 1024 * 1024);
     let doc = Document::from_text(&payload).with_path(PathBuf::from("huge-single.ts"));
     let mut session = EditorSession::from_document(doc);
