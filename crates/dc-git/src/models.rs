@@ -140,12 +140,13 @@ pub struct GitStatusSummary {
     pub has_conflicts: bool,
 }
 
-/// A file modified by a specific commit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A file modified by a specific commit, or differing between a revision and the working tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangedFileEntry {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub old_path: Option<String>,
     pub status: FileStatusKind,
     pub additions: usize,
@@ -160,6 +161,23 @@ pub struct CommitDetail {
     pub author_email: String,
     pub body: String,
     pub changed_files: Vec<ChangedFileEntry>,
+}
+
+/// Content of one file as stored in a revision, see [`crate::GitRepo::read_file_at_revision`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FileAtRevisionResult {
+    /// Normalized path relative to the folder the repository handle was opened for.
+    pub path: String,
+    /// The revision as it was requested (`HEAD`, a branch, a tag or a commit hash).
+    pub revision: String,
+    /// Abbreviated hash of the commit `revision` resolves to.
+    pub resolved_short_hash: String,
+    /// Text content; empty when `is_binary` is true.
+    pub content: String,
+    pub is_binary: bool,
+    /// Size of the stored blob in bytes.
+    pub byte_len: usize,
 }
 
 /// Structured outcome of a merge attempt, surfacing conflicts without losing detail.

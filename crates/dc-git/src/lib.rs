@@ -24,9 +24,9 @@ pub use gist::{
 pub use graph::{GRAPH_COLOR_PALETTE_SIZE, assign_commit_lanes, build_commit_graph_rows};
 pub use models::{
     BlameLine, BranchKind, BranchRef, BranchTreeNode, ChangedFileEntry, CommitDetail, CommitEntry,
-    CommitFilter, CommitGraphRow, FileStatusKind, GitStatusSummary, GraphEdge, GutterDiffHunk,
-    GutterDiffHunkKind, MergeBranchResult, PrMergeStrategy, RemoteInfo, ResetMode, RollbackResult,
-    StashEntry, WorkingTreeFile, WorktreeInfo,
+    CommitFilter, CommitGraphRow, FileAtRevisionResult, FileStatusKind, GitStatusSummary,
+    GraphEdge, GutterDiffHunk, GutterDiffHunkKind, MergeBranchResult, PrMergeStrategy, RemoteInfo,
+    ResetMode, RollbackResult, StashEntry, WorkingTreeFile, WorktreeInfo,
 };
 pub use pr::{
     CiCheckStatus, CreatePullRequestRequest, CreatePullRequestResult, PullRequestComment,
@@ -37,8 +37,8 @@ pub use pr::{
     parse_glab_mr_list_json,
 };
 pub use repo::{
-    GitRepo, SAFE_GIT_LOCAL_ARGS, SAFE_GIT_REMOTE_ARGS, apply_hardened_git_args,
-    build_hardened_git_args, group_branches_tree,
+    GitRepo, MAX_REVISION_TEXT_BYTES, SAFE_GIT_LOCAL_ARGS, SAFE_GIT_REMOTE_ARGS,
+    apply_hardened_git_args, build_hardened_git_args, group_branches_tree,
 };
 
 #[cfg(test)]

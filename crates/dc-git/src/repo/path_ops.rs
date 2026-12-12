@@ -94,7 +94,7 @@ impl GitRepo {
     /// Runs `git` with literal pathspecs: glob characters (`pages/[id].tsx`) and pathspec magic
     /// (`:!x`, `:(glob)**`) in a path are never interpreted, a path only ever names itself or
     /// the directory below it.
-    fn run_git_literal(&self, args: &[&str]) -> DcResult<Vec<u8>> {
+    pub(super) fn run_git_literal(&self, args: &[&str]) -> DcResult<Vec<u8>> {
         let mut cmd = Command::new("git");
         apply_hardened_git_args(&mut cmd, args);
         let output = cmd

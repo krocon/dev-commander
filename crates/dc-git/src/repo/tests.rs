@@ -754,3 +754,381 @@ fn rollback_paths_refuses_when_a_directory_replaced_a_tracked_file() {
         "nothing is rolled back when the request is refused"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Prompt 032: file content at a revision and path diff against a revision
+// ---------------------------------------------------------------------------
+
+fn head_hash(repo: &GitRepo) -> String {
+    repo.run_git(&["rev-parse", "HEAD"])
+        .expect("rev-parse HEAD")
+        .trim()
+        .to_string()
+}
+
+fn commit_all(repo: &GitRepo, message: &str) -> String {
+    repo.run_git(&["add", "-A"]).expect("add all");
+    repo.commit(message, false).expect("commit");
+    head_hash(repo)
+}
+
+/// `main` (tagged `v1.0`) and a `feature` branch that changed `site/` and `src/`. Ends on `main`.
+fn init_repo_with_feature_branch() -> (tempfile::TempDir, GitRepo) {
+    let (dir, repo) = init_repo_with_commit();
+    repo.run_git(&["branch", "-M", "main"]).expect("rename");
+    write_file(dir.path(), "site/index.html", "<h1>main</h1>\n");
+    write_file(dir.path(), "site/css/app.css", "body {}\n");
+    write_file(dir.path(), "src/lib.rs", "fn main() {}\n");
+    commit_all(&repo, "add site and src");
+    repo.run_git(&["tag", "v1.0"]).expect("tag");
+
+    repo.run_git(&["checkout", "-q", "-b", "feature"])
+        .expect("feature");
+    write_file(
+        dir.path(),
+        "site/index.html",
+        "<h1>feature</h1>\n<p>new</p>\n",
+    );
+    write_file(dir.path(), "site/feature.txt", "only on feature\n");
+    write_file(dir.path(), "src/lib.rs", "fn main() { feature(); }\n");
+    commit_all(&repo, "feature work");
+    repo.run_git(&["checkout", "-q", "main"]).expect("main");
+    (dir, repo)
+}
+
+fn entry_of<'a>(entries: &'a [ChangedFileEntry], path: &str) -> Option<&'a ChangedFileEntry> {
+    entries.iter().find(|entry| entry.path == path)
+}
+
+fn changed_paths(entries: &[ChangedFileEntry]) -> Vec<&str> {
+    entries.iter().map(|entry| entry.path.as_str()).collect()
+}
+
+#[test]
+fn read_file_at_revision_returns_text_at_head_and_at_an_older_commit() {
+    let (dir, repo) = init_repo_with_commit();
+    let first = head_hash(&repo);
+    write_file(dir.path(), "README.md", "hello\nsecond line\n");
+    let second = commit_all(&repo, "second");
+    // Uncommitted changes of the working copy must neither leak into the result nor be touched.
+    write_file(dir.path(), "README.md", "dirty working copy\n");
+
+    let head = repo
+        .read_file_at_revision("HEAD", "README.md")
+        .expect("read at HEAD");
+    assert_eq!(head.content, "hello\nsecond line\n");
+    assert_eq!(head.path, "README.md");
+    assert_eq!(head.revision, "HEAD");
+    assert!(!head.is_binary);
+    assert_eq!(head.byte_len, "hello\nsecond line\n".len());
+    let short = repo
+        .run_git(&["rev-parse", "--short", "HEAD"])
+        .expect("short");
+    assert_eq!(head.resolved_short_hash, short.trim());
+    assert!(second.starts_with(&head.resolved_short_hash));
+
+    let old = repo
+        .read_file_at_revision(&first, "README.md")
+        .expect("read at first commit");
+    assert_eq!(old.content, "hello\n");
+    assert_eq!(old.revision, first);
+    assert!(first.starts_with(&old.resolved_short_hash));
+    assert_ne!(old.resolved_short_hash, head.resolved_short_hash);
+
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("README.md")).expect("working copy"),
+        "dirty working copy\n"
+    );
+}
+
+#[test]
+fn read_file_at_revision_reports_binary_files_without_content() {
+    let (dir, repo) = init_repo_with_commit();
+    std::fs::write(
+        dir.path().join("logo.bin"),
+        [0x89, b'P', b'N', b'G', 0x00, 0x01, 0x02, 0x00],
+    )
+    .expect("write binary");
+    commit_all(&repo, "add binary");
+
+    let result = repo
+        .read_file_at_revision("HEAD", "logo.bin")
+        .expect("read binary");
+    assert!(result.is_binary);
+    assert_eq!(result.content, "");
+    assert_eq!(result.byte_len, 8);
+}
+
+#[test]
+fn read_file_at_revision_reports_missing_files_and_unknown_revisions_as_not_found() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "docs/guide.md", "guide\n");
+    commit_all(&repo, "docs");
+
+    let missing = repo
+        .read_file_at_revision("HEAD", "does/not/exist.txt")
+        .unwrap_err();
+    assert_eq!(missing.code, DcErrorCode::NotFound);
+
+    // Added after the first commit, so it does not exist one commit earlier.
+    let before = repo
+        .read_file_at_revision("HEAD~1", "docs/guide.md")
+        .unwrap_err();
+    assert_eq!(before.code, DcErrorCode::NotFound);
+
+    let unknown = repo
+        .read_file_at_revision("no-such-branch", "README.md")
+        .unwrap_err();
+    assert_eq!(unknown.code, DcErrorCode::NotFound);
+}
+
+#[test]
+fn read_file_at_revision_rejects_unsafe_arguments_and_directories() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "docs/guide.md", "guide\n");
+    commit_all(&repo, "docs");
+
+    let option = repo
+        .read_file_at_revision("--output=/tmp/pwned", "README.md")
+        .unwrap_err();
+    assert_eq!(option.code, DcErrorCode::InvalidInput);
+
+    for path in ["../outside.txt", "/etc/passwd", "", "."] {
+        let err = repo.read_file_at_revision("HEAD", path).unwrap_err();
+        assert_eq!(err.code, DcErrorCode::InvalidPath, "path {path:?}");
+    }
+
+    let folder = repo.read_file_at_revision("HEAD", "docs").unwrap_err();
+    assert_eq!(folder.code, DcErrorCode::InvalidPath);
+}
+
+#[test]
+fn read_file_at_revision_resolves_annotated_tags_to_their_commit() {
+    let (_dir, repo) = init_repo_with_commit();
+    repo.run_git(&["tag", "-a", "v9", "-m", "annotated"])
+        .expect("annotated tag");
+    let commit_short = repo
+        .run_git(&["rev-parse", "--short", "HEAD"])
+        .expect("short");
+
+    let result = repo
+        .read_file_at_revision("v9", "README.md")
+        .expect("read at tag");
+    assert_eq!(result.resolved_short_hash, commit_short.trim());
+    assert_eq!(result.content, "hello\n");
+}
+
+#[test]
+fn read_file_at_revision_resolves_paths_relative_to_a_root_below_the_toplevel() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "notes.txt", "top level\n");
+    write_file(dir.path(), "pkg/notes.txt", "inside pkg\n");
+    commit_all(&repo, "two files with the same name");
+
+    let nested = GitRepo::new(dir.path().join("pkg"));
+    let result = nested
+        .read_file_at_revision("HEAD", "notes.txt")
+        .expect("read below toplevel");
+    assert_eq!(result.content, "inside pkg\n");
+}
+
+#[test]
+fn read_file_at_revision_refuses_blobs_above_the_text_limit() {
+    let (dir, repo) = init_repo_with_commit();
+    std::fs::write(
+        dir.path().join("huge.txt"),
+        vec![b'a'; MAX_REVISION_TEXT_BYTES + 1],
+    )
+    .expect("write huge");
+    commit_all(&repo, "huge file");
+
+    let err = repo.read_file_at_revision("HEAD", "huge.txt").unwrap_err();
+    assert_eq!(err.code, DcErrorCode::InvalidInput);
+    assert!(err.message.contains("16 MB"), "{}", err.message);
+}
+
+#[test]
+fn diff_path_against_rev_lists_changes_below_a_folder_against_a_branch() {
+    let (dir, repo) = init_repo_with_feature_branch();
+    // A local change outside the folder must not show up in the folder diff.
+    write_file(dir.path(), "README.md", "changed on main\n");
+
+    let entries = repo
+        .diff_path_against_rev("feature", Some("site"), false)
+        .expect("diff site against feature");
+    assert_eq!(
+        changed_paths(&entries),
+        vec!["site/feature.txt", "site/index.html"]
+    );
+    // Seen from the working tree: the file only exists on `feature`.
+    let feature_only = entry_of(&entries, "site/feature.txt").expect("feature.txt");
+    assert_eq!(feature_only.status, FileStatusKind::Deleted);
+    assert_eq!(
+        (feature_only.additions, feature_only.deletions),
+        (0, 1),
+        "one line removed"
+    );
+    let index = entry_of(&entries, "site/index.html").expect("index.html");
+    assert_eq!(index.status, FileStatusKind::Modified);
+    assert_eq!((index.additions, index.deletions), (1, 2));
+
+    // The trailing slash of a folder and the whole repository address the expected scopes.
+    let with_slash = repo
+        .diff_path_against_rev("feature", Some("site/"), false)
+        .expect("trailing slash");
+    assert_eq!(with_slash, entries);
+    for whole in [None, Some("."), Some("")] {
+        let all = repo
+            .diff_path_against_rev("feature", whole, false)
+            .expect("whole repository");
+        assert_eq!(
+            changed_paths(&all),
+            vec![
+                "README.md",
+                "site/feature.txt",
+                "site/index.html",
+                "src/lib.rs"
+            ],
+            "scope {whole:?}"
+        );
+    }
+}
+
+#[test]
+fn diff_path_against_rev_compares_the_working_tree_against_a_tag() {
+    let (dir, repo) = init_repo_with_feature_branch();
+    assert!(
+        repo.diff_path_against_rev("v1.0", Some("site"), true)
+            .expect("clean")
+            .is_empty()
+    );
+
+    write_file(dir.path(), "site/css/app.css", "body { margin: 0; }\n");
+    write_file(dir.path(), "src/lib.rs", "fn main() { local(); }\n");
+    let entries = repo
+        .diff_path_against_rev("v1.0", Some("site"), false)
+        .expect("diff against tag");
+    assert_eq!(changed_paths(&entries), vec!["site/css/app.css"]);
+    assert_eq!(entries[0].status, FileStatusKind::Modified);
+}
+
+#[test]
+fn diff_path_against_rev_adds_untracked_files_only_on_request() {
+    let (dir, repo) = init_repo_with_feature_branch();
+    write_file(dir.path(), "site/notes.txt", "untracked\n");
+    write_file(dir.path(), "other/outside.txt", "untracked outside\n");
+    write_file(dir.path(), ".gitignore", "site/ignored.log\n");
+    write_file(dir.path(), "site/ignored.log", "ignored\n");
+
+    let without = repo
+        .diff_path_against_rev("v1.0", Some("site"), false)
+        .expect("without untracked");
+    assert!(without.is_empty(), "{without:?}");
+
+    let with = repo
+        .diff_path_against_rev("v1.0", Some("site"), true)
+        .expect("with untracked");
+    assert_eq!(changed_paths(&with), vec!["site/notes.txt"]);
+    assert_eq!(with[0].status, FileStatusKind::Untracked);
+    assert_eq!(with[0].old_path, None);
+}
+
+#[test]
+fn diff_path_against_rev_resolves_untracked_files_that_exist_in_the_revision() {
+    let (dir, repo) = init_repo_with_feature_branch();
+
+    // Same content as on `feature`: no difference at all.
+    write_file(dir.path(), "site/feature.txt", "only on feature\n");
+    let same = repo
+        .diff_path_against_rev("feature", Some("site/feature.txt"), true)
+        .expect("identical untracked copy");
+    assert!(same.is_empty(), "{same:?}");
+
+    // Different content: one entry, reported as a modification instead of deleted + untracked.
+    write_file(dir.path(), "site/feature.txt", "local draft\n");
+    let differs = repo
+        .diff_path_against_rev("feature", Some("site/feature.txt"), true)
+        .expect("different untracked copy");
+    assert_eq!(changed_paths(&differs), vec!["site/feature.txt"]);
+    assert_eq!(differs[0].status, FileStatusKind::Modified);
+
+    // Without untracked files the tracked view stays: the file is missing from the index.
+    let tracked_only = repo
+        .diff_path_against_rev("feature", Some("site/feature.txt"), false)
+        .expect("tracked only");
+    assert_eq!(tracked_only[0].status, FileStatusKind::Deleted);
+}
+
+#[test]
+fn diff_path_against_rev_reports_renames_with_their_old_path() {
+    let (_dir, repo) = init_repo_with_feature_branch();
+    repo.run_git(&["mv", "site/css/app.css", "site/css/main.css"])
+        .expect("git mv");
+
+    let entries = repo
+        .diff_path_against_rev("v1.0", Some("site"), true)
+        .expect("diff with rename");
+    assert_eq!(changed_paths(&entries), vec!["site/css/main.css"]);
+    assert_eq!(entries[0].status, FileStatusKind::Renamed);
+    assert_eq!(entries[0].old_path.as_deref(), Some("site/css/app.css"));
+}
+
+#[test]
+fn diff_path_against_rev_rejects_options_unknown_revisions_and_traversal() {
+    let (_dir, repo) = init_repo_with_feature_branch();
+
+    for rev in ["--option", "--output=/tmp/pwned", "-p", "", "a b"] {
+        let err = repo
+            .diff_path_against_rev(rev, Some("site"), true)
+            .unwrap_err();
+        assert_eq!(err.code, DcErrorCode::InvalidInput, "rev {rev:?}");
+    }
+
+    let unknown = repo
+        .diff_path_against_rev("no-such-branch", Some("site"), true)
+        .unwrap_err();
+    assert_eq!(unknown.code, DcErrorCode::NotFound);
+
+    for path in ["../outside", "/etc", ":!site"] {
+        let err = repo
+            .diff_path_against_rev("feature", Some(path), true)
+            .unwrap_err();
+        assert_eq!(err.code, DcErrorCode::InvalidPath, "path {path:?}");
+    }
+}
+
+#[test]
+fn diff_path_against_rev_treats_glob_characters_in_paths_literally() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "pages/[id].tsx", "v1\n");
+    write_file(dir.path(), "pages/i.tsx", "v1\n");
+    commit_all(&repo, "pages");
+    write_file(dir.path(), "pages/[id].tsx", "v2\n");
+    write_file(dir.path(), "pages/i.tsx", "v2\n");
+
+    let entries = repo
+        .diff_path_against_rev("HEAD", Some("pages/[id].tsx"), true)
+        .expect("literal path");
+    assert_eq!(changed_paths(&entries), vec!["pages/[id].tsx"]);
+}
+
+#[test]
+fn diff_path_against_rev_reports_paths_relative_to_a_root_below_the_toplevel() {
+    let (dir, repo) = init_repo_with_feature_branch();
+    write_file(dir.path(), "site/notes.txt", "untracked\n");
+    drop(repo);
+
+    let nested = GitRepo::new(dir.path().join("site"));
+    let entries = nested
+        .diff_path_against_rev("feature", None, true)
+        .expect("diff below toplevel");
+    assert_eq!(
+        changed_paths(&entries),
+        vec!["feature.txt", "index.html", "notes.txt"]
+    );
+    // The reported paths can be read back through the same handle.
+    let index = nested
+        .read_file_at_revision("feature", "index.html")
+        .expect("read below toplevel");
+    assert_eq!(index.content, "<h1>feature</h1>\n<p>new</p>\n");
+}

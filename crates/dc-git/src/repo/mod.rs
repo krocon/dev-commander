@@ -4,6 +4,7 @@ mod branches_remotes;
 mod log_history;
 mod parsers;
 mod path_ops;
+mod revision_ops;
 mod staging_worktree;
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,7 @@ mod tests;
 pub use parsers::group_branches_tree;
 use parsers::*;
 pub(crate) use parsers::{parse_gutter_diff_hunks, parse_porcelain_v2_status};
+pub use revision_ops::MAX_REVISION_TEXT_BYTES;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -23,9 +25,9 @@ use regex::RegexBuilder;
 use crate::graph::build_commit_graph_rows;
 use crate::models::{
     BlameLine, BranchKind, BranchRef, BranchTreeNode, ChangedFileEntry, CommitDetail, CommitEntry,
-    CommitFilter, CommitGraphRow, FileStatusKind, GitStatusSummary, GutterDiffHunk,
-    GutterDiffHunkKind, MergeBranchResult, RemoteInfo, ResetMode, RollbackResult, StashEntry,
-    WorkingTreeFile, WorktreeInfo,
+    CommitFilter, CommitGraphRow, FileAtRevisionResult, FileStatusKind, GitStatusSummary,
+    GutterDiffHunk, GutterDiffHunkKind, MergeBranchResult, RemoteInfo, ResetMode, RollbackResult,
+    StashEntry, WorkingTreeFile, WorktreeInfo,
 };
 
 const FIELD_SEP: char = '\x1f';
