@@ -36,8 +36,11 @@ export type GitContextMenuCommand =
   | 'removeFromGitignore'
   | 'blame'
   | 'showDiff'
+  | 'compareWithRevision'
+  | 'compareWithBranchOrTag'
   | 'showHistory'
   | 'showHistorySelection'
+  | 'showCurrentRevision'
   | 'rollback';
 
 export interface GitContextMenuShortcuts {
@@ -61,8 +64,11 @@ type GitMenuEntry =
   | 'gitignore'
   | 'blame'
   | 'showDiff'
+  | 'compareRevision'
+  | 'compareBranch'
   | 'history'
   | 'historySelection'
+  | 'currentRevision'
   | 'rollback';
 
 const SUBMENU_IDS: Readonly<Record<GitContextMenuSurface, string>> = {
@@ -78,8 +84,11 @@ const ENTRY_IDS: Readonly<Record<GitContextMenuSurface, Readonly<Record<GitMenuE
     gitignore: 'explorer.gitAddToGitignore',
     blame: 'explorer.gitBlame',
     showDiff: 'explorer.gitShowDiff',
+    compareRevision: 'explorer.gitCompareWithRevision',
+    compareBranch: 'explorer.gitCompareWithBranch',
     history: 'explorer.gitHistory',
     historySelection: 'explorer.gitHistorySelection',
+    currentRevision: 'explorer.gitShowCurrentRevision',
     rollback: 'explorer.gitRollback',
   },
   tab: {
@@ -88,8 +97,11 @@ const ENTRY_IDS: Readonly<Record<GitContextMenuSurface, Readonly<Record<GitMenuE
     gitignore: 'tab.git.addToGitignore',
     blame: 'tab.git.blame',
     showDiff: 'tab.git.showDiff',
+    compareRevision: 'tab.git.compareWithRevision',
+    compareBranch: 'tab.git.compareWithBranch',
     history: 'tab.git.history',
     historySelection: 'tab.git.historySelection',
+    currentRevision: 'tab.git.showCurrentRevision',
     rollback: 'tab.git.rollback',
   },
   editor: {
@@ -98,8 +110,11 @@ const ENTRY_IDS: Readonly<Record<GitContextMenuSurface, Readonly<Record<GitMenuE
     gitignore: 'ed.git.addToGitignore',
     blame: 'ed.git.blame',
     showDiff: 'ed.git.showDiff',
+    compareRevision: 'ed.git.compareWithRevision',
+    compareBranch: 'ed.git.compareWithBranch',
     history: 'ed.git.showHistory',
     historySelection: 'ed.git.showHistorySelection',
+    currentRevision: 'ed.git.showCurrentRevision',
     rollback: 'ed.git.rollback',
   },
 };
@@ -178,6 +193,20 @@ export function buildGitContextMenuItems(
     entry(ids.showDiff, t('git.menu.showDiff'), 'git-diff', hasChanges, 'showDiff', {
       shortcut: target.surface === 'explorer' ? shortcuts?.showDiff : undefined,
     }),
+    entry(
+      ids.compareRevision,
+      t('git.menu.compareWithRevision'),
+      'history',
+      tracked,
+      'compareWithRevision',
+    ),
+    entry(
+      ids.compareBranch,
+      t('git.menu.compareWithBranchOrTag'),
+      'git-branch',
+      target.isGitRepo,
+      'compareWithBranchOrTag',
+    ),
     entry(ids.history, t('git.menu.showHistory'), 'history', tracked, 'showHistory'),
   ];
   if (target.surface === 'editor') {
@@ -192,6 +221,13 @@ export function buildGitContextMenuItems(
     );
   }
   items.push(
+    entry(
+      ids.currentRevision,
+      t('git.menu.showCurrentRevision'),
+      'eye',
+      tracked && !target.isDir,
+      'showCurrentRevision',
+    ),
     entry(ids.rollback, t('git.menu.rollback'), 'undo', hasChanges, 'rollback', {
       shortcut: shortcuts?.rollback,
     }),

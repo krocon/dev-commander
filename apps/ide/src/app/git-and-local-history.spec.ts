@@ -295,11 +295,16 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
       'Add to .gitignore',
       'Annotate with Git Blame',
       'Show Diff',
+      'Compare with Revision...',
+      'Compare with Branch or Tag...',
       'Show History',
       'Show History for Selection',
+      'Show Current Revision',
       'Rollback...',
     ]);
-    expect(gitMenu?.children?.[6]?.disabled).toBe(true);
+    // `Show History for Selection` (now index 8) stays disabled without a selection.
+    expect(gitMenu?.children?.[8]?.label).toBe('Show History for Selection');
+    expect(gitMenu?.children?.[8]?.disabled).toBe(true);
     for (const child of gitMenu?.children ?? []) {
       child.action?.();
     }
@@ -310,7 +315,10 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
       'blame.toggle',
       'gitAnnotateBlame',
       'gitShowDiff',
+      'gitCompareWithRevision',
+      'gitCompareWithBranch',
       'gitShowHistory',
+      'gitShowCurrentRevision',
       'gitRollback',
     ]);
     called.length = 0;

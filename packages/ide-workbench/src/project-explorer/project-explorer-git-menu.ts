@@ -13,8 +13,11 @@ const EXPLORER_GIT_ACTIONS: Readonly<Record<GitContextMenuCommand, ProjectExplor
   removeFromGitignore: 'gitRemoveFromGitignore',
   blame: 'gitBlame',
   showDiff: 'gitShowDiff',
+  compareWithRevision: 'gitCompareWithRevision',
+  compareWithBranchOrTag: 'gitCompareWithBranch',
   showHistory: 'gitHistory',
   showHistorySelection: 'gitHistory',
+  showCurrentRevision: 'gitShowCurrentRevision',
   rollback: 'gitRollback',
 };
 

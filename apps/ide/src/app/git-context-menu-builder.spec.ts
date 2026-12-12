@@ -71,7 +71,10 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'explorer.gitAddToGitignore',
       'explorer.gitBlame',
       'explorer.gitShowDiff',
+      'explorer.gitCompareWithRevision',
+      'explorer.gitCompareWithBranch',
       'explorer.gitHistory',
+      'explorer.gitShowCurrentRevision',
       'explorer.gitRollback',
     ]);
     expect(explorer.map((item) => item.icon)).toEqual([
@@ -81,6 +84,9 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'user',
       'git-diff',
       'history',
+      'git-branch',
+      'history',
+      'eye',
       'undo',
     ]);
     expect(explorer.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual([
@@ -93,7 +99,10 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'tab.git.addToGitignore',
       'tab.git.blame',
       'tab.git.showDiff',
+      'tab.git.compareWithRevision',
+      'tab.git.compareWithBranch',
       'tab.git.history',
+      'tab.git.showCurrentRevision',
       'tab.git.rollback',
     ]);
     expect(build({ surface: 'editor' }).map((item) => item.id)).toEqual([
@@ -102,8 +111,11 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'ed.git.addToGitignore',
       'ed.git.blame',
       'ed.git.showDiff',
+      'ed.git.compareWithRevision',
+      'ed.git.compareWithBranch',
       'ed.git.showHistory',
       'ed.git.showHistorySelection',
+      'ed.git.showCurrentRevision',
       'ed.git.rollback',
     ]);
   });
@@ -129,13 +141,16 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'explorer.gitAddToGitignore',
       'explorer.gitBlame',
       'explorer.gitShowDiff',
+      'explorer.gitCompareWithRevision',
+      'explorer.gitCompareWithBranch',
       'explorer.gitHistory',
+      'explorer.gitShowCurrentRevision',
       'explorer.gitRollback',
     ];
     // modified with unstaged edits: everything is available
     expect(enabledIds(build())).toEqual(ALL);
 
-    // untracked file: no blame, no history
+    // untracked file: no blame, no history, no revisions; a branch can still hold the path
     expect(
       enabledIds(
         build({ gitStatus: 'untracked', hasUnstagedChanges: true, hasUntrackedChanges: true }),
@@ -145,6 +160,7 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'explorer.gitAdd',
       'explorer.gitAddToGitignore',
       'explorer.gitShowDiff',
+      'explorer.gitCompareWithBranch',
       'explorer.gitRollback',
     ]);
 
@@ -156,7 +172,10 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'explorer.gitAddToGitignore',
       'explorer.gitBlame',
       'explorer.gitShowDiff',
+      'explorer.gitCompareWithRevision',
+      'explorer.gitCompareWithBranch',
       'explorer.gitHistory',
+      'explorer.gitShowCurrentRevision',
       'explorer.gitRollback',
     ]);
 
@@ -164,12 +183,16 @@ describe('Prompt 031 - shared Git context menu builder', () => {
     expect(enabledIds(build({ gitStatus: 'clean', hasUnstagedChanges: false }))).toEqual([
       'explorer.gitAddToGitignore',
       'explorer.gitBlame',
+      'explorer.gitCompareWithRevision',
+      'explorer.gitCompareWithBranch',
       'explorer.gitHistory',
+      'explorer.gitShowCurrentRevision',
     ]);
 
-    // ignored file: only the .gitignore toggle
+    // ignored file: the .gitignore toggle and the comparison with another branch
     expect(enabledIds(build({ gitStatus: 'ignored', hasUnstagedChanges: false }))).toEqual([
       'explorer.gitAddToGitignore',
+      'explorer.gitCompareWithBranch',
     ]);
 
     // folder with untracked children: no blame
@@ -187,14 +210,17 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'explorer.gitAdd',
       'explorer.gitAddToGitignore',
       'explorer.gitShowDiff',
+      'explorer.gitCompareWithBranch',
       'explorer.gitRollback',
     ]);
 
-    // repository root with changes: no .gitignore entry, no blame
+    // repository root with changes: no .gitignore entry, no blame, no single-file revision
     expect(enabledIds(build({ isDir: true, isRepoRoot: true, relativePath: '' }))).toEqual([
       'explorer.gitCommit',
       'explorer.gitAdd',
       'explorer.gitShowDiff',
+      'explorer.gitCompareWithRevision',
+      'explorer.gitCompareWithBranch',
       'explorer.gitHistory',
       'explorer.gitRollback',
     ]);
@@ -228,8 +254,11 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'addToGitignore',
       'blame',
       'showDiff',
+      'compareWithRevision',
+      'compareWithBranchOrTag',
       'showHistory',
       'showHistorySelection',
+      'showCurrentRevision',
       'rollback',
     ]);
 
@@ -250,6 +279,51 @@ describe('Prompt 031 - shared Git context menu builder', () => {
     expect(byId(editor, 'ed.git.add').shortcut).toBe('Alt+Cmd+A');
     expect(byId(editor, 'ed.git.blame').checked).toBe(true);
     expect(byId(build({ surface: 'tab' }), 'tab.git.blame').checked).toBe(false);
+  });
+
+  it('Prompt 032: labels the revision entries and gates them by repository, kind and status', () => {
+    const items = build();
+    expect(byId(items, 'explorer.gitCompareWithRevision').label).toBe('Compare with Revision...');
+    expect(byId(items, 'explorer.gitCompareWithBranch').label).toBe(
+      'Compare with Branch or Tag...',
+    );
+    expect(byId(items, 'explorer.gitShowCurrentRevision').label).toBe('Show Current Revision');
+
+    const disabled = (overrides: Partial<GitContextMenuTarget>, id: string): boolean =>
+      byId(build(overrides), id).disabled === true;
+    const REVISION = 'explorer.gitCompareWithRevision';
+    const BRANCH = 'explorer.gitCompareWithBranch';
+    const CURRENT = 'explorer.gitShowCurrentRevision';
+
+    // Compare with Revision...: needs a repository and a tracked path
+    expect(disabled({}, REVISION)).toBe(false);
+    expect(disabled({ isDir: true }, REVISION)).toBe(false);
+    expect(disabled({ isGitRepo: false }, REVISION)).toBe(true);
+    expect(disabled({ gitStatus: 'untracked' }, REVISION)).toBe(true);
+    expect(disabled({ gitStatus: 'ignored' }, REVISION)).toBe(true);
+
+    // Compare with Branch or Tag...: only needs a repository
+    expect(disabled({}, BRANCH)).toBe(false);
+    expect(disabled({ isDir: true, isRepoRoot: true }, BRANCH)).toBe(false);
+    expect(disabled({ gitStatus: 'untracked' }, BRANCH)).toBe(false);
+    expect(disabled({ isGitRepo: false }, BRANCH)).toBe(true);
+
+    // Show Current Revision: a tracked file, never a folder
+    expect(disabled({}, CURRENT)).toBe(false);
+    expect(disabled({ gitStatus: 'clean' }, CURRENT)).toBe(false);
+    expect(disabled({ isDir: true }, CURRENT)).toBe(true);
+    expect(disabled({ isGitRepo: false }, CURRENT)).toBe(true);
+    expect(disabled({ gitStatus: 'untracked' }, CURRENT)).toBe(true);
+    expect(disabled({ gitStatus: 'ignored' }, CURRENT)).toBe(true);
+
+    // The three entries carry no shortcut on any surface.
+    for (const surface of ['explorer', 'tab', 'editor'] as const) {
+      const entries = build({ surface }).filter((item) =>
+        /compareWith|currentRevision/i.test(item.id),
+      );
+      expect(entries.length).toBe(3);
+      expect(entries.every((item) => item.shortcut === undefined)).toBe(true);
+    }
   });
 
   it('reads the displayed shortcuts from the resolved keymap', () => {
@@ -283,7 +357,7 @@ describe('Prompt 031 - shared Git context menu builder', () => {
     expect(submenu.id).toBe('tab.git');
     expect(submenu.label).toBe('Git');
     expect(submenu.icon).toBe('git-branch');
-    expect(submenu.children?.length).toBe(7);
+    expect(submenu.children?.length).toBe(10);
     expect(submenu.children?.every((child) => child.shortcut === undefined)).toBe(true);
   });
 
@@ -297,8 +371,11 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'Zu .gitignore hinzufügen',
       'Mit Git Blame annotieren',
       'Diff anzeigen',
+      'Mit Revision vergleichen...',
+      'Mit Branch oder Tag vergleichen...',
       'Verlauf anzeigen',
       'Verlauf für Auswahl anzeigen',
+      'Aktuelle Revision anzeigen',
       'Änderungen verwerfen...',
     ]);
     expect(byId(build({ isDir: true }), 'explorer.gitCommit').label).toBe(
@@ -364,17 +441,31 @@ describe('Prompt 031 - shared Git context menu builder', () => {
         'tab.git.addToGitignore',
         'tab.git.blame',
         'tab.git.showDiff',
+        'tab.git.compareWithRevision',
+        'tab.git.compareWithBranch',
         'tab.git.history',
+        'tab.git.showCurrentRevision',
         'tab.git.rollback',
       ]);
       expect(git.every((item) => !item.disabled)).toBe(true);
-      for (const id of ['tab.git.commit', 'tab.git.add', 'tab.git.showDiff', 'tab.git.rollback']) {
+      for (const id of [
+        'tab.git.commit',
+        'tab.git.add',
+        'tab.git.showDiff',
+        'tab.git.compareWithRevision',
+        'tab.git.compareWithBranch',
+        'tab.git.showCurrentRevision',
+        'tab.git.rollback',
+      ]) {
         git.find((item) => item.id === id)?.action?.();
       }
       expect(events.map((ev) => ev.action)).toEqual([
         'gitCommitFile',
         'gitAdd',
         'gitShowDiff',
+        'gitCompareWithRevision',
+        'gitCompareWithBranch',
+        'gitShowCurrentRevision',
         'gitRollback',
       ]);
       expect(events.every((ev) => ev.path === '/repo/site/index.html')).toBe(true);

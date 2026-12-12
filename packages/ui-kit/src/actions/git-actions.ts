@@ -139,6 +139,20 @@ export const GIT_ACTIONS: readonly ActionDefinition[] = [
     shortcuts: {},
   },
   {
+    id: 'git.compareWithBranchOrTag',
+    title: 'Compare with Branch or Tag...',
+    category: 'Git',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'git.showCurrentRevision',
+    title: 'Show Current Revision',
+    category: 'Git',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
     id: 'git.addToGitignore',
     title: 'Add to .gitignore',
     category: 'Git',

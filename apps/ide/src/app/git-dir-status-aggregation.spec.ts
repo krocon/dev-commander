@@ -257,7 +257,10 @@ describe('Prompt 031 - directory Git status aggregation', () => {
         'explorer.gitAddToGitignore',
         'explorer.gitBlame',
         'explorer.gitShowDiff',
+        'explorer.gitCompareWithRevision',
+        'explorer.gitCompareWithBranch',
         'explorer.gitHistory',
+        'explorer.gitShowCurrentRevision',
         'explorer.gitRollback',
       ]);
       const child = (id: string) => folderGit?.children?.find((c) => c.id === id);
@@ -288,6 +291,22 @@ describe('Prompt 031 - directory Git status aggregation', () => {
       cleanChild('explorer.gitBlame')?.action?.();
       cleanChild('explorer.gitHistory')?.action?.();
       expect(emitted.map((ev) => ev.kind)).toEqual(['gitBlame', 'gitHistory']);
+
+      // Prompt 032: the revision entries emit their own explorer actions for the row.
+      emitted.length = 0;
+      cleanChild('explorer.gitCompareWithRevision')?.action?.();
+      cleanChild('explorer.gitCompareWithBranch')?.action?.();
+      cleanChild('explorer.gitShowCurrentRevision')?.action?.();
+      expect(emitted.map((ev) => ev.kind)).toEqual([
+        'gitCompareWithRevision',
+        'gitCompareWithBranch',
+        'gitShowCurrentRevision',
+      ]);
+      expect(emitted.every((ev) => ev.node === readmeRow.node)).toBe(true);
+      // A folder has no single current revision; an untracked folder has no revisions at all.
+      expect(child('explorer.gitShowCurrentRevision')?.disabled).toBe(true);
+      expect(child('explorer.gitCompareWithRevision')?.disabled).toBe(true);
+      expect(child('explorer.gitCompareWithBranch')?.disabled).toBe(false);
 
       // Without a known repository every repository command is disabled.
       explorer.clearWorkingTree();
