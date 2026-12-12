@@ -1,0 +1,59 @@
+import type { GitBackendApi } from './git-backend.api';
+
+/**
+ * What a host editor offers the dialogs that change the working tree (Pull, Rebase, Stash,
+ * Unstash). The Git browser package knows no editor; the IDE implements this so that unsaved
+ * edits are saved before Git touches the files and open editors are reloaded afterwards.
+ */
+export interface GitWorkingCopyHost {
+  /** Open files with unsaved edits inside `repoPath`, as shown to the user. */
+  unsavedFiles(repoPath: string): Promise<readonly string[]>;
+  /** Saves exactly those files. Rejects when a save fails; the Git operation then does not run. */
+  saveUnsaved(repoPath: string): Promise<void>;
+  /** Git changed files on disk: reload open editors, refresh status and repository facts. */
+  afterWorkingTreeChange(repoPath: string): Promise<void>;
+}
+
+/** Outcome a sync dialog reports to its host after Git finished successfully. */
+export interface GitSyncCompletedEvent {
+  readonly kind: 'push' | 'pull' | 'rebase' | 'stash' | 'apply' | 'pop' | 'drop';
+  /** Git's own output (may be empty). */
+  readonly output: string;
+  /** Short description for the toast, e.g. `main -> origin/main` or `stash@{0}`. */
+  readonly target: string;
+}
+
+export function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** True when the repository is left with conflicts (after a failed pull, rebase or unstash). */
+export async function hasConflicts(backend: GitBackendApi, repoPath: string): Promise<boolean> {
+  try {
+    return (await backend.getStatus(repoPath)).hasConflicts;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Runs a Git operation that rewrites files: unsaved edits are saved first (the operation does
+ * not start when that fails), and the host reloads open editors afterwards, also after a failure
+ * or a conflict, because Git may have written files before it stopped.
+ */
+export async function runOnWorkingCopy<T>(
+  host: GitWorkingCopyHost | null,
+  repoPath: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  if (host) {
+    await host.saveUnsaved(repoPath);
+  }
+  try {
+    return await operation();
+  } finally {
+    if (host) {
+      await host.afterWorkingTreeChange(repoPath).catch(() => undefined);
+    }
+  }
+}

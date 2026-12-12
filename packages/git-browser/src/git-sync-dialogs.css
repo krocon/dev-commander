@@ -1,0 +1,243 @@
+/* Shared styles of the Push, Pull, Rebase, Stash and Unstash dialogs (Prompt 033). */
+
+.dc-gsd-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--dc-text);
+}
+
+.dc-gsd-body p {
+  margin: 0;
+}
+
+.dc-gsd-muted,
+.dc-gsd-empty {
+  color: var(--dc-text-muted);
+}
+
+.dc-gsd-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.dc-gsd-mono {
+  font-family: var(--dc-font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.dc-gsd-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.dc-gsd-input,
+.dc-gsd-select {
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--dc-border);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+  color: var(--dc-text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.dc-gsd-option,
+.dc-gsd-radio {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.dc-gsd-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+}
+
+.dc-gsd-list {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--dc-border-subtle);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+}
+
+.dc-gsd-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: var(--dc-radius-sm);
+}
+
+.dc-gsd-row-button {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dc-gsd-row-button:hover {
+  background: var(--dc-bg-hover);
+}
+
+.dc-gsd-row-button[aria-selected='true'] {
+  background: var(--dc-bg-selected);
+}
+
+.dc-gsd-hash {
+  flex-shrink: 0;
+  color: var(--dc-accent);
+  font-family: var(--dc-font-mono);
+  font-size: 12px;
+}
+
+.dc-gsd-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dc-gsd-meta {
+  flex-shrink: 0;
+  color: var(--dc-text-muted);
+  font-size: 12px;
+}
+
+.dc-gsd-badge {
+  padding: 1px 6px;
+  border: 1px solid var(--dc-warning);
+  border-radius: var(--dc-radius-sm);
+  color: var(--dc-warning);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dc-gsd-patch {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--dc-border-subtle);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+  font-family: var(--dc-font-mono);
+  font-size: 12px;
+  white-space: pre;
+}
+
+.dc-gsd-note,
+.dc-gsd-error,
+.dc-gsd-conflict {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--dc-border);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+}
+
+.dc-gsd-note ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.dc-gsd-error,
+.dc-gsd-conflict {
+  flex-direction: column;
+  border-color: var(--dc-danger);
+  background: var(--ed-diff-removed);
+}
+
+.dc-gsd-error-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--dc-font-mono);
+  font-size: 12px;
+}
+
+.dc-gsd-actions,
+.dc-gsd-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dc-gsd-actions {
+  justify-content: flex-start;
+}
+
+.dc-gsd-btn {
+  padding: 5px 14px;
+  border: 1px solid var(--dc-border);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-control);
+  color: var(--dc-text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.dc-gsd-btn:hover:not(:disabled) {
+  background: var(--dc-bg-control-hover);
+}
+
+.dc-gsd-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dc-gsd-btn-primary {
+  border-color: var(--dc-accent);
+  background: var(--dc-accent);
+  color: var(--dc-accent-fg);
+  font-weight: 600;
+}
+
+.dc-gsd-btn-danger {
+  border-color: var(--dc-danger);
+  background: var(--dc-danger);
+  color: var(--dc-accent-fg);
+  font-weight: 600;
+}
+
+.dc-gsd-link {
+  padding: 2px 4px;
+  border: none;
+  border-radius: var(--dc-radius-sm);
+  background: transparent;
+  color: var(--dc-accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.dc-gsd-btn:focus-visible,
+.dc-gsd-link:focus-visible,
+.dc-gsd-input:focus-visible,
+.dc-gsd-select:focus-visible,
+.dc-gsd-row-button:focus-visible,
+.dc-gsd-option:focus-within,
+.dc-gsd-radio:focus-within {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}
