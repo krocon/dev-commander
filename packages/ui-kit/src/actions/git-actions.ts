@@ -133,9 +133,9 @@ export const GIT_ACTIONS: readonly ActionDefinition[] = [
   },
   {
     id: 'git.compareWithRevision',
-    title: 'Current File: Compare with Revision...',
+    title: 'Compare with Revision...',
     category: 'Git',
-    when: 'editor',
+    when: 'global',
     shortcuts: {},
   },
   {
