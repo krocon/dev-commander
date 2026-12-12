@@ -441,6 +441,7 @@ const APP_MENUS: &[MenuSpec] = &[
         include_native_edit_clipboard: false,
         items: &[
             item("git.commit", "Commit...", "Commit...", Some("CmdOrCtrl+K")),
+            item("git.add", "Add", "Hinzufügen", None),
             item("git.push", "Push...", "Push...", Some("CmdOrCtrl+Shift+K")),
             item(
                 "git.updateProject",
@@ -450,6 +451,32 @@ const APP_MENUS: &[MenuSpec] = &[
             ),
             item("git.pull", "Pull...", "Pull...", None),
             item("git.fetch", "Fetch", "Abrufen (Fetch)", None),
+            // Prompt 033: the file and revision commands of the `Git >` context menu.
+            item("git.showDiff", "Show Diff", "Diff anzeigen", None),
+            item(
+                "git.compareWithRevision",
+                "Compare with Revision...",
+                "Mit Revision vergleichen...",
+                None,
+            ),
+            item(
+                "git.compareWithBranchOrTag",
+                "Compare with Branch or Tag...",
+                "Mit Branch oder Tag vergleichen...",
+                None,
+            ),
+            item(
+                "git.showCurrentRevision",
+                "Show Current Revision",
+                "Aktuelle Revision anzeigen",
+                None,
+            ),
+            item(
+                "git.rollback",
+                "Rollback...",
+                "Änderungen verwerfen...",
+                None,
+            ),
             item("git.branches", "Branches...", "Branches...", None),
             item(
                 "git.newBranch",
@@ -463,6 +490,25 @@ const APP_MENUS: &[MenuSpec] = &[
                 "Neuer Worktree...",
                 None,
             ),
+            item(
+                "git.stash",
+                "Stash Changes...",
+                "Änderungen zurückstellen (Stash)...",
+                None,
+            ),
+            item(
+                "git.unstash",
+                "Unstash Changes...",
+                "Zurückgestellte Änderungen holen (Unstash)...",
+                None,
+            ),
+            item(
+                "git.manageRemotes",
+                "Manage Remotes...",
+                "Remotes verwalten...",
+                None,
+            ),
+            item("git.clone", "Clone...", "Klonen...", None),
             item(
                 "git.showLog",
                 "Show Git Log",
@@ -650,7 +696,7 @@ mod tests {
             }
         }
 
-        assert_eq!(total_items, 69);
+        assert_eq!(total_items, 79);
         assert!(translated_titles >= 11, "expected German top-level menus");
         assert!(
             translated_items >= 60,
@@ -668,5 +714,65 @@ mod tests {
         assert_eq!(APP_MENUS[0].title(MenuLocale::De), "Datei");
         assert_eq!(APP_MENUS[1].title(MenuLocale::De), "Bearbeiten");
         assert_eq!(APP_MENUS[11].title(MenuLocale::De), "Hilfe");
+    }
+
+    /// Prompt 033: the native `Git` menu carries the commands of the `Git >` context menu.
+    #[test]
+    fn native_git_menu_lists_the_context_menu_commands_in_en_and_de() {
+        let git = APP_MENUS
+            .iter()
+            .find(|spec| spec.title(MenuLocale::En) == "Git")
+            .expect("Git menu");
+        let label = |id: &str, locale: MenuLocale| {
+            git.items
+                .iter()
+                .find(|entry| entry.action_id == id)
+                .map(|entry| entry.label(locale))
+                .unwrap_or_else(|| panic!("native Git menu lacks {id}"))
+        };
+        for (id, en, de) in [
+            ("git.add", "Add", "Hinzufügen"),
+            ("git.showDiff", "Show Diff", "Diff anzeigen"),
+            (
+                "git.compareWithRevision",
+                "Compare with Revision...",
+                "Mit Revision vergleichen...",
+            ),
+            (
+                "git.compareWithBranchOrTag",
+                "Compare with Branch or Tag...",
+                "Mit Branch oder Tag vergleichen...",
+            ),
+            (
+                "git.showCurrentRevision",
+                "Show Current Revision",
+                "Aktuelle Revision anzeigen",
+            ),
+            ("git.rollback", "Rollback...", "Änderungen verwerfen..."),
+            (
+                "git.unstash",
+                "Unstash Changes...",
+                "Zurückgestellte Änderungen holen (Unstash)...",
+            ),
+            (
+                "git.manageRemotes",
+                "Manage Remotes...",
+                "Remotes verwalten...",
+            ),
+            ("git.clone", "Clone...", "Klonen..."),
+        ] {
+            assert_eq!(label(id, MenuLocale::En), en);
+            assert_eq!(label(id, MenuLocale::De), de);
+        }
+        // The keymap owns these shortcuts (Cmd+D duplicates lines in the editor), so the native
+        // entries carry no accelerator that would catch the keys before the WebView.
+        for id in ["git.add", "git.showDiff", "git.rollback", "git.unstash"] {
+            let entry = git
+                .items
+                .iter()
+                .find(|entry| entry.action_id == id)
+                .expect("entry");
+            assert_eq!(entry.accelerator, None, "{id}");
+        }
     }
 }

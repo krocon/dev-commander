@@ -1136,7 +1136,51 @@ function main() {
     }
   }
 
+  // Prompt 033: every native menu entry (`apps/ide/src-tauri/src/menu.rs`) is an action of the
+  // catalog with a registered handler and EN/DE titles. The native menu only emits the action
+  // id (`dc://menu-action`), so an id without handler would be a dead menu entry.
+  const menuParityViolations = [];
+  const menuRsPath = path.join(REPO_ROOT, 'apps/ide/src-tauri/src/menu.rs');
+  if (fs.existsSync(menuRsPath)) {
+    const menuRs = fs.readFileSync(menuRsPath, 'utf8');
+    const testIdx = menuRs.indexOf('#[cfg(test)]');
+    const menuProd = stripRustComments(testIdx === -1 ? menuRs : menuRs.slice(0, testIdx));
+    const menuIds = [...menuProd.matchAll(/\bitem\(\s*"([A-Za-z0-9_.]+)"/g)].map((m) => m[1]);
+    const readUiKit = (rel) =>
+      fs.readFileSync(path.join(REPO_ROOT, 'packages/ui-kit/src', rel), 'utf8');
+    const definitions =
+      readUiKit('actions/action-catalog.service.ts') + readUiKit('actions/git-actions.ts');
+    const enActions = readUiKit('i18n/catalogs/en-actions.ts');
+    const deActions = readUiKit('i18n/catalogs/de-actions.ts');
+    const handlerIds = new Set();
+    for (const file of ideTsFiles) {
+      if (file.endsWith('.spec.ts')) continue;
+      const src = fs.readFileSync(file, 'utf8');
+      for (const m of src.matchAll(/registerHandler\(\s*['"]([A-Za-z0-9_.]+)['"]/g)) {
+        handlerIds.add(m[1]);
+      }
+    }
+    if (menuIds.length === 0) {
+      menuParityViolations.push('apps/ide/src-tauri/src/menu.rs: no native menu items found');
+    }
+    for (const id of menuIds) {
+      if (!definitions.includes(`id: '${id}'`)) {
+        menuParityViolations.push(`${id}: native menu entry without ActionDefinition`);
+      }
+      if (!handlerIds.has(id)) {
+        menuParityViolations.push(`${id}: native menu entry without registered handler`);
+      }
+      if (!enActions.includes(`'action.${id}'`) || !deActions.includes(`'action.${id}'`)) {
+        menuParityViolations.push(`${id}: native menu entry without EN/DE action title`);
+      }
+    }
+  }
+
   const failures = [];
+  if (menuParityViolations.length > 0) {
+    failures.push(`Native menu / action catalog parity (${menuParityViolations.length}):`);
+    for (const msg of menuParityViolations) failures.push(`  - ${msg}`);
+  }
   if (forbiddenCommands.length > 0) {
     failures.push(`Forbidden mock/demo/sample commands (${forbiddenCommands.length}):`);
     for (const msg of forbiddenCommands) failures.push(`  - ${msg}`);
@@ -1166,7 +1210,9 @@ function main() {
     for (const msg of manifestViolations) failures.push(`  - ${msg}`);
   }
   if (lspArchitectureViolations.length > 0) {
-    failures.push(`LSP Rust-sync / position boundary violations (${lspArchitectureViolations.length}):`);
+    failures.push(
+      `LSP Rust-sync / position boundary violations (${lspArchitectureViolations.length}):`,
+    );
     for (const msg of lspArchitectureViolations) failures.push(`  - ${msg}`);
   }
 

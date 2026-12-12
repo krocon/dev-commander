@@ -61,18 +61,6 @@ export interface GitSyncDialogRequest {
   readonly repoPath: string;
 }
 
-/** Keymap and main-menu actions of the `Git >` groups 3 to 7 with their menu command. */
-const SYNC_ACTIONS: readonly (readonly [string, GitContextMenuSyncCommand])[] = [
-  ['git.push', 'push'],
-  ['git.pull', 'pull'],
-  ['git.fetch', 'fetch'],
-  ['git.rebase', 'rebase'],
-  ['git.stash', 'stash'],
-  ['git.unstash', 'unstash'],
-  ['git.openOnHosting', 'openOnHosting'],
-  ['git.copyHostingLink', 'copyHostingLink'],
-];
-
 /** What a Git compare dialog reported: a picked revision/ref or a file of the directory diff. */
 export type GitCompareResult =
   | { readonly kind: 'ref'; readonly refName: string; readonly refLabel: string }
@@ -112,9 +100,17 @@ export class WorkbenchGitContextActionsService {
     catalog.registerHandler('git.showCurrentRevision', () =>
       this.run((ops) => ops.showCurrentRevisionCurrent()),
     );
-    for (const [id, command] of SYNC_ACTIONS) {
-      catalog.registerHandler(id, () => this.run((ops) => ops.gitCommandCurrent(command)));
-    }
+    // Groups 3 to 7 of the `Git >` menu, from the keymap, the main menu or the palette.
+    const sync = (command: GitContextMenuSyncCommand) => () =>
+      this.run((ops) => ops.gitCommandCurrent(command));
+    catalog.registerHandler('git.push', sync('push'));
+    catalog.registerHandler('git.pull', sync('pull'));
+    catalog.registerHandler('git.fetch', sync('fetch'));
+    catalog.registerHandler('git.rebase', sync('rebase'));
+    catalog.registerHandler('git.stash', sync('stash'));
+    catalog.registerHandler('git.unstash', sync('unstash'));
+    catalog.registerHandler('git.openOnHosting', sync('openOnHosting'));
+    catalog.registerHandler('git.copyHostingLink', sync('copyHostingLink'));
     catalog.registerHandler('git.updateProject', () => this.run((ops) => ops.updateProject()));
   }
 
