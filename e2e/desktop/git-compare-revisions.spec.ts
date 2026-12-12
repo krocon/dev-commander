@@ -229,6 +229,52 @@ test.describe('Real Desktop E2E: Git revisions, branches and current revision (P
       ).toBe(true);
       expect(fixture.readFile('src/math.ts')).toBe(mathV2);
 
+      // The preview of the directory diff says the same for the file with the unsaved edit.
+      await pickGitEntry(app, srcPath, 'Compare with Branch or Tag...');
+      await app.waitFor(
+        `return !!document.querySelector('dc-git-branch-tag-picker-dialog dialog[open] dc-data-grid [data-area="body"]');`,
+        {},
+        20_000,
+      );
+      await searchInDialog(app, 'git-ref-picker-search', 'feat');
+      await expect
+        .poll(() => gridRowTexts(app!, 'dc-git-branch-tag-picker-dialog'), { timeout: 10_000 })
+        .toHaveLength(1);
+      await pressInDialog(app, 'git-ref-picker-search', 'Enter');
+      await app.waitFor(
+        `return !!document.querySelector('dc-git-directory-diff-dialog dialog[open] dc-data-grid [data-area="body"]');`,
+        {},
+        20_000,
+      );
+      await clickGridRow(app, 'dc-git-directory-diff-dialog', 'src/math.ts');
+      await waitForCompare(app, 'dc-git-directory-diff-dialog', 'feature: math.ts', 'FEATURE_ONLY');
+      await app.waitFor(
+        `return (document.querySelector('[data-testid="git-directory-diff-unsaved"]')?.textContent || '').includes('math.ts has unsaved changes in the editor. The preview shows the saved file.');`,
+        {},
+        10_000,
+      );
+      // A file that is not open in the editor gets no such hint.
+      await clickGridRow(app, 'dc-git-directory-diff-dialog', 'src/app.ts');
+      await waitForCompare(
+        app,
+        'dc-git-directory-diff-dialog',
+        'feature: app.ts',
+        'feature-app-change',
+      );
+      expect(
+        await app.evalAsync<boolean>(
+          `return !!document.querySelector('[data-testid="git-directory-diff-unsaved"]');`,
+        ),
+      ).toBe(false);
+      await app.evalAsync(
+        `document.querySelector('[data-testid="git-directory-diff-close"]').click();`,
+      );
+      await app.waitFor(
+        `return !document.querySelector('dc-git-directory-diff-dialog');`,
+        {},
+        10_000,
+      );
+
       // Save the local edit so the following comparisons see it in the working tree.
       await app.evalAsync(
         `
@@ -671,6 +717,39 @@ test.describe('Real Desktop E2E: Git revisions, branches and current revision (P
         { dialog: REF_DIALOG },
         10_000,
       );
+
+      // ===== 7. File history: Compare with Local says why a binary file has no diff ==========
+      await pickGitEntry(app, logoPath, 'Show History');
+      await app.waitFor(
+        `
+          const tab = document.querySelector('dc-git-file-history-tab');
+          return !!tab && (tab.textContent || '').includes('feat: math revision two');
+        `,
+        {},
+        20_000,
+      );
+      await app.evalAsync(
+        `
+          const toggle = document.querySelector(
+            'dc-git-file-history-tab button[aria-label="Compare selected revision with local working copy"]',
+          );
+          if (!toggle) throw new Error('Compare with Local toggle missing');
+          toggle.click();
+        `,
+      );
+      await app.waitFor(
+        `
+          const error = document.querySelector('dc-git-file-history-tab [data-testid="git-history-diff-error"]');
+          return (error?.textContent || '').includes('logo.bin is a binary file and cannot be compared as text');
+        `,
+        {},
+        15_000,
+      );
+      expect(
+        await app.evalAsync<string>(
+          `return document.querySelector('dc-git-file-history-tab .dc-gh-right')?.textContent || '';`,
+        ),
+      ).not.toContain('Select a commit on the left');
 
       // None of the views changed the repository: same branch, same commits, same working tree.
       expect(fixture.git(['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('main');
