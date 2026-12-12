@@ -47,6 +47,7 @@ import type {
 
 import { computeGraphRows } from './git-graph.helper';
 import { rollbackInMemoryPaths } from './git-backend.in-memory-paths';
+import { diffFakePathAgainstRev, readFakeFileAtRevision } from './git-backend.in-memory-revisions';
 import { isWithinAnyGitPath } from './git-path-scope.helper';
 export { buildBranchTree, computeGraphRows } from './git-graph.helper';
 import {
@@ -54,6 +55,7 @@ import {
   buildInitialCommits,
   buildInitialWorkingFiles,
   makeHash,
+  suggestFixtureCommitMessage,
   type StoredCommitRecord,
   type StoredWorkingFile,
 } from './git-backend.fixtures';
@@ -679,6 +681,14 @@ export class InMemoryGitBackend implements GitBackendApi {
     return this.getCommitFileDiff(repoPath, options.commitHash, filePath);
   }
 
+  async readFileAtRevision(_repoPath: string, revision: string, filePath: string) {
+    return readFakeFileAtRevision(this.commits, this.workingFiles, revision, filePath);
+  }
+
+  async diffPathAgainstRev(_repoPath: string, _rev: string, path?: string | null, all = false) {
+    return diffFakePathAgainstRev(this.workingFiles, path ?? '', all);
+  }
+
   async gutterDiffHunks(_repoPath: string, filePath: string): Promise<readonly GutterDiffHunk[]> {
     const file = this.workingFiles.find((f) => f.path === filePath);
     if (!file) {
@@ -951,22 +961,7 @@ export class InMemoryGitBackend implements GitBackendApi {
     _repoPath: string,
     stagedFiles: readonly WorkingTreeFile[],
   ): Promise<string> {
-    if (stagedFiles.length === 0) {
-      return 'chore: update workspace configuration';
-    }
-    const hasRust = stagedFiles.some((f) => f.path.endsWith('.rs'));
-    const hasUi = stagedFiles.some((f) => f.path.endsWith('.ts'));
-    const hasDocs = stagedFiles.every((f) => f.path.endsWith('.md'));
-
-    if (hasDocs) {
-      return `docs: update ${stagedFiles[0].path.split('/').pop() ?? 'documentation'}`;
-    }
-    const scope = hasRust && hasUi ? 'git-browser' : hasRust ? 'dc-git' : 'git-browser';
-    const fileList = stagedFiles
-      .slice(0, 3)
-      .map((f) => f.path.split('/').pop() ?? f.path)
-      .join(', ');
-    return `feat(${scope}): update ${fileList}`;
+    return suggestFixtureCommitMessage(stagedFiles);
   }
 
   private collectReachableHashes(startHash: string): Set<string> {

@@ -331,6 +331,8 @@ export const IDE_IPC_COMMANDS = [
   'git_stage_paths',
   'git_unstage_paths',
   'git_rollback_paths',
+  'git_read_file_at_revision',
+  'git_diff_path_against_rev',
   'git_apply_patch',
   'git_stash_apply',
   'git_stash_drop',
@@ -1579,6 +1581,14 @@ export interface CdpTargetInfo {
   url: string;
   webSocketDebuggerUrl: string;
   devtoolsFrontendUrl: string | null;
+}
+
+export interface ChangedFileEntry {
+  path: string;
+  oldPath?: string | null;
+  status: FileStatusKind;
+  additions: number;
+  deletions: number;
 }
 
 export type ChatContentBlock =
@@ -3075,6 +3085,30 @@ export interface ExternalTerminalProfile {
   args: string[];
   available: boolean;
   isCustom: boolean;
+}
+
+export interface FileAtRevisionResult {
+  /**
+   * Normalized path relative to the folder the repository handle was opened for.
+   */
+  path: string;
+  /**
+   * The revision as it was requested (`HEAD`, a branch, a tag or a commit hash).
+   */
+  revision: string;
+  /**
+   * Abbreviated hash of the commit `revision` resolves to.
+   */
+  resolvedShortHash: string;
+  /**
+   * Text content; empty when `is_binary` is true.
+   */
+  content: string;
+  isBinary: boolean;
+  /**
+   * Size of the stored blob in bytes.
+   */
+  byteLen: number;
 }
 
 export interface FileCoverage {

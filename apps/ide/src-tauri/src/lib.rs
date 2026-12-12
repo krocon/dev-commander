@@ -28,6 +28,8 @@ mod extension_host_commands;
 #[cfg(test)]
 mod extension_trust_tests;
 mod git_commands;
+#[cfg(test)]
+mod git_revision_trust_tests;
 mod indexer_arch_commands;
 mod language_pack_commands;
 mod lsp_commands;
@@ -463,6 +465,8 @@ pub fn run() {
             git_commands::git_stage_paths,
             git_commands::git_unstage_paths,
             git_commands::git_rollback_paths,
+            git_commands::git_read_file_at_revision,
+            git_commands::git_diff_path_against_rev,
             git_commands::git_apply_patch,
             git_commands::git_stash_apply,
             git_commands::git_stash_drop,

@@ -332,6 +332,8 @@ pub const APP_COMMANDS: &[&str] = &[
     "git_stage_paths",
     "git_unstage_paths",
     "git_rollback_paths",
+    "git_read_file_at_revision",
+    "git_diff_path_against_rev",
     "git_apply_patch",
     "git_stash_apply",
     "git_stash_drop",

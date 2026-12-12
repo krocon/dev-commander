@@ -15,6 +15,9 @@ pub mod git;
 /// Multi-path Git staging and rollback commands.
 #[cfg(feature = "git")]
 pub mod git_paths;
+/// Read-only Git commands for other revisions (file content, path diff).
+#[cfg(feature = "git")]
+pub mod git_revisions;
 #[cfg(feature = "shell")]
 pub mod shell;
 

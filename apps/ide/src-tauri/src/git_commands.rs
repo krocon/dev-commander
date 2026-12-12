@@ -11,14 +11,15 @@ use dc_diff::{
     sync_entry_right_to_left_with_options,
 };
 use dc_git::{
-    ChangelistState, CreateGistRequest, CreateGistResult, GitRepo, HunkPatchRequest,
-    InteractiveRebaseResult, MergeBranchResult, PrMergeStrategy, PullRequestDetail, RebasePlanItem,
-    ResetMode, RollbackResult, abort_rebase, approve_pull_request, assign_files_to_changelist,
-    build_hunk_patch, checkout_pull_request, comment_pull_request, continue_rebase,
-    create_changelist, delete_changelist, execute_create_gist, execute_interactive_rebase,
-    get_pull_request_detail, get_pull_request_diff, load_changelist_state, merge_pull_request,
-    parse_unified_diff_hunks, read_shelved_patch, revert_hunk_patch, save_changelist_state,
-    shelve_changes, unshelve_patch, unstage_hunk_patch,
+    ChangedFileEntry, ChangelistState, CreateGistRequest, CreateGistResult, FileAtRevisionResult,
+    GitRepo, HunkPatchRequest, InteractiveRebaseResult, MergeBranchResult, PrMergeStrategy,
+    PullRequestDetail, RebasePlanItem, ResetMode, RollbackResult, abort_rebase,
+    approve_pull_request, assign_files_to_changelist, build_hunk_patch, checkout_pull_request,
+    comment_pull_request, continue_rebase, create_changelist, delete_changelist,
+    execute_create_gist, execute_interactive_rebase, get_pull_request_detail,
+    get_pull_request_diff, load_changelist_state, merge_pull_request, parse_unified_diff_hunks,
+    read_shelved_patch, revert_hunk_patch, save_changelist_state, shelve_changes, unshelve_patch,
+    unstage_hunk_patch,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -334,6 +335,62 @@ pub async fn git_rollback_paths(
         let root = PathBuf::from(repo_path);
         require_trusted_workspace(&root)?;
         GitRepo::new(root).rollback_paths(&paths, delete_untracked)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+/// Reads one file as it is stored in `revision` without touching the working tree.
+#[tauri::command]
+pub async fn git_read_file_at_revision(
+    repo_path: String,
+    revision: String,
+    file_path: String,
+) -> DcResult<FileAtRevisionResult> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.read_file_at_revision",
+            serde_json::json!({ "revision": revision, "filePath": file_path }),
+        )
+        .await;
+    }
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        GitRepo::new(root).read_file_at_revision(&revision, &file_path)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+/// Lists the files below `path` that differ between `rev` and the working tree.
+#[tauri::command]
+pub async fn git_diff_path_against_rev(
+    repo_path: String,
+    rev: String,
+    path: Option<String>,
+    include_untracked: Option<bool>,
+) -> DcResult<Vec<ChangedFileEntry>> {
+    let include_untracked = include_untracked.unwrap_or(false);
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.diff_path_against_rev",
+            serde_json::json!({
+                "rev": rev,
+                "path": path,
+                "includeUntracked": include_untracked,
+            }),
+        )
+        .await;
+    }
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        GitRepo::new(root).diff_path_against_rev(&rev, path.as_deref(), include_untracked)
     })
     .await
     .map_err(join_err)?

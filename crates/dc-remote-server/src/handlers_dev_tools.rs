@@ -35,6 +35,12 @@ pub async fn dispatch_dev_tools(
         "git.stage" => Ok(Some(handle_git_stage(state, params, true).await?)),
         "git.unstage" => Ok(Some(handle_git_stage(state, params, false).await?)),
         "git.rollback_paths" => Ok(Some(handle_git_rollback_paths(state, params).await?)),
+        "git.read_file_at_revision" => {
+            Ok(Some(handle_git_read_file_at_revision(state, params).await?))
+        }
+        "git.diff_path_against_rev" => {
+            Ok(Some(handle_git_diff_path_against_rev(state, params).await?))
+        }
         "git.commit" => Ok(Some(handle_git_commit(state, params).await?)),
         "git.diff_file" => Ok(Some(handle_git_diff_file(state, params).await?)),
         "git.file_diff_pair" => Ok(Some(handle_git_file_diff_pair(state, params).await?)),
@@ -181,6 +187,42 @@ async fn handle_git_rollback_paths(
     .await
     .map_err(join_err)??;
     serde_json::to_value(result).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
+}
+
+async fn handle_git_read_file_at_revision(
+    state: &Arc<RemoteServerState>,
+    params: Value,
+) -> DcResult<Value> {
+    state.require_trusted("git.read_file_at_revision")?;
+    let revision = required_str(&params, "revision")?;
+    let file_path = required_str(&params, "filePath")?;
+    let root = state.workspace_root();
+    let result = tokio::task::spawn_blocking(move || {
+        GitRepo::new(root).read_file_at_revision(&revision, &file_path)
+    })
+    .await
+    .map_err(join_err)??;
+    serde_json::to_value(result).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
+}
+
+async fn handle_git_diff_path_against_rev(
+    state: &Arc<RemoteServerState>,
+    params: Value,
+) -> DcResult<Value> {
+    state.require_trusted("git.diff_path_against_rev")?;
+    let rev = required_str(&params, "rev")?;
+    let path = params.get("path").and_then(Value::as_str).map(String::from);
+    let include_untracked = params
+        .get("includeUntracked")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let root = state.workspace_root();
+    let entries = tokio::task::spawn_blocking(move || {
+        GitRepo::new(root).diff_path_against_rev(&rev, path.as_deref(), include_untracked)
+    })
+    .await
+    .map_err(join_err)??;
+    serde_json::to_value(entries).map_err(|e| DcError::new(DcErrorCode::Internal, e.to_string()))
 }
 
 async fn handle_git_commit(state: &Arc<RemoteServerState>, params: Value) -> DcResult<Value> {

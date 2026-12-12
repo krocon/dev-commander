@@ -138,6 +138,8 @@ fn main() {
             dc_tauri_bridge::git_paths::git_stage_paths,
             dc_tauri_bridge::git_paths::git_unstage_paths,
             dc_tauri_bridge::git_paths::git_rollback_paths,
+            dc_tauri_bridge::git_revisions::git_read_file_at_revision,
+            dc_tauri_bridge::git_revisions::git_diff_path_against_rev,
             dc_tauri_bridge::git::git_apply_patch,
             dc_tauri_bridge::git::git_rename_branch,
             dc_tauri_bridge::git::git_diff_file_unified,

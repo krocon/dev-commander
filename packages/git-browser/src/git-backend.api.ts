@@ -334,6 +334,20 @@ export interface GitRollbackResult {
   readonly deletedUntracked: readonly string[];
 }
 
+/** One file as it is stored in a revision, see `readFileAtRevision`. */
+export interface GitFileAtRevision {
+  /** Normalized repository-relative path. */
+  readonly path: string;
+  /** The revision as requested (`HEAD`, a branch, a tag or a commit hash). */
+  readonly revision: string;
+  /** Abbreviated hash of the commit the revision resolves to. */
+  readonly resolvedShortHash: string;
+  /** Text content; empty when `isBinary` is true. */
+  readonly content: string;
+  readonly isBinary: boolean;
+  readonly byteLen: number;
+}
+
 export interface GitBackendApi {
   readonly isDesktopLive?: boolean;
   getStatus(repoPath: string): Promise<GitStatusSummary>;
@@ -420,6 +434,25 @@ export interface GitBackendApi {
     filePath: string,
     options: GitFileRevisionDiffOptions,
   ): Promise<GitFileDiffPair>;
+  /**
+   * Reads a file as stored in `revision` without touching the working tree. Rejects with code
+   * `notFound` when the file or the revision does not exist.
+   */
+  readFileAtRevision?(
+    repoPath: string,
+    revision: string,
+    filePath: string,
+  ): Promise<GitFileAtRevision>;
+  /**
+   * Lists the files below `path` (omitted, empty or `.` = whole repository) that differ between
+   * `rev` and the working tree. `added`/`untracked` exist only locally, `deleted` only in `rev`.
+   */
+  diffPathAgainstRev?(
+    repoPath: string,
+    rev: string,
+    path?: string | null,
+    includeUntracked?: boolean,
+  ): Promise<readonly ChangedFileEntry[]>;
   gutterDiffHunks(repoPath: string, filePath: string): Promise<readonly GutterDiffHunk[]>;
   listRemotes(repoPath: string): Promise<readonly RemoteInfo[]>;
   suggestCommitMessage(repoPath: string, stagedFiles: readonly WorkingTreeFile[]): Promise<string>;

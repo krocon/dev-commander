@@ -73,6 +73,8 @@ permissions = [
   "allow-git-stage-paths",
   "allow-git-unstage-paths",
   "allow-git-rollback-paths",
+  "allow-git-read-file-at-revision",
+  "allow-git-diff-path-against-rev",
   "allow-git-apply-patch",
   "allow-git-rename-branch",
   "allow-git-diff-file-unified",

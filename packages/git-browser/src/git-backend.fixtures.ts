@@ -573,3 +573,23 @@ export function buildInitialWorkingFiles(): StoredWorkingFile[] {
     },
   ];
 }
+
+/** Browser-fake commit message heuristic derived from the staged file names. */
+export function suggestFixtureCommitMessage(stagedFiles: readonly WorkingTreeFile[]): string {
+  if (stagedFiles.length === 0) {
+    return 'chore: update workspace configuration';
+  }
+  const hasRust = stagedFiles.some((f) => f.path.endsWith('.rs'));
+  const hasUi = stagedFiles.some((f) => f.path.endsWith('.ts'));
+  const hasDocs = stagedFiles.every((f) => f.path.endsWith('.md'));
+
+  if (hasDocs) {
+    return `docs: update ${stagedFiles[0].path.split('/').pop() ?? 'documentation'}`;
+  }
+  const scope = hasRust && hasUi ? 'git-browser' : hasRust ? 'dc-git' : 'git-browser';
+  const fileList = stagedFiles
+    .slice(0, 3)
+    .map((f) => f.path.split('/').pop() ?? f.path)
+    .join(', ');
+  return `feat(${scope}): update ${fileList}`;
+}

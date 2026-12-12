@@ -1,6 +1,7 @@
 import {
   BlameLine,
   BranchRef,
+  ChangedFileEntry,
   CommitDetail,
   CommitFilter,
   CommitGraphRow,
@@ -10,6 +11,7 @@ import {
   GitCommitMessageResult,
   GitConflictThreeWayPayload,
   GitExplainChangesResult,
+  GitFileAtRevision,
   GitFileDiffPair,
   GitRollbackResult,
   GitFileHistoryOptions,
@@ -338,6 +340,32 @@ export class TauriGitBackend implements GitBackendApi {
       commitHash: options.commitHash,
       baseCommitHash: options.baseCommitHash ?? null,
       compareWithLocal: options.compareWithLocal ?? false,
+    });
+  }
+
+  async readFileAtRevision(
+    repoPath: string,
+    revision: string,
+    filePath: string,
+  ): Promise<GitFileAtRevision> {
+    return invokeCommand<GitFileAtRevision>('git_read_file_at_revision', {
+      repoPath,
+      revision,
+      filePath,
+    });
+  }
+
+  async diffPathAgainstRev(
+    repoPath: string,
+    rev: string,
+    path?: string | null,
+    includeUntracked?: boolean,
+  ): Promise<readonly ChangedFileEntry[]> {
+    return invokeCommand<ChangedFileEntry[]>('git_diff_path_against_rev', {
+      repoPath,
+      rev,
+      path: path || null,
+      includeUntracked: includeUntracked ?? false,
     });
   }
 

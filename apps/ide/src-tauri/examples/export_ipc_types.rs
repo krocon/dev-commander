@@ -120,6 +120,8 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     // 4. Git-Browser
     c.register::<dc_git::GitStatusSummary>();
     c.register::<dc_git::RollbackResult>();
+    c.register::<dc_git::FileAtRevisionResult>();
+    c.register::<dc_git::ChangedFileEntry>();
     c.register::<dc_git::CommitGraphRow>();
     c.register::<dc_git::BranchRef>();
     c.register::<dc_git::WorktreeInfo>();

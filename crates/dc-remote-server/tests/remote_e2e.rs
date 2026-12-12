@@ -824,6 +824,110 @@ async fn e2e_git_stage_directory_and_rollback_paths_on_remote_server() {
 }
 
 #[tokio::test]
+async fn e2e_git_read_file_at_revision_and_diff_path_against_rev_on_remote_server() {
+    let ws = TempDir::new().expect("ws");
+    let cfg = TempDir::new().expect("cfg");
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(ws.path())
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.email", "remote-e2e@example.com"]);
+    run_git(&["config", "user.name", "Remote E2E"]);
+    run_git(&["config", "commit.gpgsign", "false"]);
+    run_git(&["config", "core.autocrlf", "false"]);
+    std::fs::create_dir_all(ws.path().join("site")).expect("mkdir site");
+    std::fs::write(ws.path().join("site/index.html"), "<h1>main</h1>\n").expect("write index");
+    std::fs::write(ws.path().join("README.md"), "readme\n").expect("write readme");
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-m", "initial"]);
+    run_git(&["checkout", "-q", "-b", "feature"]);
+    std::fs::write(ws.path().join("site/index.html"), "<h1>feature</h1>\n").expect("feature index");
+    run_git(&["commit", "-am", "feature work"]);
+    run_git(&["checkout", "-q", "main"]);
+    let head_short = run_git(&["rev-parse", "--short", "HEAD"]);
+    std::fs::write(ws.path().join("site/index.html"), "<h1>dirty</h1>\n").expect("dirty index");
+    std::fs::write(ws.path().join("site/notes.txt"), "untracked\n").expect("untracked");
+    std::fs::write(ws.path().join("README.md"), "readme changed\n").expect("dirty readme");
+
+    let client = connect_local_server(ws.path(), cfg.path(), true).await;
+
+    // HEAD content is returned without touching the dirty working copy.
+    let head: Value = client
+        .request(
+            "git.read_file_at_revision",
+            json!({ "revision": "HEAD", "filePath": "site/index.html" }),
+        )
+        .await
+        .expect("git.read_file_at_revision");
+    assert_eq!(head["content"], json!("<h1>main</h1>\n"));
+    assert_eq!(head["isBinary"], json!(false));
+    assert_eq!(head["resolvedShortHash"], json!(head_short.trim()));
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("site/index.html")).expect("read dirty"),
+        "<h1>dirty</h1>\n"
+    );
+
+    let missing = client
+        .request::<Value>(
+            "git.read_file_at_revision",
+            json!({ "revision": "HEAD", "filePath": "site/notes.txt" }),
+        )
+        .await
+        .expect_err("untracked file is not part of HEAD");
+    assert_eq!(missing.code, DcErrorCode::NotFound);
+
+    // The folder diff against a branch stays inside the folder; untracked files are opt-in.
+    let tracked: Value = client
+        .request(
+            "git.diff_path_against_rev",
+            json!({ "rev": "feature", "path": "site" }),
+        )
+        .await
+        .expect("git.diff_path_against_rev tracked");
+    let tracked = tracked.as_array().expect("array");
+    assert_eq!(tracked.len(), 1);
+    assert_eq!(tracked[0]["path"], json!("site/index.html"));
+    assert_eq!(tracked[0]["status"], json!("modified"));
+
+    let with_untracked: Value = client
+        .request(
+            "git.diff_path_against_rev",
+            json!({ "rev": "feature", "path": "site", "includeUntracked": true }),
+        )
+        .await
+        .expect("git.diff_path_against_rev with untracked");
+    let paths: Vec<&str> = with_untracked
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|entry| entry["path"].as_str())
+        .collect();
+    assert_eq!(paths, vec!["site/index.html", "site/notes.txt"]);
+
+    let option = client
+        .request::<Value>(
+            "git.diff_path_against_rev",
+            json!({ "rev": "--output=/tmp/pwned", "path": "site" }),
+        )
+        .await
+        .expect_err("options must be rejected remotely");
+    assert_eq!(option.code, DcErrorCode::InvalidInput);
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
 async fn e2e_untrusted_workspace_blocks_write_exec_git_lsp_test_agent_acp() {
     let ws = TempDir::new().expect("ws");
     let cfg = TempDir::new().expect("cfg");
@@ -856,6 +960,14 @@ async fn e2e_untrusted_workspace_blocks_write_exec_git_lsp_test_agent_acp() {
         (
             "git.rollback_paths",
             json!({ "paths": ["readonly.txt"], "deleteUntracked": true }),
+        ),
+        (
+            "git.read_file_at_revision",
+            json!({ "revision": "HEAD", "filePath": "readonly.txt" }),
+        ),
+        (
+            "git.diff_path_against_rev",
+            json!({ "rev": "HEAD", "includeUntracked": true }),
         ),
         ("lsp.start_server", json!({ "kind": "typescript" })),
         (
