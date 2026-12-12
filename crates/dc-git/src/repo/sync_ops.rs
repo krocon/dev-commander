@@ -167,8 +167,8 @@ impl GitRepo {
         Ok(preview)
     }
 
-    /// Remote the menu links and the provider detection use: the upstream remote of the checked
-    /// out branch, then `origin`, then the first remote.
+    /// Remote the menu links and the provider detection try first: the upstream remote of the
+    /// checked out branch, then `origin`, then the first remote.
     fn preferred_remote<'a>(
         &self,
         remotes: &'a [(String, String)],
@@ -203,10 +203,16 @@ impl GitRepo {
             Some(name) => self.upstream_of(name)?,
             None => None,
         };
+        // The preferred remote first, then any other: the same choice the web links make.
         let hosting_provider = self
             .preferred_remote(&remotes, upstream.as_ref())
-            .and_then(|(_, url)| parse_remote_url(url).ok())
-            .and_then(|parsed| provider_for_host(&parsed.host));
+            .into_iter()
+            .chain(remotes.iter())
+            .find_map(|(_, url)| {
+                parse_remote_url(url)
+                    .ok()
+                    .and_then(|parsed| provider_for_host(&parsed.host))
+            });
         let status = self.run_git(&["status", "--porcelain=v1", "-unormal"])?;
         Ok(GitRepoContextSummary {
             is_git_repo: true,

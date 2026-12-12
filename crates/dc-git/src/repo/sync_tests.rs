@@ -329,6 +329,15 @@ fn context_summary_reports_counts_provider_and_local_changes() {
     write(&dir, "new.txt", "untracked\n");
     assert!(repo.context_summary().expect("summary").has_local_changes);
 
+    // A remote without hosting (a local path) as upstream: the provider of another remote.
+    git_in(&dir, &["remote", "add", "local", "/srv/git/repo.git"]);
+    git_in(&dir, &["config", "branch.main.remote", "local"]);
+    git_in(&dir, &["config", "branch.main.merge", "refs/heads/main"]);
+    assert_eq!(
+        repo.context_summary().expect("summary").hosting_provider,
+        Some(PullRequestProvider::GitHub)
+    );
+
     // The upstream remote of the checked out branch wins over `origin`.
     git_in(&dir, &["config", "branch.main.remote", "upstream"]);
     git_in(&dir, &["config", "branch.main.merge", "refs/heads/main"]);

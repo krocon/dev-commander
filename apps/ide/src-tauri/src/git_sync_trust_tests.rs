@@ -130,8 +130,8 @@ async fn sync_commands_answer_for_a_trusted_repository() {
     assert!(summary.is_git_repo);
     assert_eq!(summary.stash_count, 1);
     assert_eq!(summary.remote_count, 2);
-    // The upstream remote (`origin`, a local path) has no provider: nothing is guessed.
-    assert_eq!(summary.hosting_provider, None);
+    // The upstream remote (`origin`) is a local path; the provider comes from `github`.
+    assert_eq!(summary.hosting_provider, Some(PullRequestProvider::GitHub));
     assert!(summary.has_local_changes);
 
     let link = git_build_remote_web_url(
