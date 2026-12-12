@@ -11,7 +11,7 @@ This directory contains ready-to-submit package manager manifests synchronized t
 
 ## Release Publication Steps
 
-1. Tag and publish a GitHub Release (`v1.1.0`) via `.github/workflows/release.yml`.
+1. Tag and publish a GitHub Release (`v1.2.0`) via `.github/workflows/release.yml`.
 2. Download `SHA256SUMS.txt` from the GitHub Release assets.
 3. Replace the placeholder SHA-256 values in the manifests above with the exact checksums from `SHA256SUMS.txt`.
 4. Submit updated manifests to `homebrew-cask`, `microsoft/winget-pkgs`, Flathub, and/or AUR.

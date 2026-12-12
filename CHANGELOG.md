@@ -2,6 +2,19 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
+## [1.2.0] - 2026-12-12
+
+Feature and stability release on top of `v1.1.0`: real Git actions from the context menus, a round of Windows fixes, a more robust editor and a smaller start bundle.
+
+### Highlights
+
+- **Git context menus (Prompt 031):** Git Add, scoped Commit, Show Diff, inline Blame and Rollback from the Explorer, editor tab and editor context menus, all built by one shared menu builder in `ui-kit`. New `git_stage_paths`, `git_unstage_paths` and `git_rollback_paths` IPC commands stage, unstage and roll back several files and folders at once; rollback deletes untracked files only on request. The Explorer aggregates Git status onto folders, and the Git Browser commit view and rollback dialog accept a path scope.
+- **Git correctness:** Path operations use literal pathspecs with a repository-root check and a folder guard, attached projects are kept apart, the Git status of one project root no longer shows on another root's rows, and `--follow` is requested only for single-file history.
+- **Windows:** Terminals and ACP waits no longer hang (ConPTY process exit detection and startup cursor query), paths are canonicalized without the verbatim prefix, LSP diagnostics arrive regardless of drive-letter case, `edit_file` applies to CRLF files when the model sends LF, and the MCP server closes rejected requests in order so clients still read the 414/431 response.
+- **Editor:** One Enter no longer inserts two newlines after a stall, typed text and late changes survive the sync of open files with the disk, a late default root file no longer takes the active tab from an opened file, and typing stays off the full document for inline completion, next-edit, trigger characters and viewport structure.
+- **Start bundle:** 63 kB less in the IDE initial bundle; the command palette, inline edit zone, next edit banner, accessibility help dialog, the Tauri webview API and the browser terminal fallback now load on demand.
+- **Agents, extensions & tests:** Every event of a finished ACP turn is relayed, test runners contributed by extensions stay registered when the language packs re-sync, and the real Tauri Desktop E2E suite runs in CI on Windows and Linux with condition-based waits instead of fixed delays.
+
 ## [1.1.0] - 2026-12-10
 
 Major feature & quality release completing the full **Agent Workbench & Core Quality Roadmap (Waves A-D, Prompts 009-030)** on top of `v1.0.0`.

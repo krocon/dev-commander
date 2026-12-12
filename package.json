@@ -1,6 +1,6 @@
 {
   "name": "dev-commander-mono",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Dev Commander - Cross-platform IDE (Tauri 2, Angular 22 zoneless, GuiExpert Table, Super-Editor) & standalone developer tools monorepo",
   "license": "MIT",
   "author": "Marc Kronberg",

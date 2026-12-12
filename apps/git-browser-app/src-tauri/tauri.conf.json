@@ -1,7 +1,7 @@
 {
   "$schema": "../../../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Git-Browser",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "identifier": "io.github.krocon.devcommander.gitbrowser",
   "build": {
     "frontendDist": "../dist/git-browser-app/browser",

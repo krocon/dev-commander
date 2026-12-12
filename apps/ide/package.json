@@ -1,6 +1,6 @@
 {
   "name": "@dev-commander/ide",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Dev Commander flagship IDE frontend (Angular 22 zoneless, GuiExpert Table, Tauri 2)",
   "license": "MIT",
   "private": true,

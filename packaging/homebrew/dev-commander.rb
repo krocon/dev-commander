@@ -1,5 +1,5 @@
 cask "dev-commander" do
-  version "1.1.0"
+  version "1.2.0"
   sha256 :no_check # Update from GitHub Release SHA256SUMS.txt on tagged release publication
 
   url "https://github.com/krocon/dev-commander/releases/download/v#{version}/Dev.Commander_#{version}_universal.dmg",

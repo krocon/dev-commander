@@ -40,7 +40,7 @@ export type CreateGistApiResult = CreateGistResult;
 
 const BROWSER_FALLBACK_INFO: AppInfo = {
   name: 'Dev Commander',
-  version: '1.1.0',
+  version: '1.2.0',
   os: 'browser',
   arch: 'web',
   tauriVersion: 'web-preview',
