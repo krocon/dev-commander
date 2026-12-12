@@ -75,7 +75,15 @@ interface DirectoryDiffGridRow {
       width="920px"
       (closed)="closed.emit()"
     >
-      <div class="dc-gpk-body" role="group" tabindex="-1" (keydown)="grid.onKeydown($event)">
+      <!-- No search field here: the list itself takes the initial focus, so the keys work. -->
+      <div
+        class="dc-gpk-body"
+        role="group"
+        tabindex="-1"
+        data-autofocus="true"
+        [attr.aria-label]="i18n.t('git.directoryDiff.gridAria', { dir: dirLabel() })"
+        (keydown)="grid.onKeydown($event)"
+      >
         <p class="dc-gpk-target" data-testid="git-directory-diff-target">
           <dc-icon name="folder" [size]="14" tone="accent" />
           <span>{{

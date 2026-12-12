@@ -45,7 +45,7 @@ interface RevisionGridRow {
     <dc-modal-dialog
       [open]="open()"
       [title]="i18n.t('git.revisionPicker.title')"
-      width="780px"
+      width="800px"
       (closed)="closed.emit()"
     >
       <div class="dc-gpk-body" role="group" tabindex="-1" (keydown)="grid.onKeydown($event)">
@@ -218,10 +218,13 @@ export class GitRevisionPickerDialogComponent {
     this.loading.set(true);
     this.errorMessage.set(null);
     try {
+      // The history of the checked-out branch, like `Show History`; without a branch Git would
+      // list the commits of every branch.
       const rows = await this.backend.fileHistory(
         repoPath,
         relPath || '.',
         GIT_REVISION_PICKER_LIMIT,
+        { branch: 'HEAD' },
       );
       if (seq === this.loadSeq) {
         this.commits.set(rows);

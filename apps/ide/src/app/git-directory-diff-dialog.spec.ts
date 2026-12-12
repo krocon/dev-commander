@@ -175,6 +175,9 @@ describe('Prompt 032 - GitDirectoryDiffDialogComponent', () => {
     badge.render(cell, 0, 0, 'body', fixture.componentInstance.tableModel().getBodyModel(), 'M');
     expect(cell.querySelector('.dc-gpk-badge')?.textContent).toBe('M');
 
+    // The list has the keyboard right away (there is no search field to focus instead).
+    expect(document.activeElement).toBe(host(fixture).querySelector('.dc-gpk-body'));
+
     // Nothing is loaded before a file was chosen.
     expect(backend.getFileRevisionsDiff).not.toHaveBeenCalled();
     expect(host(fixture).querySelector('dc-file-compare')).toBeNull();

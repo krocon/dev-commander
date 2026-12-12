@@ -231,7 +231,9 @@ describe('Prompt 032 - Compare with Revision...', () => {
     });
     const dialog = ide.host.querySelector('dc-git-revision-picker-dialog dialog');
     expect(dialog?.hasAttribute('open')).toBe(true);
-    expect(ide.git.fileHistory).toHaveBeenCalledWith(ide.root, 'README.md', 200);
+    expect(ide.git.fileHistory).toHaveBeenCalledWith(ide.root, 'README.md', 200, {
+      branch: 'HEAD',
+    });
     expect(ide.host.querySelector('dc-git-revision-picker-dialog dc-data-grid')).not.toBeNull();
   });
 
@@ -280,7 +282,7 @@ describe('Prompt 032 - Compare with Revision...', () => {
       { path: 'apps/ide/src/main.ts', status: 'modified', additions: 2, deletions: 1 },
     ];
     await ide.explorerAction('gitCompareWithRevision', 'apps');
-    expect(ide.git.fileHistory).toHaveBeenCalledWith(ide.root, 'apps', 200);
+    expect(ide.git.fileHistory).toHaveBeenCalledWith(ide.root, 'apps', 200, { branch: 'HEAD' });
 
     ide.app.wb.gitActions.onCompareResult({
       kind: 'ref',
@@ -341,7 +343,7 @@ describe('Prompt 032 - Compare with Revision...', () => {
     expect(request?.kind).toBe('revision');
     expect(request?.relPath).toBe('');
     expect(request && 'isDir' in request && request.isDir).toBe(true);
-    expect(ide.git.fileHistory).toHaveBeenCalledWith(ide.root, '.', 200);
+    expect(ide.git.fileHistory).toHaveBeenCalledWith(ide.root, '.', 200, { branch: 'HEAD' });
   });
 
   it('explains itself outside a Git repository and opens no dialog', async () => {

@@ -124,6 +124,8 @@ export class GitPickerGrid<T> {
     effect(() => {
       const api = this.api();
       const index = this.selectedIndex();
+      // Reading the rows themselves (not only their count) re-applies the selection whenever
+      // the list was replaced, even by one of the same length.
       if (!api || this.rows().length === 0) {
         return;
       }
@@ -277,8 +279,13 @@ export const GIT_PICKER_STYLES = `
     background: var(--dc-bg-surface);
   }
 
-  .dc-gpk-grid:focus-within {
+  .dc-gpk-grid:focus-within,
+  .dc-gpk-body:focus-visible > .dc-gpk-grid {
     box-shadow: var(--dc-focus-ring);
+  }
+
+  .dc-gpk-body:focus {
+    outline: none;
   }
 
   .dc-gpk-state {

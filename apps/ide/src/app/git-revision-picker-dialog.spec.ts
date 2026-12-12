@@ -32,6 +32,7 @@ type FileHistory = (
   repoPath: string,
   filePath: string,
   limit?: number,
+  options?: { readonly branch?: string },
 ) => Promise<readonly CommitGraphRow[]>;
 
 describe('Prompt 032 - GitRevisionPickerDialogComponent', () => {
@@ -109,7 +110,7 @@ describe('Prompt 032 - GitRevisionPickerDialogComponent', () => {
     const { fixture, history } = await open();
 
     expect(history).toHaveBeenCalledTimes(1);
-    expect(history).toHaveBeenCalledWith('/repo', 'site/index.html', 200);
+    expect(history).toHaveBeenCalledWith('/repo', 'site/index.html', 200, { branch: 'HEAD' });
     expect(host(fixture).querySelector('dialog')?.hasAttribute('open')).toBe(true);
     expect(host(fixture).querySelector('.dc-modal-title')?.textContent?.trim()).toBe(
       'Compare with Revision',
@@ -144,7 +145,7 @@ describe('Prompt 032 - GitRevisionPickerDialogComponent', () => {
 
   it('asks for the history of the repository root with "."', async () => {
     const { history } = await open(undefined, { relPath: '', isDir: true, targetLabel: 'repo' });
-    expect(history).toHaveBeenCalledWith('/repo', '.', 200);
+    expect(history).toHaveBeenCalledWith('/repo', '.', 200, { branch: 'HEAD' });
   });
 
   it('shows a loading indicator until the history arrived', async () => {
