@@ -287,11 +287,16 @@ pub async fn git_stash_push(
     repo_path: String,
     message: Option<String>,
     include_untracked: Option<bool>,
+    keep_index: Option<bool>,
 ) -> DcResult<()> {
     let path = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&path)?;
-        GitRepo::new(path).stash_push(message.as_deref(), include_untracked.unwrap_or(false))
+        GitRepo::new(path).stash_push_with_options(
+            message.as_deref(),
+            include_untracked.unwrap_or(false),
+            keep_index.unwrap_or(false),
+        )
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?

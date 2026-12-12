@@ -30,6 +30,9 @@ mod extension_trust_tests;
 mod git_commands;
 #[cfg(test)]
 mod git_revision_trust_tests;
+mod git_sync_commands;
+#[cfg(test)]
+mod git_sync_trust_tests;
 mod indexer_arch_commands;
 mod language_pack_commands;
 mod lsp_commands;
@@ -467,6 +470,10 @@ pub fn run() {
             git_commands::git_rollback_paths,
             git_commands::git_read_file_at_revision,
             git_commands::git_diff_path_against_rev,
+            git_sync_commands::git_push_preview,
+            git_sync_commands::git_repo_context_summary,
+            git_sync_commands::git_build_remote_web_url,
+            git_sync_commands::git_stash_show_patch,
             git_commands::git_apply_patch,
             git_commands::git_stash_apply,
             git_commands::git_stash_drop,

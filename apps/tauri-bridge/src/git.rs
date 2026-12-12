@@ -828,21 +828,6 @@ pub async fn git_remove_worktree(
 }
 
 #[tauri::command]
-pub async fn git_stash_push(
-    repo_path: String,
-    message: Option<String>,
-    include_untracked: Option<bool>,
-) -> DcResult<()> {
-    let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || {
-        require_trusted_workspace(&path)?;
-        GitRepo::new(path).stash_push(message.as_deref(), include_untracked.unwrap_or(false))
-    })
-    .await
-    .map_err(join_err)?
-}
-
-#[tauri::command]
 pub async fn git_stash_list(repo_path: String) -> DcResult<Vec<StashEntry>> {
     let path = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {

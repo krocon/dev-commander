@@ -333,6 +333,10 @@ export const IDE_IPC_COMMANDS = [
   'git_rollback_paths',
   'git_read_file_at_revision',
   'git_diff_path_against_rev',
+  'git_push_preview',
+  'git_repo_context_summary',
+  'git_build_remote_web_url',
+  'git_stash_show_patch',
   'git_apply_patch',
   'git_stash_apply',
   'git_stash_drop',
@@ -3348,6 +3352,19 @@ export interface GitPrDescriptionResult {
   model: string;
 }
 
+export interface GitRepoContextSummary {
+  isGitRepo: boolean;
+  branch?: string | null;
+  headShortHash?: string | null;
+  stashCount: number;
+  remoteCount: number;
+  /**
+   * Hosting provider of the preferred remote (upstream, `origin`, first remote).
+   */
+  hostingProvider?: PullRequestProvider | null;
+  hasLocalChanges: boolean;
+}
+
 export interface GitStatusSummary {
   branch?: string | null;
   headHash?: string | null;
@@ -5619,6 +5636,38 @@ export interface ProviderCredentialStatus {
 
 export type PullRequestProvider = 'gitHub' | 'gitLab';
 
+export interface PushPreview {
+  /**
+   * Checked out local branch; `None` for a detached or unborn `HEAD`.
+   */
+  branch?: string | null;
+  detached: boolean;
+  /**
+   * Remote the push goes to; `None` when the repository has no remote.
+   */
+  remote?: string | null;
+  /**
+   * Branch on the remote the push updates.
+   */
+  remoteBranch?: string | null;
+  /**
+   * The local branch has a configured upstream (`branch.<name>.remote` / `.merge`).
+   */
+  hasUpstream: boolean;
+  /**
+   * `refs/remotes/<remote>/<remote_branch>` exists locally.
+   */
+  remoteBranchExists: boolean;
+  /**
+   * Outgoing commits, newest first.
+   */
+  commits: CommitEntry[];
+  /**
+   * More outgoing commits exist than were requested.
+   */
+  truncated: boolean;
+}
+
 export interface QueryResult {
   columns: string[];
   rows: SqlCellValue[][];
@@ -5821,6 +5870,31 @@ export type RemoteTargetSpec =
       serverBinary?: string | null;
       extraArgs: string[];
     };
+
+export interface RemoteWebLink {
+  /**
+   * Link to the repository, folder or file (with line anchor).
+   */
+  url: string;
+  /**
+   * `https://<host>/<owner>/<repo>`.
+   */
+  repoUrl: string;
+  provider: PullRequestProvider;
+  /**
+   * Name of the remote the link was built from.
+   */
+  remote: string;
+  /**
+   * Branch name or full commit hash used in the link.
+   */
+  gitRef: string;
+  refIsCommit: boolean;
+  /**
+   * Branch of the checked out branch's upstream on that remote, if any.
+   */
+  upstreamBranch?: string | null;
+}
 
 export interface ReplacePreviewItem {
   filePath: string;

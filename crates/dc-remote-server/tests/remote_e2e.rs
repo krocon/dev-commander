@@ -948,6 +948,90 @@ async fn e2e_git_read_file_at_revision_and_diff_path_against_rev_on_remote_serve
 }
 
 #[tokio::test]
+async fn e2e_git_push_preview_context_summary_and_web_url_on_remote_server() {
+    let ws = TempDir::new().expect("ws");
+    let cfg = TempDir::new().expect("cfg");
+    let bare = TempDir::new().expect("bare");
+    let git_at = |dir: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git_at(bare.path(), &["init", "-q", "--bare"]);
+    let root = ws.path();
+    git_at(root, &["init", "-q", "-b", "main"]);
+    git_at(root, &["config", "user.email", "remote-e2e@example.com"]);
+    git_at(root, &["config", "user.name", "Remote E2E"]);
+    git_at(root, &["config", "commit.gpgsign", "false"]);
+    git_at(root, &["config", "core.autocrlf", "false"]);
+    std::fs::write(root.join("a.txt"), "a\n").expect("write");
+    git_at(root, &["add", "-A"]);
+    git_at(root, &["commit", "-q", "-m", "initial"]);
+    git_at(
+        root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            bare.path().to_str().expect("utf8"),
+        ],
+    );
+    git_at(root, &["push", "-q", "-u", "origin", "main"]);
+    git_at(
+        root,
+        &["remote", "add", "lab", "git@gitlab.com:org/sub/repo.git"],
+    );
+    std::fs::write(root.join("b.txt"), "b\n").expect("write");
+    git_at(root, &["add", "-A"]);
+    git_at(root, &["commit", "-q", "-m", "feat: outgoing"]);
+    let head = git_at(root, &["rev-parse", "HEAD"]);
+
+    let client = connect_local_server(root, cfg.path(), true).await;
+    let preview: Value = client
+        .request("git.push_preview", json!({}))
+        .await
+        .expect("git.push_preview");
+    assert_eq!(preview["remote"], json!("origin"));
+    assert_eq!(preview["hasUpstream"], json!(true));
+    assert_eq!(preview["commits"][0]["subject"], json!("feat: outgoing"));
+    assert_eq!(preview["commits"].as_array().map(Vec::len), Some(1));
+
+    let summary: Value = client
+        .request("git.repo_context_summary", json!({}))
+        .await
+        .expect("git.repo_context_summary");
+    assert_eq!(summary["isGitRepo"], json!(true));
+    assert_eq!(summary["remoteCount"], json!(2));
+    assert_eq!(summary["stashCount"], json!(0));
+
+    let link: Value = client
+        .request(
+            "git.build_remote_web_url",
+            json!({ "relPath": "b.txt", "isDir": false, "startLine": 1, "preferCommitSha": true }),
+        )
+        .await
+        .expect("git.build_remote_web_url");
+    assert_eq!(
+        link["url"],
+        json!(format!(
+            "https://gitlab.com/org/sub/repo/-/blob/{head}/b.txt#L1"
+        ))
+    );
+    assert_eq!(link["provider"], json!("gitLab"));
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
 async fn e2e_untrusted_workspace_blocks_write_exec_git_lsp_test_agent_acp() {
     let ws = TempDir::new().expect("ws");
     let cfg = TempDir::new().expect("cfg");
@@ -988,6 +1072,12 @@ async fn e2e_untrusted_workspace_blocks_write_exec_git_lsp_test_agent_acp() {
         (
             "git.diff_path_against_rev",
             json!({ "rev": "HEAD", "includeUntracked": true }),
+        ),
+        ("git.push_preview", json!({})),
+        ("git.repo_context_summary", json!({})),
+        (
+            "git.build_remote_web_url",
+            json!({ "relPath": "readonly.txt", "isDir": false }),
         ),
         ("lsp.start_server", json!({ "kind": "typescript" })),
         (

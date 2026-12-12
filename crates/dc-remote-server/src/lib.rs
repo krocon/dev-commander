@@ -11,6 +11,7 @@ pub mod handlers_debug_test;
 pub mod handlers_dev_tools;
 pub mod handlers_editor;
 pub mod handlers_fs_editor;
+pub mod handlers_git_sync;
 pub mod handlers_tcp_tunnel;
 pub mod state;
 
@@ -42,6 +43,9 @@ pub async fn dispatch_request(
     }
     if let Some(val) = handlers_dev_tools::dispatch_dev_tools(state, method, params.clone()).await?
     {
+        return Ok(val);
+    }
+    if let Some(val) = handlers_git_sync::dispatch_git_sync(state, method, params.clone()).await? {
         return Ok(val);
     }
     if let Some(val) =

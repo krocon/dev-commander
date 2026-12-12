@@ -18,6 +18,9 @@ pub mod git_paths;
 /// Read-only Git commands for other revisions (file content, path diff).
 #[cfg(feature = "git")]
 pub mod git_revisions;
+/// Push preview, stash options and preview, repository facts and hosting web links.
+#[cfg(feature = "git")]
+pub mod git_sync;
 #[cfg(feature = "shell")]
 pub mod shell;
 
