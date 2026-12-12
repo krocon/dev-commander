@@ -26,6 +26,7 @@ import { CommandPaletteComponent } from '@dev-commander/ui-kit/command-palette';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 import { WorkbenchActionModalsComponent } from './workbench-action-modals.component';
 import { WorkbenchGitCompareDialogsComponent } from './workbench-git-compare-dialogs.component';
+import { WorkbenchGitSyncDialogsComponent } from './workbench-git-sync-dialogs.component';
 import { WorkbenchRemoteDialogsComponent } from './workbench-remote-dialogs.component';
 import { WorkbenchTransientOverlaysComponent } from './workbench-transient-overlays.component';
 import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.component';
@@ -53,6 +54,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     UpdateReleaseDialogComponent,
     WorkbenchActionModalsComponent,
     WorkbenchGitCompareDialogsComponent,
+    WorkbenchGitSyncDialogsComponent,
     WorkbenchRemoteDialogsComponent,
     WorkbenchTransientOverlaysComponent,
     WorkspaceEditPreviewModalComponent,
@@ -271,6 +273,12 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     @if (wb.gitActions.compareRequest() !== null) {
       @defer (when wb.gitActions.compareRequest() !== null) {
         <dc-workbench-git-compare-dialogs />
+      }
+    }
+
+    @if (wb.gitActions.syncRequest() !== null) {
+      @defer (when wb.gitActions.syncRequest() !== null) {
+        <dc-workbench-git-sync-dialogs />
       }
     }
 

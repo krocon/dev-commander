@@ -33,22 +33,10 @@ export class WorkbenchGitService {
   registerActions(catalog: ActionCatalogService): void {
     // --- Git ---
     catalog.registerHandler('git.commit', () => this.openGitSection('commit'));
-    catalog.registerHandler('git.push', () => {
-      void this.runQuickGitRemoteOp('push');
-    });
-    catalog.registerHandler('git.updateProject', () => {
-      void this.runQuickGitRemoteOp('pullRebase');
-    });
-    catalog.registerHandler('git.pull', () => {
-      void this.runQuickGitRemoteOp('pull');
-    });
-    catalog.registerHandler('git.fetch', () => {
-      void this.runQuickGitRemoteOp('fetch');
-    });
+    // Push, Pull, Fetch, Update Project, Rebase, Stash and Unstash: WorkbenchGitContextActionsService.
     catalog.registerHandler('git.merge', () =>
       this.openGitSection('log', false, (git) => git.openMergeDialog()),
     );
-    catalog.registerHandler('git.rebase', () => this.openGitSection('rebase'));
     catalog.registerHandler('git.branches', () =>
       this.openGitSection('log', false, (git) => git.focusBranchesPane()),
     );
@@ -66,7 +54,6 @@ export class WorkbenchGitService {
     catalog.registerHandler('git.showLog', () => this.openGitSection('log'));
     catalog.registerHandler('git.createPatch', () => this.openGitSection('changelists'));
     catalog.registerHandler('git.applyPatch', () => this.openGitSection('changelists'));
-    catalog.registerHandler('git.stash', () => this.openGitSection('stash'));
     catalog.registerHandler('git.fileHistory', () => {
       this.openGitFileHistoryTab(this.wb.computed.activeFileDisplayPath());
     });
@@ -176,6 +163,7 @@ export class WorkbenchGitService {
         return;
       }
       this.applyGitStatusSummary(root, status);
+      void this.refreshRepoFacts(root);
       if (this.wb.explorerService.openProjects().length > 1) {
         this.wb.gitActions.refreshAttachedRoots(root);
       }
@@ -184,10 +172,35 @@ export class WorkbenchGitService {
       // folder that is no repository at all loses its working tree.
       if (/not a git repository/i.test(err instanceof Error ? err.message : String(err))) {
         this.wb.explorerService.clearWorkingTree(root);
+        this.wb.explorerService.setRepoFacts(root, null);
         this.wb.explorerService.setGitStatuses(new Map());
       }
     } finally {
       this.wb.runtime.gitStatusRefreshInFlight = false;
+    }
+  }
+
+  /**
+   * Stash count, remotes and hosting provider of a root for the `Git >` menu. A failure keeps
+   * the last known facts (the menu reads them synchronously from the explorer cache).
+   */
+  async refreshRepoFacts(root: string): Promise<void> {
+    try {
+      const summary = await this.wb.gitBackend.repoContextSummary(root);
+      const provider = summary.hostingProvider;
+      this.wb.explorerService.setRepoFacts(
+        root,
+        summary.isGitRepo
+          ? {
+              stashCount: summary.stashCount,
+              remoteCount: summary.remoteCount,
+              hostingProvider:
+                provider === 'gitHub' ? 'github' : provider === 'gitLab' ? 'gitlab' : null,
+            }
+          : null,
+      );
+    } catch {
+      // Keep the last known facts on transient failures.
     }
   }
 
@@ -698,44 +711,5 @@ export class WorkbenchGitService {
     this.wb.compareRightContent.set(pair.rightContent);
     this.wb.compareModeOverride.set('sideBySide');
     this.wb.hasCustomCompare.set(true);
-  }
-
-  async runQuickGitRemoteOp(op: 'fetch' | 'pull' | 'pullRebase' | 'push'): Promise<void> {
-    const root = this.wb.computed.activeProjectRoot();
-    if (!root) {
-      return;
-    }
-    try {
-      if (op === 'fetch') {
-        const out = this.wb.gitBackend.fetch ? await this.wb.gitBackend.fetch(root) : '';
-        this.wb.toastService.show('Git Fetch completed', {
-          detail: out || 'Fetched remotes and pruned stale refs',
-          severity: 'success',
-        });
-      } else if (op === 'pull' || op === 'pullRebase') {
-        const out = this.wb.gitBackend.pull
-          ? await this.wb.gitBackend.pull(root, { rebase: op === 'pullRebase' })
-          : '';
-        this.wb.toastService.show(
-          op === 'pullRebase' ? 'Git Pull --rebase completed' : 'Git Pull completed',
-          {
-            detail: out || 'Working tree up to date',
-            severity: 'success',
-          },
-        );
-      } else {
-        const out = await this.wb.gitBackend.push(root);
-        this.wb.toastService.show('Git Push completed', {
-          detail: out || 'Pushed commits to remote',
-          severity: 'success',
-        });
-      }
-      await this.wb.project.refreshProjectContext(root);
-    } catch (err: unknown) {
-      this.wb.toastService.show(`Git ${op} failed`, {
-        detail: err instanceof Error ? err.message : String(err),
-        severity: 'error',
-      });
-    }
   }
 }

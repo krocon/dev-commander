@@ -1,4 +1,4 @@
-import type { GitRollbackCompletedEvent } from '@dev-commander/git-browser';
+import type { GitRollbackCompletedEvent, GitSyncCompletedEvent } from '@dev-commander/git-browser';
 import type { GitStatusSummary } from '@dev-commander/git-browser/backend';
 import {
   GitPathContext,
@@ -6,14 +6,20 @@ import {
   sameFsPath,
 } from '@dev-commander/ide-workbench/tokens';
 import { EditorTabActionEvent, detectLanguageFromPath } from '@dev-commander/super-editor/core';
-import { I18nService } from '@dev-commander/ui-kit';
+import {
+  GIT_CONTEXT_MENU_SYNC_COMMANDS,
+  GitContextMenuSyncCommand,
+  I18nService,
+} from '@dev-commander/ui-kit';
 import { WritableSignal } from '@angular/core';
 import type {
   GitActionTarget,
   GitCompareRequest,
   GitCompareResult,
   GitRollbackRequest,
+  GitSyncDialogRequest,
 } from './workbench-git-context-actions.service';
+import type { GitLineRange, GitSyncActionOps } from './workbench-git-sync-actions.ops';
 import { WorkbenchHost } from './workbench-host.token';
 import { basenameOf, resolvePath, toRelativeRepoPath } from './workbench-helpers';
 
@@ -44,7 +50,72 @@ export class GitContextActionOps {
     private readonly i18n: I18nService,
     private readonly rollbackRequest: WritableSignal<GitRollbackRequest | null>,
     private readonly compareRequest: WritableSignal<GitCompareRequest | null>,
+    private readonly syncRequest: WritableSignal<GitSyncDialogRequest | null>,
   ) {}
+
+  private syncOps: Promise<GitSyncActionOps> | null = null;
+
+  /** Handlers of the groups 3 to 7, loaded on their first use (a chunk of their own). */
+  private sync(): Promise<GitSyncActionOps> {
+    this.syncOps ??= import('./workbench-git-sync-actions.ops').then(
+      (m) => new m.GitSyncActionOps(this.wb, this.i18n, this.syncRequest),
+    );
+    const loaded = this.syncOps;
+    loaded.catch(() => {
+      if (this.syncOps === loaded) {
+        this.syncOps = null;
+      }
+    });
+    return loaded;
+  }
+
+  /** Runs a command of the groups 3 to 7 for a file, folder or project root. */
+  async gitCommand(
+    command: string | undefined,
+    target: GitActionTarget,
+    lines?: GitLineRange,
+  ): Promise<void> {
+    if (!GIT_CONTEXT_MENU_SYNC_COMMANDS.includes(command as GitContextMenuSyncCommand)) {
+      this.wb.lastRunMessage.set('Unsupported Git action');
+      return;
+    }
+    const root = this.repoRootOf(target.path);
+    const context = this.wb.explorerService.gitContextFor(target.path);
+    const ops = await this.sync();
+    await ops.run(
+      command as GitContextMenuSyncCommand,
+      {
+        root,
+        rel: context.relativePath || (toRelativeRepoPath(target.path, root) ?? ''),
+        isDir: target.isDir || context.isRepoRoot,
+        path: target.path,
+        isGitRepo: context.isGitRepo,
+      },
+      lines,
+    );
+  }
+
+  /** A command of the groups 3 to 7 from the keymap, the main menu or the command palette. */
+  gitCommandCurrent(command: GitContextMenuSyncCommand): Promise<void> {
+    const target = this.currentTarget() ?? this.rootTarget();
+    const activePath = this.wb.computed.activeFileDisplayPath();
+    const isActiveFile = !target.isDir && !!activePath && sameFsPath(activePath, target.path);
+    const range = isActiveFile ? this.wb.editorRef()?.getActiveSelectionLineRange() : null;
+    return this.gitCommand(command, target, range ?? undefined);
+  }
+
+  /** `Update Project` (pull with rebase) for the active project. */
+  async updateProject(): Promise<void> {
+    await (await this.sync()).updateProject(this.wb.computed.activeProjectRoot());
+  }
+
+  /** Toast and refresh after a sync dialog finished. */
+  async onSyncCompleted(
+    request: GitSyncDialogRequest | null,
+    ev: GitSyncCompletedEvent,
+  ): Promise<void> {
+    await (await this.sync()).onSyncCompleted(request, ev);
+  }
 
   /**
    * Attached projects other than the active one get their own working tree in the explorer
@@ -59,9 +130,11 @@ export class GitContextActionOps {
       try {
         const status = await this.wb.gitBackend.getStatus(root);
         this.wb.explorerService.setWorkingTreeFiles(root, status.files);
+        void this.wb.git.refreshRepoFacts(root);
       } catch (err: unknown) {
         if (/not a git repository/i.test(err instanceof Error ? err.message : String(err))) {
           this.wb.explorerService.clearWorkingTree(root);
+          this.wb.explorerService.setRepoFacts(root, null);
         }
       }
     }
@@ -134,6 +207,8 @@ export class GitContextActionOps {
         return this.showCurrentRevision(target);
       case 'gitBlame':
         return this.annotateFile(target);
+      case 'gitCommand':
+        return this.gitCommand(event.payload, target);
       case 'gitRemoveFromGitignore':
         this.wb.actions.onEditorTabAction({
           action: 'removeFromIgnoreFile',
@@ -176,6 +251,14 @@ export class GitContextActionOps {
         return this.requestCompare('branchTag', target);
       case 'gitShowCurrentRevision':
         return this.showCurrentRevision(target);
+      case 'gitCommand':
+        return this.gitCommand(
+          ev.payload,
+          target,
+          ev.selectionStartLine && ev.selectionEndLine
+            ? { startLine: ev.selectionStartLine, endLine: ev.selectionEndLine }
+            : undefined,
+        );
       case 'gitAnnotateBlame':
         // The editor already switched its own inline blame (`showInlineBlameChange`).
         this.wb.lastRunMessage.set(`Git blame: ${ev.title}`);

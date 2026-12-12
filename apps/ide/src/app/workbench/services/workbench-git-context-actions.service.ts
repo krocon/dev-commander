@@ -1,8 +1,16 @@
-import type { GitRollbackCompletedEvent, GitRollbackScopeKind } from '@dev-commander/git-browser';
+import type {
+  GitRollbackCompletedEvent,
+  GitRollbackScopeKind,
+  GitSyncCompletedEvent,
+} from '@dev-commander/git-browser';
 import type { GitFileDiffPair, WorkingTreeFile } from '@dev-commander/git-browser/backend';
 import { ProjectExplorerActionEvent } from '@dev-commander/ide-workbench/tokens';
 import { EditorGitContext, EditorTabActionEvent } from '@dev-commander/super-editor/core';
-import { ActionCatalogService, I18nService } from '@dev-commander/ui-kit';
+import {
+  ActionCatalogService,
+  GitContextMenuSyncCommand,
+  I18nService,
+} from '@dev-commander/ui-kit';
 import { Injectable, inject, signal } from '@angular/core';
 import type { GitContextActionOps } from './workbench-git-context-actions.ops';
 import { WorkbenchHost } from './workbench-host.token';
@@ -47,6 +55,24 @@ export type GitCompareRequest =
       readonly refLabel: string;
     };
 
+/** The open Push, Pull, Rebase, Stash or Unstash dialog (`null` while none is open). */
+export interface GitSyncDialogRequest {
+  readonly kind: 'push' | 'pull' | 'rebase' | 'stash' | 'unstash';
+  readonly repoPath: string;
+}
+
+/** Keymap and main-menu actions of the `Git >` groups 3 to 7 with their menu command. */
+const SYNC_ACTIONS: readonly (readonly [string, GitContextMenuSyncCommand])[] = [
+  ['git.push', 'push'],
+  ['git.pull', 'pull'],
+  ['git.fetch', 'fetch'],
+  ['git.rebase', 'rebase'],
+  ['git.stash', 'stash'],
+  ['git.unstash', 'unstash'],
+  ['git.openOnHosting', 'openOnHosting'],
+  ['git.copyHostingLink', 'copyHostingLink'],
+];
+
 /** What a Git compare dialog reported: a picked revision/ref or a file of the directory diff. */
 export type GitCompareResult =
   | { readonly kind: 'ref'; readonly refName: string; readonly refLabel: string }
@@ -66,6 +92,7 @@ export class WorkbenchGitContextActionsService {
 
   readonly rollbackRequest = signal<GitRollbackRequest | null>(null);
   readonly compareRequest = signal<GitCompareRequest | null>(null);
+  readonly syncRequest = signal<GitSyncDialogRequest | null>(null);
 
   attach(host: WorkbenchHost): void {
     this.wb = host;
@@ -85,6 +112,10 @@ export class WorkbenchGitContextActionsService {
     catalog.registerHandler('git.showCurrentRevision', () =>
       this.run((ops) => ops.showCurrentRevisionCurrent()),
     );
+    for (const [id, command] of SYNC_ACTIONS) {
+      catalog.registerHandler(id, () => this.run((ops) => ops.gitCommandCurrent(command)));
+    }
+    catalog.registerHandler('git.updateProject', () => this.run((ops) => ops.updateProject()));
   }
 
   /** Git facts for the Super-Editor `Git >` menus (stable reference, bound as an input). */
@@ -101,6 +132,10 @@ export class WorkbenchGitContextActionsService {
       hasStagedChanges: context.hasStagedChanges,
       hasUnstagedChanges: context.hasUnstagedChanges,
       hasUntrackedChanges: context.hasUntrackedChanges,
+      stashCount: context.repo.stashCount,
+      remoteCount: context.repo.remoteCount,
+      repoHasLocalChanges: context.repo.hasLocalChanges,
+      hostingProvider: context.repo.hostingProvider,
     };
   };
 
@@ -137,6 +172,18 @@ export class WorkbenchGitContextActionsService {
     this.run((ops) => ops.onCompareResult(request, result));
   }
 
+  /**
+   * Called by a sync dialog after Git finished. Every dialog but Unstash after `Drop` closes
+   * before the result is handled.
+   */
+  onSyncCompleted(ev: GitSyncCompletedEvent): void {
+    const request = this.syncRequest();
+    if (ev.kind !== 'drop') {
+      this.syncRequest.set(null);
+    }
+    this.run((ops) => ops.onSyncCompleted(request, ev));
+  }
+
   /** Refreshes the working trees of attached projects other than the active one. */
   refreshAttachedRoots(activeRoot: string): void {
     this.run((ops) => ops.refreshAttachedRoots(activeRoot));
@@ -154,7 +201,13 @@ export class WorkbenchGitContextActionsService {
   private run(work: (ops: GitContextActionOps) => Promise<void> | void): void {
     this.ops ??= import('./workbench-git-context-actions.ops').then(
       (m) =>
-        new m.GitContextActionOps(this.wb, this.i18n, this.rollbackRequest, this.compareRequest),
+        new m.GitContextActionOps(
+          this.wb,
+          this.i18n,
+          this.rollbackRequest,
+          this.compareRequest,
+          this.syncRequest,
+        ),
     );
     const loaded = this.ops;
     const done = loaded.then(work).catch((err: unknown) => {

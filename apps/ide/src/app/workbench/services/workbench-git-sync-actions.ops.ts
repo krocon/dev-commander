@@ -1,0 +1,290 @@
+import type { GitRemoteWebLink } from '@dev-commander/git-browser/backend';
+import { runOnWorkingCopy } from '@dev-commander/git-browser';
+import type { GitSyncCompletedEvent } from '@dev-commander/git-browser';
+import { sameFsPath } from '@dev-commander/ide-workbench/tokens';
+import { GitContextMenuSyncCommand, I18nService } from '@dev-commander/ui-kit';
+import { WritableSignal } from '@angular/core';
+import type { GitSyncDialogRequest } from './workbench-git-context-actions.service';
+import { WorkbenchGitWorkingCopy } from './workbench-git-working-copy';
+import { WorkbenchHost } from './workbench-host.token';
+import { basenameOf } from './workbench-helpers';
+
+/** A path a sync command was started for, already resolved to its repository. */
+export interface GitSyncTarget {
+  /** Project root the repository commands run in. */
+  readonly root: string;
+  /** Path relative to `root`; empty for the root itself. */
+  readonly rel: string;
+  readonly isDir: boolean;
+  /** Absolute path of the file or folder. */
+  readonly path: string;
+  readonly isGitRepo: boolean;
+}
+
+/** 1-based line range of an editor selection (hosting links). */
+export interface GitLineRange {
+  readonly startLine: number;
+  readonly endLine: number;
+}
+
+/** Actions behind the existing Git tool window flows, keyed by menu command. */
+const DELEGATED_ACTIONS: Partial<Record<GitContextMenuSyncCommand, string>> = {
+  merge: 'git.merge',
+  branches: 'git.branches',
+  newBranch: 'git.newBranch',
+  newTag: 'git.newTag',
+  resetHead: 'git.resetHead',
+  manageRemotes: 'git.manageRemotes',
+};
+
+const DIALOG_KINDS: Partial<Record<GitContextMenuSyncCommand, GitSyncDialogRequest['kind']>> = {
+  push: 'push',
+  pull: 'pull',
+  rebase: 'rebase',
+  stash: 'stash',
+  unstash: 'unstash',
+};
+
+const TOAST_KEYS: Readonly<Record<GitSyncCompletedEvent['kind'], string>> = {
+  push: 'git.toast.pushed',
+  pull: 'git.toast.pulled',
+  rebase: 'git.toast.rebased',
+  stash: 'git.toast.stashed',
+  apply: 'git.toast.stashApplied',
+  pop: 'git.toast.stashPopped',
+  drop: 'git.toast.stashDropped',
+};
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** `owner/repo/compare/<branch>` (GitHub) or the new merge request page (GitLab). */
+export function pullRequestUrl(link: GitRemoteWebLink, branch: string): string {
+  if (link.provider === 'gitLab') {
+    return `${link.repoUrl}/-/merge_requests/new?merge_request%5Bsource_branch%5D=${encodeURIComponent(branch)}`;
+  }
+  const path = branch
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  return `${link.repoUrl}/compare/${path}?expand=1`;
+}
+
+/**
+ * Handlers of the `Git >` groups 3 to 7 (Push, Pull, Fetch, Merge, Rebase, branches, Stash,
+ * Unstash, GitHub/GitLab, remotes, Clone) and of their keymap actions. Loaded on first use by
+ * `GitContextActionOps`, so none of it is part of the start bundle.
+ */
+export class GitSyncActionOps {
+  readonly workingCopy: WorkbenchGitWorkingCopy;
+
+  constructor(
+    private readonly wb: WorkbenchHost,
+    private readonly i18n: I18nService,
+    private readonly syncRequest: WritableSignal<GitSyncDialogRequest | null>,
+  ) {
+    this.workingCopy = new WorkbenchGitWorkingCopy(wb, i18n);
+  }
+
+  run(
+    command: GitContextMenuSyncCommand,
+    target: GitSyncTarget,
+    lines?: GitLineRange,
+  ): Promise<void> | void {
+    if (command === 'clone') {
+      return void this.wb.actionCatalog.execute('git.clone');
+    }
+    if (command === 'createGist') {
+      return this.createGist(target);
+    }
+    if (!target.isGitRepo) {
+      this.wb.toastService.show(this.i18n.t('git.toast.notARepo'), { severity: 'info' });
+      return;
+    }
+    const dialog = DIALOG_KINDS[command];
+    if (dialog) {
+      this.syncRequest.set({ kind: dialog, repoPath: target.root });
+      return;
+    }
+    const delegated = DELEGATED_ACTIONS[command];
+    if (delegated) {
+      // These flows live in the Git tool window, which shows the active project.
+      if (this.requireActiveProject(target.root)) {
+        void this.wb.actionCatalog.execute(delegated);
+      }
+      return;
+    }
+    switch (command) {
+      case 'fetch':
+        return this.fetch(target.root);
+      case 'openOnHosting':
+        return this.openOnHosting(target, lines);
+      case 'copyHostingLink':
+        return this.copyHostingLink(target, lines);
+      case 'createPullRequest':
+        return this.createPullRequest(target);
+      case 'viewPullRequests':
+        if (this.requireActiveProject(target.root)) {
+          this.wb.git.openGitSection('prs');
+        }
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** A sync dialog finished: toast with Git's output, then status and menu facts. */
+  async onSyncCompleted(request: GitSyncDialogRequest | null, ev: GitSyncCompletedEvent) {
+    this.wb.toastService.show(this.i18n.t(TOAST_KEYS[ev.kind], { target: ev.target }), {
+      detail: ev.output || undefined,
+      severity: 'success',
+    });
+    this.wb.lastRunMessage.set(this.i18n.t(TOAST_KEYS[ev.kind], { target: ev.target }));
+    if (request) {
+      await this.workingCopy.refreshRepository(request.repoPath);
+    }
+  }
+
+  /** `Git > Fetch`: all remotes with `--prune`; no dialog, like WebStorm. */
+  async fetch(root: string): Promise<void> {
+    try {
+      const out = (await this.wb.gitBackend.fetch?.(root, undefined, true)) ?? '';
+      this.wb.toastService.show(this.i18n.t('git.toast.fetched'), {
+        detail: out || undefined,
+        severity: 'success',
+      });
+    } catch (err: unknown) {
+      this.wb.toastService.show(this.i18n.t('git.toast.fetchFailed'), {
+        detail: errorText(err),
+        severity: 'error',
+      });
+    }
+    await this.workingCopy.refreshRepository(root);
+  }
+
+  /** `Update Project`: `git pull --rebase` without a dialog, with the working-copy protection. */
+  async updateProject(root: string): Promise<void> {
+    const pull = this.wb.gitBackend.pull?.bind(this.wb.gitBackend);
+    if (!root || !pull) {
+      return;
+    }
+    try {
+      const out = await runOnWorkingCopy(this.workingCopy, root, () =>
+        pull(root, { rebase: true }),
+      );
+      this.wb.toastService.show(this.i18n.t('git.toast.updated'), {
+        detail: out || undefined,
+        severity: 'success',
+      });
+    } catch (err: unknown) {
+      const conflicts = (await this.wb.gitBackend.getStatus(root).catch(() => null))?.hasConflicts;
+      this.wb.toastService.show(
+        this.i18n.t(conflicts ? 'git.toast.updateConflicts' : 'git.toast.updateFailed'),
+        { detail: errorText(err), severity: 'error' },
+      );
+      if (conflicts) {
+        this.wb.git.openGitSection('commit');
+      }
+    }
+  }
+
+  private buildLink(target: GitSyncTarget, preferCommitSha: boolean, lines?: GitLineRange) {
+    return this.wb.gitBackend.buildRemoteWebUrl(target.root, {
+      relPath: target.rel || null,
+      isDir: target.isDir,
+      startLine: target.isDir ? null : (lines?.startLine ?? null),
+      endLine: target.isDir ? null : (lines?.endLine ?? null),
+      preferCommitSha,
+    });
+  }
+
+  private linkFailed(err: unknown): void {
+    this.wb.toastService.show(this.i18n.t('git.toast.linkFailed'), {
+      detail: errorText(err),
+      severity: 'error',
+    });
+  }
+
+  async openOnHosting(target: GitSyncTarget, lines?: GitLineRange): Promise<void> {
+    let link: GitRemoteWebLink;
+    try {
+      link = await this.buildLink(target, false, lines);
+    } catch (err: unknown) {
+      return this.linkFailed(err);
+    }
+    await this.wb.openExternalUrl(link.url);
+  }
+
+  async copyHostingLink(target: GitSyncTarget, lines?: GitLineRange): Promise<void> {
+    let link: GitRemoteWebLink;
+    try {
+      link = await this.buildLink(target, true, lines);
+    } catch (err: unknown) {
+      return this.linkFailed(err);
+    }
+    try {
+      if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+        throw new Error(this.i18n.t('git.toast.clipboardUnavailable'));
+      }
+      await navigator.clipboard.writeText(link.url);
+      this.wb.toastService.show(this.i18n.t('git.toast.linkCopied'), {
+        detail: link.url,
+        severity: 'success',
+      });
+      this.wb.lastRunMessage.set(`Copied ${link.url}`);
+    } catch (err: unknown) {
+      // Never a silent success: the link is shown so it can still be copied by hand.
+      this.wb.toastService.show(this.i18n.t('git.toast.copyFailed', { reason: errorText(err) }), {
+        detail: link.url,
+        severity: 'error',
+      });
+    }
+  }
+
+  async createPullRequest(target: GitSyncTarget): Promise<void> {
+    let link: GitRemoteWebLink;
+    try {
+      link = await this.buildLink({ ...target, rel: '', isDir: true }, false);
+    } catch (err: unknown) {
+      return this.linkFailed(err);
+    }
+    if (!link.upstreamBranch) {
+      this.wb.toastService.show(this.i18n.t('git.toast.pushBranchFirst'), { severity: 'info' });
+      return;
+    }
+    await this.wb.openExternalUrl(pullRequestUrl(link, link.upstreamBranch));
+  }
+
+  /** Opens the existing Create Gist dialog with the file's (editor or disk) content. */
+  async createGist(target: GitSyncTarget): Promise<void> {
+    if (target.isDir) {
+      return;
+    }
+    const name = basenameOf(target.path);
+    const active = this.wb.activeEditorBuffer();
+    if (active?.path && sameFsPath(active.path, target.path)) {
+      this.wb.git.openCreateGistModal(name, this.wb.activeBufferText());
+      return;
+    }
+    try {
+      this.wb.git.openCreateGistModal(name, await this.wb.backend.readTextFile(target.path));
+    } catch (err: unknown) {
+      this.wb.toastService.show(this.i18n.t('git.toast.gistReadFailed', { name }), {
+        detail: errorText(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  private requireActiveProject(root: string): boolean {
+    if (root === this.wb.computed.activeProjectRoot()) {
+      return true;
+    }
+    this.wb.toastService.show(this.i18n.t('git.toast.otherProject', { name: basenameOf(root) }), {
+      severity: 'info',
+    });
+    return false;
+  }
+}
