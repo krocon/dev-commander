@@ -10,6 +10,42 @@ pub const MAX_REVISION_TEXT_BYTES: usize = 16 * 1024 * 1024;
 /// A NUL byte within this many leading bytes marks a blob as binary.
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 
+fn is_binary_content(bytes: &[u8]) -> bool {
+    bytes.iter().take(BINARY_SNIFF_BYTES).any(|b| *b == 0)
+}
+
+fn too_large(rel: &str, byte_len: usize, place: &str) -> DcError {
+    DcError::new(
+        DcErrorCode::InvalidInput,
+        format!(
+            "{rel} is {byte_len} bytes {place}; files larger than 16 MB are not loaded as text"
+        ),
+    )
+}
+
+/// Text of one side of a comparison; binary content is refused instead of shown as lossy text.
+fn text_for_compare(rel: &str, bytes: Vec<u8>) -> DcResult<String> {
+    if is_binary_content(&bytes) {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("{rel} is a binary file and cannot be compared as text"),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Normalizes the path of one file below the handle's root; the root itself is refused.
+fn normalize_file_path(path: &str) -> DcResult<String> {
+    let rel = normalize_single_path(path)?;
+    if rel == "." {
+        return Err(DcError::new(
+            DcErrorCode::InvalidPath,
+            "path must name a file, not the repository root",
+        ));
+    }
+    Ok(rel)
+}
+
 /// Normalizes one path below the repository handle's root. `.` addresses the root itself.
 fn normalize_single_path(path: &str) -> DcResult<String> {
     validate_path_arg(path)?;
@@ -43,39 +79,17 @@ impl GitRepo {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
     }
 
-    /// Reads `path` as it is stored in `revision` (`HEAD`, a branch, a tag or a commit hash)
-    /// without touching the working tree or the index.
+    /// Loads the blob `rev:./rel` (relative to this handle's root). `None` when the path does
+    /// not exist in `rev`; a folder or a blob above [`MAX_REVISION_TEXT_BYTES`] is an error.
     ///
-    /// - A missing file or an unknown revision yields [`DcErrorCode::NotFound`].
-    /// - Binary content (a NUL byte within the first 8 KiB) is reported through `is_binary` with
-    ///   empty `content`.
-    /// - Blobs above [`MAX_REVISION_TEXT_BYTES`] are refused before they are loaded.
-    pub fn read_file_at_revision(
-        &self,
-        revision: &str,
-        path: &str,
-    ) -> DcResult<FileAtRevisionResult> {
-        let rev = revision.trim();
-        validate_ref_arg(rev)?;
-        let rel = normalize_single_path(path)?;
-        if rel == "." {
-            return Err(DcError::new(
-                DcErrorCode::InvalidPath,
-                "path must name a file, not the repository root",
-            ));
-        }
-        let resolved_short_hash = self.resolve_commit_short_hash(rev)?;
-
-        // `./` makes Git resolve the path against the working directory of this handle. Without
-        // it `<rev>:<path>` is relative to the repository top level, which is a different file
-        // whenever the handle was opened for a folder below the top level.
+    /// `./` makes Git resolve the path against the working directory of this handle. Without it
+    /// `<rev>:<path>` is relative to the repository top level, which is a different file
+    /// whenever the handle was opened for a folder below the top level.
+    fn revision_blob(&self, rev: &str, rel: &str) -> DcResult<Option<Vec<u8>>> {
         let rev_path = format!("./{rel}");
         let object = format!("{rev}:{rev_path}");
         let Some(kind) = self.cat_file_info("-t", &object)? else {
-            return Err(DcError::new(
-                DcErrorCode::NotFound,
-                format!("{rel} does not exist in {rev}"),
-            ));
+            return Ok(None);
         };
         if kind != "blob" {
             return Err(DcError::new(
@@ -93,17 +107,35 @@ impl GitRepo {
                 )
             })?;
         if byte_len > MAX_REVISION_TEXT_BYTES {
-            return Err(DcError::new(
-                DcErrorCode::InvalidInput,
-                format!(
-                    "{rel} is {byte_len} bytes in {rev}; revisions larger than 16 MB are not \
-                     loaded as text"
-                ),
-            ));
+            return Err(too_large(rel, byte_len, &format!("in {rev}")));
         }
+        self.file_bytes_at_revision(rev, &rev_path).map(Some)
+    }
 
-        let bytes = self.file_bytes_at_revision(rev, &rev_path)?;
-        let is_binary = bytes.iter().take(BINARY_SNIFF_BYTES).any(|b| *b == 0);
+    /// Reads `path` as it is stored in `revision` (`HEAD`, a branch, a tag or a commit hash)
+    /// without touching the working tree or the index.
+    ///
+    /// - A missing file or an unknown revision yields [`DcErrorCode::NotFound`].
+    /// - Binary content (a NUL byte within the first 8 KiB) is reported through `is_binary` with
+    ///   empty `content`.
+    /// - Blobs above [`MAX_REVISION_TEXT_BYTES`] are refused before they are loaded.
+    pub fn read_file_at_revision(
+        &self,
+        revision: &str,
+        path: &str,
+    ) -> DcResult<FileAtRevisionResult> {
+        let rev = revision.trim();
+        validate_ref_arg(rev)?;
+        let rel = normalize_file_path(path)?;
+        let resolved_short_hash = self.resolve_commit_short_hash(rev)?;
+        let Some(bytes) = self.revision_blob(rev, &rel)? else {
+            return Err(DcError::new(
+                DcErrorCode::NotFound,
+                format!("{rel} does not exist in {rev}"),
+            ));
+        };
+        let byte_len = bytes.len();
+        let is_binary = is_binary_content(&bytes);
         let content = if is_binary {
             String::new()
         } else {
@@ -117,6 +149,46 @@ impl GitRepo {
             is_binary,
             byte_len,
         })
+    }
+
+    /// Reads both sides of "compare `path` with `rev`": the file as stored in `rev` (left) and
+    /// the file in the working tree (right), both relative to this handle's root.
+    ///
+    /// - A side that does not exist (file missing in `rev`, file deleted locally) is empty.
+    /// - An unknown revision yields [`DcErrorCode::NotFound`] instead of an empty side.
+    /// - Binary content or a side above [`MAX_REVISION_TEXT_BYTES`] yields
+    ///   [`DcErrorCode::InvalidInput`] instead of lossy text.
+    pub fn compare_revision_with_local(&self, path: &str, rev: &str) -> DcResult<(String, String)> {
+        let rev = rev.trim();
+        validate_ref_arg(rev)?;
+        let rel = normalize_file_path(path)?;
+        self.resolve_commit_short_hash(rev)?;
+        let left = match self.revision_blob(rev, &rel)? {
+            Some(bytes) => text_for_compare(&rel, bytes)?,
+            None => String::new(),
+        };
+
+        let local = resolve_confined_relative_path(&self.root, Path::new(&rel))?;
+        let right = match std::fs::metadata(&local) {
+            Ok(meta) if meta.is_file() => {
+                let byte_len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+                if byte_len > MAX_REVISION_TEXT_BYTES {
+                    return Err(too_large(&rel, byte_len, "in the working tree"));
+                }
+                let bytes = std::fs::read(&local).map_err(|e| DcError::from_io(e, &local))?;
+                text_for_compare(&rel, bytes)?
+            }
+            Ok(_) => {
+                return Err(DcError::with_path(
+                    DcErrorCode::InvalidPath,
+                    format!("{rel} is not a file in the working tree"),
+                    &local,
+                ));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => return Err(DcError::from_io(err, &local)),
+        };
+        Ok((left, right))
     }
 
     /// Lists the files below `path` that differ between `rev` and the working tree (`None`, an

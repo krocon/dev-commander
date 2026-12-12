@@ -958,7 +958,7 @@ pub async fn git_file_diff_pair(
             let short: String = hash.chars().take(8).collect();
             if compare_with_local.unwrap_or(false) {
                 let (left_content, right_content) =
-                    repo.compare_file_revisions(&file_path, &hash, None)?;
+                    repo.compare_revision_with_local(&file_path, &hash)?;
                 return Ok(GitFileDiffPairDto {
                     path: file_path.clone(),
                     left_label: format!("{short} {file_path}"),

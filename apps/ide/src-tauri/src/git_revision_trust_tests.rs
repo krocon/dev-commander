@@ -1,7 +1,7 @@
 //! Restricted Mode and real-repository tests for the Prompt 032 Git IPC commands
 //! (`git_read_file_at_revision`, `git_diff_path_against_rev`).
 
-use crate::commands::BackendState;
+use crate::commands::{BackendState, git_file_diff_pair};
 use crate::git_commands::{git_diff_path_against_rev, git_read_file_at_revision};
 use crate::trust::TestTrustDirGuard;
 use dc_core::{DcErrorCode, trust_folder};
@@ -111,4 +111,49 @@ async fn revision_commands_read_a_trusted_repository() {
     let paths: Vec<&str> = all.iter().map(|entry| entry.path.as_str()).collect();
     assert_eq!(paths, vec!["site/index.html", "site/new.txt"]);
     assert_eq!(all[1].status, FileStatusKind::Untracked);
+}
+
+/// Review round 1 (W1): the project is a folder below the repository top level and a file of the
+/// same name exists at the top level. The comparison must show the project's file on the left.
+#[tokio::test]
+async fn compare_with_local_reads_the_revision_relative_to_a_project_below_the_toplevel() {
+    let trust_dir = TempDir::new().expect("trust_dir");
+    let _guard = TestTrustDirGuard::new(trust_dir.path());
+    let _backend = local_backend();
+    let repo_dir = TempDir::new().expect("repo");
+    init_repo(repo_dir.path());
+    std::fs::write(repo_dir.path().join("index.html"), "<h1>top level</h1>\n").expect("top");
+    run_git(repo_dir.path(), &["add", "-A"]);
+    run_git(
+        repo_dir.path(),
+        &["commit", "-m", "top level file of the same name"],
+    );
+    let project = repo_dir.path().join("site");
+    trust_folder(trust_dir.path(), &project).expect("trust project folder");
+    std::fs::write(project.join("index.html"), "<h1>local</h1>\n").expect("edit");
+    let project_str = project.to_string_lossy().into_owned();
+
+    let pair = git_file_diff_pair(
+        project_str.clone(),
+        "index.html".to_string(),
+        Some("HEAD".to_string()),
+        None,
+        Some(true),
+    )
+    .await
+    .expect("compare with local");
+    assert_eq!(pair.left_content, "<h1>v1</h1>\n");
+    assert_eq!(pair.right_content, "<h1>local</h1>\n");
+
+    // An unknown revision is reported, not shown as an empty left side.
+    let unknown = git_file_diff_pair(
+        project_str,
+        "index.html".to_string(),
+        Some("no-such-branch".to_string()),
+        None,
+        Some(true),
+    )
+    .await
+    .expect_err("unknown revision must fail");
+    assert_eq!(unknown.code, DcErrorCode::NotFound);
 }

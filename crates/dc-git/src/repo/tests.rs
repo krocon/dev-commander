@@ -1132,3 +1132,117 @@ fn diff_path_against_rev_reports_paths_relative_to_a_root_below_the_toplevel() {
         .expect("read below toplevel");
     assert_eq!(index.content, "<h1>feature</h1>\n<p>new</p>\n");
 }
+
+// --- Prompt 032, review round 1: both sides of "compare with revision / branch" ---------------
+
+#[test]
+fn compare_revision_with_local_resolves_both_sides_below_a_project_subfolder() {
+    let (dir, repo) = init_repo_with_commit();
+    repo.run_git(&["branch", "-M", "main"]).expect("rename");
+    // The same file name at the top level and inside the project folder `src/`.
+    write_file(dir.path(), "math.ts", "top level v1\n");
+    write_file(dir.path(), "src/math.ts", "src v1\n");
+    let first = commit_all(&repo, "two files named math.ts");
+    repo.run_git(&["checkout", "-q", "-b", "feature"])
+        .expect("feature");
+    write_file(dir.path(), "math.ts", "top level on feature\n");
+    write_file(dir.path(), "src/math.ts", "src on feature\n");
+    commit_all(&repo, "feature work");
+    repo.run_git(&["checkout", "-q", "main"]).expect("main");
+    write_file(dir.path(), "src/math.ts", "src local edit\n");
+
+    // The IDE opened `<repo>/src` as the project: paths are relative to that folder.
+    let project = GitRepo::new(dir.path().join("src"));
+    let (left, right) = project
+        .compare_revision_with_local("math.ts", "feature")
+        .expect("compare with branch");
+    assert_eq!(left, "src on feature\n");
+    assert_eq!(right, "src local edit\n");
+
+    let (left, right) = project
+        .compare_revision_with_local("math.ts", &first)
+        .expect("compare with first commit");
+    assert_eq!(left, "src v1\n");
+    assert_eq!(right, "src local edit\n");
+
+    // Opened at the top level the same call addresses the top-level file.
+    let (left, right) = repo
+        .compare_revision_with_local("math.ts", "feature")
+        .expect("top level compare");
+    assert_eq!(left, "top level on feature\n");
+    assert_eq!(right, "top level v1\n");
+}
+
+#[test]
+fn compare_revision_with_local_keeps_missing_sides_empty_but_reports_real_errors() {
+    let (dir, repo) = init_repo_with_feature_branch();
+
+    // The file does not exist in the ref: empty left side, no error.
+    write_file(dir.path(), "site/local-only.txt", "only local\n");
+    let (left, right) = repo
+        .compare_revision_with_local("site/local-only.txt", "feature")
+        .expect("file missing in ref");
+    assert_eq!((left.as_str(), right.as_str()), ("", "only local\n"));
+
+    // The file exists in the ref but not locally: empty right side.
+    let (left, right) = repo
+        .compare_revision_with_local("site/feature.txt", "feature")
+        .expect("file missing locally");
+    assert_eq!((left.as_str(), right.as_str()), ("only on feature\n", ""));
+
+    // A revision that does not exist is an error, not an empty left side.
+    let unknown = repo
+        .compare_revision_with_local("site/index.html", "no-such-branch")
+        .unwrap_err();
+    assert_eq!(unknown.code, DcErrorCode::NotFound);
+    let option = repo
+        .compare_revision_with_local("site/index.html", "--output=/tmp/pwned")
+        .unwrap_err();
+    assert_eq!(option.code, DcErrorCode::InvalidInput);
+    for path in ["../outside.txt", "/etc/passwd", "."] {
+        let err = repo
+            .compare_revision_with_local(path, "feature")
+            .unwrap_err();
+        assert_eq!(err.code, DcErrorCode::InvalidPath, "path {path:?}");
+    }
+    let folder = repo
+        .compare_revision_with_local("site", "feature")
+        .unwrap_err();
+    assert_eq!(folder.code, DcErrorCode::InvalidPath);
+}
+
+#[test]
+fn compare_revision_with_local_refuses_binary_and_oversized_sides() {
+    let (dir, repo) = init_repo_with_commit();
+    std::fs::write(dir.path().join("logo.bin"), [0x89, b'P', 0x00, 0x01]).expect("binary");
+    write_file(dir.path(), "notes.txt", "text in HEAD\n");
+    write_file(dir.path(), "big.txt", "small in HEAD\n");
+    commit_all(&repo, "binary and text");
+
+    // Binary in the revision.
+    let stored = repo
+        .compare_revision_with_local("logo.bin", "HEAD")
+        .unwrap_err();
+    assert_eq!(stored.code, DcErrorCode::InvalidInput);
+    assert!(stored.message.contains("binary"), "{}", stored.message);
+
+    // Text in the revision, binary in the working tree.
+    std::fs::write(dir.path().join("notes.txt"), [b'a', 0x00, b'b']).expect("local binary");
+    let local = repo
+        .compare_revision_with_local("notes.txt", "HEAD")
+        .unwrap_err();
+    assert_eq!(local.code, DcErrorCode::InvalidInput);
+    assert!(local.message.contains("binary"), "{}", local.message);
+
+    // A working-tree file above the limit is refused before it is read into a string.
+    std::fs::write(
+        dir.path().join("big.txt"),
+        vec![b'a'; MAX_REVISION_TEXT_BYTES + 1],
+    )
+    .expect("big local file");
+    let big = repo
+        .compare_revision_with_local("big.txt", "HEAD")
+        .unwrap_err();
+    assert_eq!(big.code, DcErrorCode::InvalidInput);
+    assert!(big.message.contains("16 MB"), "{}", big.message);
+}

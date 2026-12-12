@@ -310,7 +310,7 @@ async fn handle_git_file_diff_pair(
         {
             let short: String = hash.chars().take(8).collect();
             if compare_with_local {
-                let (l, r) = repo.compare_file_revisions(&file_path, &hash, None)?;
+                let (l, r) = repo.compare_revision_with_local(&file_path, &hash)?;
                 (
                     format!("{short} {file_path}"),
                     format!("{file_path} (Current)"),

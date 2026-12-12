@@ -915,6 +915,26 @@ async fn e2e_git_read_file_at_revision_and_diff_path_against_rev_on_remote_serve
         .collect();
     assert_eq!(paths, vec!["site/index.html", "site/notes.txt"]);
 
+    // Comparing a file with a branch reads both sides; an unknown revision is an error instead
+    // of an empty left side.
+    let pair: Value = client
+        .request(
+            "git.file_diff_pair",
+            json!({ "filePath": "site/index.html", "commitHash": "feature", "compareWithLocal": true }),
+        )
+        .await
+        .expect("git.file_diff_pair compare with local");
+    assert_eq!(pair["leftContent"], json!("<h1>feature</h1>\n"));
+    assert_eq!(pair["rightContent"], json!("<h1>dirty</h1>\n"));
+    let unknown = client
+        .request::<Value>(
+            "git.file_diff_pair",
+            json!({ "filePath": "site/index.html", "commitHash": "no-such-branch", "compareWithLocal": true }),
+        )
+        .await
+        .expect_err("unknown revision must be reported remotely");
+    assert_eq!(unknown.code, DcErrorCode::NotFound);
+
     let option = client
         .request::<Value>(
             "git.diff_path_against_rev",
