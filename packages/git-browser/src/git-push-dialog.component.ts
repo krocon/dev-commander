@@ -1,4 +1,13 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
 import { DcIconComponent, I18nService, ModalDialogComponent } from '@dev-commander/ui-kit';
 import { GIT_BACKEND_API, GitPushPreview, RemoteInfo } from './git-backend.api';
 import { GitSyncCompletedEvent, errorText } from './git-sync-dialogs.models';
@@ -205,7 +214,9 @@ export class GitPushDialogComponent {
   constructor() {
     effect(() => {
       if (this.open()) {
-        void this.load();
+        // Untracked: the signals `load` reads must not re-run it (that would reset the
+        // user's choices whenever the preview changes).
+        untracked(() => void this.load());
       }
     });
   }

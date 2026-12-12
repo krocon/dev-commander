@@ -1,0 +1,387 @@
+import { TestBed } from '@angular/core/testing';
+import {
+  GIT_BACKEND_API,
+  GitBackendApi,
+  GitRemoteWebLink,
+  GitRemoteWebUrlRequest,
+  GitRepoContextSummary,
+  GitStatusSummary,
+  WorkingTreeFile,
+} from '@dev-commander/git-browser/backend';
+import { ProjectExplorerService } from '@dev-commander/ide-workbench';
+import {
+  EDITOR_BACKEND_API,
+  InMemoryEditorBackend,
+  buildEditorGitSubmenu,
+} from '@dev-commander/super-editor';
+import { ActionCatalogService, I18nService } from '@dev-commander/ui-kit';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { App } from './app';
+import { IdeBackendApi } from './core/backend/ide-backend.api';
+import { pullRequestUrl } from './workbench/services/workbench-git-sync-actions.ops';
+import { WorkbenchGitWorkingCopy } from './workbench/services/workbench-git-working-copy';
+
+const MODIFIED_README: WorkingTreeFile = {
+  path: 'README.md',
+  status: 'modified',
+  staged: false,
+  unstaged: true,
+};
+
+function statusOf(files: readonly WorkingTreeFile[], hasConflicts = false): GitStatusSummary {
+  return {
+    branch: 'main',
+    headHash: 'abc1234',
+    detached: false,
+    ahead: 1,
+    behind: 0,
+    hasConflicts,
+    files: [...files],
+  };
+}
+
+const HEAD = '0123456789abcdef0123456789abcdef01234567';
+
+/** Boots the real IDE shell with a Git backend double that answers the Prompt 033 calls. */
+async function bootIde() {
+  const state = {
+    summary: {
+      isGitRepo: true,
+      branch: 'main',
+      headShortHash: 'abc1234',
+      stashCount: 2,
+      remoteCount: 1,
+      hostingProvider: 'gitHub',
+      hasLocalChanges: true,
+    } as GitRepoContextSummary,
+    upstreamBranch: 'main' as string | null,
+    conflicts: false,
+  };
+  const git = {
+    getStatus: vi.fn(async () => statusOf([MODIFIED_README], state.conflicts)),
+    listRemotes: vi.fn(async () => []),
+    gutterDiffHunks: vi.fn(async () => []),
+    blameFile: vi.fn(async () => []),
+    repoContextSummary: vi.fn(async () => state.summary),
+    fetch: vi.fn(async () => 'From github.com:octo/hello\n * branch main -> FETCH_HEAD'),
+    pull: vi.fn(async () => 'Already up to date.'),
+    buildRemoteWebUrl: vi.fn(
+      async (_repo: string, request: GitRemoteWebUrlRequest): Promise<GitRemoteWebLink> => {
+        const ref = request.preferCommitSha || !state.upstreamBranch ? HEAD : state.upstreamBranch;
+        const lines = request.startLine ? `#L${request.startLine}-L${request.endLine}` : '';
+        const kind = request.isDir ? 'tree' : 'blob';
+        return {
+          url: `https://github.com/octo/hello/${kind}/${ref}/${request.relPath ?? ''}${lines}`,
+          repoUrl: 'https://github.com/octo/hello',
+          provider: 'gitHub',
+          remote: 'origin',
+          gitRef: ref,
+          refIsCommit: ref === HEAD,
+          upstreamBranch: state.upstreamBranch,
+        };
+      },
+    ),
+  } satisfies Partial<GitBackendApi>;
+  TestBed.configureTestingModule({
+    imports: [App],
+    providers: [
+      IdeBackendApi,
+      { provide: EDITOR_BACKEND_API, useValue: new InMemoryEditorBackend() },
+      { provide: GIT_BACKEND_API, useValue: git },
+    ],
+  });
+  const fixture = TestBed.createComponent(App);
+  const app = fixture.componentInstance;
+  const backend = TestBed.inject(IdeBackendApi);
+  vi.spyOn(backend, 'watchWorkspaceFiles').mockResolvedValue();
+  const opened = vi.spyOn(backend, 'openExternalUrl').mockResolvedValue();
+  fixture.detectChanges();
+  await app.wb.editorRef()?.ready;
+  const explorer = TestBed.inject(ProjectExplorerService);
+  await explorer.initialize();
+  const root = app.wb.activeProjectRoot();
+  const settle = async () => {
+    await app.wb.gitActions.idle();
+    for (let i = 0; i < 4; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      fixture.detectChanges();
+      await fixture.whenStable();
+    }
+  };
+  await app.wb.git.refreshGitStatusesOnly(root);
+  await settle();
+  const node = (relativePath: string) => {
+    const found = explorer.visibleRows().find((r) => r.node.relativePath === relativePath);
+    if (!found) {
+      throw new Error(`explorer node ${relativePath} missing`);
+    }
+    return found.node;
+  };
+  const projectId = explorer.openProjects()[0].id;
+  const gitCommand = async (command: string, relativePath = 'README.md') => {
+    app.wb.onExplorerAction({
+      kind: 'gitCommand',
+      projectId,
+      node: node(relativePath),
+      payload: command,
+    });
+    await settle();
+  };
+  const toasts = vi.spyOn(app.wb.toastService, 'show');
+  const executed = vi.spyOn(TestBed.inject(ActionCatalogService), 'execute');
+  return {
+    fixture,
+    app,
+    explorer,
+    git,
+    state,
+    root,
+    settle,
+    node,
+    gitCommand,
+    toasts,
+    opened,
+    executed,
+  };
+}
+
+describe('Prompt 033 - IDE Git sync, stash and hosting actions', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it('caches the repository facts with the status so the menu needs no IPC', async () => {
+    const ide = await bootIde();
+    expect(ide.git.repoContextSummary).toHaveBeenCalledWith(ide.root);
+    expect(ide.explorer.gitContextFor(`${ide.root}/README.md`).repo).toEqual({
+      stashCount: 2,
+      remoteCount: 1,
+      hostingProvider: 'github',
+      hasLocalChanges: true,
+    });
+    // The editor menus read the same cached facts through the host resolver.
+    const i18n = TestBed.inject(I18nService);
+    const menu = () =>
+      buildEditorGitSubmenu(
+        { title: 'README.md', path: `${ide.root}/README.md` },
+        {
+          surface: 'tab',
+          context: ide.app.wb.gitActions.editorGitContext(`${ide.root}/README.md`),
+          hasSelection: false,
+          showInlineBlame: false,
+          t: (key) => i18n.t(key),
+          toggleInlineBlame: () => undefined,
+          emit: () => undefined,
+        },
+      ).children ?? [];
+    const entry = (id: string) => menu().find((child) => child.id === id);
+    expect(entry('tab.git.unstash')?.disabled).toBe(false);
+    expect(entry('tab.git.push')?.disabled).toBe(false);
+    expect(entry('tab.git.stash')?.disabled).toBe(false);
+    expect(entry('tab.git.hosting')?.label).toBe('GitHub');
+
+    // An empty stash disables Unstash after the next refresh.
+    ide.state.summary = { ...ide.state.summary, stashCount: 0, hostingProvider: 'gitLab' };
+    await ide.app.wb.git.refreshGitStatusesOnly(ide.root);
+    await ide.settle();
+    expect(entry('tab.git.unstash')?.disabled).toBe(true);
+    expect(entry('tab.git.hosting')?.label).toBe('GitLab');
+  });
+
+  it('opens the push, pull, rebase, stash and unstash dialogs for the repository', async () => {
+    const ide = await bootIde();
+    for (const kind of ['push', 'pull', 'rebase', 'stash', 'unstash'] as const) {
+      await ide.gitCommand(kind);
+      expect(ide.app.wb.gitActions.syncRequest()).toEqual({ kind, repoPath: ide.root });
+      ide.app.wb.gitActions.syncRequest.set(null);
+    }
+    // The main menu and the keymap reach the same dialogs.
+    await ide.app.wb.actionCatalog.execute('git.push');
+    await ide.settle();
+    expect(ide.app.wb.gitActions.syncRequest()).toEqual({ kind: 'push', repoPath: ide.root });
+    ide.app.wb.gitActions.syncRequest.set(null);
+    await ide.app.wb.actionCatalog.execute('git.unstash');
+    await ide.settle();
+    expect(ide.app.wb.gitActions.syncRequest()?.kind).toBe('unstash');
+  });
+
+  it('delegates Merge, Branches, New Branch, New Tag, Reset HEAD, Manage Remotes and Clone', async () => {
+    const ide = await bootIde();
+    for (const command of [
+      'merge',
+      'branches',
+      'newBranch',
+      'newTag',
+      'resetHead',
+      'manageRemotes',
+      'clone',
+    ]) {
+      await ide.gitCommand(command);
+    }
+    expect(ide.executed.mock.calls.map((call) => call[0])).toEqual([
+      'git.merge',
+      'git.branches',
+      'git.newBranch',
+      'git.newTag',
+      'git.resetHead',
+      'git.manageRemotes',
+      'git.clone',
+    ]);
+  });
+
+  it('fetches without dialog and reports the result', async () => {
+    const ide = await bootIde();
+    await ide.gitCommand('fetch');
+    expect(ide.git.fetch).toHaveBeenCalledWith(ide.root, undefined, true);
+    expect(ide.toasts.mock.calls.map((call) => call[0])).toContain('Fetched all remotes');
+  });
+
+  it('opens the GitHub link of a file with the selected lines in the system browser', async () => {
+    const ide = await bootIde();
+    ide.app.wb.onEditorTabAction({
+      action: 'gitCommand',
+      bufferId: 'b1',
+      title: 'README.md',
+      path: `${ide.root}/README.md`,
+      selectionStartLine: 2,
+      selectionEndLine: 4,
+      payload: 'openOnHosting',
+    });
+    await ide.settle();
+    expect(ide.git.buildRemoteWebUrl).toHaveBeenCalledWith(ide.root, {
+      relPath: 'README.md',
+      isDir: false,
+      startLine: 2,
+      endLine: 4,
+      preferCommitSha: false,
+    });
+    expect(ide.opened).toHaveBeenCalledWith(
+      'https://github.com/octo/hello/blob/main/README.md#L2-L4',
+    );
+  });
+
+  it('copies the permalink and never reports a copy that failed', async () => {
+    const ide = await bootIde();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    await ide.gitCommand('copyHostingLink', 'apps');
+    const url = `https://github.com/octo/hello/tree/${HEAD}/apps`;
+    expect(writeText).toHaveBeenCalledWith(url);
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Link copied to the clipboard');
+    expect(ide.toasts.mock.calls.at(-1)?.[1]?.detail).toBe(url);
+
+    writeText.mockRejectedValueOnce(new Error('Document is not focused.'));
+    await ide.gitCommand('copyHostingLink', 'apps');
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe(
+      'Could not copy the link (Document is not focused.)',
+    );
+    expect(ide.toasts.mock.calls.at(-1)?.[1]).toMatchObject({ detail: url, severity: 'error' });
+  });
+
+  it('opens the pull request page of the upstream branch or asks to push first', async () => {
+    const ide = await bootIde();
+    await ide.gitCommand('createPullRequest');
+    expect(ide.opened).toHaveBeenCalledWith('https://github.com/octo/hello/compare/main?expand=1');
+    ide.state.upstreamBranch = null;
+    ide.opened.mockClear();
+    await ide.gitCommand('createPullRequest');
+    expect(ide.opened).not.toHaveBeenCalled();
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toContain('Push the branch first');
+    expect(
+      pullRequestUrl(
+        {
+          url: '',
+          repoUrl: 'https://gitlab.com/org/sub/repo',
+          provider: 'gitLab',
+          remote: 'origin',
+          gitRef: 'x',
+          refIsCommit: false,
+        },
+        'feature/über',
+      ),
+    ).toBe(
+      'https://gitlab.com/org/sub/repo/-/merge_requests/new?merge_request%5Bsource_branch%5D=feature%2F%C3%BCber',
+    );
+  });
+
+  it('reports a missing hosted remote instead of opening anything', async () => {
+    const ide = await bootIde();
+    ide.git.buildRemoteWebUrl.mockRejectedValueOnce(
+      new Error('No GitHub or GitLab remote is configured for this repository'),
+    );
+    await ide.gitCommand('openOnHosting');
+    expect(ide.opened).not.toHaveBeenCalled();
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Could not build the web link');
+    expect(ide.toasts.mock.calls.at(-1)?.[1]?.detail).toContain('No GitHub or GitLab remote');
+  });
+
+  it('saves unsaved editor changes before Git and reloads the editors afterwards', async () => {
+    const ide = await bootIde();
+    const editor = ide.app.wb.editorRef();
+    if (!editor) {
+      throw new Error('editor missing');
+    }
+    const readme = `${ide.root}/README.md`;
+    await editor.openFileAt(readme, 1, 1, 'on disk\n');
+    await editor.replaceActiveBufferContent('typed but not saved\n');
+    await ide.settle();
+    const buffer = () => editor.buffers().find((b) => b.path === readme);
+    expect(buffer()?.dirty).toBe(true);
+
+    const copy = new WorkbenchGitWorkingCopy(ide.app.wb, TestBed.inject(I18nService));
+    expect(await copy.unsavedFiles(ide.root)).toEqual(['README.md']);
+    const saveSpy = vi.spyOn(editor, 'saveBufferById');
+    await copy.saveUnsaved(ide.root);
+    expect(saveSpy).toHaveBeenCalledWith(buffer()?.id);
+    expect(buffer()?.dirty).toBe(false);
+    expect(ide.app.wb.runtime.recentSelfSaves.has(readme.replace(/\\/g, '/'))).toBe(true);
+
+    const sync = vi.spyOn(ide.app.wb.projFiles, 'syncOpenFilesWithDisk');
+    ide.git.repoContextSummary.mockClear();
+    await copy.afterWorkingTreeChange(ide.root);
+    // Git wrote the file: the reload must not skip it as the editor's own save.
+    expect(ide.app.wb.runtime.recentSelfSaves.has(readme.replace(/\\/g, '/'))).toBe(false);
+    expect(sync).toHaveBeenCalledWith();
+    expect(ide.git.repoContextSummary).toHaveBeenCalledWith(ide.root);
+  });
+
+  it('runs Update Project with the working-copy protection and reports conflicts', async () => {
+    const ide = await bootIde();
+    const sync = vi.spyOn(ide.app.wb.projFiles, 'syncOpenFilesWithDisk');
+    await ide.app.wb.actionCatalog.execute('git.updateProject');
+    await ide.settle();
+    expect(ide.git.pull).toHaveBeenCalledWith(ide.root, { rebase: true });
+    expect(sync).toHaveBeenCalled();
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Project updated (pull --rebase)');
+
+    ide.state.conflicts = true;
+    ide.git.pull.mockRejectedValueOnce(
+      new Error('CONFLICT (content): Merge conflict in README.md'),
+    );
+    sync.mockClear();
+    await ide.app.wb.actionCatalog.execute('git.updateProject');
+    await ide.settle();
+    expect(sync).toHaveBeenCalled();
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Update Project stopped with conflicts');
+  });
+
+  it('closes a finished dialog with a toast but keeps Unstash open after Drop', async () => {
+    const ide = await bootIde();
+    ide.app.wb.gitActions.syncRequest.set({ kind: 'push', repoPath: ide.root });
+    ide.app.wb.gitActions.onSyncCompleted({
+      kind: 'push',
+      output: 'main -> main',
+      target: 'main -> origin/main',
+    });
+    await ide.settle();
+    expect(ide.app.wb.gitActions.syncRequest()).toBeNull();
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Pushed main -> origin/main');
+
+    ide.app.wb.gitActions.syncRequest.set({ kind: 'unstash', repoPath: ide.root });
+    ide.app.wb.gitActions.onSyncCompleted({ kind: 'drop', output: '', target: 'stash@{0}' });
+    await ide.settle();
+    expect(ide.app.wb.gitActions.syncRequest()?.kind).toBe('unstash');
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Dropped stash@{0}');
+  });
+});

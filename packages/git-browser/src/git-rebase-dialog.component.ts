@@ -1,4 +1,13 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
 import { DcIconComponent, I18nService, ModalDialogComponent } from '@dev-commander/ui-kit';
 import { BranchRef, GIT_BACKEND_API } from './git-backend.api';
 import { gitRefArgument, gitRefDisplayName } from './git-branch-tag-picker-dialog.component';
@@ -40,23 +49,23 @@ const KIND_ORDER: Readonly<Record<BranchRef['kind'], number>> = { local: 0, remo
       (closed)="closed.emit()"
     >
       <div class="dc-gsd-body" data-testid="git-rebase-dialog" (keydown)="onKeydown($event)">
+        <p class="dc-gsd-head">
+          <dc-icon name="git-branch" [size]="14" tone="accent" />
+          <span>{{ i18n.t('git.rebase.current', { branch: branchLabel() }) }}</span>
+        </p>
+        <input
+          class="dc-gsd-input"
+          data-testid="git-rebase-filter"
+          data-autofocus="true"
+          [attr.aria-label]="i18n.t('git.rebase.filterAria')"
+          [placeholder]="i18n.t('git.rebase.filterPlaceholder')"
+          [value]="filter()"
+          [disabled]="busy()"
+          (input)="onFilter($event)"
+        />
         @if (loading()) {
           <p class="dc-gsd-muted" role="status">{{ i18n.t('git.sync.loading') }}</p>
         } @else {
-          <p class="dc-gsd-head">
-            <dc-icon name="git-branch" [size]="14" tone="accent" />
-            <span>{{ i18n.t('git.rebase.current', { branch: branchLabel() }) }}</span>
-          </p>
-          <input
-            class="dc-gsd-input"
-            data-testid="git-rebase-filter"
-            data-autofocus="true"
-            [attr.aria-label]="i18n.t('git.rebase.filterAria')"
-            [placeholder]="i18n.t('git.rebase.filterPlaceholder')"
-            [value]="filter()"
-            [disabled]="busy()"
-            (input)="onFilter($event)"
-          />
           @if (visible().length === 0) {
             <p class="dc-gsd-empty" data-testid="git-rebase-empty">
               {{ i18n.t('git.rebase.noMatch') }}
@@ -189,7 +198,9 @@ export class GitRebaseDialogComponent {
   constructor() {
     effect(() => {
       if (this.open()) {
-        void this.load();
+        // Untracked: the signals `load` reads must not re-run it (that would reset the
+        // user's choices whenever the preview changes).
+        untracked(() => void this.load());
       }
     });
   }

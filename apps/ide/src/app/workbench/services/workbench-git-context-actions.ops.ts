@@ -97,7 +97,9 @@ export class GitContextActionOps {
 
   /** A command of the groups 3 to 7 from the keymap, the main menu or the command palette. */
   gitCommandCurrent(command: GitContextMenuSyncCommand): Promise<void> {
-    const target = this.currentTarget() ?? this.rootTarget();
+    // Push, Pull, Stash & Co. act on the repository; only the web links point at a path.
+    const pathScoped = command === 'openOnHosting' || command === 'copyHostingLink';
+    const target = (pathScoped ? this.currentTarget() : null) ?? this.rootTarget();
     const activePath = this.wb.computed.activeFileDisplayPath();
     const isActiveFile = !target.isDir && !!activePath && sameFsPath(activePath, target.path);
     const range = isActiveFile ? this.wb.editorRef()?.getActiveSelectionLineRange() : null;

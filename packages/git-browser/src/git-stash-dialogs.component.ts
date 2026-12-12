@@ -1,4 +1,14 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
 import { DcIconComponent, I18nService, ModalDialogComponent } from '@dev-commander/ui-kit';
 import { GIT_BACKEND_API, StashEntry } from './git-backend.api';
 import {
@@ -115,11 +125,13 @@ export class GitStashDialogComponent {
   constructor() {
     effect(() => {
       if (this.open()) {
-        const host = this.workingCopy();
-        void (host?.unsavedFiles(this.repoPath()) ?? Promise.resolve([])).then(
-          (files) => this.unsaved.set(files),
-          () => this.unsaved.set([]),
-        );
+        untracked(() => {
+          const host = this.workingCopy();
+          void (host?.unsavedFiles(this.repoPath()) ?? Promise.resolve([])).then(
+            (files) => this.unsaved.set(files),
+            () => this.unsaved.set([]),
+          );
+        });
       }
     });
   }
@@ -324,11 +336,14 @@ export class GitUnstashDialogComponent {
   readonly canAct = computed(() => !this.busy() && !!this.selected() && !this.confirmDrop());
 
   private patchSeq = 0;
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   constructor() {
     effect(() => {
       if (this.open()) {
-        void this.load();
+        // Untracked: the signals `load` reads must not re-run it (that would reset the
+        // user's choices whenever the preview changes).
+        untracked(() => void this.load());
       }
     });
   }
@@ -344,12 +359,33 @@ export class GitUnstashDialogComponent {
       this.entries.set(entries);
       this.unsaved.set(unsaved);
       const next = entries.find((e) => e.index === keepIndex) ?? entries[0] ?? null;
+      const first = this.loading();
       await this.select(next);
+      if (first) {
+        this.focusSelectedEntry();
+      }
     } catch (err: unknown) {
       this.error.set(errorText(err));
     } finally {
       this.loading.set(false);
     }
+  }
+
+  /**
+   * The list arrives after the dialog opened, so its autofocus found nothing yet: the selected
+   * entry gets the focus, unless the user already moved it into the dialog.
+   */
+  private focusSelectedEntry(): void {
+    setTimeout(() => {
+      const root = this.host.nativeElement;
+      const active = root.ownerDocument.activeElement;
+      if (active && root.querySelector('.dc-gsd-body')?.contains(active)) {
+        return;
+      }
+      root
+        .querySelector<HTMLElement>('[data-testid="git-unstash-entry"][aria-selected="true"]')
+        ?.focus();
+    });
   }
 
   async select(entry: StashEntry | null): Promise<void> {
