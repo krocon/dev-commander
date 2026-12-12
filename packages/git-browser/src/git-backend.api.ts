@@ -354,6 +354,61 @@ export interface GitFileAtRevision {
   readonly byteLen: number;
 }
 
+/** What `git push` would send, see `pushPreview`. */
+export interface GitPushPreview {
+  /** Checked out local branch; null for a detached or unborn HEAD. */
+  readonly branch?: string | null;
+  readonly detached: boolean;
+  /** Remote the push goes to; null when the repository has no remote. */
+  readonly remote?: string | null;
+  /** Branch on the remote the push updates. */
+  readonly remoteBranch?: string | null;
+  readonly hasUpstream: boolean;
+  /** The remote-tracking branch of the target exists locally. */
+  readonly remoteBranchExists: boolean;
+  /** Outgoing commits, newest first. */
+  readonly commits: readonly CommitEntry[];
+  /** More outgoing commits exist than were listed. */
+  readonly truncated: boolean;
+}
+
+export type GitHostingProvider = 'gitHub' | 'gitLab';
+
+/** Repository facts for the `Git >` context menu, see `repoContextSummary`. */
+export interface GitRepoContextSummary {
+  readonly isGitRepo: boolean;
+  readonly branch?: string | null;
+  readonly headShortHash?: string | null;
+  readonly stashCount: number;
+  readonly remoteCount: number;
+  readonly hostingProvider?: GitHostingProvider | null;
+  readonly hasLocalChanges: boolean;
+}
+
+/** Request of `buildRemoteWebUrl`; `relPath` is relative to the project folder. */
+export interface GitRemoteWebUrlRequest {
+  readonly relPath?: string | null;
+  readonly isDir: boolean;
+  readonly startLine?: number | null;
+  readonly endLine?: number | null;
+  /** Link the full HEAD hash (permalink) instead of the upstream branch. */
+  readonly preferCommitSha?: boolean;
+}
+
+/** Browser link into GitHub or GitLab. */
+export interface GitRemoteWebLink {
+  readonly url: string;
+  /** `https://<host>/<owner>/<repo>`. */
+  readonly repoUrl: string;
+  readonly provider: GitHostingProvider;
+  readonly remote: string;
+  /** Branch name or full commit hash used in the link. */
+  readonly gitRef: string;
+  readonly refIsCommit: boolean;
+  /** Branch of the checked out branch's upstream on that remote. */
+  readonly upstreamBranch?: string | null;
+}
+
 export interface GitBackendApi {
   readonly isDesktopLive?: boolean;
   getStatus(repoPath: string): Promise<GitStatusSummary>;
@@ -422,7 +477,23 @@ export interface GitBackendApi {
     createBranch: boolean,
   ): Promise<WorktreeInfo>;
   removeWorktree(repoPath: string, worktreePath: string, force?: boolean): Promise<void>;
-  stashPush(repoPath: string, message?: string, includeUntracked?: boolean): Promise<void>;
+  stashPush(
+    repoPath: string,
+    message?: string,
+    includeUntracked?: boolean,
+    keepIndex?: boolean,
+  ): Promise<void>;
+  /** Patch of `stash@{index}` (with the untracked files of a `-u` stash), capped at 1 MiB. */
+  stashShowPatch(repoPath: string, index: number): Promise<string>;
+  /** Remote, target branch and outgoing commits of a push of the checked out branch. */
+  pushPreview(
+    repoPath: string,
+    options?: { readonly remote?: string; readonly branch?: string; readonly limit?: number },
+  ): Promise<GitPushPreview>;
+  /** Cheap repository facts for the `Git >` menu; never rejects for a folder outside Git. */
+  repoContextSummary(repoPath: string): Promise<GitRepoContextSummary>;
+  /** GitHub/GitLab browser link; rejects when no hosted remote or no commit exists. */
+  buildRemoteWebUrl(repoPath: string, request: GitRemoteWebUrlRequest): Promise<GitRemoteWebLink>;
   stashList(repoPath: string): Promise<readonly StashEntry[]>;
   stashPop(repoPath: string, index: number): Promise<void>;
   stashApply?(repoPath: string, index: number): Promise<void>;

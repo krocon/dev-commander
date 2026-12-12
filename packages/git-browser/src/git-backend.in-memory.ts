@@ -43,12 +43,23 @@ import type {
   GitFileHistoryOptions,
   GitFileRevisionDiffOptions,
   GitBackendApi,
+  GitRemoteWebUrlRequest,
+  GitRepoContextSummary,
 } from './git-backend.api';
 
 import { computeGraphRows } from './git-graph.helper';
 import { rollbackInMemoryPaths } from './git-backend.in-memory-paths';
 import { diffFakePathAgainstRev, readFakeFileAtRevision } from './git-backend.in-memory-revisions';
 import { isWithinAnyGitPath } from './git-path-scope.helper';
+import {
+  type FakeStash,
+  fakeContextSummary,
+  fakePushPreview,
+  fakeRemoteWebUrl,
+  fakeStashPatch,
+  popFakeStash,
+  pushFakeStash,
+} from './git-backend.in-memory-sync';
 export { buildBranchTree, computeGraphRows } from './git-graph.helper';
 import {
   buildInitialBranches,
@@ -92,7 +103,7 @@ export class InMemoryGitBackend implements GitBackendApi {
       isDetached: false,
     },
   ];
-  private stashes: { entry: StashEntry; files: StoredWorkingFile[] }[] = [
+  private stashes: FakeStash[] = [
     {
       entry: {
         index: 0,
@@ -524,29 +535,11 @@ export class InMemoryGitBackend implements GitBackendApi {
     this.worktrees = this.worktrees.filter((w) => w.path !== worktreePath);
   }
 
-  async stashPush(_repoPath: string, message?: string, includeUntracked = false): Promise<void> {
-    const toStash = this.workingFiles.filter((f) => includeUntracked || f.status !== 'untracked');
-    if (toStash.length === 0) {
-      throw new Error('No local changes to save');
-    }
-    const head = this.branches.find((b) => b.isHead);
-    const branch = head?.name ?? 'main';
-    const nextEntry: StashEntry = {
-      index: 0,
-      reference: 'stash@{0}',
-      branch,
-      message: message?.trim() || `WIP on ${branch}: ${this.commits[0]?.commit.subject ?? 'HEAD'}`,
-      timestamp: new Date().toISOString(),
-    };
-    this.stashes = [
-      { entry: nextEntry, files: toStash },
-      ...this.stashes.map((item, idx) => ({
-        ...item,
-        entry: { ...item.entry, index: idx + 1, reference: `stash@{${idx + 1}}` },
-      })),
-    ];
-    const stashedPaths = new Set(toStash.map((f) => f.path));
-    this.workingFiles = this.workingFiles.filter((f) => !stashedPaths.has(f.path));
+  async stashPush(_repoPath: string, message?: string, untracked = false, keepIndex = false) {
+    const branch = this.branches.find((b) => b.isHead)?.name ?? 'main';
+    const subject = this.commits[0]?.commit.subject ?? 'HEAD';
+    const options = { message, includeUntracked: untracked, keepIndex };
+    Object.assign(this, pushFakeStash(this.stashes, this.workingFiles, branch, subject, options));
   }
 
   async stashList(): Promise<readonly StashEntry[]> {
@@ -554,21 +547,33 @@ export class InMemoryGitBackend implements GitBackendApi {
   }
 
   async stashPop(_repoPath: string, index: number): Promise<void> {
-    const found = this.stashes[index];
-    if (!found) {
-      throw new Error(`Stash entry stash@{${index}} not found`);
-    }
-    if (found.files.length > 0) {
-      const existingPaths = new Set(this.workingFiles.map((f) => f.path));
-      const restored = found.files.filter((f) => !existingPaths.has(f.path));
-      this.workingFiles = [...restored, ...this.workingFiles];
-    }
-    this.stashes = this.stashes
-      .filter((_, idx) => idx !== index)
-      .map((item, idx) => ({
-        ...item,
-        entry: { ...item.entry, index: idx, reference: `stash@{${idx}}` },
-      }));
+    Object.assign(this, popFakeStash(this.stashes, this.workingFiles, index));
+  }
+
+  async stashShowPatch(_repoPath: string, index: number): Promise<string> {
+    return fakeStashPatch(this.stashes, index);
+  }
+
+  async pushPreview(_repoPath: string, options?: Parameters<GitBackendApi['pushPreview']>[1]) {
+    return fakePushPreview(this.branches, this.commits, this.remotes, this.ahead, options);
+  }
+
+  async repoContextSummary(): Promise<GitRepoContextSummary> {
+    const changed = this.workingFiles.length > 0;
+    return fakeContextSummary(
+      this.branches,
+      this.commits,
+      this.remotes,
+      this.stashes.length,
+      changed,
+    );
+  }
+
+  async buildRemoteWebUrl(_repoPath: string, request: GitRemoteWebUrlRequest) {
+    const head = this.branches.find((b) => b.isHead);
+    const upstream = head && this.branches.some((b) => b.name === `origin/${head.name}`);
+    const hash = head?.targetHash ?? this.commits[0]?.commit.hash ?? '';
+    return fakeRemoteWebUrl(this.remotes, hash, upstream ? head.name : null, request);
   }
 
   async createPatch(_repoPath: string, commitOrRange?: string): Promise<string> {

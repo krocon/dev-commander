@@ -22,7 +22,11 @@ import {
   GitPrDescriptionResult,
   GitPullRequestDetail,
   GitPullRequestSummary,
+  GitPushPreview,
   GitRebasePlanItem,
+  GitRemoteWebLink,
+  GitRemoteWebUrlRequest,
+  GitRepoContextSummary,
   GitStatusSummary,
   GutterDiffHunk,
   InMemoryGitBackend,
@@ -270,11 +274,51 @@ export class TauriGitBackend implements GitBackendApi {
     });
   }
 
-  async stashPush(repoPath: string, message?: string, includeUntracked?: boolean): Promise<void> {
+  async stashPush(
+    repoPath: string,
+    message?: string,
+    includeUntracked?: boolean,
+    keepIndex?: boolean,
+  ): Promise<void> {
     await invokeCommand<void>('git_stash_push', {
       repoPath,
       message: message ?? null,
       includeUntracked: includeUntracked ?? false,
+      keepIndex: keepIndex ?? false,
+    });
+  }
+
+  async stashShowPatch(repoPath: string, index: number): Promise<string> {
+    return invokeCommand<string>('git_stash_show_patch', { repoPath, index });
+  }
+
+  async pushPreview(
+    repoPath: string,
+    options?: { readonly remote?: string; readonly branch?: string; readonly limit?: number },
+  ): Promise<GitPushPreview> {
+    return invokeCommand<GitPushPreview>('git_push_preview', {
+      repoPath,
+      remote: options?.remote ?? null,
+      branch: options?.branch ?? null,
+      limit: options?.limit ?? null,
+    });
+  }
+
+  async repoContextSummary(repoPath: string): Promise<GitRepoContextSummary> {
+    return invokeCommand<GitRepoContextSummary>('git_repo_context_summary', { repoPath });
+  }
+
+  async buildRemoteWebUrl(
+    repoPath: string,
+    request: GitRemoteWebUrlRequest,
+  ): Promise<GitRemoteWebLink> {
+    return invokeCommand<GitRemoteWebLink>('git_build_remote_web_url', {
+      repoPath,
+      relPath: request.relPath || null,
+      isDir: request.isDir,
+      startLine: request.startLine ?? null,
+      endLine: request.endLine ?? null,
+      preferCommitSha: request.preferCommitSha ?? false,
     });
   }
 
