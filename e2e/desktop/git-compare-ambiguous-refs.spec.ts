@@ -111,7 +111,9 @@ test.describe('Real Desktop E2E: Compare with Branch or Tag on the refs of a rea
       origin.git(['checkout', '-q', 'main']);
 
       // --- clone: tag `feature` on main, local branch `feature` with its own commit -----------
-      git(cloneParent, ['clone', '-q', origin.rootDir, 'work']);
+      // `core.autocrlf` is pinned for the checkout itself: Git for Windows defaults to `true`, and
+      // a CRLF checkout switched to `false` afterwards makes Git report every file as modified.
+      git(cloneParent, ['clone', '-q', '-c', 'core.autocrlf=false', origin.rootDir, 'work']);
       for (const [key, value] of [
         ['user.name', 'Dev Commander E2E'],
         ['user.email', 'e2e@dev-commander.local'],

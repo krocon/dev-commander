@@ -1283,9 +1283,19 @@ fn clone_with_ambiguous_refs() -> (tempfile::TempDir, tempfile::TempDir, GitRepo
     origin.run_git(&["checkout", "-q", "main"]).expect("main");
 
     let clone_dir = tempfile::TempDir::new().expect("clone dir");
+    // Pin `core.autocrlf` for the checkout itself: Git for Windows defaults to `true`, and a
+    // clone checked out with CRLF that is switched to `false` afterwards reports every file as
+    // modified (as `git status` would), which is not what this test is about.
     git_in(
         clone_dir.path(),
-        &["clone", "-q", &origin_dir.path().to_string_lossy(), "work"],
+        &[
+            "clone",
+            "-q",
+            "-c",
+            "core.autocrlf=false",
+            &origin_dir.path().to_string_lossy(),
+            "work",
+        ],
     );
     let work = clone_dir.path().join("work");
     let repo = GitRepo::new(&work);
@@ -1393,6 +1403,49 @@ fn every_listed_ref_can_be_compared_and_diffed_through_its_full_name() {
             "{full_ref}"
         );
     }
+}
+
+/// A working copy checked out with `core.autocrlf=true` (the Git for Windows default) has CRLF
+/// files whose stored blobs use LF. Git itself reports them as unchanged; the revision views must
+/// agree and not list every file as modified.
+#[test]
+fn revision_views_follow_git_line_ending_normalization_with_autocrlf() {
+    let (dir, repo) = init_repo_with_commit();
+    write_file(dir.path(), "src/eol.ts", "first\nsecond\n");
+    commit_all(&repo, "lf file");
+    repo.run_git(&["config", "core.autocrlf", "true"])
+        .expect("autocrlf");
+    std::fs::remove_file(dir.path().join("src/eol.ts")).expect("remove");
+    repo.run_git(&["checkout", "--", "src/eol.ts"])
+        .expect("checkout with autocrlf");
+    let local = std::fs::read(dir.path().join("src/eol.ts")).expect("read");
+    assert_eq!(local, b"first\r\nsecond\r\n", "checkout wrote CRLF");
+    assert_eq!(
+        repo.run_git(&["status", "--porcelain"])
+            .expect("status")
+            .trim(),
+        ""
+    );
+
+    let changed = repo
+        .diff_path_against_rev("HEAD", None, true)
+        .expect("diff against HEAD");
+    assert!(changed.is_empty(), "{changed:?}");
+    let in_src = repo
+        .diff_path_against_rev("HEAD", Some("src"), true)
+        .expect("diff src against HEAD");
+    assert!(in_src.is_empty(), "{in_src:?}");
+
+    // Both sides keep their bytes; the line diff (`str::lines`) treats CRLF and LF alike.
+    let (left, right) = repo
+        .compare_revision_with_local("src/eol.ts", "HEAD")
+        .expect("compare");
+    assert_eq!(left, "first\nsecond\n");
+    assert_eq!(right, "first\r\nsecond\r\n");
+    assert_eq!(
+        left.lines().collect::<Vec<_>>(),
+        right.lines().collect::<Vec<_>>()
+    );
 }
 
 #[test]
