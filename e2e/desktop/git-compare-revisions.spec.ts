@@ -4,11 +4,21 @@ import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
 import { TempFixtureWorkspace, createTempFixtureWorkspace } from './fixture-workspace';
 import {
   MENU_HELPERS,
+  READ_BUFFERS,
   clickGitEntry,
+  clickGridRow,
+  gridRowTexts,
   openGitSubmenu,
   openGitSubmenuOf,
   pickGitEntry,
+  pressInDialog,
+  readBuffers,
   readGitSubmenu,
+  searchInDialog,
+  tabTitles,
+  toastText,
+  typeInEditor,
+  waitForCompare,
   waitForRowStatus,
 } from './git-menu-driver';
 
@@ -20,230 +30,6 @@ import {
  * (three commits on `main`, a `feature` branch, a tag): real `git show`, real `git log`, real
  * `git for-each-ref`, real `git diff <ref> -- <path>`. No browser fakes.
  */
-
-/** Reads title, path, flags and text of every open editor buffer through the real editor IPC. */
-const READ_BUFFERS = `
-  const invoke = window.__TAURI_INTERNALS__.invoke;
-  const buffers = await Promise.all(
-    (await invoke('editor_list_buffers')).map(async (b) => ({
-      id: b.id,
-      title: b.title,
-      path: b.path ?? null,
-      dirty: !!b.dirty,
-      readOnly: !!b.readOnly,
-      language: b.language,
-      text: await invoke('editor_get_text', { bufferId: b.id }),
-    })),
-  );
-  const bufferByTitle = (title) => buffers.find((b) => b.title === title);
-  const bufferByPath = (suffix) =>
-    buffers.find((b) => String(b.path || '').replace(/\\\\/g, '/').endsWith(suffix));
-`;
-
-/** Text of the left and the right side of the open side-by-side diff inside `scope`. */
-const COMPARE_HELPERS = `
-  const compareOf = (scope) => (scope || document).querySelector('dc-file-compare');
-  const paneText = (pane) =>
-    Array.from(pane.querySelectorAll('.dc-fc-row'))
-      .map((row) => {
-        const input = row.querySelector('input.dc-fc-inline-input, textarea');
-        return input ? input.value : row.querySelector('.dc-fc-code')?.textContent || '';
-      })
-      .join('\\n');
-  const compareState = (scope) => {
-    const cmp = compareOf(scope);
-    if (!cmp) return null;
-    // Embedded compare views show the label as text, the compare panel as the placeholder of
-    // its path field (whose value is the file the side is bound to).
-    const headers = Array.from(cmp.querySelectorAll('.dc-fc-sbs-headers .dc-fc-pane-header')).map(
-      (header) => {
-        const title = header.querySelector('.dc-fc-pane-title');
-        const input = header.querySelector('input.dc-fc-path-input');
-        return {
-          label: (title ? title.textContent : input ? input.placeholder : '') || '',
-          path: input ? input.value : '',
-        };
-      },
-    );
-    const panes = Array.from(cmp.querySelectorAll('.dc-fc-sbs-body .dc-fc-pane'));
-    return {
-      leftLabel: (headers[0]?.label || '').trim(),
-      rightLabel: (headers[1]?.label || '').trim(),
-      leftPath: headers[0]?.path || '',
-      rightPath: headers[1]?.path || '',
-      left: panes[0] ? paneText(panes[0]) : '',
-      right: panes[1] ? paneText(panes[1]) : '',
-    };
-  };
-`;
-
-interface CompareState {
-  readonly leftLabel: string;
-  readonly rightLabel: string;
-  /** File a side of the compare panel is bound to; empty for a revision and in embedded views. */
-  readonly leftPath: string;
-  readonly rightPath: string;
-  readonly left: string;
-  readonly right: string;
-}
-
-interface BufferInfo {
-  readonly id: string;
-  readonly title: string;
-  readonly path: string | null;
-  readonly dirty: boolean;
-  readonly readOnly: boolean;
-  readonly language: string;
-  readonly text: string;
-}
-
-/** Types into the active editor through the real IME textarea, one character per frame. */
-async function typeInEditor(app: DesktopAppSession, text: string): Promise<void> {
-  await app.evalAsync(
-    `
-      const yieldTick = () => new Promise((resolve) => {
-        const ch = new MessageChannel();
-        ch.port1.onmessage = () => resolve();
-        ch.port2.postMessage(null);
-      });
-      const textarea = document.querySelector('dc-super-editor textarea.se-ime-capture');
-      if (!textarea) throw new Error('editor IME textarea missing');
-      textarea.focus();
-      for (const ch of args.text) {
-        textarea.value = ch;
-        textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch }));
-        await yieldTick();
-        await yieldTick();
-      }
-      for (let i = 0; i < 6; i += 1) await yieldTick();
-    `,
-    { text },
-  );
-}
-
-async function readBuffers(app: DesktopAppSession): Promise<BufferInfo[]> {
-  return app.evalAsync<BufferInfo[]>(`${READ_BUFFERS} return buffers;`);
-}
-
-/** Titles of the editor tabs as rendered in the tab bar. */
-async function tabTitles(app: DesktopAppSession): Promise<string[]> {
-  return app.evalAsync<string[]>(
-    `return Array.from(document.querySelectorAll('dc-super-editor .se-tab-title')).map((el) => (el.textContent || '').trim());`,
-  );
-}
-
-/** Text of every body row the GuiExpert grid inside `selector` currently renders. */
-async function gridRowTexts(app: DesktopAppSession, selector: string): Promise<string[]> {
-  return app.evalAsync<string[]>(
-    `
-      const rows = new Map();
-      for (const cell of document.querySelectorAll(args.selector + ' dc-data-grid [data-area="body"][data-row-index][data-col-index]')) {
-        const row = Number(cell.getAttribute('data-row-index'));
-        const col = Number(cell.getAttribute('data-col-index'));
-        if (!rows.has(row)) rows.set(row, new Map());
-        rows.get(row).set(col, (cell.textContent || '').trim());
-      }
-      return Array.from(rows.entries())
-        .sort((a, b) => a[0] - b[0])
-        .map(([, cols]) => Array.from(cols.entries()).sort((a, b) => a[0] - b[0]).map(([, text]) => text).join(' | '));
-    `,
-    { selector },
-  );
-}
-
-/** Clicks the grid row whose text contains `needle` with real mouse events on its cell. */
-async function clickGridRow(
-  app: DesktopAppSession,
-  selector: string,
-  needle: string,
-  clicks = 1,
-): Promise<void> {
-  await app.evalAsync(
-    `
-      const cells = Array.from(
-        document.querySelectorAll(args.selector + ' dc-data-grid [data-area="body"][data-row-index][data-col-index]'),
-      );
-      const hit = cells.find((cell) => (cell.textContent || '').includes(args.needle));
-      if (!hit) throw new Error('grid row not found: ' + args.needle);
-      const rect = hit.getBoundingClientRect();
-      const base = {
-        bubbles: true,
-        cancelable: true,
-        view: window,
-        button: 0,
-        clientX: rect.left + Math.min(12, rect.width / 2),
-        clientY: rect.top + rect.height / 2,
-      };
-      for (let i = 1; i <= args.clicks; i += 1) {
-        hit.dispatchEvent(new MouseEvent('mousedown', { ...base, buttons: 1, detail: i }));
-        hit.dispatchEvent(new MouseEvent('mouseup', { ...base, buttons: 0, detail: i }));
-        hit.dispatchEvent(new MouseEvent('click', { ...base, buttons: 0, detail: i }));
-      }
-      if (args.clicks === 2) {
-        hit.dispatchEvent(new MouseEvent('dblclick', { ...base, buttons: 0, detail: 2 }));
-      }
-    `,
-    { selector, needle, clicks },
-  );
-}
-
-/** Types into the search field of a picker dialog. */
-async function searchInDialog(app: DesktopAppSession, testId: string, text: string): Promise<void> {
-  await app.evalAsync(
-    `
-      const input = document.querySelector('[data-testid="' + args.testId + '"]');
-      if (!input) throw new Error('search field missing: ' + args.testId);
-      input.focus();
-      input.value = args.text;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    `,
-    { testId, text },
-  );
-}
-
-/** Presses a key on the search field of a picker dialog (handled by the dialog body). */
-async function pressInDialog(app: DesktopAppSession, testId: string, key: string): Promise<void> {
-  await app.evalAsync(
-    `
-      const input = document.querySelector('[data-testid="' + args.testId + '"]');
-      if (!input) throw new Error('search field missing: ' + args.testId);
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: args.key, bubbles: true, cancelable: true }));
-    `,
-    { testId, key },
-  );
-}
-
-/**
- * Waits until the side-by-side diff inside `scopeSelector` (the whole window when `null`) shows
- * `leftLabel` and the rendered rows contain `contentMarker`. The labels change at once, the rows
- * follow after the diff was computed, so the marker keeps a stale diff from being read.
- */
-async function waitForCompare(
-  app: DesktopAppSession,
-  scopeSelector: string | null,
-  leftLabel: string,
-  contentMarker: string,
-): Promise<CompareState> {
-  return app.waitFor<CompareState>(
-    `
-      ${COMPARE_HELPERS}
-      const scope = args.scopeSelector ? document.querySelector(args.scopeSelector) : document;
-      if (!scope) return false;
-      const state = compareState(scope);
-      const shown = state && (state.left + '\\n' + state.right).includes(args.contentMarker);
-      return state && state.leftLabel === args.leftLabel && shown ? state : false;
-    `,
-    { scopeSelector, leftLabel, contentMarker },
-    20_000,
-    250,
-  );
-}
-
-async function toastText(app: DesktopAppSession): Promise<string> {
-  return app.evalAsync<string>(
-    `return document.querySelector('dc-toast-host')?.textContent || '';`,
-  );
-}
 
 test.describe('Real Desktop E2E: Git revisions, branches and current revision (Prompt 032)', () => {
   test('Show Current Revision, Compare with Revision and Compare with Branch or Tag on a file and a folder', async () => {
@@ -261,7 +47,10 @@ test.describe('Real Desktop E2E: Git revisions, branches and current revision (P
       fixture.git(['tag', 'v0.1']);
       const mathV2 = `${mathV1}\nexport const MAIN_REVISION = 2;\n`;
       fixture.writeFile('src/math.ts', mathV2);
-      fixture.git(['commit', '-am', 'feat: math revision two']);
+      // A binary file (NUL bytes) that is the same on both branches.
+      fixture.writeFile('src/logo.bin', 'PNG\u0000\u0001\u0000binary');
+      fixture.git(['add', 'src/math.ts', 'src/logo.bin']);
+      fixture.git(['commit', '-m', 'feat: math revision two']);
 
       fixture.git(['checkout', '-q', '-b', 'feature']);
       fixture.writeFile('src/math.ts', `${mathV2}export const FEATURE_ONLY = true;\n`);
@@ -412,6 +201,32 @@ test.describe('Real Desktop E2E: Git revisions, branches and current revision (P
       expect(
         buffers.find((b) => (b.path ?? '').replace(/\\/g, '/').endsWith('src/math.ts'))?.text,
       ).toContain(UNSAVED);
+      expect(fixture.readFile('src/math.ts')).toBe(mathV2);
+
+      // While the edit is unsaved, a comparison shows the file on disk and says so.
+      await pickGitEntry(app, mathPath, 'Compare with Branch or Tag...');
+      await app.waitFor(
+        `return !!document.querySelector('dc-git-branch-tag-picker-dialog dialog[open] dc-data-grid [data-area="body"]');`,
+        {},
+        20_000,
+      );
+      await searchInDialog(app, 'git-ref-picker-search', 'feat');
+      await expect
+        .poll(() => gridRowTexts(app!, 'dc-git-branch-tag-picker-dialog'), { timeout: 10_000 })
+        .toHaveLength(1);
+      await pressInDialog(app, 'git-ref-picker-search', 'Enter');
+      const unsavedDiff = await waitForCompare(app, null, 'feature: math.ts', 'FEATURE_ONLY');
+      expect(unsavedDiff.right).not.toContain(UNSAVED.trim());
+      expect(unsavedDiff.right).toContain('MAIN_REVISION');
+      await app.waitFor(
+        `return (document.querySelector('dc-toast-host')?.textContent || '').includes('math.ts has unsaved changes. The comparison shows the saved file');`,
+        {},
+        10_000,
+      );
+      buffers = await readBuffers(app);
+      expect(
+        buffers.find((b) => (b.path ?? '').replace(/\\/g, '/').endsWith('src/math.ts'))?.dirty,
+      ).toBe(true);
       expect(fixture.readFile('src/math.ts')).toBe(mathV2);
 
       // Save the local edit so the following comparisons see it in the working tree.
@@ -581,6 +396,27 @@ test.describe('Real Desktop E2E: Git revisions, branches and current revision (P
         10_000,
       );
 
+      // A binary file is reported as such; no garbled text reaches the compare panel.
+      const logoPath = path.join(fixture.rootDir, 'src', 'logo.bin');
+      await pickGitEntry(app, logoPath, 'Compare with Branch or Tag...');
+      await app.waitFor(
+        `return !!document.querySelector(args.dialog + ' dialog[open] dc-data-grid [data-area="body"]');`,
+        { dialog: REF_DIALOG },
+        20_000,
+      );
+      await clickGridRow(app, REF_DIALOG, 'feature', 2);
+      await app.waitFor(
+        `
+          const text = document.querySelector('dc-toast-host')?.textContent || '';
+          return text.includes('Could not compare logo.bin with feature') &&
+            text.includes('logo.bin is a binary file and cannot be compared as text');
+        `,
+        {},
+        15_000,
+      );
+      // The panel still shows the previous comparison.
+      await waitForCompare(app, null, 'feature: local-only.ts', 'onlyLocal');
+
       // ===== 4. Compare with Branch or Tag... on a folder =====================================
       await pickGitEntry(app, srcPath, 'Compare with Branch or Tag...');
       await app.waitFor(
@@ -683,6 +519,7 @@ test.describe('Real Desktop E2E: Git revisions, branches and current revision (P
       expect(revDirRows.map((row) => row.split(' | ').slice(0, 2).join(' | '))).toEqual([
         'A | src/lib.rs',
         '? | src/local-only.ts',
+        'A | src/logo.bin',
         'M | src/math.ts',
         'A | src/util.rs',
       ]);
@@ -694,6 +531,25 @@ test.describe('Real Desktop E2E: Git revisions, branches and current revision (P
             throw new Error('focus is not on the file list: ' + focused?.tagName + '.' + focused?.className);
           }
           for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) {
+            focused.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+          }
+        `,
+      );
+      // Third row: the binary file. The preview says so instead of showing garbled text.
+      await app.waitFor(
+        `
+          const preview = document.querySelector('[data-testid="git-directory-diff-preview"]');
+          return (preview?.textContent || '').includes('logo.bin is a binary file and cannot be compared as text') &&
+            !preview.querySelector('dc-file-compare');
+        `,
+        {},
+        15_000,
+      );
+      // Fourth row: math.ts.
+      await app.evalAsync(
+        `
+          const focused = document.activeElement;
+          for (const key of ['ArrowDown', 'Enter']) {
             focused.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
           }
         `,
