@@ -205,6 +205,19 @@ jobs:
           BUNDLE_ROOT="target/${{ matrix.target }}/release/bundle"
           mkdir -p release-artifacts
 
+          # GitHub passes a missing secret as an empty string. Tauri reads the signing variables
+          # with var_os(), so an empty APPLE_CERTIFICATE still starts a keychain import, which fails
+          # with "Unable to decode the provided data". Drop the empty ones so that an unsigned
+          # dev build really runs without signing.
+          for name in \
+            APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+            APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER \
+            TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              unset "$name"
+            fi
+          done
+
           # Materialize App Store Connect .p8 API key into a secure temporary directory when configured
           # (uses BSD-macOS-safe mktemp -d without a filename suffix).
           TMP_KEY_DIR=""
