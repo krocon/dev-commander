@@ -1,3 +1,4 @@
+import { Provider } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   BranchRef,
@@ -20,6 +21,10 @@ import { ActionCatalogService, KeyboardDispatcherService } from '@dev-commander/
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
+import {
+  EXTERNAL_FILE_CHANGE_SOURCE,
+  ExternalFileChangeSource,
+} from './workbench/ide-workbench.controller';
 
 const HEAD_SHORT = 'c3c3c3c';
 const HEAD_README = '# Dev Commander\n\nCommitted text.\n';
@@ -75,7 +80,10 @@ function statusOf(files: readonly WorkingTreeFile[]): GitStatusSummary {
 }
 
 /** Boots the real IDE shell with a controllable Git backend double. */
-async function bootIde(files: readonly WorkingTreeFile[] = [MODIFIED_README]) {
+async function bootIde(
+  files: readonly WorkingTreeFile[] = [MODIFIED_README],
+  extraProviders: readonly Provider[] = [],
+) {
   const state = {
     /** Result of `diffPathAgainstRev`. */
     changes: [] as ChangedFileEntry[],
@@ -134,6 +142,7 @@ async function bootIde(files: readonly WorkingTreeFile[] = [MODIFIED_README]) {
       IdeBackendApi,
       { provide: EDITOR_BACKEND_API, useValue: editorBackend },
       { provide: GIT_BACKEND_API, useValue: git },
+      ...extraProviders,
     ],
   });
   const fixture = TestBed.createComponent(App);
@@ -501,6 +510,76 @@ describe('Prompt 032 - Compare with Branch or Tag...', () => {
     expect(
       ide.host.querySelector('[data-testid="git-directory-diff-empty"]')?.textContent?.trim(),
     ).toBe('No differences between apps/ and feature');
+  });
+
+  it('reports a binary file as such instead of opening a garbled diff', async () => {
+    const ide = await bootIde();
+    // What the backend answers for a binary side (`compare_revision_with_local`).
+    ide.git.getFileRevisionsDiff.mockRejectedValueOnce(
+      new Error('README.md is a binary file and cannot be compared as text'),
+    );
+    await ide.explorerAction('gitCompareWithBranch', 'README.md');
+    await pickRef(ide, 'refs/heads/feature', 'feature');
+
+    expect(ide.toasts.mock.calls[0][1]?.detail).toBe(
+      'README.md is a binary file and cannot be compared as text',
+    );
+    expect(ide.app.wb.hasCustomCompare()).toBe(false);
+  });
+
+  it('says so when the file has unsaved edits, because Local is the file on disk', async () => {
+    const ide = await bootIde();
+    ide.state.changes = [{ path: 'README.md', status: 'modified', additions: 1, deletions: 1 }];
+    const readme = await openDirtyReadme(ide);
+    ide.toasts.mockClear();
+    await ide.explorerAction('gitCompareWithBranch', 'README.md');
+    await pickRef(ide, 'refs/heads/feature', 'feature');
+
+    expect(ide.app.wb.compareRightContent()).toBe('README.md in the working tree\n');
+    expect(ide.toastTitles()).toEqual([
+      'README.md has unsaved changes. The comparison shows the saved file, not the editor content.',
+    ]);
+    expect(ide.toasts.mock.calls[0][1]?.severity).toBe('warning');
+    // Opening the comparison leaves the editor buffer and its unsaved text alone.
+    const local = ide.editor.buffers().find((b) => b.path === readme);
+    expect(local?.dirty).toBe(true);
+    expect(await ide.editor.getBufferText(local?.id ?? '')).toBe(LOCAL_README);
+
+    // Without unsaved edits there is no such hint.
+    await ide.editor.saveBufferById(local?.id ?? '');
+    ide.toasts.mockClear();
+    await ide.explorerAction('gitCompareWithBranch', 'README.md');
+    await pickRef(ide, 'refs/heads/feature', 'feature');
+    expect(ide.toastTitles()).toEqual([]);
+  });
+
+  it('never replaces unsaved editor text when the local side is saved from the comparison', async () => {
+    const savedFromCompare = '# Dev Commander\n\nEdited in the compare panel.\n';
+    // The disk as the IDE sees it after the compare panel wrote the file.
+    const disk: ExternalFileChangeSource = { readDiskContent: async () => savedFromCompare };
+    const ide = await bootIde(
+      [MODIFIED_README],
+      [{ provide: EXTERNAL_FILE_CHANGE_SOURCE, useValue: disk }],
+    );
+    const readme = await openDirtyReadme(ide);
+    const local = ide.editor.buffers().find((b) => b.path === readme);
+    if (!local) {
+      throw new Error('local README buffer missing');
+    }
+
+    ide.app.wb.onFileCompareSave({ side: 'right', path: readme, content: savedFromCompare });
+    await ide.settle();
+    await ide.app.wb.syncOpenFilesWithDisk([readme]);
+    await ide.settle();
+
+    // The unsaved text is still in the editor and the user is asked how to resolve it.
+    expect(await ide.editor.getBufferText(local.id)).toBe(LOCAL_README);
+    expect(ide.editor.buffers().find((b) => b.id === local.id)?.dirty).toBe(true);
+    expect(ide.app.wb.externalFileConflict()).toMatchObject({
+      bufferId: local.id,
+      path: readme,
+      diskContent: savedFromCompare,
+    });
   });
 
   it('reports a failing comparison as an error', async () => {

@@ -657,7 +657,9 @@ export class WorkbenchGitService {
             return;
           }
           for (const buf of buffers) {
-            if (buf.path && sameFsPath(buf.path, ev.path)) {
+            // A buffer with unsaved edits is never replaced silently: `syncOpenFilesWithDisk`
+            // below raises the "File Changed on Disk" conflict for it instead.
+            if (buf.path && !buf.dirty && sameFsPath(buf.path, ev.path)) {
               await editor.reloadBufferContent(buf.id, ev.content);
               if (this.wb.activeEditorBuffer()?.id === buf.id) {
                 this.wb.activeBufferText.set(ev.content);

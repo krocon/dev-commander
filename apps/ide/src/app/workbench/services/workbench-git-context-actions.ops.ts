@@ -1,6 +1,10 @@
 import type { GitRollbackCompletedEvent } from '@dev-commander/git-browser';
 import type { GitStatusSummary } from '@dev-commander/git-browser/backend';
-import { GitPathContext, ProjectExplorerActionEvent } from '@dev-commander/ide-workbench/tokens';
+import {
+  GitPathContext,
+  ProjectExplorerActionEvent,
+  sameFsPath,
+} from '@dev-commander/ide-workbench/tokens';
 import { EditorTabActionEvent, detectLanguageFromPath } from '@dev-commander/super-editor/core';
 import { I18nService } from '@dev-commander/ui-kit';
 import { WritableSignal } from '@angular/core';
@@ -356,7 +360,7 @@ export class GitContextActionOps {
     }
     const { repoPath, relPath, label } = request;
     if (result.kind === 'file') {
-      this.openRefDiffInComparePanel(repoPath, result.pair.path, result.pair);
+      await this.openRefDiffInComparePanel(repoPath, result.pair.path, result.pair);
       return;
     }
     if (request.kind === 'directoryDiff') {
@@ -388,12 +392,15 @@ export class GitContextActionOps {
     }
     const name = basenameOf(resolved.rel);
     try {
-      const backend = this.wb.gitBackend;
       const editor = this.wb.editorRef();
-      if (!backend.readFileAtRevision || !editor) {
-        throw new Error(this.i18n.t('git.toast.revisionUnsupported'));
+      if (!editor) {
+        throw new Error('The editor is not available.');
       }
-      const revision = await backend.readFileAtRevision(resolved.root, 'HEAD', resolved.rel);
+      const revision = await this.wb.gitBackend.readFileAtRevision(
+        resolved.root,
+        'HEAD',
+        resolved.rel,
+      );
       if (revision.isBinary) {
         this.wb.toastService.show(this.i18n.t('git.toast.binaryRevision'), {
           detail: name,
@@ -443,15 +450,15 @@ export class GitContextActionOps {
       }
       const [pair, changes] = await Promise.all([
         backend.getFileRevisionsDiff(root, rel, { commitHash: refName, compareWithLocal: true }),
-        backend.diffPathAgainstRev?.(root, refName, rel, true),
+        backend.diffPathAgainstRev(root, refName, rel, true),
       ]);
-      this.openRefDiffInComparePanel(root, rel, {
+      await this.openRefDiffInComparePanel(root, rel, {
         ...pair,
         leftLabel: `${refLabel}: ${name}`,
         rightLabel: this.i18n.t('git.compare.localLabel', { name }),
       });
-      const change = changes?.find((entry) => entry.path === rel);
-      if (changes && !change) {
+      const change = changes.find((entry) => entry.path === rel);
+      if (!change) {
         this.wb.toastService.show(
           this.i18n.t('git.toast.identicalToRef', { name, ref: refLabel }),
           {
@@ -471,7 +478,7 @@ export class GitContextActionOps {
     }
   }
 
-  private openRefDiffInComparePanel(
+  private async openRefDiffInComparePanel(
     root: string,
     rel: string,
     pair: {
@@ -480,16 +487,29 @@ export class GitContextActionOps {
       readonly leftContent: string;
       readonly rightContent: string;
     },
-  ): void {
+  ): Promise<void> {
+    const localPath = resolvePath(root, rel);
     this.wb.git.openCustomDiff({
       leftLabel: pair.leftLabel,
       rightLabel: pair.rightLabel,
       leftContent: pair.leftContent,
       rightContent: pair.rightContent,
-      rightPath: resolvePath(root, rel),
+      rightPath: localPath,
       mode: 'sideBySide',
     });
     this.wb.lastRunMessage.set(`${pair.leftLabel} <> ${pair.rightLabel}`);
+    // The local side is the file on disk. With unsaved edits in the editor the two differ, and
+    // the user has to know which one the comparison shows.
+    const buffers = (await this.wb.editorRef()?.getOpenBuffersSnapshot()) ?? [];
+    const unsaved = buffers.some(
+      (buffer) => buffer.dirty && !!buffer.path && sameFsPath(buffer.path, localPath),
+    );
+    if (unsaved) {
+      this.wb.toastService.show(
+        this.i18n.t('git.toast.compareUnsaved', { name: basenameOf(rel) }),
+        { severity: 'warning' },
+      );
+    }
   }
 
   private inlineBlameEnabled(): boolean {

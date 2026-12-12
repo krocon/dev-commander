@@ -287,9 +287,6 @@ export class GitDirectoryDiffDialogComponent {
     this.loading.set(true);
     this.errorMessage.set(null);
     try {
-      if (!this.backend.diffPathAgainstRev) {
-        throw new Error(this.i18n.t('git.directoryDiff.unsupported'));
-      }
       const entries = await this.backend.diffPathAgainstRev(
         repoPath,
         refName,
@@ -327,8 +324,11 @@ export class GitDirectoryDiffDialogComponent {
         compareWithLocal: true,
       });
       let leftContent = pair.leftContent;
-      if (entry.oldPath && this.backend.readFileAtRevision) {
+      if (entry.oldPath) {
         const old = await this.backend.readFileAtRevision(repoPath, refName, entry.oldPath);
+        if (old.isBinary) {
+          throw new Error(this.i18n.t('git.compare.binary', { name: gitFileName(entry.oldPath) }));
+        }
         leftContent = old.content;
       }
       if (seq !== this.diffSeq) {

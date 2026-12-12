@@ -257,6 +257,40 @@ describe('Prompt 032 - GitDirectoryDiffDialogComponent', () => {
     });
   });
 
+  it('refuses a binary side with a clear message instead of showing garbled text', async () => {
+    // What the backend answers for a binary file (`compare_revision_with_local`).
+    const binary = await open(ENTRIES, {
+      getFileRevisionsDiff: vi.fn(async () => {
+        throw new Error('site/index.html is a binary file and cannot be compared as text');
+      }),
+    });
+    await clickRow(binary.fixture, 2);
+    expect(byTestId(binary.fixture, 'git-directory-diff-preview').textContent).toContain(
+      'site/index.html is a binary file and cannot be compared as text',
+    );
+    expect(host(binary.fixture).querySelector('dc-file-compare')).toBeNull();
+    TestBed.resetTestingModule();
+
+    // A renamed file whose old version is binary: the left side is not replaced by nothing.
+    const renamed = await open(ENTRIES, {
+      readFileAtRevision: vi.fn(
+        async (_repo: string, revision: string, filePath: string): Promise<GitFileAtRevision> => ({
+          path: filePath,
+          revision,
+          resolvedShortHash: 'bbbb222',
+          content: '',
+          isBinary: true,
+          byteLen: 4096,
+        }),
+      ),
+    });
+    await clickRow(renamed.fixture, 0);
+    expect(byTestId(renamed.fixture, 'git-directory-diff-preview').textContent).toContain(
+      'app.css is a binary file and cannot be compared as text',
+    );
+    expect(renamed.fixture.componentInstance.activeDiff()).toBeNull();
+  });
+
   it('hands the shown file to the compare panel', async () => {
     const { fixture, opened } = await open();
 
@@ -321,9 +355,12 @@ describe('Prompt 032 - GitDirectoryDiffDialogComponent', () => {
     ).toBeNull();
     TestBed.resetTestingModule();
 
-    const unsupported = await open(ENTRIES, { diffPathAgainstRev: undefined });
-    expect(host(unsupported.fixture).querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+    // `getFileRevisionsDiff` is the one optional backend method the dialog depends on.
+    const unsupported = await open(ENTRIES, { getFileRevisionsDiff: undefined });
+    await clickRow(unsupported.fixture, 2);
+    expect(byTestId(unsupported.fixture, 'git-directory-diff-preview').textContent).toContain(
       'This Git backend cannot compare against a revision.',
     );
+    expect(unsupported.fixture.componentInstance.activeDiff()).toBeNull();
   });
 });

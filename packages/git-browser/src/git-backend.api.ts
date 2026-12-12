@@ -438,7 +438,7 @@ export interface GitBackendApi {
    * Reads a file as stored in `revision` without touching the working tree. Rejects with code
    * `notFound` when the file or the revision does not exist.
    */
-  readFileAtRevision?(
+  readFileAtRevision(
     repoPath: string,
     revision: string,
     filePath: string,
@@ -447,7 +447,7 @@ export interface GitBackendApi {
    * Lists the files below `path` (omitted, empty or `.` = whole repository) that differ between
    * `rev` and the working tree. `added`/`untracked` exist only locally, `deleted` only in `rev`.
    */
-  diffPathAgainstRev?(
+  diffPathAgainstRev(
     repoPath: string,
     rev: string,
     path?: string | null,

@@ -1495,6 +1495,8 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
         blameFile: vi.fn().mockResolvedValue([]),
         fileHistory: vi.fn().mockResolvedValue([]),
         gutterDiffHunks: vi.fn().mockResolvedValue([]),
+        readFileAtRevision: vi.fn().mockRejectedValue(new Error('not used by this test')),
+        diffPathAgainstRev: vi.fn().mockResolvedValue([]),
         listRemotes: vi.fn().mockResolvedValue([]),
         suggestCommitMessage: vi.fn().mockResolvedValue('chore: update'),
         loadChangelists: vi.fn().mockRejectedValue(new Error('Shelf storage read failed')),

@@ -258,6 +258,7 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
   'git.directoryDiff.col.path': 'Pfad',
   'git.directoryDiff.col.changes': 'Änderungen',
   'git.compare.localLabel': 'Lokal: {name}',
+  'git.compare.binary': '{name} ist eine Binärdatei und kann nicht als Text verglichen werden',
 
   // Git context actions (toasts)
   'git.toast.notARepo': 'Dieser Ordner ist kein Git-Repository',
@@ -281,6 +282,8 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
   'git.toast.identicalToRef': '{name} ist in {ref} identisch',
   'git.toast.missingInRef': '{name} existiert in {ref} nicht',
   'git.toast.compareFailed': '{name} konnte nicht mit {ref} verglichen werden',
+  'git.toast.compareUnsaved':
+    '{name} hat ungespeicherte Änderungen. Der Vergleich zeigt die gespeicherte Datei, nicht den Editor-Inhalt.',
   'git.revision.readOnlyHint':
     'Schreibgeschützte Ansicht von {name} in {rev}. Die lokale Datei bleibt unverändert.',
 };
