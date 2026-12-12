@@ -1,10 +1,15 @@
 import type { GitRollbackCompletedEvent } from '@dev-commander/git-browser';
 import type { GitStatusSummary } from '@dev-commander/git-browser/backend';
 import { GitPathContext, ProjectExplorerActionEvent } from '@dev-commander/ide-workbench/tokens';
-import { EditorTabActionEvent } from '@dev-commander/super-editor/core';
+import { EditorTabActionEvent, detectLanguageFromPath } from '@dev-commander/super-editor/core';
 import { I18nService } from '@dev-commander/ui-kit';
 import { WritableSignal } from '@angular/core';
-import type { GitActionTarget, GitRollbackRequest } from './workbench-git-context-actions.service';
+import type {
+  GitActionTarget,
+  GitCompareRequest,
+  GitCompareResult,
+  GitRollbackRequest,
+} from './workbench-git-context-actions.service';
 import { WorkbenchHost } from './workbench-host.token';
 import { basenameOf, resolvePath, toRelativeRepoPath } from './workbench-helpers';
 
@@ -34,6 +39,7 @@ export class GitContextActionOps {
     private readonly wb: WorkbenchHost,
     private readonly i18n: I18nService,
     private readonly rollbackRequest: WritableSignal<GitRollbackRequest | null>,
+    private readonly compareRequest: WritableSignal<GitCompareRequest | null>,
   ) {}
 
   /**
@@ -84,6 +90,20 @@ export class GitContextActionOps {
     this.wb.git.onShowInlineBlameChange(!this.inlineBlameEnabled());
   }
 
+  /** `git.compareWithRevision` / `git.compareWithBranchOrTag` from the keymap or the palette. */
+  compareCurrent(kind: 'revision' | 'branchTag'): void {
+    this.requestCompare(kind, this.currentTarget() ?? this.rootTarget());
+  }
+
+  /** `git.showCurrentRevision` from the keymap or the palette. */
+  showCurrentRevisionCurrent(): Promise<void> | void {
+    const target = this.currentTarget();
+    if (target && !target.isDir) {
+      return this.showCurrentRevision(target);
+    }
+    this.wb.toastService.show(this.i18n.t('git.toast.noFileTarget'), { severity: 'info' });
+  }
+
   /** Runs one Git entry of the Project Explorer menu. */
   explorerAction(event: ProjectExplorerActionEvent): Promise<void> | void {
     const target: GitActionTarget = {
@@ -102,6 +122,12 @@ export class GitContextActionOps {
         return this.showHistory(target);
       case 'gitRollback':
         return this.requestRollback(target);
+      case 'gitCompareWithRevision':
+        return this.requestCompare('revision', target);
+      case 'gitCompareWithBranch':
+        return this.requestCompare('branchTag', target);
+      case 'gitShowCurrentRevision':
+        return this.showCurrentRevision(target);
       case 'gitBlame':
         return this.annotateFile(target);
       case 'gitRemoveFromGitignore':
@@ -140,6 +166,12 @@ export class GitContextActionOps {
         );
       case 'gitRollback':
         return this.requestRollback(target);
+      case 'gitCompareWithRevision':
+        return this.requestCompare('revision', target);
+      case 'gitCompareWithBranch':
+        return this.requestCompare('branchTag', target);
+      case 'gitShowCurrentRevision':
+        return this.showCurrentRevision(target);
       case 'gitAnnotateBlame':
         // The editor already switched its own inline blame (`showInlineBlameChange`).
         this.wb.lastRunMessage.set(`Git blame: ${ev.title}`);
@@ -293,6 +325,171 @@ export class GitContextActionOps {
         severity: 'success',
       },
     );
+  }
+
+  /** Opens the revision picker or the branch and tag picker for a file, folder or the root. */
+  requestCompare(kind: 'revision' | 'branchTag', target: GitActionTarget): void {
+    const resolved = this.resolve(target, true);
+    if (!resolved) {
+      return;
+    }
+    this.compareRequest.set({
+      kind,
+      repoPath: resolved.root,
+      relPath: resolved.rel,
+      isDir: resolved.isDir,
+      label: resolved.label,
+    });
+  }
+
+  /**
+   * A compare dialog reported its result. A picked revision or ref opens the side-by-side diff
+   * of a file or the directory diff of a folder; a file of the directory diff goes to the
+   * compare panel.
+   */
+  async onCompareResult(
+    request: GitCompareRequest | null,
+    result: GitCompareResult,
+  ): Promise<void> {
+    if (!request) {
+      return;
+    }
+    const { repoPath, relPath, label } = request;
+    if (result.kind === 'file') {
+      this.openRefDiffInComparePanel(repoPath, result.pair.path, result.pair);
+      return;
+    }
+    if (request.kind === 'directoryDiff') {
+      return;
+    }
+    const { refName, refLabel } = result;
+    if (request.isDir) {
+      this.compareRequest.set({
+        kind: 'directoryDiff',
+        repoPath,
+        relPath,
+        label,
+        refName,
+        refLabel,
+      });
+      return;
+    }
+    await this.openRefFileDiff(repoPath, relPath, refName, refLabel);
+  }
+
+  /**
+   * `Show Current Revision`: opens the `HEAD` content of a file in a locked read-only tab. The
+   * working copy and an open buffer of the file are left alone.
+   */
+  async showCurrentRevision(target: GitActionTarget): Promise<void> {
+    const resolved = this.resolve(target, true);
+    if (!resolved || resolved.isDir) {
+      return;
+    }
+    const name = basenameOf(resolved.rel);
+    try {
+      const backend = this.wb.gitBackend;
+      const editor = this.wb.editorRef();
+      if (!backend.readFileAtRevision || !editor) {
+        throw new Error(this.i18n.t('git.toast.revisionUnsupported'));
+      }
+      const revision = await backend.readFileAtRevision(resolved.root, 'HEAD', resolved.rel);
+      if (revision.isBinary) {
+        this.wb.toastService.show(this.i18n.t('git.toast.binaryRevision'), {
+          detail: name,
+          severity: 'info',
+        });
+        return;
+      }
+      const rev = `HEAD:${revision.resolvedShortHash}`;
+      const title = `${name} (${rev})`;
+      await editor.openReadOnlySnapshot({
+        title,
+        text: revision.content,
+        language: detectLanguageFromPath(name, revision.content.split('\n', 1)[0]),
+        hint: this.i18n.t('git.revision.readOnlyHint', { name, rev }),
+      });
+      this.wb.activeEditorWorkspacePanel.set(null);
+      this.wb.lastRunMessage.set(`Git revision: ${title}`);
+    } catch (err: unknown) {
+      if ((err as { readonly code?: unknown } | null)?.code === 'notFound') {
+        this.wb.toastService.show(this.i18n.t('git.toast.notInHead', { name }), {
+          severity: 'info',
+        });
+        return;
+      }
+      this.wb.toastService.show(this.i18n.t('git.toast.revisionFailed', { name }), {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  /**
+   * Side-by-side diff of one file: `refName` on the left, the local file (editable) on the
+   * right. Tells the user when both sides are identical or the file does not exist in the ref.
+   */
+  private async openRefFileDiff(
+    root: string,
+    rel: string,
+    refName: string,
+    refLabel: string,
+  ): Promise<void> {
+    const name = basenameOf(rel);
+    try {
+      const backend = this.wb.gitBackend;
+      if (!backend.getFileRevisionsDiff) {
+        throw new Error(this.i18n.t('git.toast.revisionUnsupported'));
+      }
+      const [pair, changes] = await Promise.all([
+        backend.getFileRevisionsDiff(root, rel, { commitHash: refName, compareWithLocal: true }),
+        backend.diffPathAgainstRev?.(root, refName, rel, true),
+      ]);
+      this.openRefDiffInComparePanel(root, rel, {
+        ...pair,
+        leftLabel: `${refLabel}: ${name}`,
+        rightLabel: this.i18n.t('git.compare.localLabel', { name }),
+      });
+      const change = changes?.find((entry) => entry.path === rel);
+      if (changes && !change) {
+        this.wb.toastService.show(
+          this.i18n.t('git.toast.identicalToRef', { name, ref: refLabel }),
+          {
+            severity: 'info',
+          },
+        );
+      } else if (change?.status === 'added' || change?.status === 'untracked') {
+        this.wb.toastService.show(this.i18n.t('git.toast.missingInRef', { name, ref: refLabel }), {
+          severity: 'info',
+        });
+      }
+    } catch (err: unknown) {
+      this.wb.toastService.show(this.i18n.t('git.toast.compareFailed', { name, ref: refLabel }), {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  private openRefDiffInComparePanel(
+    root: string,
+    rel: string,
+    pair: {
+      readonly leftLabel: string;
+      readonly rightLabel: string;
+      readonly leftContent: string;
+      readonly rightContent: string;
+    },
+  ): void {
+    this.wb.git.openCustomDiff({
+      leftLabel: pair.leftLabel,
+      rightLabel: pair.rightLabel,
+      leftContent: pair.leftContent,
+      rightContent: pair.rightContent,
+      rightPath: resolvePath(root, rel),
+      mode: 'sideBySide',
+    });
+    this.wb.lastRunMessage.set(`${pair.leftLabel} <> ${pair.rightLabel}`);
   }
 
   private inlineBlameEnabled(): boolean {

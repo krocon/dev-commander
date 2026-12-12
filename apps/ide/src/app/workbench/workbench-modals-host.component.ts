@@ -25,6 +25,7 @@ import { ContextMenuComponent, ToastHostComponent } from '@dev-commander/ui-kit'
 import { CommandPaletteComponent } from '@dev-commander/ui-kit/command-palette';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 import { WorkbenchActionModalsComponent } from './workbench-action-modals.component';
+import { WorkbenchGitCompareDialogsComponent } from './workbench-git-compare-dialogs.component';
 import { WorkbenchRemoteDialogsComponent } from './workbench-remote-dialogs.component';
 import { WorkbenchTransientOverlaysComponent } from './workbench-transient-overlays.component';
 import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.component';
@@ -51,6 +52,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     ToastHostComponent,
     UpdateReleaseDialogComponent,
     WorkbenchActionModalsComponent,
+    WorkbenchGitCompareDialogsComponent,
     WorkbenchRemoteDialogsComponent,
     WorkbenchTransientOverlaysComponent,
     WorkspaceEditPreviewModalComponent,
@@ -263,6 +265,12 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           (rolledBack)="wb.gitActions.onRollbackCompleted($event)"
           (closed)="wb.gitActions.rollbackRequest.set(null)"
         />
+      }
+    }
+
+    @if (wb.gitActions.compareRequest() !== null) {
+      @defer (when wb.gitActions.compareRequest() !== null) {
+        <dc-workbench-git-compare-dialogs />
       }
     }
 

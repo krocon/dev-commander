@@ -1,5 +1,5 @@
 import type { GitRollbackCompletedEvent, GitRollbackScopeKind } from '@dev-commander/git-browser';
-import type { WorkingTreeFile } from '@dev-commander/git-browser/backend';
+import type { GitFileDiffPair, WorkingTreeFile } from '@dev-commander/git-browser/backend';
 import { ProjectExplorerActionEvent } from '@dev-commander/ide-workbench/tokens';
 import { EditorGitContext, EditorTabActionEvent } from '@dev-commander/super-editor/core';
 import { ActionCatalogService, I18nService } from '@dev-commander/ui-kit';
@@ -23,6 +23,36 @@ export interface GitRollbackRequest {
 }
 
 /**
+ * The open Git compare dialog (`null` while none is open): the revision picker, the branch and
+ * tag picker, or the directory diff against the picked revision.
+ */
+export type GitCompareRequest =
+  | {
+      readonly kind: 'revision' | 'branchTag';
+      readonly repoPath: string;
+      /** Repository-relative file or folder; empty for the repository root. */
+      readonly relPath: string;
+      readonly isDir: boolean;
+      /** Path as shown to the user. */
+      readonly label: string;
+    }
+  | {
+      readonly kind: 'directoryDiff';
+      readonly repoPath: string;
+      readonly relPath: string;
+      readonly label: string;
+      /** Revision, branch or tag as passed to Git. */
+      readonly refName: string;
+      /** Revision, branch or tag as shown to the user. */
+      readonly refLabel: string;
+    };
+
+/** What a Git compare dialog reported: a picked revision/ref or a file of the directory diff. */
+export type GitCompareResult =
+  | { readonly kind: 'ref'; readonly refName: string; readonly refLabel: string }
+  | { readonly kind: 'file'; readonly pair: GitFileDiffPair };
+
+/**
  * Entry point of the shared `Git >` context menu (Project Explorer, editor tabs, editor canvas)
  * and its keymap actions. Deliberately thin: the handlers live in `GitContextActionOps`, which
  * is loaded on first use and therefore stays out of the start bundle.
@@ -35,6 +65,7 @@ export class WorkbenchGitContextActionsService {
   private pending: Promise<void> = Promise.resolve();
 
   readonly rollbackRequest = signal<GitRollbackRequest | null>(null);
+  readonly compareRequest = signal<GitCompareRequest | null>(null);
 
   attach(host: WorkbenchHost): void {
     this.wb = host;
@@ -45,6 +76,15 @@ export class WorkbenchGitContextActionsService {
     catalog.registerHandler('git.showDiff', () => this.run((ops) => ops.showDiffCurrent()));
     catalog.registerHandler('git.rollback', () => this.run((ops) => ops.rollbackCurrent()));
     catalog.registerHandler('git.blame', () => this.run((ops) => ops.toggleInlineBlame()));
+    catalog.registerHandler('git.compareWithRevision', () =>
+      this.run((ops) => ops.compareCurrent('revision')),
+    );
+    catalog.registerHandler('git.compareWithBranchOrTag', () =>
+      this.run((ops) => ops.compareCurrent('branchTag')),
+    );
+    catalog.registerHandler('git.showCurrentRevision', () =>
+      this.run((ops) => ops.showCurrentRevisionCurrent()),
+    );
   }
 
   /** Git facts for the Super-Editor `Git >` menus (stable reference, bound as an input). */
@@ -90,6 +130,13 @@ export class WorkbenchGitContextActionsService {
     this.run((ops) => ops.onRollbackCompleted(ev, request));
   }
 
+  /** Called by a Git compare dialog; the dialog closes before its result is handled. */
+  onCompareResult(result: GitCompareResult): void {
+    const request = this.compareRequest();
+    this.compareRequest.set(null);
+    this.run((ops) => ops.onCompareResult(request, result));
+  }
+
   /** Refreshes the working trees of attached projects other than the active one. */
   refreshAttachedRoots(activeRoot: string): void {
     this.run((ops) => ops.refreshAttachedRoots(activeRoot));
@@ -106,7 +153,8 @@ export class WorkbenchGitContextActionsService {
    */
   private run(work: (ops: GitContextActionOps) => Promise<void> | void): void {
     this.ops ??= import('./workbench-git-context-actions.ops').then(
-      (m) => new m.GitContextActionOps(this.wb, this.i18n, this.rollbackRequest),
+      (m) =>
+        new m.GitContextActionOps(this.wb, this.i18n, this.rollbackRequest, this.compareRequest),
     );
     const loaded = this.ops;
     const done = loaded.then(work).catch((err: unknown) => {

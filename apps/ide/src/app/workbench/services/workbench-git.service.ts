@@ -76,9 +76,6 @@ export class WorkbenchGitService {
         this.wb.editorRef()?.getActiveSelectionLineRange() ?? undefined,
       );
     });
-    catalog.registerHandler('git.compareWithRevision', () => {
-      void this.compareFileWithHead(this.wb.computed.activeFileDisplayPath());
-    });
     catalog.registerHandler('git.addToGitignore', () => {
       const selectedPath = this.wb.explorerService.selectedPath();
       const selectedRow = selectedPath
