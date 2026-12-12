@@ -306,3 +306,63 @@ pub enum PrMergeStrategy {
     Squash,
     Rebase,
 }
+
+/// What `git push` would send, see [`crate::GitRepo::push_preview`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PushPreview {
+    /// Checked out local branch; `None` for a detached or unborn `HEAD`.
+    #[ts(optional = nullable)]
+    pub branch: Option<String>,
+    pub detached: bool,
+    /// Remote the push goes to; `None` when the repository has no remote.
+    #[ts(optional = nullable)]
+    pub remote: Option<String>,
+    /// Branch on the remote the push updates.
+    #[ts(optional = nullable)]
+    pub remote_branch: Option<String>,
+    /// The local branch has a configured upstream (`branch.<name>.remote` / `.merge`).
+    pub has_upstream: bool,
+    /// `refs/remotes/<remote>/<remote_branch>` exists locally.
+    pub remote_branch_exists: bool,
+    /// Outgoing commits, newest first.
+    pub commits: Vec<CommitEntry>,
+    /// More outgoing commits exist than were requested.
+    pub truncated: bool,
+}
+
+/// Repository facts for the `Git >` context menu, see [`crate::GitRepo::context_summary`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRepoContextSummary {
+    pub is_git_repo: bool,
+    #[ts(optional = nullable)]
+    pub branch: Option<String>,
+    #[ts(optional = nullable)]
+    pub head_short_hash: Option<String>,
+    pub stash_count: usize,
+    pub remote_count: usize,
+    /// Hosting provider of the preferred remote (upstream, `origin`, first remote).
+    #[ts(optional = nullable)]
+    pub hosting_provider: Option<crate::pr::PullRequestProvider>,
+    pub has_local_changes: bool,
+}
+
+/// Browser link into GitHub or GitLab, see [`crate::GitRepo::build_remote_web_url`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteWebLink {
+    /// Link to the repository, folder or file (with line anchor).
+    pub url: String,
+    /// `https://<host>/<owner>/<repo>`.
+    pub repo_url: String,
+    pub provider: crate::pr::PullRequestProvider,
+    /// Name of the remote the link was built from.
+    pub remote: String,
+    /// Branch name or full commit hash used in the link.
+    pub git_ref: String,
+    pub ref_is_commit: bool,
+    /// Branch of the checked out branch's upstream on that remote, if any.
+    #[ts(optional = nullable)]
+    pub upstream_branch: Option<String>,
+}

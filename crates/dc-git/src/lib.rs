@@ -4,6 +4,7 @@
 pub mod advanced;
 pub mod gist;
 pub mod graph;
+pub mod hosting_links;
 pub mod models;
 pub mod pr;
 pub mod repo;
@@ -24,9 +25,10 @@ pub use gist::{
 pub use graph::{GRAPH_COLOR_PALETTE_SIZE, assign_commit_lanes, build_commit_graph_rows};
 pub use models::{
     BlameLine, BranchKind, BranchRef, BranchTreeNode, ChangedFileEntry, CommitDetail, CommitEntry,
-    CommitFilter, CommitGraphRow, FileAtRevisionResult, FileStatusKind, GitStatusSummary,
-    GraphEdge, GutterDiffHunk, GutterDiffHunkKind, MergeBranchResult, PrMergeStrategy, RemoteInfo,
-    ResetMode, RollbackResult, StashEntry, WorkingTreeFile, WorktreeInfo,
+    CommitFilter, CommitGraphRow, FileAtRevisionResult, FileStatusKind, GitRepoContextSummary,
+    GitStatusSummary, GraphEdge, GutterDiffHunk, GutterDiffHunkKind, MergeBranchResult,
+    PrMergeStrategy, PushPreview, RemoteInfo, RemoteWebLink, ResetMode, RollbackResult, StashEntry,
+    WorkingTreeFile, WorktreeInfo,
 };
 pub use pr::{
     CiCheckStatus, CreatePullRequestRequest, CreatePullRequestResult, PullRequestComment,
@@ -37,8 +39,8 @@ pub use pr::{
     parse_glab_mr_list_json,
 };
 pub use repo::{
-    GitRepo, MAX_REVISION_TEXT_BYTES, SAFE_GIT_LOCAL_ARGS, SAFE_GIT_REMOTE_ARGS,
-    apply_hardened_git_args, build_hardened_git_args, group_branches_tree,
+    GitRepo, MAX_REVISION_TEXT_BYTES, MAX_STASH_PATCH_BYTES, SAFE_GIT_LOCAL_ARGS,
+    SAFE_GIT_REMOTE_ARGS, apply_hardened_git_args, build_hardened_git_args, group_branches_tree,
 };
 
 #[cfg(test)]

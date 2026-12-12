@@ -6,6 +6,9 @@ mod parsers;
 mod path_ops;
 mod revision_ops;
 mod staging_worktree;
+mod sync_ops;
+#[cfg(test)]
+mod sync_tests;
 #[cfg(test)]
 mod tests;
 
@@ -13,6 +16,7 @@ pub use parsers::group_branches_tree;
 use parsers::*;
 pub(crate) use parsers::{parse_gutter_diff_hunks, parse_porcelain_v2_status};
 pub use revision_ops::MAX_REVISION_TEXT_BYTES;
+pub use staging_worktree::MAX_STASH_PATCH_BYTES;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};

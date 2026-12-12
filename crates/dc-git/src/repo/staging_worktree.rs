@@ -351,9 +351,23 @@ impl GitRepo {
 
     /// Pushes current working-tree changes onto the stash stack.
     pub fn stash_push(&self, message: Option<&str>, include_untracked: bool) -> DcResult<()> {
+        self.stash_push_with_options(message, include_untracked, false)
+    }
+
+    /// `git stash push` with `-u` (untracked files) and `--keep-index` (staged changes stay
+    /// staged and in the working tree).
+    pub fn stash_push_with_options(
+        &self,
+        message: Option<&str>,
+        include_untracked: bool,
+        keep_index: bool,
+    ) -> DcResult<()> {
         let mut args = vec!["stash", "push"];
         if include_untracked {
             args.push("-u");
+        }
+        if keep_index {
+            args.push("--keep-index");
         }
         if let Some(msg) = message.map(str::trim).filter(|s| !s.is_empty()) {
             args.push("-m");
@@ -361,6 +375,33 @@ impl GitRepo {
         }
         self.run_git(&args)?;
         Ok(())
+    }
+
+    /// Patch of `stash@{index}` including the untracked files of a `-u` stash, for the preview
+    /// of the Unstash dialog. Larger patches are cut at [`MAX_STASH_PATCH_BYTES`] with a marker.
+    pub fn stash_show_patch(&self, index: usize) -> DcResult<String> {
+        let spec = format!("stash@{{{index}}}");
+        let exists = self
+            .run_git_raw(&["rev-parse", "--verify", "--quiet", &spec])?
+            .success;
+        if !exists {
+            return Err(DcError::with_path(
+                DcErrorCode::NotFound,
+                format!("{spec} does not exist"),
+                &self.root,
+            ));
+        }
+        let bytes = self.run_git_bytes(&[
+            "stash",
+            "show",
+            "-p",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--include-untracked",
+            &spec,
+        ])?;
+        Ok(truncate_patch(&bytes, MAX_STASH_PATCH_BYTES))
     }
 
     /// Lists all entries currently stored on the stash stack.
@@ -418,4 +459,28 @@ impl GitRepo {
             }
         }
     }
+}
+
+/// Largest stash patch [`GitRepo::stash_show_patch`] returns in one piece.
+pub const MAX_STASH_PATCH_BYTES: usize = 1024 * 1024;
+
+/// Lossy UTF-8 text of `bytes`, cut at `limit` bytes on a character boundary with a marker line.
+fn truncate_patch(bytes: &[u8], limit: usize) -> String {
+    if bytes.len() <= limit {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let mut text = String::from_utf8_lossy(&bytes[..limit]).into_owned();
+    // A multi-byte character cut in half turns into U+FFFD at the end: drop it.
+    while text.ends_with('\u{FFFD}') {
+        text.pop();
+    }
+    if let Some(last_newline) = text.rfind('\n') {
+        text.truncate(last_newline + 1);
+    }
+    text.push_str(&format!(
+        "\n[Dev Commander: preview truncated after {} KiB of {} KiB]\n",
+        limit / 1024,
+        bytes.len() / 1024
+    ));
+    text
 }
