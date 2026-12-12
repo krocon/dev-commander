@@ -86,6 +86,12 @@ export function buildEditorGitSubmenu(
         return deps.emit('gitAnnotateBlame');
       case 'showDiff':
         return deps.emit('gitShowDiff');
+      case 'compareWithRevision':
+        return deps.emit('gitCompareWithRevision');
+      case 'compareWithBranchOrTag':
+        return deps.emit('gitCompareWithBranch');
+      case 'showCurrentRevision':
+        return deps.emit('gitShowCurrentRevision');
       case 'showHistory':
         return deps.emit('gitShowHistory');
       case 'showHistorySelection':

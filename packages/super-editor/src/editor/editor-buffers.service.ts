@@ -8,7 +8,7 @@ import {
   ViewportFrame,
   detectLanguageFromPath,
 } from '../editor-backend.models';
-import { EditorGitFileStatus } from '../editor-intelligence.models';
+import { EditorGitFileStatus, EditorReadOnlySnapshot } from '../editor-intelligence.models';
 import type { EncodingSelectionEvent } from '../editor-pickers.component';
 import { READ_ONLY_ALLOWED_OPS } from '../editor-render.helper';
 import type { EditorImageMetrics } from '../editor-image-viewer.component';
@@ -158,6 +158,30 @@ export class EditorBuffersService {
     const summary = await this.openBackendBuffer(path, initialText);
     await this.se.intellisenseSvc.refreshBufferList();
     await this.selectBuffer(summary.id);
+  }
+
+  /**
+   * Opens `snapshot.text` as a read-only tab without a file path (e.g. a Git revision). The tab
+   * can neither be unlocked nor saved: it never becomes dirty, never asks to save on close and
+   * never writes to a file on disk.
+   */
+  async openReadOnlySnapshot(snapshot: EditorReadOnlySnapshot): Promise<BufferSummary> {
+    const locked = this.se.lockedSnapshotHints;
+    const stale = this.se.buffers().find((b) => locked.has(b.id) && b.title === snapshot.title);
+    if (stale) {
+      await this.closeTab(stale.id, { force: true });
+    }
+    const summary = await this.se.backend.createBuffer({
+      title: snapshot.title,
+      path: null,
+      text: snapshot.text,
+      language: snapshot.language,
+      readOnly: true,
+    });
+    locked.set(summary.id, snapshot.hint);
+    await this.se.intellisenseSvc.refreshBufferList();
+    await this.selectBuffer(summary.id);
+    return summary;
   }
 
   async openFileAt(
@@ -361,7 +385,9 @@ export class EditorBuffersService {
     } else if (targetBuf?.truncated || targetBuf?.readOnly) {
       this.se.readOnly.set(true);
       this.se.readOnlyHint.set(
-        targetBuf.largeFileWarning ?? 'Buffer is opened in read-only mode to prevent data loss.',
+        this.se.lockedSnapshotHints.get(bufferId) ??
+          targetBuf.largeFileWarning ??
+          'Buffer is opened in read-only mode to prevent data loss.',
       );
     } else {
       const manualOverride = this.se.bufferReadOnlyOverrides.get(bufferId) ?? false;
@@ -390,7 +416,14 @@ export class EditorBuffersService {
       this.se.pendingDirtyCloseIds.set([bufferId]);
       return false;
     }
-    if (closing && !options?.skipHistory && !closing.largeFileProfile?.disableFullTextSync) {
+    // A locked snapshot must not come back as an editable buffer through "Reopen Closed Tab".
+    const snapshot = this.se.lockedSnapshotHints.delete(bufferId);
+    if (
+      closing &&
+      !snapshot &&
+      !options?.skipHistory &&
+      !closing.largeFileProfile?.disableFullTextSync
+    ) {
       try {
         const text = await this.se.backend.getBufferText(bufferId);
         this.se.closedTabStack.push({
@@ -476,6 +509,7 @@ export class EditorBuffersService {
       this.se.closedTabStack.length = 0;
       this.se.bufferScrollPositions.clear();
       this.se.bufferReadOnlyOverrides.clear();
+      this.se.lockedSnapshotHints.clear();
     }
     if (this.se.buffers().length === 0) {
       this.se.splitEnabled.set(false);
@@ -588,6 +622,12 @@ export class EditorBuffersService {
         active.largeFileWarning ??
           'Truncated large-file preview is locked read-only to prevent overwriting the full file on disk.',
       );
+      return;
+    }
+    const lockedHint = active ? this.se.lockedSnapshotHints.get(active.id) : undefined;
+    if (lockedHint) {
+      this.se.readOnly.set(true);
+      this.se.readOnlyHint.set(lockedHint);
       return;
     }
     const next = !this.se.readOnly();
@@ -745,6 +785,9 @@ export class EditorBuffersService {
     await this.se.imeInputSvc.flushCoalescedInputNow();
     const target = this.se.buffers().find((b) => b.id === bufferId);
     if (target && isRasterImagePath(target.path ?? target.title)) {
+      return null;
+    }
+    if (this.se.lockedSnapshotHints.has(bufferId)) {
       return null;
     }
     const saved = await this.se.backend.saveBuffer(bufferId, targetPath);

@@ -442,6 +442,8 @@ export class SuperEditorComponent {
   readonly pendingDirtyCloseIds = signal<readonly string[]>([]);
   readonly bufferScrollPositions = new Map<string, { firstLine: number; firstCol: number }>();
   readonly bufferReadOnlyOverrides = new Map<string, boolean>();
+  /** Locked read-only snapshot tabs (buffer id -> banner text), see `openReadOnlySnapshot`. */
+  readonly lockedSnapshotHints = new Map<string, string>();
   readonly followPaused = signal<boolean>(false);
   readonly svgViewMode = signal<SvgPreviewMode>('split');
   readonly svgModes: readonly { readonly id: SvgPreviewMode; readonly label: string }[] = [
@@ -712,6 +714,7 @@ export class SuperEditorComponent {
   readonly reopenClosedTab = this.buffersSvc.reopenClosedTab.bind(this.buffersSvc);
   readonly openBuffer = this.buffersSvc.openBuffer.bind(this.buffersSvc);
   readonly openFileAt = this.buffersSvc.openFileAt.bind(this.buffersSvc);
+  readonly openReadOnlySnapshot = this.buffersSvc.openReadOnlySnapshot.bind(this.buffersSvc);
   readonly openFallbackFile = this.buffersSvc.openFallbackFile.bind(this.buffersSvc);
   readonly goToPosition = this.buffersSvc.goToPosition.bind(this.buffersSvc);
   readonly scrollPrimaryToLine = this.buffersSvc.scrollPrimaryToLine.bind(this.buffersSvc);

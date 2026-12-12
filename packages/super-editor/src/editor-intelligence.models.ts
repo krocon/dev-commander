@@ -61,6 +61,9 @@ export type EditorTabActionKind =
   | 'gitShowHistorySelection'
   | 'gitAdd'
   | 'gitShowDiff'
+  | 'gitCompareWithRevision'
+  | 'gitCompareWithBranch'
+  | 'gitShowCurrentRevision'
   | 'gitRollback'
   | 'gitAnnotateBlame'
   | 'renameFile'
@@ -72,6 +75,15 @@ export type EditorTabActionKind =
   | 'reopenWithEncoding'
   | 'saveWithEncoding'
   | 'toggleReadOnly';
+
+/** Text shown in a locked read-only tab that has no file behind it (e.g. a Git revision). */
+export interface EditorReadOnlySnapshot {
+  readonly title: string;
+  readonly text: string;
+  readonly language?: LanguageId;
+  /** Banner text shown while the tab is active. */
+  readonly hint: string;
+}
 
 export interface EditorTabActionEvent {
   readonly action: EditorTabActionKind;
