@@ -1434,3 +1434,20 @@ fn revision_views_handle_spaces_and_non_ascii_characters_in_paths_and_branch_nam
         vec!["docs/neu & roh.txt", "docs/über uns.md"]
     );
 }
+
+#[test]
+fn branch_ref_without_full_ref_from_an_older_server_still_deserializes() {
+    let legacy = r#"{"name":"main","kind":"local","isHead":true,"targetHash":"abc"}"#;
+    let parsed: BranchRef = serde_json::from_str(legacy).expect("legacy payload");
+    assert_eq!(parsed.name, "main");
+    assert_eq!(parsed.full_ref, "");
+    let current = serde_json::to_value(BranchRef {
+        name: "main".into(),
+        full_ref: "refs/heads/main".into(),
+        kind: BranchKind::Local,
+        is_head: true,
+        target_hash: "abc".into(),
+    })
+    .expect("serialize");
+    assert_eq!(current["fullRef"], "refs/heads/main");
+}

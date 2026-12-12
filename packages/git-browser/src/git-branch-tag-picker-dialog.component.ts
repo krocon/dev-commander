@@ -53,7 +53,15 @@ const REF_PREFIXES: Readonly<Record<BranchKind, string>> = {
  */
 export function gitRefDisplayName(ref: Pick<BranchRef, 'name' | 'fullRef' | 'kind'>): string {
   const prefix = REF_PREFIXES[ref.kind];
-  return ref.fullRef.startsWith(prefix) ? ref.fullRef.slice(prefix.length) : ref.name;
+  return ref.fullRef?.startsWith(prefix) ? ref.fullRef.slice(prefix.length) : ref.name;
+}
+
+/**
+ * The ref to pass to Git: the full ref name. A remote workspace served by an older `dc-server`
+ * reports no full name; the short name is the best that is known then.
+ */
+export function gitRefArgument(ref: Pick<BranchRef, 'name' | 'fullRef'>): string {
+  return ref.fullRef || ref.name;
 }
 
 /**

@@ -794,6 +794,35 @@ describe('Prompt 032 - Show Current Revision', () => {
     ).toBe(1);
   });
 
+  it('keeps the revision tabs of two files with the same name apart', async () => {
+    const ide = await bootIde([
+      { path: 'apps/ide/README.md', status: 'modified', staged: false, unstaged: true },
+    ]);
+    const nested = ide.explorer.gitContextFor(`${ide.root}/apps/ide/README.md`);
+    expect(nested.relativePath).toBe('apps/ide/README.md');
+
+    await ide.explorerAction('gitShowCurrentRevision', 'README.md');
+    // The same file name in another folder, opened through the tab action with its own path.
+    ide.app.wb.onEditorTabAction({
+      action: 'gitShowCurrentRevision',
+      bufferId: '',
+      title: 'README.md',
+      path: `${ide.root}/apps/ide/README.md`,
+    });
+    await ide.settle();
+
+    expect(ide.git.readFileAtRevision).toHaveBeenLastCalledWith(
+      ide.root,
+      'HEAD',
+      'apps/ide/README.md',
+    );
+    const tabs = ide.editor.buffers().filter((b) => b.title === `README.md (HEAD:${HEAD_SHORT})`);
+    expect(tabs.length).toBe(2);
+    expect(ide.editor.readOnlyHint()).toBe(
+      `Read-only view of apps/ide/README.md at HEAD:${HEAD_SHORT}. The local file is unchanged.`,
+    );
+  });
+
   it('runs from the editor tab menu and from the action for the active file', async () => {
     const ide = await bootIde();
     const readme = await openDirtyReadme(ide);

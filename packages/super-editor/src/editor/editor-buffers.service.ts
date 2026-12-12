@@ -167,7 +167,11 @@ export class EditorBuffersService {
    */
   async openReadOnlySnapshot(snapshot: EditorReadOnlySnapshot): Promise<BufferSummary> {
     const locked = this.se.lockedSnapshotHints;
-    const stale = this.se.buffers().find((b) => locked.has(b.id) && b.title === snapshot.title);
+    // Same title and same hint: the same snapshot was opened before. A snapshot of another file
+    // with the same name keeps its own tab.
+    const stale = this.se
+      .buffers()
+      .find((b) => b.title === snapshot.title && locked.get(b.id) === snapshot.hint);
     if (stale) {
       await this.closeTab(stale.id, { force: true });
     }

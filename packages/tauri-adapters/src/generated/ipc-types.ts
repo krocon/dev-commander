@@ -1511,7 +1511,8 @@ export interface BranchRef {
   name: string;
   /**
    * Full, unambiguous ref name (`refs/heads/feature`, `refs/remotes/origin/main`,
-   * `refs/tags/v1.0`). Pass this to Git when a specific ref is meant.
+   * `refs/tags/v1.0`). Pass this to Git when a specific ref is meant. Empty only when the
+   * list came from an older `dc-server` that does not report it yet.
    */
   fullRef: string;
   kind: BranchKind;

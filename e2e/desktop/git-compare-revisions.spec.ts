@@ -167,7 +167,7 @@ test.describe('Real Desktop E2E: Git revisions, branches and current revision (P
       expect(fixture.readFile('src/math.ts')).toBe(mathV2);
       expect(fixture.git(['status', '--porcelain', '--', 'src/math.ts'])).toBe('');
       await app.waitFor(
-        `return (document.querySelector('dc-super-editor')?.textContent || '').includes('Read-only view of math.ts at HEAD:' + args.short);`,
+        `return (document.querySelector('dc-super-editor')?.textContent || '').includes('Read-only view of src/math.ts at HEAD:' + args.short);`,
         { short: headShort },
         10_000,
       );

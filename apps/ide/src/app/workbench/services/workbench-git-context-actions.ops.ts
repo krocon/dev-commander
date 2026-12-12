@@ -414,7 +414,7 @@ export class GitContextActionOps {
         title,
         text: revision.content,
         language: detectLanguageFromPath(name, revision.content.split('\n', 1)[0]),
-        hint: this.i18n.t('git.revision.readOnlyHint', { name, rev }),
+        hint: this.i18n.t('git.revision.readOnlyHint', { name: resolved.rel, rev }),
       });
       this.wb.activeEditorWorkspacePanel.set(null);
       this.wb.lastRunMessage.set(`Git revision: ${title}`);

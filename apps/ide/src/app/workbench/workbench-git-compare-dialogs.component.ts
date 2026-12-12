@@ -3,6 +3,7 @@ import {
   GitBranchTagPickerDialogComponent,
   GitDirectoryDiffDialogComponent,
   GitRevisionPickerDialogComponent,
+  gitRefArgument,
   gitRefDisplayName,
 } from '@dev-commander/git-browser';
 import type { BranchRef, CommitGraphRow } from '@dev-commander/git-browser/backend';
@@ -80,7 +81,7 @@ export class WorkbenchGitCompareDialogsComponent {
   onRefPicked(ref: BranchRef): void {
     this.wb.gitActions.onCompareResult({
       kind: 'ref',
-      refName: ref.fullRef,
+      refName: gitRefArgument(ref),
       refLabel: gitRefDisplayName(ref),
     });
   }

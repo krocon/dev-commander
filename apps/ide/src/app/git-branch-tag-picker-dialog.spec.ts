@@ -2,6 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import {
   GitBadgeCellRenderer,
   GitBranchTagPickerDialogComponent,
+  gitRefArgument,
   gitRefDisplayName,
 } from '@dev-commander/git-browser';
 import { BranchRef, GIT_BACKEND_API } from '@dev-commander/git-browser/backend';
@@ -328,6 +329,14 @@ describe('Prompt 032 - GitBranchTagPickerDialogComponent', () => {
     expect(gitRefDisplayName(REFS[5])).toBe('feature');
     expect(gitRefDisplayName(REFS[1])).toBe('origin/main');
     expect(gitRefDisplayName(REFS[0])).toBe('v1.0');
+    expect(gitRefArgument(REFS[3])).toBe('refs/heads/feature');
+    expect(gitRefArgument(REFS[5])).toBe('refs/tags/feature');
+  });
+
+  it('falls back to the short name for a list without full refs (older remote server)', () => {
+    const legacy = { name: 'main', fullRef: '', kind: 'local' } as const;
+    expect(gitRefDisplayName(legacy)).toBe('main');
+    expect(gitRefArgument(legacy)).toBe('main');
   });
 
   it('shows honest empty and error states', async () => {
