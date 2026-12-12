@@ -209,3 +209,31 @@ Alle Texte EN/DE in neuen Katalogen `en-git.ts` / `de-git.ts` (lazy wie alle Kat
 ### E9 - Nachweis "Open on GitHub" ohne Browserstart
 
 Die Desktop-Spec ersetzt fuer die Dauer des Tests im WebView `window.__TAURI_INTERNALS__.invoke` durch einen Wrapper, der nur Aufrufe von `open_external_url` aufzeichnet und nicht weiterreicht; alle anderen Commands gehen unveraendert an das echte Backend. Damit ist geprueft, dass der echte Produktpfad (Menue -> Ops -> `IdeBackendApi.openExternalUrl` -> IPC) die erwartete URL erzeugt, ohne dass ein Browser startet. Im Produkt gibt es dafuer keinen Haken. Copy Link: die Spec liest die tatsaechlich in die Zwischenablage geschriebene URL ueber einen durchreichenden Wrapper um `navigator.clipboard.writeText` (zeichnet auf, ruft das Original) und prueft zusaetzlich den Erfolgs-Toast.
+
+---
+
+## 4. Nachtrag nach der Umsetzung
+
+### 4.1 Aenderungen gegenueber dem Entwurf
+
+| Thema | Entwurf | Umsetzung | Grund |
+|---|---|---|---|
+| Anbieter im Kontext-Summary | nur bevorzugtes Remote | bevorzugtes Remote, dann jedes weitere | im Desktop-Lauf war `origin` ein lokales Bare-Repo, das Menue zeigte `Git Hosting`, waehrend der Link-Builder das GitHub-Remote fand; jetzt treffen beide dieselbe Wahl (`646cdd9`) |
+| Nachweis `Open on GitHub` | `invoke` im WebView abfangen (E9) | Debug-Harness zeichnet die URL auf (`DC_DESKTOP_E2E_OPENED_URLS_FILE`, `e2e_harness::record_external_url`, nur `cfg(all(debug_assertions, feature = "desktop-e2e"))`) | `window.__TAURI_INTERNALS__.invoke` laesst sich im WebView nicht ersetzen (die Zuweisung bleibt wirkungslos); der Produktpfad bis einschliesslich Trust-Pruefung und URL-Validierung laeuft unveraendert |
+| Copy Link | wie E9 | durchreichender Wrapper um `navigator.clipboard.writeText` und Erfolgs-Toast; das Schreiben in die echte Zwischenablage gelang in WKWebView auch mit dem Klick der Testtreiber | - |
+| Katalog-Actions `git.push` & Co. | aktuelles Ziel | Repository des aktiven Projekts; nur `git.openOnHosting`/`git.copyHostingLink` nehmen die aktive Datei bzw. Explorer-Zeile (mit Editor-Selektion) | Push/Pull/Stash wirken auf das Repository; ein Anzeige-Pfad ohne Repository-Bezug hatte sonst "not a Git repository" ergeben (Vitest) |
+| Dialog-Laden | `effect` | `effect` + `untracked(load)` | `load()` las Signale, die es selbst setzt; jede neue Vorschau haette die Auswahl des Nutzers zurueckgesetzt (Vitest-Befund) |
+| Fokus | `data-autofocus` | Rebase-Filter liegt ausserhalb des Ladezustands; Unstash fokussiert nach dem Laden den gewaehlten Eintrag | beim Oeffnen gab es die Ziele noch nicht |
+| Symbol-Icon-Zuordnung | - | nach `symbol-icon-kinds.ts` ausgelagert | `icon-registry.ts` stand 1 Zeile unter dem Cap; Cap sinkt von 1.113 auf 1.045, `apps/tauri-bridge/src/git.rs` von 1.402 auf 1.387 |
+
+### 4.2 Angepasste Bestandstests (kein Abschwaechen)
+
+Erweitert um die neuen Eintraege an der verlangten Stelle (keine Assertion entfernt oder gelockert): `git-context-menu-builder.spec.ts`, `git-dir-status-aggregation.spec.ts`, `git-and-local-history.spec.ts`, `webstorm-parity-features.spec.ts`, `git-context-actions.spec.ts` (Kontext um die Repository-Fakten, `gitMenuShortcuts` um `push`/`newBranch`), `usability-and-desktop-audit-wave5.spec.ts` (Objekt-Literal um die vier Pflichtmethoden), `e2e/desktop/git-context-menu.spec.ts` und `git-compare-revisions.spec.ts` (Menue-Reihenfolge um `gitSyncMenuLabels()`). In den Listen der aktiven Eintraege erscheinen zusaetzlich die Eintraege, die nur ein Repository brauchen; ohne Repository bleiben `Add to .gitignore`, `Clone...` und das Hosting-Untermenue (Hinweis + Gist).
+
+### 4.3 Bekannte Einschraenkungen
+
+- **Merge, Reset HEAD, Checkout (Branches/New Branch)** laufen weiter in den bestehenden Git-Browser-Dialogen. Dort werden ungespeicherte Puffer nicht vorher gespeichert; nach der Operation greifen der Datei-Watcher und der Konfliktdialog `File Changed on Disk` (nichts geht still verloren, aber kein automatisches Speichern wie bei den 033-Dialogen).
+- **Stash in Remote-Sessions**: `git_stash_show_patch` und `git_stash_push` sind wie `git_stash_list/pop/apply/drop` nicht an `dc-server` geroutet (Altbestand).
+- **Create Pull/Merge Request** oeffnet die Webseite des Anbieters (A3); eine PR-Erstellung in der IDE braucht Konten (`035`).
+- **GitHub Enterprise / Self-Hosted** wird nur bei `github`/`gitlab` im Hostnamen erkannt (A5).
+- **Desktop-Spec**: `git-compare-subfolder-project.spec.ts` schlug in einem gemeinsamen Lauf mit `git-compare-ambiguous-refs.spec.ts` einmal fehl und war danach in fuenf Laeufen (einzeln und gemeinsam) gruen; die Fehlermeldung wurde nicht erfasst.
