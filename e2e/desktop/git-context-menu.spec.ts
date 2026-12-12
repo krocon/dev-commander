@@ -1,13 +1,24 @@
 import { expect, test } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
-import { TempFixtureWorkspace, createTempFixtureWorkspace } from './fixture-workspace';
+import {
+  TempFixtureWorkspace,
+  createTempFixtureWorkspace,
+  removeDirBestEffort,
+} from './fixture-workspace';
 import {
   MENU_HELPERS,
+  READ_BUFFERS,
   clickGitEntry,
+  clickGitHostingEntry,
+  gitSyncMenuLabels,
   openGitSubmenu,
   pickGitEntry,
   readGitSubmenu,
+  waitForGitEntry,
   waitForRowStatus,
 } from './git-menu-driver';
 
@@ -52,8 +63,16 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
         'Show History',
         'Show Current Revision',
         'Rollback...',
+        ...gitSyncMenuLabels(),
       ]);
       expect(folderMenu.get('Add')).toBe(true);
+      // Prompt 033: no remote in this fixture, no stash; Clone and repository commands stay.
+      expect(folderMenu.get('Push...')).toBe(false);
+      expect(folderMenu.get('Fetch')).toBe(false);
+      expect(folderMenu.get('Unstash Changes...')).toBe(false);
+      expect(folderMenu.get('Stash Changes...')).toBe(true);
+      expect(folderMenu.get('Merge...')).toBe(true);
+      expect(folderMenu.get('Clone...')).toBe(true);
       expect(folderMenu.get('Annotate with Git Blame')).toBe(false);
       expect(folderMenu.get('Show History')).toBe(false);
       // An untracked folder has no revisions; another branch may still contain the path.
@@ -212,6 +231,287 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
     } finally {
       await app?.close();
       fixture.cleanup();
+    }
+  });
+
+  /**
+   * Prompt 033: the path from a new folder to the remote and back, against a real local bare
+   * repository (`git init --bare`) as `origin` and a GitHub remote URL that is configuration
+   * only (nothing talks to github.com). Push, Stash and Unstash go through their dialogs.
+   */
+  test('Add, Commit Directory, Push, Stash/Unstash, Rollback and GitHub links against a bare remote', async () => {
+    const fixture: TempFixtureWorkspace = createTempFixtureWorkspace('dc-e2e-git-sync-');
+    const bareDir = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'dc-e2e-git-bare-')),
+    );
+    let app: DesktopAppSession | null = null;
+    const gitBare = (args: string[]): string =>
+      execFileSync('git', ['--git-dir', bareDir, ...args], {
+        encoding: 'utf8',
+        env: { ...process.env, LC_ALL: 'C' },
+      }).trim();
+    const sitePath = path.join(fixture.rootDir, 'site');
+    const srcPath = path.join(fixture.rootDir, 'src');
+    const mathPath = path.join(fixture.rootDir, 'src', 'math.ts');
+    const mathOriginal = fixture.readFile('src/math.ts');
+    const MARKER = '// git-menu-e2e-033-stash';
+    const COMMIT = 'feat(site): add landing page from the Git menu';
+    const GITHUB = 'https://github.com/dev-commander-e2e/sample-workspace';
+    const openedFile = path.join(bareDir, 'opened-urls.txt');
+    const openedUrls = (): string[] =>
+      fs.existsSync(openedFile)
+        ? fs.readFileSync(openedFile, 'utf8').split(/\r?\n/).filter(Boolean)
+        : [];
+    try {
+      gitBare(['init', '--bare', '-q']);
+      fixture.git(['remote', 'add', 'origin', bareDir]);
+      fixture.git(['push', '-q', '-u', 'origin', 'main']);
+      // Configuration only: never fetched or pushed in this test.
+      fixture.git([
+        'remote',
+        'add',
+        'github',
+        'git@github.com:dev-commander-e2e/sample-workspace.git',
+      ]);
+      fixture.writeFile('site/index.html', '<!doctype html>\n<title>site 033</title>\n');
+
+      // `open_external_url` runs for real (trust check, URL validation); the debug-only E2E
+      // harness records the URL in this file instead of starting the system browser.
+      app = await launchDesktopApp({
+        workspaceRoot: fixture.rootDir,
+        extraEnv: { DC_DESKTOP_E2E_OPENED_URLS_FILE: openedFile },
+      });
+      await waitForRowStatus(app, sitePath, 'untracked');
+
+      // The clipboard write is recorded and forwarded to the real clipboard.
+      await app.evalAsync(`
+        window.__dcE2eCopied = [];
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          const realWrite = navigator.clipboard.writeText.bind(navigator.clipboard);
+          navigator.clipboard.writeText = (text) => {
+            window.__dcE2eCopied.push(text);
+            return realWrite(text);
+          };
+        }
+      `);
+
+      // ===== 1. Git > Add on the new folder ===================================================
+      // The repository facts (remotes, hosting provider) arrive with the status refresh.
+      await waitForGitEntry(app, sitePath, 'GitHub', true);
+      await openGitSubmenu(app, sitePath);
+      const siteMenu = await readGitSubmenu(app);
+      expect([...siteMenu.keys()].slice(-14)).toEqual(gitSyncMenuLabels('GitHub'));
+      expect(siteMenu.get('Push...')).toBe(true);
+      expect(siteMenu.get('Pull...')).toBe(true);
+      expect(siteMenu.get('Fetch')).toBe(true);
+      expect(siteMenu.get('Stash Changes...')).toBe(true);
+      expect(siteMenu.get('Unstash Changes...')).toBe(false);
+      expect(siteMenu.get('Clone...')).toBe(true);
+      await clickGitEntry(app, 'Add');
+      await expect
+        .poll(() => fixture.git(['status', '--porcelain', '-uall']), { timeout: 15_000 })
+        .toContain('A  site/index.html');
+
+      // ===== 2. Git > Commit Directory... commits the folder ==================================
+      await pickGitEntry(app, sitePath, 'Commit Directory...');
+      await app.waitFor(
+        `
+          const ta = document.querySelector('dc-git-browser .dc-gb-textarea');
+          if (!ta) return false;
+          ta.focus();
+          ta.value = args.message;
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+          const commit = Array.from(document.querySelectorAll('dc-git-browser .dc-gb-inline-actions button'))
+            .find((b) => (b.textContent || '').trim() === 'Commit');
+          if (!commit || commit.disabled) return false;
+          commit.click();
+          return true;
+        `,
+        { message: COMMIT },
+        20_000,
+        250,
+      );
+      await expect
+        .poll(() => fixture.git(['log', '-1', '--format=%s']), { timeout: 15_000 })
+        .toBe(COMMIT);
+      expect(fixture.git(['show', '--name-only', '--format=', 'HEAD'])).toBe('site/index.html');
+      const headSha = fixture.git(['rev-parse', 'HEAD']);
+
+      // ===== 3. Git > Push... shows the outgoing commit and pushes to the bare remote =========
+      await pickGitEntry(app, sitePath, 'Push...');
+      const outgoing = await app.waitFor<string[]>(
+        `
+          const rows = Array.from(document.querySelectorAll('dc-git-push-dialog [data-testid="git-push-commit"]'));
+          const texts = rows.map((row) => (row.textContent || '').replace(/\\s+/g, ' ').trim());
+          return texts.length > 0 ? texts : false;
+        `,
+        {},
+        20_000,
+      );
+      expect(outgoing).toHaveLength(1);
+      expect(outgoing[0]).toContain(COMMIT);
+      expect(
+        await app.evalAsync<string>(
+          `return Array.from(document.querySelectorAll('[data-testid="git-push-route"] span')).map((el) => (el.textContent || '').trim()).join(' ');`,
+        ),
+      ).toBe('main origin : main');
+      expect(gitBare(['log', '-1', '--format=%s', 'main'])).not.toBe(COMMIT);
+      await app.evalAsync(
+        `document.querySelector('dc-git-push-dialog [data-testid="git-push-confirm"]').click();`,
+      );
+      await expect
+        .poll(() => gitBare(['log', '-1', '--format=%s', 'main']), { timeout: 20_000 })
+        .toBe(COMMIT);
+      await app.waitFor(
+        `return !document.querySelector('dc-git-push-dialog') && (document.querySelector('dc-toast-host')?.textContent || '').includes('Pushed main -> origin/main');`,
+        {},
+        15_000,
+      );
+
+      // ===== 4. Change a file: Show Diff, Show Current Revision, Compare with Revision... ===
+      await app.waitFor(
+        `
+          ${MENU_HELPERS}
+          if (findRow(args.mathPath)) return true;
+          const src = findRow(args.srcPath);
+          if (src && src.getAttribute('aria-expanded') !== 'true') src.click();
+          return false;
+        `,
+        { srcPath, mathPath },
+        15_000,
+        250,
+      );
+      fixture.writeFile('src/math.ts', `${mathOriginal}\n${MARKER}\n`);
+      await waitForRowStatus(app, mathPath, 'modified');
+
+      await pickGitEntry(app, mathPath, 'Show Diff');
+      await app.waitFor(
+        `const cmp = document.querySelector('dc-file-compare'); return !!cmp && (cmp.textContent || '').includes(args.marker);`,
+        { marker: MARKER },
+        15_000,
+      );
+
+      await pickGitEntry(app, mathPath, 'Show Current Revision');
+      const revisionTitle = `math.ts (HEAD:${headSha.slice(0, 7)})`;
+      const revisionText = await app.waitFor<string>(
+        `${READ_BUFFERS} const b = bufferByTitle(args.title); return b && b.readOnly ? b.text : false;`,
+        { title: revisionTitle },
+        20_000,
+      );
+      expect(revisionText).toBe(mathOriginal);
+
+      await pickGitEntry(app, mathPath, 'Compare with Revision...');
+      await app.waitFor(
+        `return !!document.querySelector('dc-git-revision-picker-dialog dialog[open] dc-data-grid [data-area="body"]');`,
+        {},
+        20_000,
+      );
+      await app.evalAsync(
+        `document.querySelector('dc-git-revision-picker-dialog dialog[open]').dispatchEvent(new Event('cancel', { cancelable: true }));`,
+      );
+      await app.waitFor(
+        `return !document.querySelector('dc-git-revision-picker-dialog');`,
+        {},
+        10_000,
+      );
+
+      // ===== 5. Git > Stash Changes... and Unstash Changes... (Pop) ===========================
+      await pickGitEntry(app, mathPath, 'Stash Changes...');
+      await app.waitFor(
+        `
+          const input = document.querySelector('dc-git-stash-dialog [data-testid="git-stash-message"]');
+          if (!input) return false;
+          input.value = 'e2e stash 033';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          document.querySelector('dc-git-stash-dialog [data-testid="git-stash-confirm"]').click();
+          return true;
+        `,
+        {},
+        15_000,
+      );
+      await expect
+        .poll(() => fixture.readFile('src/math.ts'), { timeout: 15_000 })
+        .toBe(mathOriginal);
+      expect(fixture.git(['stash', 'list'])).toContain('e2e stash 033');
+
+      // Unstash becomes available once the stash count arrived in the menu facts.
+      await waitForGitEntry(app, mathPath, 'Unstash Changes...', true);
+      await openGitSubmenu(app, mathPath);
+      await clickGitEntry(app, 'Unstash Changes...');
+      const patch = await app.waitFor<string>(
+        `
+          const pre = document.querySelector('dc-git-unstash-dialog [data-testid="git-unstash-patch"]');
+          return pre && (pre.textContent || '').includes(args.marker) ? pre.textContent : false;
+        `,
+        { marker: MARKER },
+        15_000,
+      );
+      expect(patch).toContain('src/math.ts');
+      await app.evalAsync(
+        `document.querySelector('dc-git-unstash-dialog [data-testid="git-unstash-pop"]').click();`,
+      );
+      await expect
+        .poll(() => fixture.readFile('src/math.ts'), { timeout: 15_000 })
+        .toContain(MARKER);
+      await expect.poll(() => fixture.git(['stash', 'list']), { timeout: 10_000 }).toBe('');
+
+      // The dialog closes once Git and the editor reload are done; the row shows the change.
+      await app.waitFor(
+        `return !document.querySelector('dc-git-unstash-dialog') && (document.querySelector('dc-toast-host')?.textContent || '').includes('Popped stash@{0}');`,
+        {},
+        15_000,
+      );
+      await waitForRowStatus(app, mathPath, 'modified');
+
+      // ===== 6. Git > Rollback... resets the file again =======================================
+      await pickGitEntry(app, mathPath, 'Rollback...');
+      await app.waitFor(
+        `const btn = document.querySelector('dc-git-rollback-dialog [data-testid="git-rollback-confirm"]'); if (!btn || btn.disabled) return false; btn.click(); return true;`,
+        {},
+        15_000,
+      );
+      await expect
+        .poll(() => fixture.readFile('src/math.ts'), { timeout: 15_000 })
+        .toBe(mathOriginal);
+      expect(fixture.git(['status', '--porcelain', '--', 'src/math.ts'])).toBe('');
+
+      // ===== 7. Git > GitHub > Copy GitHub Link / Open on GitHub ==============================
+      await openGitSubmenu(app, mathPath);
+      const hostingEntries = await clickGitHostingEntry(app, 'GitHub', 'Copy GitHub Link');
+      expect(hostingEntries).toEqual([
+        'Open on GitHub',
+        'Copy GitHub Link',
+        'Create Pull Request...',
+        'View Pull Requests',
+        'Create Gist...',
+      ]);
+      const permalink = `${GITHUB}/blob/${headSha}/src/math.ts`;
+      const copied = await app.waitFor<string[]>(
+        `return window.__dcE2eCopied.length > 0 ? window.__dcE2eCopied : false;`,
+        {},
+        15_000,
+      );
+      expect(copied).toEqual([permalink]);
+      const copyToast = await app.waitFor<string>(
+        `
+          const text = document.querySelector('dc-toast-host')?.textContent || '';
+          return text.includes('Link copied') || text.includes('Could not copy') ? text : false;
+        `,
+        {},
+        10_000,
+      );
+      expect(copyToast).toContain('Link copied to the clipboard');
+      expect(copyToast).toContain(permalink);
+
+      await openGitSubmenu(app, mathPath);
+      await clickGitHostingEntry(app, 'GitHub', 'Open on GitHub');
+      await expect.poll(openedUrls, { timeout: 15_000 }).toHaveLength(1);
+      // `origin` (a local path) is the upstream, so the GitHub link pins the pushed commit.
+      expect(openedUrls()).toEqual([permalink]);
+    } finally {
+      await app?.close();
+      fixture.cleanup();
+      removeDirBestEffort(bareDir);
     }
   });
 });

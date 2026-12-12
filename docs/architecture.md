@@ -167,6 +167,7 @@ dev-commander/
 | `git_status` / `git_log_graph` / `git_branches` / `git_commit_detail` / `git_worktrees` | `repoPath`, `CommitFilter?` | `GitStatusSummary` / `CommitGraphRow[]` / `WorktreeInfo[]` | `dc-git` |
 | `git_stage_paths` / `git_unstage_paths` / `git_rollback_paths` (Prompt 031) | `repoPath`, `paths: string[]`, `deleteUntracked` | `number` / `()` / `RollbackResult` | `dc-git` |
 | `git_read_file_at_revision` / `git_diff_path_against_rev` (Prompt 032) | `repoPath`, `revision`, `filePath` / `repoPath`, `rev`, `path?`, `includeUntracked?` | `FileAtRevisionResult` / `ChangedFileEntry[]` | `dc-git` |
+| `git_push_preview` / `git_repo_context_summary` / `git_build_remote_web_url` / `git_stash_show_patch` (Prompt 033) | `repoPath`, `remote?`, `branch?`, `limit?` / `repoPath` / `repoPath`, `relPath?`, `isDir`, `startLine?`, `endLine?`, `preferCommitSha?` / `repoPath`, `index` | `PushPreview` / `GitRepoContextSummary` / `RemoteWebLink` / `string` | `dc-git` |
 | `workspace_scan_packages` / `framework_generate_preview` | `workspaceRoot` / `FrameworkGeneratorKind` | `WorkspacePackagesReport` / `GeneratedFile[]` | `dc-core` |
 | `lsp_detect_servers` / `lsp_extract_rust_runnables` | `workspaceRoot` / `source` | `DetectedServer[]` / `RustRunnableTarget[]` | `dc-lsp` |
 | `sql_test_connection` / `sql_introspect_schema` / `sql_execute_query` / `sql_export_result` | `ConnectionConfig`, `sql`, `ExportFormat` | `DatabaseSchema` / `QueryResult` / `string` | `dc-sql` |

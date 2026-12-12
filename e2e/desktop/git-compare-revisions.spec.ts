@@ -6,6 +6,7 @@ import {
   MENU_HELPERS,
   READ_BUFFERS,
   clickGitEntry,
+  gitSyncMenuLabels,
   clickGridRow,
   gridRowTexts,
   openGitSubmenu,
@@ -136,6 +137,7 @@ test.describe('Real Desktop E2E: Git revisions, branches and current revision (P
         'Show History',
         'Show Current Revision',
         'Rollback...',
+        ...gitSyncMenuLabels(),
       ]);
       expect(fileMenu.get('Compare with Revision...')).toBe(true);
       expect(fileMenu.get('Compare with Branch or Tag...')).toBe(true);
@@ -696,6 +698,7 @@ test.describe('Real Desktop E2E: Git revisions, branches and current revision (P
         'Show History for Selection',
         'Show Current Revision',
         'Rollback...',
+        ...gitSyncMenuLabels(),
       ]);
       for (const entry of NEW_ENTRIES) {
         expect(editorMenu.get(entry), entry).toBe(true);

@@ -169,6 +169,11 @@ pub(crate) fn validate_external_url(url: &str) -> DcResult<String> {
 pub async fn open_external_url(url: String, state: State<'_, BackendState>) -> DcResult<()> {
     require_trusted_workspace_or_active(None, &state)?;
     let validated = validate_external_url(&url)?;
+    // Desktop E2E only (debug harness, never in release builds): record instead of launching.
+    #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
+    if crate::e2e_harness::record_external_url(&validated) {
+        return Ok(());
+    }
     tokio::task::spawn_blocking(move || open_url_native(&validated))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?

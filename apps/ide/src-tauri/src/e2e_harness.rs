@@ -30,6 +30,7 @@ const ENV_TOKEN: &str = "DC_DESKTOP_E2E_TOKEN";
 const ENV_CONFIG_DIR: &str = "DC_DESKTOP_E2E_CONFIG_DIR";
 const ENV_TRUSTED_ROOT: &str = "DC_DESKTOP_E2E_TRUSTED_ROOT";
 const ENV_WORKSPACE_ROOT: &str = "DC_DESKTOP_E2E_WORKSPACE_ROOT";
+const ENV_OPENED_URLS_FILE: &str = "DC_DESKTOP_E2E_OPENED_URLS_FILE";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,6 +108,25 @@ pub(crate) fn seed_isolated_trust_from_env() {
             trusted_root.display()
         );
     }
+}
+
+/// When `DC_DESKTOP_E2E_OPENED_URLS_FILE` is set, `open_external_url` appends the validated URL
+/// to that file instead of starting the system browser, so a desktop spec can check the link a
+/// menu entry produced without opening a browser on the test machine. Returns `true` when the
+/// URL was recorded (the caller must then not open it).
+pub fn record_external_url(url: &str) -> bool {
+    let Some(path) = std::env::var_os(ENV_OPENED_URLS_FILE) else {
+        return false;
+    };
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(PathBuf::from(path))
+        .and_then(|mut file| writeln!(file, "{url}"));
+    if let Err(err) = written {
+        eprintln!("desktop-e2e: failed to record opened URL: {err}");
+    }
+    true
 }
 
 /// Workspace the desktop driver wants opened, taken from `DC_DESKTOP_E2E_WORKSPACE_ROOT`.

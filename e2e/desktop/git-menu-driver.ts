@@ -18,6 +18,29 @@ export const MENU_HELPERS = `
   const itemText = (el) => (el.querySelector('.dc-menu-text')?.textContent || '').trim();
 `;
 
+/**
+ * Labels of the `Git >` groups 3 to 7 (Prompt 033) in menu order. `hosting` names the hosting
+ * submenu: `GitHub`, `GitLab`, or `Git Hosting` without a GitHub/GitLab remote.
+ */
+export function gitSyncMenuLabels(hosting = 'Git Hosting'): string[] {
+  return [
+    'Push...',
+    'Pull...',
+    'Fetch',
+    'Merge...',
+    'Rebase...',
+    'Branches...',
+    'New Branch...',
+    'New Tag...',
+    'Reset HEAD...',
+    'Stash Changes...',
+    'Unstash Changes...',
+    hosting,
+    'Manage Remotes...',
+    'Clone...',
+  ];
+}
+
 /** Opens the Project Explorer context menu of `rowPath` and its `Git >` submenu. */
 export async function openGitSubmenu(app: DesktopAppSession, rowPath: string): Promise<void> {
   await openGitSubmenuOf(app, 'findRow(args.rowPath)', { rowPath });
@@ -92,6 +115,40 @@ export async function clickGitEntry(app: DesktopAppSession, label: string): Prom
   );
 }
 
+/**
+ * Opens the hosting submenu (`Git > GitHub >` etc.) of the open `Git >` menu and clicks `label`
+ * on level 2. Returns the labels of level 2.
+ */
+export async function clickGitHostingEntry(
+  app: DesktopAppSession,
+  hosting: string,
+  label: string,
+): Promise<string[]> {
+  const labels = await app.waitFor<string[]>(
+    `
+      ${MENU_HELPERS}
+      const parent = menuItems(1).find((el) => itemText(el) === args.hosting);
+      if (!parent) return false;
+      if (menuItems(2).length === 0) parent.click();
+      const items = menuItems(2);
+      return items.length > 0 ? items.map(itemText) : false;
+    `,
+    { hosting },
+    10_000,
+  );
+  await app.evalAsync(
+    `
+      ${MENU_HELPERS}
+      const entry = menuItems(2).find((el) => itemText(el) === args.label);
+      if (!entry) throw new Error('hosting entry not found: ' + args.label);
+      if (entry.disabled) throw new Error('hosting entry is disabled: ' + args.label);
+      entry.click();
+    `,
+    { label },
+  );
+  return labels;
+}
+
 export async function pickGitEntry(
   app: DesktopAppSession,
   rowPath: string,
@@ -99,6 +156,38 @@ export async function pickGitEntry(
 ): Promise<void> {
   await openGitSubmenu(app, rowPath);
   await clickGitEntry(app, label);
+}
+
+/** Closes an open context menu (a pointer press outside, as the user would). */
+export async function closeContextMenu(app: DesktopAppSession): Promise<void> {
+  await app.evalAsync(`window.dispatchEvent(new PointerEvent('pointerdown'));`);
+}
+
+/**
+ * Re-opens the `Git >` menu of `rowPath` until the entry `label` exists with the wanted enabled
+ * state. Menu facts (remotes, stash count) arrive with the next status refresh, which a window
+ * focus triggers right away.
+ */
+export async function waitForGitEntry(
+  app: DesktopAppSession,
+  rowPath: string,
+  label: string,
+  enabled: boolean,
+  timeoutMs = 20_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let last: Map<string, boolean> = new Map();
+  while (Date.now() < deadline) {
+    await app.evalAsync(`window.dispatchEvent(new Event('focus'));`);
+    await openGitSubmenu(app, rowPath);
+    last = await readGitSubmenu(app);
+    await closeContextMenu(app);
+    if (last.get(label) === enabled) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(`Git menu entry ${label} never became ${enabled}: ${JSON.stringify([...last])}`);
 }
 
 /** Polls until the explorer row of `rowPath` carries the Git status class `dc-git-<status>`. */
