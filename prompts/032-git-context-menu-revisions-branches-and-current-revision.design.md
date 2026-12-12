@@ -25,7 +25,7 @@
 - **A5 - `git_file_diff_pair` liefert bei `compareWithLocal` fuer eine in der Revision fehlende Datei bereits eine leere linke Seite** (`compare_file_revisions` nutzt `unwrap_or_default`). Ob die Datei dort fehlt oder identisch ist, laesst sich daraus nicht ablesen; das beantwortet `diffPathAgainstRev` fuer genau diese Datei (E8).
 - **A6 - Die Per-Buffer-`readOnly`-Mechanik aus Prompt 064** existiert als `CreateBufferOptions.readOnly` -> `editor_create_buffer(read_only)` -> `EditorSession::set_read_only(true)` (Rust lehnt Edits ab) und `BufferSummary.readOnly` (Editor zeigt den Schreibschutz-Hinweis). Der Tab-Eintrag `Disable Read-Only Mode` kann den Schutz aber wieder aufheben, und ein geschlossener Tab landet in der `Reopen Closed Tab`-History, aus der er als editierbarer Puffer zurueckkaeme. Beides wuerde die Forderung "niemals Dirty-Save-Dialog" unterlaufen, deshalb E7.
 - **A7 - Sprach-Erkennung fuer pfadlose Puffer.** `editor_create_buffer` erkennt die Sprache nur ueber `path` oder das explizite `language`. Ein Revisions-Tab darf keinen Pfad tragen (sonst koennte `Save` die echte Datei treffen), also uebergibt die IDE `language = detectLanguageFromPath(fileName, ersteZeile)`. Sprachen, die nur ueber Sprachpakete (`languagePackId` aus dem Pfad) aufgeloest werden, erscheinen im Revisions-Tab als Plain Text (bekannte Einschraenkung).
-- **A8 - Bundle.** Start-Stand laut Orchestrator: 1.437.187 Bytes Initial-Total. Alle neuen Dialoge liegen hinter genau einem `@defer`-Block, alle Handler in der bereits lazy geladenen `GitContextActionOps`. Eager kommen nur hinzu: zwei Action-Definitionen, drei Menue-Eintraege im Builder, ein Signal plus eine Methode in der Fassade, ein `@defer`-Block im Modals-Host und die Snapshot-Sperre im Super-Editor. Ergebnis: 1.439.960 Bytes (+2.773), 40.040 Bytes unter der Warnschwelle.
+- **A8 - Bundle.** Start-Stand laut Orchestrator: 1.437.187 Bytes Initial-Total. Alle neuen Dialoge liegen hinter genau einem `@defer`-Block, alle Handler in der bereits lazy geladenen `GitContextActionOps`. Eager kommen nur hinzu: zwei Action-Definitionen, drei Menue-Eintraege im Builder, ein Signal plus eine Methode in der Fassade, ein `@defer`-Block im Modals-Host und die Snapshot-Sperre im Super-Editor. Ergebnis nach der Abnahme Runde 1: 1.439.956 Bytes (+2.769), 40.044 Bytes unter der Warnschwelle.
 - **A9 - `fileHistory` ohne Branch listet die Commits aller Branches** (`log_commits` haengt dann `--all` an). Der Prompt nennt den Aufruf `fileHistory(repoPath, relPath, 200)`; damit erschien im Desktop-Lauf ein Commit des Branches `feature` in der Revisionsliste einer Datei auf `main`. Der Picker fragt deshalb mit `{ branch: 'HEAD' }`, wie es `Show History` standardmaessig tut. Gefunden durch `e2e/desktop/git-compare-revisions.spec.ts`, nicht durch die Fake-Tests.
 - **A10 - GuiExpert in jsdom.** jsdom kennt kein `Element.scrollTo` (die Tabelle scrollt damit in `ensureRowIsVisible`) und kein Layout, die Tabelle rendert dort nur die erste Zelle. `apps/ide/src/test-setup.ts` bekommt einen `Element.scrollTo`-Ersatz (wie der vorhandene `ResizeObserver`-Ersatz). Die Vitest-Specs pruefen den Grid-Inhalt ueber das Tabellenmodell, an das `<dc-data-grid>` gebunden ist, plus die gerenderte erste Zelle; Mausklicks auf Zeilen laufen ueber den Handler, den die Tabelle aufruft (`GitPickerGrid.onMouseClicked`). Dass die Zeilen wirklich gerendert werden und echte Mausereignisse ankommen, belegt die Desktop-Spec.
 - **A11 - Zeilenhoehen.** GuiExpert misst Zeilen seit 1.1.107 mit den Hoehen des Tabellenmodells; `defaultRowHeights` in den Options allein bleibt wirkungslos (34 px statt 26/25). Die Picker uebergeben die Hoehen deshalb auch an `TableFactory.createTableModel`. Die uebrigen Grids der IDE sind davon ebenfalls betroffen (Nebenbefund, nicht Teil von `032`).
@@ -85,18 +85,18 @@ Beide `async` + `spawn_blocking`. Verdrahtung: `apps/ide/src-tauri/src/git_comma
 
 Remote-Routing (bei aktiver Remote-Session, mit `require_trusted_remote_conn`): neue `dc-server`-Methoden `git.read_file_at_revision` (`revision`, `filePath`) und `git.diff_path_against_rev` (`rev`, `path`, `includeUntracked`) in `crates/dc-remote-server/src/handlers_dev_tools.rs`, beide mit `require_trusted`.
 
-Frontend (`GitBackendApi`, optional wie die uebrigen neueren Methoden, damit bestehende Fakes weiter kompilieren):
+Frontend (`GitBackendApi`; im ersten Entwurf optional, seit der Abnahme Runde 1 Pflichtmethoden, siehe 5.4):
 
 ```ts
 export interface GitFileAtRevision {
   readonly path: string; readonly revision: string; readonly resolvedShortHash: string;
   readonly content: string; readonly isBinary: boolean; readonly byteLen: number;
 }
-readFileAtRevision?(repoPath: string, revision: string, filePath: string): Promise<GitFileAtRevision>;
-diffPathAgainstRev?(repoPath: string, rev: string, path?: string | null, includeUntracked?: boolean): Promise<readonly ChangedFileEntry[]>;
+readFileAtRevision(repoPath: string, revision: string, filePath: string): Promise<GitFileAtRevision>;
+diffPathAgainstRev(repoPath: string, rev: string, path?: string | null, includeUntracked?: boolean): Promise<readonly ChangedFileEntry[]>;
 ```
 
-Implementiert in `TauriGitBackend` und `InMemoryGitBackend`. Fehlt eine Methode in einem Backend, meldet die IDE das als Fehler, statt etwas vorzutaeuschen.
+Implementiert in `TauriGitBackend` und `InMemoryGitBackend`; weitere Implementierungen von `GitBackendApi` gibt es nicht.
 
 ### E3 - Gemeinsamer Menue-Builder (`packages/ui-kit/src/menus/git-context-menu.helper.ts`)
 
@@ -248,9 +248,49 @@ Angepasste Bestandstests: Tests, die die Liste der Menue-Eintraege vollstaendig 
 
 ### 4.3 Bekannte Einschraenkungen
 
-- **Projektordner unterhalb der Repo-Wurzel:** `read_file_at_revision` und `diff_path_against_rev` rechnen relativ zum Projektordner und sind dort korrekt. Der Datei-Diff selbst laeuft ueber das vorhandene `git_file_diff_pair` (`compare_file_revisions`), das `<rev>:<pfad>` relativ zur Repo-Wurzel aufloest; in dieser Konstellation bleibt die linke Seite leer oder zeigt eine gleichnamige Datei der Wurzel (Altbestand, betrifft auch `Show Diff`).
-- **Binaerdateien im Vergleich:** `Show Current Revision` erkennt sie und zeigt nichts an. `Compare with ...` nutzt wie vom Prompt verlangt `getFileRevisionsDiff`, das Binaerinhalt verlustbehaftet als Text liefert (Altbestand).
+- **Projektordner unterhalb der Repo-Wurzel:** Die 032-Befehle rechnen dort vollstaendig relativ zum Projektordner (seit Abnahme Runde 1 auch der Datei-Vergleich, siehe 5.1). `Show Diff` gegen `HEAD` und die Commit-Diffs laufen weiter ueber `compare_file_revisions` und sind in dieser Konstellation nicht Teil von `032` (Nebenbefund).
+- **Binaerdateien und grosse Dateien:** `Show Current Revision` und die 032-Vergleiche melden sie, statt Text zu zeigen (5.2). `Show Diff` gegen `HEAD` liefert Binaerinhalt weiter verlustbehaftet (Altbestand).
 - **Sprachpakete im Revisions-Tab:** Sprachen, die nur ueber Sprachpakete erkannt werden, erscheinen als Plain Text (A7).
 - **Fokus nach dem Schliessen:** Wie beim Rollback-Dialog aus `031` wird ein per `Cancel` geschlossener Dialog aus dem DOM entfernt, ohne dass der Fokus an das vorher fokussierte Element zurueckgeht (`Escape` und der Schliessen-Knopf stellen ihn wieder her).
 - **Remote-Workspaces:** Die zwei neuen Commands sind an `dc-server` geroutet und dort getestet. `git_file_history` hat weiterhin kein Remote-Routing (Altbestand), der Revisions-Picker fragt in einer Remote-Session also das lokale Dateisystem.
 - **Standalone-Git-Browser:** Die Dialoge sind exportiert und die IPC-Commands registriert, aber dort nicht in ein Menue eingebunden (Annahme 10).
+
+---
+
+## 5. Nachtrag: Abnahme Runde 1
+
+Die unabhaengige Abnahme hat einen wesentlichen und vier geringe Punkte gemeldet. Alle fuenf sind behoben; nichts wurde abgeschwaecht.
+
+### 5.1 W1 - Falsche linke Seite, wenn das Projekt ein Unterordner des Repos ist
+
+- **Ursache:** Der Datei-Vergleich lief ueber `git_file_diff_pair` -> `compare_file_revisions` -> `git show <rev>:<pfad>`. Git loest `<rev>:<pfad>` relativ zur Repo-Wurzel auf, die rechte Seite wurde aber relativ zum Projektordner gelesen, und Fehler wurden per `unwrap_or_default()` zu einer leeren Seite. Ich hatte das im ersten Bericht als Altbestand eingeordnet; fuer die 032-Befehle war das falsch, weil sie dadurch still eine andere Datei zeigten.
+- **Behebung:** Neue Kernfunktion `GitRepo::compare_revision_with_local(path, rev)` (`crates/dc-git/src/repo/revision_ops.rs`). Linke Seite `<rev>:./<pfad>` (relativ zum Projektordner, gemeinsam mit `read_file_at_revision` ueber `revision_blob`), rechte Seite unterhalb von `self.root`. `git_file_diff_pair` ruft sie im Zweig `compareWithLocal` auf, in der IDE (`commands/git_diff.rs`), im Standalone-Git-Browser (`apps/tauri-bridge/src/git.rs`) und in `dc-server` (`handlers_dev_tools.rs`). Damit sind beide Picker, die Vorschau im Ordner-Diff und `Open in Compare Panel` korrekt, ebenso der Schalter `Compare with Local` im Datei-Verlauf.
+- **Fehler statt leerer Seite:** Eine unbekannte Revision ergibt `NotFound`, ein Ordner `InvalidPath`. "Datei existiert in der Ref nicht" bleibt eine leere linke Seite (der Toast kommt weiter aus `diffPathAgainstRev`), "Datei lokal geloescht" eine leere rechte Seite.
+- **Bewusst nicht geaendert:** `compare_file_revisions` selbst. Es dient auch den Commit-Diffs (`<hash>^` gegen `<hash>`), deren Pfade aus `git diff-tree` stammen und relativ zur Repo-Wurzel sind; dort ist die Aufloesung relativ zur Wurzel richtig, und `<hash>^` eines Wurzel-Commits muss weiter eine leere Seite ergeben. Eine Aenderung an der gemeinsamen Funktion haette diese Faelle gebrochen.
+- **Tests:** `compare_revision_with_local_resolves_both_sides_below_a_project_subfolder`, `..._keeps_missing_sides_empty_but_reports_real_errors` (`crates/dc-git/src/repo/tests.rs`); `compare_with_local_reads_the_revision_relative_to_a_project_below_the_toplevel` (`apps/ide/src-tauri/src/git_revision_trust_tests.rs`, ruft den echten IPC-Command); `git.file_diff_pair` mit `compareWithLocal` in `crates/dc-remote-server/tests/remote_e2e.rs`.
+- **Nachweis am echten Binary:** `e2e/desktop/git-compare-subfolder-project.spec.ts` oeffnet `<repo>/web` als Projekt, das Repo hat zusaetzlich eine `math.ts` an der Wurzel. Geprueft werden `Compare with Branch or Tag...` und `Compare with Revision...` auf der Datei, der Ordner-Diff mit Vorschau und `Open in Compare Panel` sowie `Show Current Revision`. Die Spec lief zuerst gegen den alten Aufruf und schlug mit genau dem Befund fehl (links `TOP_LEVEL = 'feature'`), danach gruen.
+
+### 5.2 G1 - Binaer- und Groessenschutz im Vergleichspfad
+
+`compare_revision_with_local` prueft beide Seiten: NUL in den ersten 8 KiB oder mehr als 16 MiB (`MAX_REVISION_TEXT_BYTES`, Revision ueber `git cat-file -s`, lokale Datei ueber die Metadaten, jeweils vor dem Laden) ergeben `InvalidInput` mit Klartext statt verlustbehaftetem Text. Die IDE zeigt das als Toast `Could not compare <datei> with <ref>` mit der Meldung als Detail, der Ordner-Diff in der Vorschau. Eine umbenannte Datei, deren alte Fassung binaer ist, meldet der Ordner-Diff ebenfalls (`git.compare.binary`). Tests: `compare_revision_with_local_refuses_binary_and_oversized_sides`, Vitest "refuses a binary side with a clear message ..." und "reports a binary file as such ...", Desktop-Spec (Datei `src/logo.bin`, Datei-Vergleich und Zeile im Ordner-Diff).
+
+### 5.3 G2 - "Local" ist der Plattenstand, nicht der ungespeicherte Puffer
+
+Befund am Code:
+- **Oeffnen des Vergleichs** liest die rechte Seite von Platte. Ein offener Puffer mit ungespeicherten Aenderungen bleibt unberuehrt, der Vergleich zeigte dessen Aenderungen aber ohne Hinweis nicht an.
+- **Speichern der rechten Seite im Compare-Panel, Desktop:** `FileCompareComponent.saveSideToDisk` schreibt die Datei, `onFileCompareSave` ruft `syncOpenFilesWithDisk`. Fuer einen dirty Puffer oeffnet das den Dialog `File Changed on Disk` (Reload / Overwrite / Keep); nichts wird still ueberschrieben (`workbench-project-files.service.ts`, Zweig `buf.dirty`).
+- **Speichern, Browser-Backend:** `onFileCompareSave` lud jeden offenen Puffer der Datei mit dem Compare-Inhalt neu, auch einen dirty Puffer. Dort gingen ungespeicherte Aenderungen still verloren.
+
+Behebung: (1) `openRefDiffInComparePanel` meldet per Warn-Toast `git.toast.compareUnsaved`, wenn die Datei ungespeicherte Aenderungen im Editor hat (gilt fuer Datei-Vergleich und `Open in Compare Panel`). (2) `onFileCompareSave` laedt im Browser-Backend nur noch Puffer ohne ungespeicherte Aenderungen neu; fuer dirty Puffer entscheidet wie am Desktop der Konflikt-Dialog. Tests: "says so when the file has unsaved edits ..." und "never replaces unsaved editor text ..." (`git-compare-actions.spec.ts`, letzterer schlug vor der Aenderung fehl), Desktop-Spec Schritt 1 (Vergleich bei ungespeicherter Aenderung: Hinweis, rechte Seite ohne die Aenderung, Puffer bleibt dirty, Datei unveraendert).
+
+### 5.4 G3 und G4
+
+- **G3:** `git.compareWithRevision` heisst `Compare with Revision...` / `Mit Revision vergleichen...` und gilt in jedem Kontext (`when: 'global'`), wie die beiden neuen Actions.
+- **G4, Abweichungen vom Wortlaut des Prompts** (alle begruendet): `revision_ops.rs` statt `log_history.rs` (E1); `apps/tauri-bridge/src/git_revisions.rs` statt `git.rs` (A1, Datei am Cap); die Action-Definitionen stehen in `packages/ui-kit/src/actions/git-actions.ts` statt `action-catalog.service.ts`, weil `031` alle Git-Actions dorthin ausgelagert hat (`action-catalog.service.ts` liegt bei 1.500 Zeilen, `check-i18n.mjs` liest beide Dateien); untracked Dateien ueber `git ls-files` statt Praefix-Filter (E1); `fileHistory` mit `{ branch: 'HEAD' }` (A9).
+- **G4, optionale Methoden:** `readFileAtRevision` und `diffPathAgainstRev` waren optional deklariert, obwohl nur `TauriGitBackend` und `InMemoryGitBackend` die Schnittstelle implementieren. Sie sind jetzt Pflichtmethoden; die "unsupported"-Zweige dafuer sind entfernt. Das Objekt-Literal in `usability-and-desktop-audit-wave5.spec.ts` bekommt die zwei Methoden (reine Typ-Anpassung). Der eigene Test "backend without revision support" prueft jetzt das weiterhin optionale `getFileRevisionsDiff`.
+
+### 5.5 Von der Abnahme gemeldete Nebenbefunde (bestaetigt, nicht behoben)
+
+- Projekt unterhalb der Repo-Wurzel: `git status` meldet Pfade relativ zur Wurzel, `applyGitStatusSummary` und der Explorer-Index rechnen relativ zum Projektordner. Geaenderte Dateien werden deshalb nicht markiert, `Show Diff`, `Commit File...` und `Rollback...` bleiben deaktiviert.
+- Im Compare-Panel ist `leftReadOnly` nicht gebunden (`workbench-bottom-dock.component.ts`, `workbench-editor-panel-tab.component.ts`); die Revisionsseite laesst sich editieren, hat aber keinen Pfad zum Speichern.
+- `pnpm --filter @dev-commander/ide exec vitest run <datei>` scheitert mit `Need to call TestBed.initTestEnvironment() first`; die Specs laufen nur ueber `ng test --include`.
