@@ -5,6 +5,21 @@ import { EN_CATALOG } from '@dev-commander/ui-kit/i18n-en';
 registerSyncLocaleCatalog('en', EN_CATALOG);
 
 /**
+ * The Angular Vitest runner uses `isolate: false`: spec files of one worker share a single jsdom
+ * window and therefore its `localStorage`. A spec that persisted settings (for example
+ * `aiInlineCompletionEnabled: false`) changed the initial settings of whichever spec file the
+ * same worker ran next, so the outcome depended on how files were spread over the CPU cores
+ * (seen on the macOS runner only). This setup file runs before every spec file, so each file
+ * starts with empty storage, as it would in an isolated run.
+ */
+try {
+  globalThis.localStorage?.clear();
+  globalThis.sessionStorage?.clear();
+} catch {
+  // Storage is not available in this environment; nothing can leak then.
+}
+
+/**
  * Global Vitest setup for the IDE unit tests.
  *
  * jsdom has no ResizeObserver, but the GuiExpert table (Project tree), the editor and the
