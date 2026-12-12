@@ -20,13 +20,25 @@ export const MENU_HELPERS = `
 
 /** Opens the Project Explorer context menu of `rowPath` and its `Git >` submenu. */
 export async function openGitSubmenu(app: DesktopAppSession, rowPath: string): Promise<void> {
+  await openGitSubmenuOf(app, 'findRow(args.rowPath)', { rowPath });
+}
+
+/**
+ * Opens the context menu of the element `targetExpression` evaluates to (inside the WebView, with
+ * `args` and the menu helpers in scope) and then its `Git >` submenu.
+ */
+export async function openGitSubmenuOf(
+  app: DesktopAppSession,
+  targetExpression: string,
+  args: Record<string, unknown> = {},
+): Promise<void> {
   await app.waitFor(
     `
       ${MENU_HELPERS}
-      const row = findRow(args.rowPath);
-      if (!row) return false;
-      const rect = row.getBoundingClientRect();
-      row.dispatchEvent(
+      const target = ${targetExpression};
+      if (!target) return false;
+      const rect = target.getBoundingClientRect();
+      target.dispatchEvent(
         new MouseEvent('contextmenu', {
           bubbles: true,
           cancelable: true,
@@ -36,7 +48,7 @@ export async function openGitSubmenu(app: DesktopAppSession, rowPath: string): P
       );
       return true;
     `,
-    { rowPath },
+    args,
     15_000,
   );
   await app.waitFor(

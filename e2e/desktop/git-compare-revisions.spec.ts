@@ -6,6 +6,7 @@ import {
   MENU_HELPERS,
   clickGitEntry,
   openGitSubmenu,
+  openGitSubmenuOf,
   pickGitEntry,
   readGitSubmenu,
   waitForRowStatus,
@@ -712,6 +713,106 @@ test.describe('Real Desktop E2E: Git revisions, branches and current revision (P
       await app.waitFor(
         `return !document.querySelector(args.dialog);`,
         { dialog: DIR_DIALOG },
+        10_000,
+      );
+
+      // ===== 6. The editor tab and the editor canvas offer the same entries ===================
+      const NEW_ENTRIES = [
+        'Compare with Revision...',
+        'Compare with Branch or Tag...',
+        'Show Current Revision',
+      ];
+      const MATH_TAB = `Array.from(document.querySelectorAll('dc-super-editor .se-tab')).find(
+        (el) => (el.querySelector('.se-tab-title')?.textContent || '').trim() === 'math.ts',
+      )`;
+      await app.evalAsync(`(${MATH_TAB})?.querySelector('.se-tab-select')?.click();`);
+      await openGitSubmenuOf(app, MATH_TAB);
+      const tabMenu = await readGitSubmenu(app);
+      expect([...tabMenu.keys()]).toEqual([...fileMenu.keys()]);
+      for (const entry of NEW_ENTRIES) {
+        expect(tabMenu.get(entry), entry).toBe(true);
+      }
+      await clickGitEntry(app, 'Show Current Revision');
+      await app.waitFor(
+        `${READ_BUFFERS} const b = bufferByTitle(args.title); return !!b && b.readOnly && !b.dirty;`,
+        { title: revisionTitle },
+        20_000,
+      );
+      // HEAD is unchanged, so the tab shows the committed text without the saved local edit.
+      expect((await readBuffers(app)).find((b) => b.title === revisionTitle)?.text).toBe(mathV2);
+
+      // The revision tab itself is no file of the repository: its Git commands are disabled.
+      const REVISION_TAB = `Array.from(document.querySelectorAll('dc-super-editor .se-tab')).find(
+        (el) => (el.querySelector('.se-tab-title')?.textContent || '').trim() === args.title,
+      )`;
+      await openGitSubmenuOf(app, REVISION_TAB, { title: revisionTitle });
+      const revisionTabMenu = await readGitSubmenu(app);
+      for (const entry of NEW_ENTRIES) {
+        expect(revisionTabMenu.get(entry), entry).toBe(false);
+      }
+      await app.evalAsync(
+        `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));`,
+      );
+      await app.evalAsync(
+        `
+          const close = Array.from(document.querySelectorAll('dc-super-editor .se-tab-close')).find(
+            (el) => el.getAttribute('aria-label') === 'Close ' + args.title,
+          );
+          close?.click();
+        `,
+        { title: revisionTitle },
+      );
+      await app.waitFor(
+        `${READ_BUFFERS} return !bufferByTitle(args.title);`,
+        { title: revisionTitle },
+        15_000,
+      );
+
+      // Editor canvas: same entries plus `Show History for Selection`.
+      await app.evalAsync(`(${MATH_TAB})?.querySelector('.se-tab-select')?.click();`);
+      await app.waitFor(
+        `${READ_BUFFERS} return !!document.querySelector('dc-super-editor textarea.se-ime-capture');`,
+        {},
+        10_000,
+      );
+      await openGitSubmenuOf(
+        app,
+        `document.querySelector('dc-super-editor textarea.se-ime-capture')?.parentElement`,
+      );
+      const editorMenu = await readGitSubmenu(app);
+      expect([...editorMenu.keys()]).toEqual([
+        'Commit File...',
+        'Add',
+        'Add to .gitignore',
+        'Annotate with Git Blame',
+        'Show Diff',
+        'Compare with Revision...',
+        'Compare with Branch or Tag...',
+        'Show History',
+        'Show History for Selection',
+        'Show Current Revision',
+        'Rollback...',
+      ]);
+      for (const entry of NEW_ENTRIES) {
+        expect(editorMenu.get(entry), entry).toBe(true);
+      }
+      await clickGitEntry(app, 'Compare with Branch or Tag...');
+      await app.waitFor(
+        `return !!document.querySelector(args.dialog + ' dialog[open] dc-data-grid [data-area="body"]');`,
+        { dialog: REF_DIALOG },
+        20_000,
+      );
+      expect(
+        await app.evalAsync<string>(
+          `return (document.querySelector('[data-testid="git-ref-picker-target"]')?.textContent || '').trim();`,
+        ),
+      ).toBe('src/math.ts');
+      await app.evalAsync(
+        `document.querySelector('[data-testid="git-ref-picker-cancel"]').click();`,
+      );
+      await app.waitFor(
+        `return !document.querySelector(args.dialog);`,
+        { dialog: REF_DIALOG },
         10_000,
       );
 
