@@ -17,6 +17,7 @@ import {
 import { ColumnDef, TableFactory, TableModelIf, px130, px140, px400, px80 } from '@guiexpert/table';
 import { CommitGraphRow, GIT_BACKEND_API } from './git-backend.api';
 import {
+  GIT_PICKER_ROW_HEIGHTS,
   GIT_PICKER_STYLES,
   GitPickerGrid,
   formatGitTimestamp,
@@ -168,6 +169,7 @@ export class GitRevisionPickerDialogComponent {
   readonly tableModel = computed<TableModelIf>(() =>
     TableFactory.createTableModel({
       rows: [...this.rows()],
+      defaultRowHeights: GIT_PICKER_ROW_HEIGHTS,
       columnDefs: [
         ColumnDef.create({
           property: 'hash',

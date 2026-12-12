@@ -13,6 +13,13 @@ import {
 
 const PAGE_STEP = 10;
 
+/**
+ * Compact row heights of the picker grids. GuiExpert measures rows with the heights of the
+ * table model (since 1.1.107), so they go into `TableFactory.createTableModel` as well as into
+ * the table options.
+ */
+export const GIT_PICKER_ROW_HEIGHTS = { header: 26, body: 25, footer: 0 } as const;
+
 /** `2026-12-04T16:10:00+01:00` -> `2026-12-04 16:10` (stable, independent of the UI locale). */
 export function formatGitTimestamp(iso: string): string {
   return iso ? iso.replace('T', ' ').slice(0, 16) : '';
@@ -55,6 +62,11 @@ export class GitBadgeCellRenderer implements CellRendererIf {
       return undefined;
     }
     const [background, color] = BADGE_COLORS[this.toneOf(text)];
+    const wrap = document.createElement('div');
+    wrap.style.display = 'flex';
+    wrap.style.alignItems = 'center';
+    wrap.style.height = '100%';
+    wrap.style.paddingLeft = '6px';
     const badge = document.createElement('span');
     badge.textContent = text;
     badge.className = 'dc-gpk-badge';
@@ -63,7 +75,6 @@ export class GitBadgeCellRenderer implements CellRendererIf {
     badge.style.justifyContent = 'center';
     badge.style.minWidth = '18px';
     badge.style.height = '17px';
-    badge.style.margin = '4px 0 0 6px';
     badge.style.padding = '0 5px';
     badge.style.boxSizing = 'border-box';
     badge.style.borderRadius = '4px';
@@ -71,7 +82,8 @@ export class GitBadgeCellRenderer implements CellRendererIf {
     badge.style.fontWeight = '700';
     badge.style.background = background;
     badge.style.color = color;
-    cellDiv.replaceChildren(badge);
+    wrap.appendChild(badge);
+    cellDiv.replaceChildren(wrap);
     return undefined;
   }
 }
@@ -93,7 +105,7 @@ export class GitPickerGrid<T> {
 
   /** Stable object: a new options object would rebuild the table (GuiExpert `llms.txt`, R2). */
   readonly options: Partial<TableOptions> = {
-    defaultRowHeights: { header: 26, body: 25, footer: 0 },
+    defaultRowHeights: GIT_PICKER_ROW_HEIGHTS,
     horizontalBorderVisible: false,
     verticalBorderVisible: false,
     shortcutActionsDisabled: true,

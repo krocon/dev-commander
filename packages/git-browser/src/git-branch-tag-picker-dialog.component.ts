@@ -18,6 +18,7 @@ import {
 import { ColumnDef, TableFactory, TableModelIf, px100, px300, px80 } from '@guiexpert/table';
 import { BranchKind, BranchRef, GIT_BACKEND_API } from './git-backend.api';
 import {
+  GIT_PICKER_ROW_HEIGHTS,
   GIT_PICKER_STYLES,
   GitBadgeCellRenderer,
   GitPickerGrid,
@@ -275,6 +276,7 @@ export class GitBranchTagPickerDialogComponent {
   readonly tableModel = computed<TableModelIf>(() =>
     TableFactory.createTableModel({
       rows: [...this.rows()],
+      defaultRowHeights: GIT_PICKER_ROW_HEIGHTS,
       columnDefs: [
         ColumnDef.create({
           property: 'name',

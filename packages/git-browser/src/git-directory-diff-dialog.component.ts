@@ -23,6 +23,7 @@ import {
   GitFileDiffPair,
 } from './git-backend.api';
 import {
+  GIT_PICKER_ROW_HEIGHTS,
   GIT_PICKER_STYLES,
   GitBadgeCellRenderer,
   GitBadgeTone,
@@ -233,6 +234,7 @@ export class GitDirectoryDiffDialogComponent {
   readonly tableModel = computed<TableModelIf>(() =>
     TableFactory.createTableModel({
       rows: [...this.rows()],
+      defaultRowHeights: GIT_PICKER_ROW_HEIGHTS,
       columnDefs: [
         ColumnDef.create({
           property: 'status',
