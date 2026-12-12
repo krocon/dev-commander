@@ -1,6 +1,6 @@
 # Design-Dokument: Prompt 032 - Git-Kontextmenue Teil 2 (Compare with Revision, Compare with Branch or Tag, Show Current Revision)
 
-> **Prompt:** `prompts/032-git-context-menu-revisions-branches-and-current-revision.md`
+> **Prompt:** `prompts/done/032-git-context-menu-revisions-branches-and-current-revision.md`
 > **Abhaengigkeiten:** `031` liegt samt `.design.md` in `prompts/done/` (geprueft am 2026-12-12).
 > **Basis:** `main` auf `bccb5dc`, `git status` sauber, `pnpm check` gruen (vom Orchestrator geprueft).
 > **Status:** Design erstellt vor allen Code-Aenderungen (Commit `3968fa6`); nach der Umsetzung um die Abschnitte "Nachtrag" ergaenzt. Was sich gegenueber dem ersten Entwurf geaendert hat, steht in Abschnitt 4.
@@ -330,3 +330,17 @@ Behebung: (1) `openRefDiffInComparePanel` meldet per Warn-Toast `git.toast.compa
 - `git_file_diff_pair` ohne `compareWithLocal` liest im Unterordner-Projekt relativ zur Repo-Wurzel (`compare_file_revisions`): `Show Diff`, Standard- und Basis-Diff im Datei-Verlauf.
 - Ein Puffer mit ungespeicherten Aenderungen plus Fenster-Fokus loest "File Changed on Disk" aus, obwohl die Datei unveraendert ist: `syncRequestedFilesWithDisk` vergleicht den Puffertext mit der Platte statt mit dem letzten bekannten Plattenstand.
 - Der Browser-Fake `diffFakePathAgainstRev` ignoriert die Revision (nur `pnpm dev:web`).
+
+## 7. Nachtrag: Abnahme Runde 3 (Abschluss)
+
+Die dritte unabhaengige Abnahme (Stand `55cd989`, Commit-Bereich `bccb5dc..55cd989`) fand keine Luecke gegenueber dem Prompt. Geprueft am echten Tauri-Binary mit eigenen Sonden: alle 12 Refs eines echten Klons (inklusive `origin/HEAD`, gleichnamigem Branch und Tag, Refs mit `/`, annotiertem Tag, detached HEAD), Unterordner-Projekt, Binaer- und Gross-Dateien, fehlende und geloeschte Dateien, ungespeicherte Aenderungen, Revisions-Tab, `Compare with Local` im Datei-Verlauf. Status in `prompts/README.md`: Erledigt.
+
+Von der dritten Abnahme zusaetzlich gemeldete Nebenbefunde (nicht behoben, ausserhalb des Umfangs oder kosmetisch):
+
+- Bei annotierten Tags zeigt die Hash-Spalte des Branch-/Tag-Pickers den Hash des Tag-Objekts; die Hash-Suche findet den Commit-Hash nicht.
+- Auf dem Revisions-Tab sind `Disable Read-Only Mode`, `Rename File...` und `Local History` anklickbar, aber wirkungslos.
+- Die Fehlermeldung im Ordner-Verlauf nennt den 40-stelligen Hash.
+- Der Revisions-Picker laedt hoechstens 200 Commits (so im Prompt verlangt) ohne Hinweis auf das Abschneiden.
+- Compare-Panel (von 032 nicht geaendert): Die Revisionsseite ist nicht als read-only gebunden; `effectivePathForSide` kann nach `Swap` oder einem zuvor geoeffneten Dateipaar einen Speicherpfad fuer die Revisionsseite ergeben (nur am Code gesehen).
+- Der Checkout im Git-Browser nutzt weiter den Kurznamen (`heads/feature` bei gleichnamigem Tag); nicht am Binary geprueft.
+- Nicht geprueft wurden: Windows/Linux lokal, Remote-Workspace am Binary (nur Rust-Test gegen `dc-server`), Sichtpruefung der Dialoge durch einen Menschen, AXE-Lauf ueber die Themes fuer die drei neuen Dialoge.
