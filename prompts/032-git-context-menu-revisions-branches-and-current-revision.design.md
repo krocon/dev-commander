@@ -198,7 +198,7 @@ Dialog-Host: neue lazy Komponente `apps/ide/src/app/workbench/workbench-git-comp
 4. **Binaer-Erkennung** exakt nach Prompt (NUL in den ersten 8 KiB). UTF-16-Dateien gelten damit als binaer und werden nicht als Text-Revision angezeigt.
 5. **Branch-/Tag-Liste als GuiExpert-Grid**, obwohl der Prompt es nur fuer Revisions-Picker und Ordner-Diff ausdruecklich verlangt (AGENTS.md 3.4, grosse Tag-Mengen).
 6. **Der Ordner-Diff laedt einen Datei-Diff erst auf Klick oder `Enter`** (Wortlaut des Prompts), nicht schon beim Bewegen der Auswahl.
-7. **Volle Ref-Namen als Git-Argument** (`refs/heads/...`), Kurzname nur als Label: eindeutig bei gleichnamigem Branch und Tag.
+7. **Volle Ref-Namen als Git-Argument** (`refs/heads/...`), Kurzname nur als Label: eindeutig bei gleichnamigem Branch und Tag. Im ersten Entwurf setzte das Frontend den vollen Namen aus dem Kurznamen zusammen; das war falsch (Abschnitt 6.1), der volle Name kommt jetzt aus dem Backend.
 8. **Der Toast "identisch" erscheint auch bei `Compare with Revision...`**, nicht nur beim Branch-Vergleich (ein Code-Pfad, gleiche Auskunft).
 9. **Kein Eintrag im nativen `menu.rs`**: Der Prompt verlangt ihn nicht; der `menu.rs`-Sync ist Teil von `033`.
 10. **Die Dialoge erscheinen nur in der IDE**, nicht im Standalone-Git-Browser (kein Kontextmenue dort; die Komponenten selbst sind standalone-faehig und exportiert).
@@ -294,3 +294,38 @@ Behebung: (1) `openRefDiffInComparePanel` meldet per Warn-Toast `git.toast.compa
 - Projekt unterhalb der Repo-Wurzel: `git status` meldet Pfade relativ zur Wurzel, `applyGitStatusSummary` und der Explorer-Index rechnen relativ zum Projektordner. Geaenderte Dateien werden deshalb nicht markiert, `Show Diff`, `Commit File...` und `Rollback...` bleiben deaktiviert.
 - Im Compare-Panel ist `leftReadOnly` nicht gebunden (`workbench-bottom-dock.component.ts`, `workbench-editor-panel-tab.component.ts`); die Revisionsseite laesst sich editieren, hat aber keinen Pfad zum Speichern.
 - `pnpm --filter @dev-commander/ide exec vitest run <datei>` scheitert mit `Need to call TestBed.initTestEnvironment() first`; die Specs laufen nur ueber `ng test --include`.
+
+---
+
+## 6. Nachtrag: Abnahme Runde 2
+
+### 6.1 W1 - `Compare with Branch or Tag...` mit den Refs eines echten Klons
+
+- **Ursache:** `gitFullRefName` baute den vollen Ref aus `BranchRef.name`. Das ist `%(refname:short)` und nicht immer der Name unterhalb von `refs/heads|remotes|tags`: Ein Branch und ein Tag gleichen Namens kommen als `heads/feature` und `tags/feature`, und `refs/remotes/origin/HEAD` kuerzt Git 2.51 zu `origin` (der alte Filter `ends_with("/HEAD")` auf dem Kurznamen griff nicht). Mein Vitest-Test pruefte Namen, die das Backend so nie liefert.
+- **Behebung:**
+  - `BranchRef` hat das neue Feld `full_ref` / `fullRef` aus `%(refname)` (`crates/dc-git/src/models.rs`, `repo/branches_remotes.rs`, generierte IPC-Typen, `GitBackendApi`, Browser-Fake ueber `fakeBranchRef`). `name` bleibt unveraendert, damit die uebrigen Aufrufer (Branch-Baum, Checkout, `dc-ai`-Mentions) sich nicht aendern.
+  - `refs/remotes/<remote>/HEAD` wird am vollen Namen gefiltert. Das wirkt fuer alle Aufrufer von `list_branches_and_tags` (`git_branches` in IDE und Standalone, `dc-server`, `dc-ai`-Mentions): Die Phantomzeile `origin` verschwindet ueberall; sonst aendert sich fuer sie nichts.
+  - Der Picker zeigt `gitRefDisplayName(ref)` (voller Ref ohne Praefix, also `feature` fuer Branch und Tag, die Spalte `Type` unterscheidet sie), sucht und sortiert danach und meldet den `BranchRef`; der Host uebergibt `ref.fullRef` an Git. `gitFullRefName` ist entfernt.
+- **Tests:** `list_branches_and_tags_reports_full_refs_and_skips_remote_head_aliases` und `every_listed_ref_can_be_compared_and_diffed_through_its_full_name` (echter Klon mit `origin/HEAD`, Branch und Tag `feature`, Remote-Branch; jede gelistete Ref durch `compare_revision_with_local`, `read_file_at_revision` und `diff_path_against_rev`), `revision_views_handle_spaces_and_non_ascii_characters_in_paths_and_branch_names`; Vitest "shows a branch and a tag of the same name by their plain name and keeps their full refs apart" (mit `heads/feature` / `tags/feature`, wie das Backend sie liefert) und "compares with the tag when a tag and a branch share their name"; Desktop `e2e/desktop/git-compare-ambiguous-refs.spec.ts` (keine `origin`-Zeile, Datei und Ordner gegen Branch, gleichnamigen Tag und Remote-Branch, jeweils mit dem eigenen Inhalt).
+- **Selbst geprueft, ohne Befund:** Branch- und Dateinamen mit Leerzeichen, Umlauten, `#` und `&` (Rust-Test); Refs mit `/` im Namen; detached HEAD (kein HEAD-Badge, Picker funktioniert); Tags koennen laut Git nicht mit `-` beginnen, und mit vollem Ref beginnt das Argument ohnehin mit `refs/`.
+
+### 6.2 G1 - `Compare with Local` im Datei-Verlauf
+
+`GitFileHistoryTabComponent.fetchDiff` verschluckte Fehler. Seit `compare_revision_with_local` Binaerdateien, Dateien ueber 16 MiB und Ordner ablehnt, stand dort nur noch der Platzhalter "Select a commit on the left ...". Jetzt haelt `diffError` die Meldung und die Diff-Spalte zeigt sie (`role="alert"`). Das fruehere Verhalten fuer diese Faelle (verlustbehafteter Text bzw. die Baumliste eines Ordners als "Datei") wurde bewusst nicht wiederhergestellt. Tests: `git-file-history-compare-local.spec.ts` (Binaerdatei, zu grosse Datei, Ordner-Verlauf; Meldung verschwindet beim Zurueckschalten), Desktop-Spec Schritt 7.
+
+### 6.3 G2 - Hinweis in der Vorschau des Ordner-Diffs
+
+`GitDirectoryDiffDialogComponent` hat den Input `unsavedCheck: (relPath) => boolean | Promise<boolean>`. Beim Laden einer Vorschau fragt der Dialog den Host; bei `true` steht ueber der Vorschau "<datei> has unsaved changes in the editor. The preview shows the saved file." Das Paket `git-browser` kennt weiter keinen Editor; die IDE beantwortet die Frage in `WorkbenchGitCompareDialogsComponent.hasUnsavedEdits` aus den offenen Puffern. Tests: "says when the previewed file has unsaved edits in the host editor", "shows no unsaved hint without a host check" (`git-directory-diff-dialog.spec.ts`), "warns in the directory diff preview when the previewed file has unsaved edits" (`git-compare-actions.spec.ts`), Desktop-Spec Schritt 1.
+
+### 6.4 Weitere bekannte Grenzen
+
+- **Umbenennungen:** Der Revisions-Picker listet ueber `--follow` auch Commits vor einer Umbenennung. Der Vergleich liest die Revision unter dem heutigen Pfad; fuer einen solchen Commit bleibt die linke Seite leer und der Toast meldet "... does not exist in <hash>". Der Ordner-Diff folgt Umbenennungen, der Datei-Vergleich nicht.
+- **Tags auf Nicht-Commits** (Tag auf einen Baum oder Blob) werden als "unknown Git revision" gemeldet.
+- **Textkodierung:** Revisionen werden als UTF-8 gelesen; andere Kodierungen (Latin-1, UTF-16 ohne NUL im Anfang) erscheinen mit Ersatzzeichen.
+- **Label bei gleichnamigem Branch und Tag:** Vergleichs-Label und Toasts nennen beide `feature`; welcher gemeint ist, ergibt sich aus der Auswahl im Picker.
+
+### 6.5 Von der Abnahme gemeldete Nebenbefunde (am Code bestaetigt, nicht behoben)
+
+- `git_file_diff_pair` ohne `compareWithLocal` liest im Unterordner-Projekt relativ zur Repo-Wurzel (`compare_file_revisions`): `Show Diff`, Standard- und Basis-Diff im Datei-Verlauf.
+- Ein Puffer mit ungespeicherten Aenderungen plus Fenster-Fokus loest "File Changed on Disk" aus, obwohl die Datei unveraendert ist: `syncRequestedFilesWithDisk` vergleicht den Puffertext mit der Platte statt mit dem letzten bekannten Plattenstand.
+- Der Browser-Fake `diffFakePathAgainstRev` ignoriert die Revision (nur `pnpm dev:web`).
