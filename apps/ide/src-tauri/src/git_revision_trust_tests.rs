@@ -1,6 +1,7 @@
 //! Restricted Mode and real-repository tests for the Prompt 032 Git IPC commands
 //! (`git_read_file_at_revision`, `git_diff_path_against_rev`).
 
+use crate::commands::BackendState;
 use crate::git_commands::{git_diff_path_against_rev, git_read_file_at_revision};
 use crate::trust::TestTrustDirGuard;
 use dc_core::{DcErrorCode, trust_folder};
@@ -22,6 +23,15 @@ fn run_git(dir: &Path, args: &[&str]) {
     );
 }
 
+/// Tests that simulate a remote session leave their connection registered as the process-wide
+/// active one, and both commands route to the remote server while it is active. A fresh local
+/// backend state makes these tests independent of the order the test binary runs them in. The
+/// tests that switch to a remote session hold the same trust-directory lock, so the local state
+/// stays active for as long as the caller keeps its `TestTrustDirGuard`.
+fn local_backend() -> BackendState {
+    BackendState::default()
+}
+
 fn init_repo(dir: &Path) {
     run_git(dir, &["init", "-b", "main"]);
     run_git(dir, &["config", "user.email", "ipc-test@example.com"]);
@@ -38,6 +48,7 @@ fn init_repo(dir: &Path) {
 async fn revision_commands_fail_closed_in_restricted_mode() {
     let trust_dir = TempDir::new().expect("trust_dir");
     let _guard = TestTrustDirGuard::new(trust_dir.path());
+    let _backend = local_backend();
     let untrusted_ws = TempDir::new().expect("untrusted_ws");
     init_repo(untrusted_ws.path());
     let ws = untrusted_ws.path().to_string_lossy().into_owned();
@@ -61,6 +72,7 @@ async fn revision_commands_fail_closed_in_restricted_mode() {
 async fn revision_commands_read_a_trusted_repository() {
     let trust_dir = TempDir::new().expect("trust_dir");
     let _guard = TestTrustDirGuard::new(trust_dir.path());
+    let _backend = local_backend();
     let ws_dir = TempDir::new().expect("ws");
     init_repo(ws_dir.path());
     trust_folder(trust_dir.path(), ws_dir.path()).expect("trust workspace");

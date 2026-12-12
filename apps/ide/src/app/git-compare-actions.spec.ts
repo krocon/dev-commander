@@ -589,6 +589,17 @@ describe('Prompt 032 - Show Current Revision', () => {
     expect(await ide.editor.getBufferText(tab.id)).toBe(HEAD_README);
     expect(ide.editor.buffers().find((b) => b.id === tab.id)?.dirty).toBe(false);
 
+    // "Close All" for unpinned tabs keeps a pinned snapshot, and keeps it locked.
+    ide.editor.pinTab(tab.id);
+    await ide.editor.closeAllBuffers(false);
+    expect(snapshotTab(ide)?.id).toBe(tab.id);
+    await ide.editor.selectBuffer(tab.id);
+    ide.editor.toggleReadOnly();
+    await ide.settle();
+    expect(ide.editor.readOnly()).toBe(true);
+    await ide.editor.insertTextAtCaret('typed after close all');
+    expect(await ide.editor.getBufferText(tab.id)).toBe(HEAD_README);
+
     // Save and Save All skip the snapshot.
     expect(await ide.editor.saveActiveBuffer()).toBeNull();
     expect(await ide.editor.saveBufferById(tab.id, `${ide.root}/README.md`)).toBeNull();

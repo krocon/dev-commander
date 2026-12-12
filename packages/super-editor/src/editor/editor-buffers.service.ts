@@ -509,7 +509,6 @@ export class EditorBuffersService {
       this.se.closedTabStack.length = 0;
       this.se.bufferScrollPositions.clear();
       this.se.bufferReadOnlyOverrides.clear();
-      this.se.lockedSnapshotHints.clear();
     }
     if (this.se.buffers().length === 0) {
       this.se.splitEnabled.set(false);
