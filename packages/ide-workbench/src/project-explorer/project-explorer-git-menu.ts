@@ -6,7 +6,10 @@ import {
 } from '@dev-commander/ui-kit';
 import { FlatTreeRow, GitPathContext, ProjectExplorerActionKind } from './project-explorer.models';
 
-const EXPLORER_GIT_ACTIONS: Readonly<Record<GitContextMenuCommand, ProjectExplorerActionKind>> = {
+/** Explorer action kinds of the groups 1 and 2; every other command travels as `gitCommand`. */
+const EXPLORER_GIT_ACTIONS: Readonly<
+  Partial<Record<GitContextMenuCommand, ProjectExplorerActionKind>>
+> = {
   commit: 'gitCommit',
   add: 'gitAdd',
   addToGitignore: 'gitAddToGitignore',
@@ -28,7 +31,7 @@ export function buildExplorerGitSubmenu(
   deps: {
     readonly t: (key: string) => string;
     readonly shortcuts: GitContextMenuShortcuts;
-    readonly emit: (kind: ProjectExplorerActionKind) => void;
+    readonly emit: (kind: ProjectExplorerActionKind, payload?: string) => void;
   },
 ): ContextMenuItem {
   return buildGitContextSubmenu(
@@ -47,11 +50,18 @@ export function buildExplorerGitSubmenu(
       hasUntrackedChanges: context.hasUntrackedChanges,
       hasSelection: false,
       showInlineBlame: false,
+      stashCount: context.repo.stashCount,
+      remoteCount: context.repo.remoteCount,
+      repoHasLocalChanges: context.repo.hasLocalChanges,
+      hostingProvider: context.repo.hostingProvider,
     },
     {
       t: deps.t,
       shortcuts: deps.shortcuts,
-      run: (command) => deps.emit(EXPLORER_GIT_ACTIONS[command]),
+      run: (command) => {
+        const kind = EXPLORER_GIT_ACTIONS[command];
+        return kind ? deps.emit(kind) : deps.emit('gitCommand', command);
+      },
     },
   );
 }

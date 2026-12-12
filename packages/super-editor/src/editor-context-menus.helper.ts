@@ -3,6 +3,7 @@ import {
   GitContextMenuCommand,
   GitContextMenuShortcuts,
   GitMenuFileStatus,
+  GitMenuHostingProvider,
   buildGitContextSubmenu,
 } from '@dev-commander/ui-kit';
 import { BufferSummary } from './editor-backend.models';
@@ -50,6 +51,11 @@ export interface EditorGitContext {
   readonly hasStagedChanges: boolean;
   readonly hasUnstagedChanges: boolean;
   readonly hasUntrackedChanges: boolean;
+  /** Repository facts of the menu groups 3 to 7 (stash, remotes, hosting). */
+  readonly stashCount?: number;
+  readonly remoteCount?: number;
+  readonly repoHasLocalChanges?: boolean;
+  readonly hostingProvider?: GitMenuHostingProvider | null;
 }
 
 export type EditorGitContextResolver = (path: string | null) => EditorGitContext | null;
@@ -98,6 +104,8 @@ export function buildEditorGitSubmenu(
         return deps.emit('gitShowHistorySelection');
       case 'rollback':
         return deps.emit('gitRollback');
+      default:
+        return deps.emit('gitCommand', command);
     }
   };
   const context = deps.context;
@@ -116,6 +124,10 @@ export function buildEditorGitSubmenu(
       hasUntrackedChanges: context?.hasUntrackedChanges ?? false,
       hasSelection: deps.hasSelection,
       showInlineBlame: deps.showInlineBlame,
+      stashCount: context?.stashCount,
+      remoteCount: context?.remoteCount,
+      repoHasLocalChanges: context?.repoHasLocalChanges,
+      hostingProvider: context?.hostingProvider,
     },
     { t: deps.t, shortcuts: deps.shortcuts, run },
   );

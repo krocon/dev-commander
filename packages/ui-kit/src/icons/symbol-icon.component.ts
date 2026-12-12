@@ -1,6 +1,6 @@
 import { Component, computed, input } from '@angular/core';
 import { DcIconComponent } from './icon.component';
-import { resolveSymbolIcon } from './icon-registry';
+import { resolveSymbolIcon } from './symbol-icon-kinds';
 
 @Component({
   selector: 'dc-symbol-icon',

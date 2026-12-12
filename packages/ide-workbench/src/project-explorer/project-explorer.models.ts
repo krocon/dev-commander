@@ -50,6 +50,17 @@ export interface GitPathContext extends GitPathSummary {
   readonly relativePath: string;
   /** Changed files at or below the path (repository-relative). */
   readonly affectedPaths: readonly string[];
+  /** Repository facts (stash, remotes, hosting) cached from the last context summary. */
+  readonly repo: GitRepoFacts;
+}
+
+/** Repository-wide facts for the `Git >` menu, cached per project root. */
+export interface GitRepoFacts {
+  readonly stashCount: number;
+  readonly remoteCount: number;
+  readonly hostingProvider: 'github' | 'gitlab' | null;
+  /** Any local change in the repository (from the indexed working tree). */
+  readonly hasLocalChanges: boolean;
 }
 
 export type HistoryAction =
@@ -160,6 +171,8 @@ export type ProjectExplorerActionKind =
   | 'gitRollback'
   | 'gitAddToGitignore'
   | 'gitRemoveFromGitignore'
+  /** A command of the `Git >` groups 3 to 7; the command name travels as `payload`. */
+  | 'gitCommand'
   | 'localHistoryShow'
   | 'localHistoryProject'
   | 'localHistoryRecentChanges'

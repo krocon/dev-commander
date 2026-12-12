@@ -66,6 +66,8 @@ export type EditorTabActionKind =
   | 'gitShowCurrentRevision'
   | 'gitRollback'
   | 'gitAnnotateBlame'
+  /** A command of the `Git >` groups 3 to 7; the command name travels as `payload`. */
+  | 'gitCommand'
   | 'renameFile'
   | 'showNpmScripts'
   | 'runPackageInstall'

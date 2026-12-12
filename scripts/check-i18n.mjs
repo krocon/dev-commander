@@ -56,6 +56,12 @@ const ENFORCED_TEMPLATES = [
   'packages/git-browser/src/git-revision-picker-dialog.component.ts',
   'packages/git-browser/src/git-branch-tag-picker-dialog.component.ts',
   'packages/git-browser/src/git-directory-diff-dialog.component.ts',
+  'packages/git-browser/src/git-push-dialog.component.ts',
+  'packages/git-browser/src/git-pull-dialog.component.ts',
+  'packages/git-browser/src/git-rebase-dialog.component.ts',
+  'packages/git-browser/src/git-stash-dialogs.component.ts',
+  'packages/git-browser/src/git-sync-dialog-parts.component.ts',
+  'apps/ide/src/app/workbench/workbench-git-sync-dialogs.component.ts',
 ];
 
 function collectFiles(dirPath, exts, out = []) {
@@ -329,7 +335,9 @@ function auditTemplateForHardcodedStrings(relPath) {
         continue;
       }
       if (/[a-zA-ZäöüÄÖÜß]{3,}/.test(lit)) {
-        issues.push(`${relPath}: hardcoded string literal in interpolation "{{ ... '${lit.slice(0, 50)}' ... }}"`);
+        issues.push(
+          `${relPath}: hardcoded string literal in interpolation "{{ ... '${lit.slice(0, 50)}' ... }}"`,
+        );
       }
     }
   }
@@ -362,14 +370,21 @@ function auditTemplateForHardcodedStrings(relPath) {
 
   // Check visible text nodes between tags (quote-aware tag stripping so `>` in expressions like `step() > idx` never breaks parsing)
   const withoutTags = cleaned
-    .replace(/@(?:if|else\s+if|else|for|empty|switch|case|default|defer|placeholder|loading|error)\b[^{]*\{/g, '\n')
+    .replace(
+      /@(?:if|else\s+if|else|for|empty|switch|case|default|defer|placeholder|loading|error)\b[^{]*\{/g,
+      '\n',
+    )
     .replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, '\n');
 
   for (const line of withoutTags.split('\n')) {
     const text = line.replace(/[{}()[\]:;,./\\|•—–\-+=*!?0-9\s]/g, '').trim();
     if (!text) continue;
     // Allow brand/proper-noun-only literals like "DC", "Dev Commander", "Git", "VS Code", "Ollama"
-    const trimmedLine = line.trim().replace(/^[{}]\s*/, '').replace(/\s*[{}]$/, '').trim();
+    const trimmedLine = line
+      .trim()
+      .replace(/^[{}]\s*/, '')
+      .replace(/\s*[{}]$/, '')
+      .trim();
     if (
       !trimmedLine ||
       /^(?:DC|Dev Commander|Super-Editor|Git|UTF-8|VS Code|Cursor|JetBrains|Zed|Ollama|LM Studio|JSON|MCP|ACP|HTTPS|SSH|v)$/i.test(
@@ -545,7 +560,10 @@ function main() {
   }
 
   if (failures.length > 0) {
-    console.error(`i18n check FAILED (${failures.length} issue(s)):\n` + failures.map((f) => `  - ${f}`).join('\n'));
+    console.error(
+      `i18n check FAILED (${failures.length} issue(s)):\n` +
+        failures.map((f) => `  - ${f}`).join('\n'),
+    );
     process.exit(1);
   }
 

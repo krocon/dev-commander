@@ -89,6 +89,13 @@ export const GIT_ACTIONS: readonly ActionDefinition[] = [
   { id: 'git.applyPatch', title: 'Apply Patch...', category: 'Git', when: 'global', shortcuts: {} },
   { id: 'git.stash', title: 'Stash Changes...', category: 'Git', when: 'global', shortcuts: {} },
   {
+    id: 'git.unstash',
+    title: 'Unstash Changes...',
+    category: 'Git',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
     id: 'git.add',
     title: 'Add',
     category: 'Git',
@@ -166,6 +173,20 @@ export const GIT_ACTIONS: readonly ActionDefinition[] = [
     when: 'global',
     shortcuts: {},
     separatorBefore: true,
+  },
+  {
+    id: 'git.openOnHosting',
+    title: 'Open on GitHub / GitLab',
+    category: 'Git',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'git.copyHostingLink',
+    title: 'Copy GitHub / GitLab Link',
+    category: 'Git',
+    when: 'global',
+    shortcuts: {},
   },
   { id: 'git.clone', title: 'Clone...', category: 'Git', when: 'global', shortcuts: {} },
   {

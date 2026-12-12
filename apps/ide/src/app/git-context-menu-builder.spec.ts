@@ -36,6 +36,41 @@ function target(overrides: Partial<GitContextMenuTarget> = {}): GitContextMenuTa
   };
 }
 
+/** Prompt 033: groups 3 to 7, appended after `Rollback...` on every surface. */
+const SYNC_SUFFIXES = [
+  'push',
+  'pull',
+  'fetch',
+  'merge',
+  'rebase',
+  'branches',
+  'newBranch',
+  'newTag',
+  'resetHead',
+  'stash',
+  'unstash',
+  'hosting',
+  'manageRemotes',
+  'clone',
+];
+const syncGroupIds = (prefix: 'tab.git' | 'ed.git'): string[] =>
+  SYNC_SUFFIXES.map((suffix) => `${prefix}.${suffix}`);
+/**
+ * Prompt 033 entries that only need a repository: enabled for every status of a target in a
+ * repository without remotes, stash entries or local changes (the default target).
+ */
+const REPO_WIDE = [
+  'explorer.gitMerge',
+  'explorer.gitRebase',
+  'explorer.gitBranches',
+  'explorer.gitNewBranch',
+  'explorer.gitNewTag',
+  'explorer.gitResetHead',
+  'explorer.gitHosting',
+  'explorer.gitManageRemotes',
+  'explorer.gitClone',
+];
+
 describe('Prompt 031 - shared Git context menu builder', () => {
   afterEach(() => {
     localStorage.clear();
@@ -76,6 +111,20 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'explorer.gitHistory',
       'explorer.gitShowCurrentRevision',
       'explorer.gitRollback',
+      'explorer.gitPush',
+      'explorer.gitPull',
+      'explorer.gitFetch',
+      'explorer.gitMerge',
+      'explorer.gitRebase',
+      'explorer.gitBranches',
+      'explorer.gitNewBranch',
+      'explorer.gitNewTag',
+      'explorer.gitResetHead',
+      'explorer.gitStash',
+      'explorer.gitUnstash',
+      'explorer.gitHosting',
+      'explorer.gitManageRemotes',
+      'explorer.gitClone',
     ]);
     expect(explorer.map((item) => item.icon)).toEqual([
       'git-commit',
@@ -88,9 +137,28 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'history',
       'eye',
       'undo',
+      'upload',
+      'download',
+      'refresh',
+      'git-merge',
+      'git-branch',
+      'git-branch',
+      'plus',
+      'tag',
+      'undo',
+      'stash',
+      'stash',
+      'globe',
+      'network',
+      'download',
     ]);
     expect(explorer.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual([
       'explorer.gitBlame',
+      'explorer.gitPush',
+      'explorer.gitMerge',
+      'explorer.gitBranches',
+      'explorer.gitStash',
+      'explorer.gitHosting',
     ]);
 
     expect(build({ surface: 'tab' }).map((item) => item.id)).toEqual([
@@ -104,6 +172,7 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'tab.git.history',
       'tab.git.showCurrentRevision',
       'tab.git.rollback',
+      ...syncGroupIds('tab.git'),
     ]);
     expect(build({ surface: 'editor' }).map((item) => item.id)).toEqual([
       'ed.git.commit',
@@ -117,6 +186,7 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'ed.git.showHistorySelection',
       'ed.git.showCurrentRevision',
       'ed.git.rollback',
+      ...syncGroupIds('ed.git'),
     ]);
   });
 
@@ -147,8 +217,8 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'explorer.gitShowCurrentRevision',
       'explorer.gitRollback',
     ];
-    // modified with unstaged edits: everything is available
-    expect(enabledIds(build())).toEqual(ALL);
+    // modified with unstaged edits: everything of groups 1 and 2 is available
+    expect(enabledIds(build())).toEqual([...ALL, ...REPO_WIDE]);
 
     // untracked file: no blame, no history, no revisions; a branch can still hold the path
     expect(
@@ -162,6 +232,7 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'explorer.gitShowDiff',
       'explorer.gitCompareWithBranch',
       'explorer.gitRollback',
+      ...REPO_WIDE,
     ]);
 
     // staged-only new file: nothing left to add
@@ -177,6 +248,7 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'explorer.gitHistory',
       'explorer.gitShowCurrentRevision',
       'explorer.gitRollback',
+      ...REPO_WIDE,
     ]);
 
     // clean tracked file: only inspection
@@ -187,12 +259,14 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'explorer.gitCompareWithBranch',
       'explorer.gitHistory',
       'explorer.gitShowCurrentRevision',
+      ...REPO_WIDE,
     ]);
 
     // ignored file: the .gitignore toggle and the comparison with another branch
     expect(enabledIds(build({ gitStatus: 'ignored', hasUnstagedChanges: false }))).toEqual([
       'explorer.gitAddToGitignore',
       'explorer.gitCompareWithBranch',
+      ...REPO_WIDE,
     ]);
 
     // folder with untracked children: no blame
@@ -212,6 +286,7 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'explorer.gitShowDiff',
       'explorer.gitCompareWithBranch',
       'explorer.gitRollback',
+      ...REPO_WIDE,
     ]);
 
     // repository root with changes: no .gitignore entry, no blame, no single-file revision
@@ -223,6 +298,7 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'explorer.gitCompareWithBranch',
       'explorer.gitHistory',
       'explorer.gitRollback',
+      ...REPO_WIDE,
     ]);
 
     // the .gitignore file itself cannot be added to .gitignore
@@ -235,7 +311,12 @@ describe('Prompt 031 - shared Git context menu builder', () => {
   it('disables every repository command outside a Git repository and runs nothing', () => {
     const ran: GitContextMenuCommand[] = [];
     const items = build({ isGitRepo: false }, ran);
-    expect(enabledIds(items)).toEqual(['explorer.gitAddToGitignore']);
+    // `Clone...` works without a repository; the hosting submenu only holds hints and Gist.
+    expect(enabledIds(items)).toEqual([
+      'explorer.gitAddToGitignore',
+      'explorer.gitHosting',
+      'explorer.gitClone',
+    ]);
     for (const item of items.filter((entry) => entry.disabled)) {
       item.action?.();
     }
@@ -260,6 +341,14 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'showHistorySelection',
       'showCurrentRevision',
       'rollback',
+      'merge',
+      'rebase',
+      'branches',
+      'newBranch',
+      'newTag',
+      'resetHead',
+      'manageRemotes',
+      'clone',
     ]);
 
     const ignoredRan: GitContextMenuCommand[] = [];
@@ -357,7 +446,7 @@ describe('Prompt 031 - shared Git context menu builder', () => {
     expect(submenu.id).toBe('tab.git');
     expect(submenu.label).toBe('Git');
     expect(submenu.icon).toBe('git-branch');
-    expect(submenu.children?.length).toBe(10);
+    expect(submenu.children?.length).toBe(24);
     expect(submenu.children?.every((child) => child.shortcut === undefined)).toBe(true);
   });
 
@@ -377,6 +466,20 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       'Verlauf für Auswahl anzeigen',
       'Aktuelle Revision anzeigen',
       'Änderungen verwerfen...',
+      'Push...',
+      'Pull...',
+      'Fetch',
+      'Merge...',
+      'Rebase...',
+      'Branches...',
+      'Neuer Branch...',
+      'Neuer Tag...',
+      'HEAD zurücksetzen...',
+      'Änderungen zurückstellen (Stash)...',
+      'Zurückgestellte Änderungen holen (Unstash)...',
+      'Git-Hosting',
+      'Remotes verwalten...',
+      'Klonen...',
     ]);
     expect(byId(build({ isDir: true }), 'explorer.gitCommit').label).toBe(
       'Verzeichnis committen...',
@@ -428,6 +531,11 @@ describe('Prompt 031 - shared Git context menu builder', () => {
       hasStagedChanges: false,
       hasUnstagedChanges: true,
       hasUntrackedChanges: false,
+      // Prompt 033: a repository with a remote, a stash entry and local changes.
+      stashCount: 1,
+      remoteCount: 1,
+      repoHasLocalChanges: true,
+      hostingProvider: 'github',
     };
 
     it('builds the tab Git submenu from the resolver facts and emits the tab actions', async () => {
@@ -446,6 +554,7 @@ describe('Prompt 031 - shared Git context menu builder', () => {
         'tab.git.history',
         'tab.git.showCurrentRevision',
         'tab.git.rollback',
+        ...syncGroupIds('tab.git'),
       ]);
       expect(git.every((item) => !item.disabled)).toBe(true);
       for (const id of [
@@ -498,9 +607,13 @@ describe('Prompt 031 - shared Git context menu builder', () => {
 
       expect(tabGit.filter((item) => !item.disabled).map((item) => item.id)).toEqual([
         'tab.git.addToGitignore',
+        'tab.git.hosting',
+        'tab.git.clone',
       ]);
       expect(editorGit.filter((item) => !item.disabled).map((item) => item.id)).toEqual([
         'ed.git.addToGitignore',
+        'ed.git.hosting',
+        'ed.git.clone',
       ]);
       for (const item of [...tabGit, ...editorGit].filter((entry) => entry.disabled)) {
         item.action?.();

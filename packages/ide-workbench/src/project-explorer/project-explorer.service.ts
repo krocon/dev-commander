@@ -18,6 +18,7 @@ import {
   WorkspaceBackendApi,
   WorkspaceState,
   GitPathContext,
+  GitRepoFacts,
   GitWorkingTreeEntry,
 } from './project-explorer.models';
 
@@ -945,6 +946,11 @@ export class ProjectExplorerService {
   /** Forgets the working tree of `root` (not a Git repository) or of every root. */
   clearWorkingTree(root?: string): void {
     this.gitTrees.clear(root);
+  }
+
+  /** Caches the stash, remote and hosting facts of a root for the `Git >` menu. */
+  setRepoFacts(root: string, facts: Omit<GitRepoFacts, 'hasLocalChanges'> | null): void {
+    this.gitTrees.setFacts(root, facts);
   }
 
   gitContextFor(path: string): GitPathContext {

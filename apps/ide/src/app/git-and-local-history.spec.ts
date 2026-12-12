@@ -301,6 +301,21 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
       'Show History for Selection',
       'Show Current Revision',
       'Rollback...',
+      // Prompt 033: groups 3 to 7
+      'Push...',
+      'Pull...',
+      'Fetch',
+      'Merge...',
+      'Rebase...',
+      'Branches...',
+      'New Branch...',
+      'New Tag...',
+      'Reset HEAD...',
+      'Stash Changes...',
+      'Unstash Changes...',
+      'Git Hosting',
+      'Manage Remotes...',
+      'Clone...',
     ]);
     // `Show History for Selection` (now index 8) stays disabled without a selection.
     expect(gitMenu?.children?.[8]?.label).toBe('Show History for Selection');
@@ -320,6 +335,15 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
       'gitShowHistory',
       'gitShowCurrentRevision',
       'gitRollback',
+      // Prompt 033: the enabled entries of groups 3 to 7 (no remote, stash or facts given)
+      'gitCommand:merge',
+      'gitCommand:rebase',
+      'gitCommand:branches',
+      'gitCommand:newBranch',
+      'gitCommand:newTag',
+      'gitCommand:resetHead',
+      'gitCommand:manageRemotes',
+      'gitCommand:clone',
     ]);
     called.length = 0;
 

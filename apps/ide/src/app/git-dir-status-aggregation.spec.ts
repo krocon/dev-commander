@@ -152,6 +152,15 @@ describe('Prompt 031 - directory Git status aggregation', () => {
         hasUnstagedChanges: false,
         hasUntrackedChanges: true,
         affectedPaths: ['apps/ide/src/new-file.ts', 'apps/ide/src/app.component.ts'],
+        // Prompt 033: repository facts; none reported yet, local changes from the working tree.
+        repo: { stashCount: 0, remoteCount: 0, hostingProvider: null, hasLocalChanges: true },
+      });
+      explorer.setRepoFacts(ROOT, { stashCount: 2, remoteCount: 1, hostingProvider: 'gitlab' });
+      expect(explorer.gitContextFor(`${ROOT}/README.md`).repo).toEqual({
+        stashCount: 2,
+        remoteCount: 1,
+        hostingProvider: 'gitlab',
+        hasLocalChanges: true,
       });
       const root = explorer.gitContextFor(ROOT);
       expect(root.isRepoRoot).toBe(true);
@@ -162,6 +171,10 @@ describe('Prompt 031 - directory Git status aggregation', () => {
       expect(clean.isGitRepo).toBe(true);
       expect(clean.affectedPaths).toEqual([]);
 
+      explorer.setWorkingTreeFiles(ROOT, []);
+      expect(explorer.gitContextFor(ROOT).repo.hasLocalChanges).toBe(false);
+      explorer.setRepoFacts(ROOT, null);
+      expect(explorer.gitContextFor(ROOT).repo.stashCount).toBe(0);
       explorer.clearWorkingTree(ROOT);
       expect(explorer.gitContextFor(`${ROOT}/apps`).isGitRepo).toBe(false);
       expect(rowFor(explorer, 'apps').gitStatus).toBe('clean');
@@ -262,6 +275,20 @@ describe('Prompt 031 - directory Git status aggregation', () => {
         'explorer.gitHistory',
         'explorer.gitShowCurrentRevision',
         'explorer.gitRollback',
+        'explorer.gitPush',
+        'explorer.gitPull',
+        'explorer.gitFetch',
+        'explorer.gitMerge',
+        'explorer.gitRebase',
+        'explorer.gitBranches',
+        'explorer.gitNewBranch',
+        'explorer.gitNewTag',
+        'explorer.gitResetHead',
+        'explorer.gitStash',
+        'explorer.gitUnstash',
+        'explorer.gitHosting',
+        'explorer.gitManageRemotes',
+        'explorer.gitClone',
       ]);
       const child = (id: string) => folderGit?.children?.find((c) => c.id === id);
       expect(child('explorer.gitCommit')?.label).toBe('Commit Directory...');
@@ -311,8 +338,11 @@ describe('Prompt 031 - directory Git status aggregation', () => {
       // Without a known repository every repository command is disabled.
       explorer.clearWorkingTree();
       const noRepo = gitOf(readmeRow);
+      // `Clone...` and the hosting submenu (hint and Gist) do not need one (Prompt 033).
       expect(noRepo?.children?.filter((c) => !c.disabled).map((c) => c.id)).toEqual([
         'explorer.gitAddToGitignore',
+        'explorer.gitHosting',
+        'explorer.gitClone',
       ]);
     });
   });

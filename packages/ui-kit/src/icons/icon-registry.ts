@@ -506,6 +506,19 @@ export const ICON_REGISTRY = {
       pl('9.2 2 7.5 3.5 9.2 5'),
     ],
   },
+  github: {
+    primitives: [
+      p(
+        'M8 1.5a6.5 6.5 0 0 0-2.06 12.67c.33.06.44-.14.44-.31v-1.1c-1.8.39-2.18-.87-2.18-.87-.3-.75-.72-.95-.72-.95-.59-.4.04-.39.04-.39.65.05 1 .67 1 .67.58.99 1.52.7 1.89.54.06-.42.23-.7.41-.87-1.44-.16-2.95-.72-2.95-3.2 0-.71.25-1.29.67-1.74-.07-.17-.29-.83.06-1.72 0 0 .55-.18 1.79.66a6.2 6.2 0 0 1 3.26 0c1.24-.84 1.79-.66 1.79-.66.35.89.13 1.55.06 1.72.42.45.67 1.03.67 1.74 0 2.49-1.52 3.04-2.96 3.2.23.2.44.6.44 1.2v1.78c0 .17.12.38.45.31A6.5 6.5 0 0 0 8 1.5z',
+        'currentColor',
+      ),
+    ],
+  },
+  gitlab: {
+    primitives: [
+      p('M8 14.2 1.6 9.6a.6.6 0 0 1-.2-.7L3.6 2.4l1.9 5h5l1.9-5 2.2 6.5a.6.6 0 0 1-.2.7z'),
+    ],
+  },
   'git-diff': {
     primitives: [r(2.5, 2.5, 11, 11, 1.2), l(8, 4.5, 8, 8.5), l(6, 6.5, 10, 6.5), l(6, 11, 10, 11)],
   },
@@ -1023,87 +1036,6 @@ export function resolveFileIcon(
       return { icon: 'file-image', tone: 'property', variant: 'image' };
     default:
       return { icon: 'file', tone: 'muted', variant: 'file' };
-  }
-}
-
-export type DcSymbolIconKind =
-  | 'module'
-  | 'class'
-  | 'interface'
-  | 'struct'
-  | 'enum'
-  | 'trait'
-  | 'impl'
-  | 'function'
-  | 'method'
-  | 'property'
-  | 'field'
-  | 'constant'
-  | 'variable'
-  | 'signal'
-  | 'selector'
-  | 'table'
-  | 'query'
-  | 'tag'
-  | 'key'
-  | 'heading'
-  | 'snippet'
-  | 'keyword';
-
-export interface ResolvedSymbolIcon {
-  readonly icon: DcIconName;
-  readonly tone: DcIconTone;
-}
-
-export function resolveSymbolIcon(kind: string): ResolvedSymbolIcon {
-  switch (kind) {
-    case 'module':
-      return { icon: 'package', tone: 'type' };
-    case 'class':
-    case 'struct':
-      return { icon: 'symbol-class', tone: 'type' };
-    case 'interface':
-    case 'trait':
-      return { icon: 'symbol-interface', tone: 'accent' };
-    case 'enum':
-      return { icon: 'symbol-enum', tone: 'warning' };
-    case 'impl':
-      return { icon: 'layers', tone: 'type' };
-    case 'function':
-    case 'method':
-      return { icon: 'symbol-method', tone: 'function' };
-    case 'property':
-    case 'field':
-      return { icon: 'symbol-property', tone: 'property' };
-    case 'constant':
-      return { icon: 'symbol-constant', tone: 'keyword' };
-    case 'variable':
-    case 'signal':
-      return { icon: 'symbol-property', tone: 'accent' };
-    case 'table':
-      return { icon: 'table', tone: 'type' };
-    case 'query':
-      return { icon: 'database', tone: 'function' };
-    case 'selector':
-      return { icon: 'hash', tone: 'property' };
-    case 'tag':
-      return { icon: 'code', tone: 'danger' };
-    case 'key':
-      return { icon: 'braces', tone: 'warning' };
-    case 'heading':
-      return { icon: 'hash', tone: 'success' };
-    case 'snippet':
-      return { icon: 'wand', tone: 'success' };
-    case 'keyword':
-      return { icon: 'command', tone: 'keyword' };
-    case 'folder':
-      return { icon: 'folder', tone: 'warning' };
-    case 'file':
-      return { icon: 'file', tone: 'muted' };
-    case 'enumMember':
-      return { icon: 'symbol-constant', tone: 'warning' };
-    default:
-      return { icon: 'symbol-property', tone: 'muted' };
   }
 }
 

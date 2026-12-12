@@ -468,6 +468,12 @@ describe('Prompt 031 - IDE Git context actions: menu commands and keymap', () =>
       hasStagedChanges: false,
       hasUnstagedChanges: true,
       hasUntrackedChanges: false,
+      // Prompt 033: repository facts (this backend reports no context summary) and the
+      // local changes from the working tree.
+      stashCount: 0,
+      remoteCount: 0,
+      repoHasLocalChanges: true,
+      hostingProvider: null,
     });
     expect(resolve(`${ide.root}/Cargo.toml`)?.gitStatus).toBe('clean');
     expect(resolve(null)).toBeNull();
@@ -508,7 +514,17 @@ describe('Prompt 031 - IDE Git context actions: menu commands and keymap', () =>
         add: expected[profile]['git.add'],
         showDiff: expected[profile]['git.showDiff'],
         rollback: expected[profile]['git.rollback'],
+        // Prompt 033: Push... and New Branch... show their keymap shortcuts as well.
+        push: resolved.get('git.push'),
+        newBranch: resolved.get('git.newBranch'),
       });
+      expect(resolved.get('git.push')).toBe(
+        profile === 'vscode'
+          ? undefined
+          : profile === 'webstorm-macos'
+            ? 'Shift+Cmd+K'
+            : 'Ctrl+Shift+K',
+      );
     }
     // Cmd+D keeps duplicating lines inside the editor.
     dispatcher.setProfile('webstorm-macos');

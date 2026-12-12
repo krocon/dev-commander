@@ -1464,8 +1464,8 @@ export class ProjectExplorerComponent implements OnInit {
       buildExplorerGitSubmenu(row, this.explorer.gitContextFor(row.node.path), {
         t: (key) => this.i18n.t(key),
         shortcuts: gitMenuShortcuts(this.keyboard.resolvedShortcuts()),
-        emit: (kind) =>
-          this.actionRequested.emit({ kind, projectId: row.projectId, node: row.node }),
+        emit: (kind, payload) =>
+          this.actionRequested.emit({ kind, projectId: row.projectId, node: row.node, payload }),
       }),
       {
         id: 'explorer.reload',

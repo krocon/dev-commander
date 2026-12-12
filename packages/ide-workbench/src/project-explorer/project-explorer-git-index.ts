@@ -3,8 +3,20 @@ import {
   GitFileStatus,
   GitPathContext,
   GitPathSummary,
+  GitRepoFacts,
   GitWorkingTreeEntry,
 } from './project-explorer.models';
+
+/** Facts of a repository whose context summary has not arrived yet. */
+const NO_REPO_FACTS: GitRepoFacts = {
+  stashCount: 0,
+  remoteCount: 0,
+  hostingProvider: null,
+  hasLocalChanges: false,
+};
+
+/** Stash, remote and hosting facts per root, as reported by `git_repo_context_summary`. */
+export type GitRepoFactsByRoot = ReadonlyMap<string, Omit<GitRepoFacts, 'hasLocalChanges'>>;
 
 /** Folder status priority: the first status found among the descendants wins. */
 const DIR_STATUS_PRIORITY: readonly GitFileStatus[] = [
@@ -146,17 +158,20 @@ export class GitStatusLookup {
   constructor(
     private readonly trees: ReadonlyMap<string, GitStatusIndex>,
     legacyStatuses: ReadonlyMap<string, GitFileStatus>,
+    private readonly facts: GitRepoFactsByRoot = new Map(),
   ) {
     this.legacy = GitStatusIndex.fromStatusMap(legacyStatuses);
   }
 
-  private locate(path: string): { index: GitStatusIndex; relativePath: string } | null {
+  private locate(
+    path: string,
+  ): { index: GitStatusIndex; relativePath: string; root: string } | null {
     const norm = normalizeKey(path);
-    let best: { index: GitStatusIndex; relativePath: string } | null = null;
+    let best: { index: GitStatusIndex; relativePath: string; root: string } | null = null;
     let bestLength = -1;
     for (const [root, index] of this.trees) {
       if (root.length > bestLength && (norm === root || norm.startsWith(`${root}/`))) {
-        best = { index, relativePath: norm.slice(root.length + 1) };
+        best = { index, relativePath: norm.slice(root.length + 1), root };
         bestLength = root.length;
       }
     }
@@ -212,6 +227,13 @@ export class GitStatusLookup {
       isRepoRoot: located !== null && located.relativePath === '',
       relativePath: located?.relativePath ?? '',
       affectedPaths: located ? located.index.affectedPaths(located.relativePath) : [],
+      repo: located
+        ? {
+            ...NO_REPO_FACTS,
+            ...this.facts.get(located.root),
+            hasLocalChanges: located.index.summary('') !== null,
+          }
+        : NO_REPO_FACTS,
     };
   }
 }
@@ -219,10 +241,22 @@ export class GitStatusLookup {
 /** Writable store of the working trees per project root, exposed as one reactive lookup. */
 export class GitWorkingTreeStore {
   private readonly trees = signal<ReadonlyMap<string, GitStatusIndex>>(new Map());
+  private readonly facts = signal<GitRepoFactsByRoot>(new Map());
   readonly lookup: Signal<GitStatusLookup>;
 
   constructor(legacyStatuses: Signal<ReadonlyMap<string, GitFileStatus>>) {
-    this.lookup = computed(() => new GitStatusLookup(this.trees(), legacyStatuses()));
+    this.lookup = computed(() => new GitStatusLookup(this.trees(), legacyStatuses(), this.facts()));
+  }
+
+  /** Stores the stash, remote and hosting facts of one root (`null` forgets them). */
+  setFacts(root: string, facts: Omit<GitRepoFacts, 'hasLocalChanges'> | null): void {
+    const next = new Map(this.facts());
+    if (facts) {
+      next.set(normalizeKey(root), facts);
+    } else {
+      next.delete(normalizeKey(root));
+    }
+    this.facts.set(next);
   }
 
   setTree(root: string, files: readonly GitWorkingTreeEntry[]): void {

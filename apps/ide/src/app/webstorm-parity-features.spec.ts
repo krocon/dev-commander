@@ -700,13 +700,14 @@ describe('WebStorm parity features: Open In, TODO Panel, Create JSDoc, Colored M
           ),
         },
       );
-      // Without Git facts (no repository known) only the .gitignore entry stays available.
+      // Without Git facts (no repository known) only the .gitignore entry stays available,
+      // plus (Prompt 033) `Clone...` and the hosting submenu with its hints.
       expect(
         tabMenu
           .find((i) => i.id === 'tab.git')
           ?.children?.filter((c) => !c.disabled)
           .map((c) => c.id),
-      ).toEqual(['tab.git.addToGitignore']);
+      ).toEqual(['tab.git.addToGitignore', 'tab.git.hosting', 'tab.git.clone']);
       const tabGitAdd = tabMenu
         .find((i) => i.id === 'tab.git')
         ?.children?.find((c) => c.id === 'tab.git.addToGitignore');

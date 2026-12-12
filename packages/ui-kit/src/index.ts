@@ -2,6 +2,7 @@ export * from './themes';
 export * from './theme.service';
 export * from './layout.service';
 export * from './icons/icon-registry';
+export * from './icons/symbol-icon-kinds';
 export * from './icons/icon.component';
 export * from './icons/file-icon.component';
 export * from './icons/symbol-icon.component';
