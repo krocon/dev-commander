@@ -10,15 +10,13 @@ import {
   removeDirBestEffort,
 } from './fixture-workspace';
 import {
-  COMPARE_HELPERS,
-  CompareState,
   MENU_HELPERS,
   clickGridRow,
   gridRowTexts,
   pickGitEntry,
   pressInDialog,
   toastText,
-  waitForCompare,
+  waitForLeftSide,
 } from './git-menu-driver';
 
 /**
@@ -92,33 +90,6 @@ async function pickRef(
     .toBe(true);
   await clickGridRow(app, REF_DIALOG, name);
   await pressInDialog(app, 'git-ref-picker-search', 'Enter');
-}
-
-/**
- * Waits for the comparison labelled `leftLabel` whose left side contains `present` and none of
- * `absent`: the label alone is the same for the branch and the tag named `feature`.
- */
-async function waitForLeftSide(
-  app: DesktopAppSession,
-  scopeSelector: string | null,
-  leftLabel: string,
-  present: string,
-  absent: readonly string[],
-): Promise<CompareState> {
-  return app.waitFor<CompareState>(
-    `
-      ${COMPARE_HELPERS}
-      const scope = args.scopeSelector ? document.querySelector(args.scopeSelector) : document;
-      if (!scope) return false;
-      const state = compareState(scope);
-      if (!state || state.leftLabel !== args.leftLabel) return false;
-      if (!state.left.includes(args.present)) return false;
-      return args.absent.every((marker) => !state.left.includes(marker)) ? state : false;
-    `,
-    { scopeSelector, leftLabel, present, absent },
-    20_000,
-    250,
-  );
 }
 
 test.describe('Real Desktop E2E: Compare with Branch or Tag on the refs of a real clone (Prompt 032)', () => {

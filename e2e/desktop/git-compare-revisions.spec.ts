@@ -19,6 +19,7 @@ import {
   toastText,
   typeInEditor,
   waitForCompare,
+  waitForLeftSide,
   waitForRowStatus,
 } from './git-menu-driver';
 
@@ -335,11 +336,12 @@ test.describe('Real Desktop E2E: Git revisions, branches and current revision (P
 
       // Pick the first commit of the file with a double click on its row.
       await clickGridRow(app, REV_DIALOG, 'chore: initial fixture workspace', 2);
-      const revisionDiff = await waitForCompare(
+      const revisionDiff = await waitForLeftSide(
         app,
         null,
         `${firstShort}: math.ts`,
         'DC_FIXTURE_UNIQUE_MARKER',
+        ['MAIN_REVISION', 'FEATURE_ONLY'],
       );
       expect(revisionDiff.rightLabel).toBe('Local: math.ts');
       // The local side is bound to the real file (editable and savable), the revision is not.

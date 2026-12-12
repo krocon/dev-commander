@@ -352,3 +352,31 @@ export async function toastText(app: DesktopAppSession): Promise<string> {
     `return document.querySelector('dc-toast-host')?.textContent || '';`,
   );
 }
+
+/**
+ * Waits for the comparison labelled `leftLabel` whose left side contains `present` and none of
+ * `absent`: the labels change at once while the rows
+ * of the previous comparison stay until the new diff is computed, and two refs can share a label.
+ */
+export async function waitForLeftSide(
+  app: DesktopAppSession,
+  scopeSelector: string | null,
+  leftLabel: string,
+  present: string,
+  absent: readonly string[],
+): Promise<CompareState> {
+  return app.waitFor<CompareState>(
+    `
+      ${COMPARE_HELPERS}
+      const scope = args.scopeSelector ? document.querySelector(args.scopeSelector) : document;
+      if (!scope) return false;
+      const state = compareState(scope);
+      if (!state || state.leftLabel !== args.leftLabel) return false;
+      if (!state.left.includes(args.present)) return false;
+      return args.absent.every((marker) => !state.left.includes(marker)) ? state : false;
+    `,
+    { scopeSelector, leftLabel, present, absent },
+    20_000,
+    250,
+  );
+}

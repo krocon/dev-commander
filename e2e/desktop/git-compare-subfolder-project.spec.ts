@@ -12,6 +12,7 @@ import {
   readBuffers,
   searchInDialog,
   waitForCompare,
+  waitForLeftSide,
 } from './git-menu-driver';
 
 /**
@@ -97,7 +98,7 @@ test.describe('Real Desktop E2E: Git comparisons in a project below the reposito
       // ===== 1. Compare with Branch or Tag... on the file =====================================
       await pickGitEntry(app, mathPath, 'Compare with Branch or Tag...');
       await pickFeatureBranch(app);
-      const branchDiff = await waitForCompare(app, null, 'feature: math.ts', 'LOCAL_EDIT');
+      const branchDiff = await waitForCompare(app, null, 'feature: math.ts', 'FEATURE_ONLY');
       // Left: `web/math.ts` on `feature`, not the top-level `math.ts` of that branch.
       expect(branchDiff.left).toContain('FEATURE_ONLY');
       expect(branchDiff.left).toContain('DC_WEB_PROJECT_MARKER');
@@ -114,11 +115,12 @@ test.describe('Real Desktop E2E: Git comparisons in a project below the reposito
       expect(revisionRows[0]).toContain('feat: math revision two');
       expect(revisionRows[1]).toContain('feat: add web project');
       await clickGridRow(app, REV_DIALOG, 'feat: add web project', 2);
-      const revisionDiff = await waitForCompare(
+      const revisionDiff = await waitForLeftSide(
         app,
         null,
         `${firstShort}: math.ts`,
         'DC_WEB_PROJECT_MARKER',
+        ['MAIN_REVISION', 'FEATURE_ONLY'],
       );
       // Left: the file as committed first. It was empty before the fix, because no top-level
       // `math.ts` exists in that commit.
@@ -140,7 +142,7 @@ test.describe('Real Desktop E2E: Git comparisons in a project below the reposito
       ]);
 
       await clickGridRow(app, DIR_DIALOG, 'math.ts');
-      const previewDiff = await waitForCompare(app, DIR_DIALOG, 'feature: math.ts', 'LOCAL_EDIT');
+      const previewDiff = await waitForCompare(app, DIR_DIALOG, 'feature: math.ts', 'FEATURE_ONLY');
       expect(previewDiff.left).toContain('FEATURE_ONLY');
       expect(previewDiff.left).not.toContain('TOP_LEVEL');
       expect(previewDiff.right).toContain('LOCAL_EDIT');
@@ -153,7 +155,9 @@ test.describe('Real Desktop E2E: Git comparisons in a project below the reposito
         { dialog: DIR_DIALOG },
         10_000,
       );
-      const panelDiff = await waitForCompare(app, null, 'feature: math.ts', 'LOCAL_EDIT');
+      // The marker is on the left side: the labels change at once, the rows of the previous
+      // comparison (the first commit) stay until the new diff is computed.
+      const panelDiff = await waitForCompare(app, null, 'feature: math.ts', 'FEATURE_ONLY');
       expect(panelDiff.left).toContain('FEATURE_ONLY');
       expect(panelDiff.left).not.toContain('TOP_LEVEL');
       expect(slash(panelDiff.rightPath)).toBe(slash(mathPath));
