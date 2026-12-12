@@ -54,6 +54,7 @@ import {
   buildInitialBranches,
   buildInitialCommits,
   buildInitialWorkingFiles,
+  fakeBranchRef,
   makeHash,
   suggestFixtureCommitMessage,
   type StoredCommitRecord,
@@ -298,7 +299,7 @@ export class InMemoryGitBackend implements GitBackendApi {
     const targetHash = baseBranch?.targetHash ?? this.commits[0]?.commit.hash ?? makeHash(1032);
 
     const next = this.branches.map((b) => (checkout ? { ...b, isHead: false } : b));
-    next.push({ name: trimmed, kind: 'local', isHead: checkout, targetHash });
+    next.push(fakeBranchRef(trimmed, 'local', checkout, targetHash));
     this.branches = next;
 
     this.commits = this.commits.map((r) =>
@@ -474,7 +475,7 @@ export class InMemoryGitBackend implements GitBackendApi {
       } else {
         this.branches = [
           ...this.branches,
-          { name: remoteName, kind: 'remote', isHead: false, targetHash: head.targetHash },
+          fakeBranchRef(remoteName, 'remote', false, head.targetHash),
         ];
       }
     }
@@ -723,7 +724,7 @@ export class InMemoryGitBackend implements GitBackendApi {
     const idx = this.branches.findIndex((b) => b.name === oldName && b.kind === 'local');
     if (idx < 0) throw new Error(`Branch '${oldName}' not found`);
     const prev = this.branches[idx];
-    this.branches[idx] = { ...prev, name: newName };
+    this.branches[idx] = fakeBranchRef(newName, 'local', prev.isHead, prev.targetHash);
   }
 
   async rollbackFile(_repoPath: string, filePath: string): Promise<void> {
@@ -787,7 +788,7 @@ export class InMemoryGitBackend implements GitBackendApi {
 
   async createTag(_repoPath: string, name: string, target?: string): Promise<void> {
     const hash = target || this.commits[0]?.commit.hash || '0000000';
-    this.branches.push({ name, kind: 'tag', isHead: false, targetHash: hash });
+    this.branches.push(fakeBranchRef(name, 'tag', false, hash));
   }
 
   async deleteTag(_repoPath: string, name: string): Promise<void> {

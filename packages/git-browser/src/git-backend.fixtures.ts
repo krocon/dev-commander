@@ -484,19 +484,31 @@ export function buildInitialCommits(): StoredCommitRecord[] {
   });
 }
 
+const REF_PREFIXES = { local: 'refs/heads/', remote: 'refs/remotes/', tag: 'refs/tags/' } as const;
+
+/** A branch or tag of the browser fake with the full ref name the desktop backend reports. */
+export function fakeBranchRef(
+  name: string,
+  kind: BranchRef['kind'],
+  isHead: boolean,
+  targetHash: string,
+): BranchRef {
+  return { name, fullRef: `${REF_PREFIXES[kind]}${name}`, kind, isHead, targetHash };
+}
+
 export function buildInitialBranches(commits: readonly StoredCommitRecord[]): BranchRef[] {
   const hashOf = (idx: number) => commits[idx]?.commit.hash ?? makeHash(1032);
   return [
-    { name: 'main', kind: 'local', isHead: true, targetHash: hashOf(0) },
-    { name: 'feat/super-editor', kind: 'local', isHead: false, targetHash: hashOf(2) },
-    { name: 'feat/metro-graph', kind: 'local', isHead: false, targetHash: hashOf(3) },
-    { name: 'fix/pty-cleanup', kind: 'local', isHead: false, targetHash: hashOf(4) },
-    { name: 'fix/theme-contrast', kind: 'local', isHead: false, targetHash: hashOf(10) },
-    { name: 'origin/main', kind: 'remote', isHead: false, targetHash: hashOf(0) },
-    { name: 'origin/feat/super-editor', kind: 'remote', isHead: false, targetHash: hashOf(2) },
-    { name: 'origin/fix/pty-cleanup', kind: 'remote', isHead: false, targetHash: hashOf(4) },
-    { name: 'v0.2.0', kind: 'tag', isHead: false, targetHash: hashOf(0) },
-    { name: 'v0.1.0', kind: 'tag', isHead: false, targetHash: hashOf(20) },
+    fakeBranchRef('main', 'local', true, hashOf(0)),
+    fakeBranchRef('feat/super-editor', 'local', false, hashOf(2)),
+    fakeBranchRef('feat/metro-graph', 'local', false, hashOf(3)),
+    fakeBranchRef('fix/pty-cleanup', 'local', false, hashOf(4)),
+    fakeBranchRef('fix/theme-contrast', 'local', false, hashOf(10)),
+    fakeBranchRef('origin/main', 'remote', false, hashOf(0)),
+    fakeBranchRef('origin/feat/super-editor', 'remote', false, hashOf(2)),
+    fakeBranchRef('origin/fix/pty-cleanup', 'remote', false, hashOf(4)),
+    fakeBranchRef('v0.2.0', 'tag', false, hashOf(0)),
+    fakeBranchRef('v0.1.0', 'tag', false, hashOf(20)),
   ];
 }
 

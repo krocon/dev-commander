@@ -32,6 +32,9 @@ import {
   gitFileName,
 } from './git-picker-grid.helper';
 
+/** Tells whether the host holds unsaved edits of a repository-relative file. */
+export type GitUnsavedCheck = (relPath: string) => boolean | Promise<boolean>;
+
 /** A file of the directory diff the user wants in the host's compare panel. */
 export interface GitDirectoryDiffOpenEvent {
   /** Repository-relative path of the file. */
@@ -116,6 +119,12 @@ interface DirectoryDiffGridRow {
           {{ i18n.t('git.directoryDiff.count', { count: rows().length }) }}
         </p>
 
+        @if (unsavedHint(); as hint) {
+          <p class="dc-gdd-unsaved" role="status" data-testid="git-directory-diff-unsaved">
+            <dc-icon name="warning" [size]="14" tone="warning" />
+            <span>{{ hint }}</span>
+          </p>
+        }
         <div class="dc-gdd-diff" data-testid="git-directory-diff-preview">
           @if (diffLoading()) {
             <p class="dc-gpk-state" role="status">{{ i18n.t('git.directoryDiff.diffLoading') }}</p>
@@ -178,6 +187,20 @@ interface DirectoryDiffGridRow {
         background: var(--dc-bg-surface);
       }
 
+      .dc-gdd-unsaved {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 0;
+        padding: 5px 8px;
+        border: 1px solid var(--dc-warning);
+        border-radius: var(--dc-radius-sm);
+        background: var(--dc-bg-surface-alt);
+        color: var(--dc-text);
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+
       .dc-gdd-diff dc-file-compare {
         flex: 1 1 auto;
         min-height: 0;
@@ -200,6 +223,13 @@ export class GitDirectoryDiffDialogComponent {
   /** Revision, branch or tag as shown to the user (short hash, branch name). */
   readonly refLabel = input<string>('');
 
+  /**
+   * Asked for the file whose diff is shown: does the host hold unsaved edits of it (an open
+   * editor buffer)? The local side of the preview is the file on disk, so the dialog says so.
+   * Supplied by the host, because this package knows nothing about editors.
+   */
+  readonly unsavedCheck = input<GitUnsavedCheck | null>(null);
+
   readonly openInCompareRequested = output<GitDirectoryDiffOpenEvent>();
   readonly closed = output<void>();
 
@@ -208,6 +238,7 @@ export class GitDirectoryDiffDialogComponent {
   readonly entries = signal<readonly ChangedFileEntry[]>([]);
   readonly diffLoading = signal<boolean>(false);
   readonly diffError = signal<string | null>(null);
+  readonly unsavedHint = signal<string | null>(null);
   readonly activeDiff = signal<GitFileDiffPair | null>(null);
   readonly diffMode = signal<CompareViewMode>('sideBySide');
   private loadSeq = 0;
@@ -269,6 +300,7 @@ export class GitDirectoryDiffDialogComponent {
         this.diffSeq++;
         this.activeDiff.set(null);
         this.diffError.set(null);
+        this.unsavedHint.set(null);
         this.diffLoading.set(false);
         void this.load(repo, dir, ref);
       });
@@ -315,6 +347,7 @@ export class GitDirectoryDiffDialogComponent {
     const refName = this.refName();
     this.diffLoading.set(true);
     this.diffError.set(null);
+    this.unsavedHint.set(null);
     try {
       if (!this.backend.getFileRevisionsDiff) {
         throw new Error(this.i18n.t('git.directoryDiff.unsupported'));
@@ -331,10 +364,12 @@ export class GitDirectoryDiffDialogComponent {
         }
         leftContent = old.content;
       }
+      const unsaved = (await this.unsavedCheck()?.(entry.path)) ?? false;
       if (seq !== this.diffSeq) {
         return;
       }
       const name = gitFileName(entry.path);
+      this.unsavedHint.set(unsaved ? this.i18n.t('git.directoryDiff.unsavedHint', { name }) : null);
       this.activeDiff.set({
         path: entry.path,
         leftLabel: `${this.refLabel() || refName}: ${gitFileName(entry.oldPath ?? entry.path)}`,

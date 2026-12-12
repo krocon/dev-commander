@@ -252,6 +252,8 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
     '{count, plural, one {# Datei weicht ab} other {# Dateien weichen ab}}',
   'git.directoryDiff.diffLoading': 'Datei-Diff wird geladen...',
   'git.directoryDiff.selectHint': 'Datei anklicken oder Enter drücken, um den Diff zu sehen.',
+  'git.directoryDiff.unsavedHint':
+    '{name} hat ungespeicherte Änderungen im Editor. Die Vorschau zeigt die gespeicherte Datei.',
   'git.directoryDiff.openInCompare': 'Im Vergleichs-Panel öffnen',
   'git.directoryDiff.unsupported': 'Dieses Git-Backend kann nicht gegen eine Revision vergleichen.',
   'git.directoryDiff.col.status': 'Status',

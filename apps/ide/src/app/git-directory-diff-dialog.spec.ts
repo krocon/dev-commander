@@ -291,6 +291,40 @@ describe('Prompt 032 - GitDirectoryDiffDialogComponent', () => {
     expect(renamed.fixture.componentInstance.activeDiff()).toBeNull();
   });
 
+  it('says when the previewed file has unsaved edits in the host editor', async () => {
+    const { fixture } = await open();
+    const asked: string[] = [];
+    fixture.componentRef.setInput('unsavedCheck', async (relPath: string) => {
+      asked.push(relPath);
+      return relPath === 'site/index.html';
+    });
+    const hint = () =>
+      host(fixture)
+        .querySelector('[data-testid="git-directory-diff-unsaved"]')
+        ?.textContent?.trim() ?? null;
+    expect(hint()).toBeNull();
+
+    await clickRow(fixture, 2);
+    expect(asked).toEqual(['site/index.html']);
+    expect(hint()).toBe(
+      'index.html has unsaved changes in the editor. The preview shows the saved file.',
+    );
+    // The preview itself is still shown; the hint explains what "Local" is.
+    expect(host(fixture).querySelector('dc-file-compare')).not.toBeNull();
+
+    // Another file without unsaved edits: the hint goes away.
+    await clickRow(fixture, 3);
+    expect(asked).toEqual(['site/index.html', 'site/new.html']);
+    expect(hint()).toBeNull();
+  });
+
+  it('shows no unsaved hint without a host check', async () => {
+    const { fixture } = await open();
+    await clickRow(fixture, 2);
+    expect(host(fixture).querySelector('[data-testid="git-directory-diff-unsaved"]')).toBeNull();
+    expect(fixture.componentInstance.activeDiff()?.path).toBe('site/index.html');
+  });
+
   it('hands the shown file to the compare panel', async () => {
     const { fixture, opened } = await open();
 

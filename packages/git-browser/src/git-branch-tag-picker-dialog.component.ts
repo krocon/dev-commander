@@ -39,11 +39,21 @@ interface RefGridRow {
   readonly ref: BranchRef;
 }
 
-/** Full ref name of a branch or tag, unambiguous even when a branch and a tag share a name. */
-export function gitFullRefName(ref: Pick<BranchRef, 'name' | 'kind'>): string {
-  const prefix =
-    ref.kind === 'local' ? 'refs/heads/' : ref.kind === 'remote' ? 'refs/remotes/' : 'refs/tags/';
-  return `${prefix}${ref.name}`;
+const REF_PREFIXES: Readonly<Record<BranchKind, string>> = {
+  local: 'refs/heads/',
+  remote: 'refs/remotes/',
+  tag: 'refs/tags/',
+};
+
+/**
+ * Name of a branch or tag as shown to the user: the full ref without its `refs/heads/`,
+ * `refs/remotes/` or `refs/tags/` prefix. Git's own short name is not used, because it turns a
+ * branch and a tag of the same name into `heads/<name>` and `tags/<name>`; the type column tells
+ * the two apart. The ref passed to Git is always `BranchRef.fullRef`.
+ */
+export function gitRefDisplayName(ref: Pick<BranchRef, 'name' | 'fullRef' | 'kind'>): string {
+  const prefix = REF_PREFIXES[ref.kind];
+  return ref.fullRef.startsWith(prefix) ? ref.fullRef.slice(prefix.length) : ref.name;
 }
 
 /**
@@ -226,14 +236,17 @@ export class GitBranchTagPickerDialogComponent {
   private readonly headBadge = new GitBadgeCellRenderer(() => 'accent');
 
   /** Name of the checked-out local branch, `null` on a detached HEAD. */
-  readonly headBranch = computed<string | null>(
-    () => this.refs().find((ref) => ref.isHead && ref.kind === 'local')?.name ?? null,
-  );
+  readonly headBranch = computed<string | null>(() => {
+    const head = this.refs().find((ref) => ref.isHead && ref.kind === 'local');
+    return head ? gitRefDisplayName(head) : null;
+  });
 
   /** All refs grouped as Local, Remote, Tags and sorted by name within each group. */
   private readonly grouped = computed<readonly BranchRef[]>(() =>
     [...this.refs()].sort(
-      (a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.name.localeCompare(b.name),
+      (a, b) =>
+        KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
+        gitRefDisplayName(a).localeCompare(gitRefDisplayName(b)),
     ),
   );
 
@@ -242,7 +255,7 @@ export class GitBranchTagPickerDialogComponent {
     return this.grouped().filter(
       (ref) =>
         !needle ||
-        ref.name.toLowerCase().includes(needle) ||
+        gitRefDisplayName(ref).toLowerCase().includes(needle) ||
         ref.targetHash.toLowerCase().startsWith(needle),
     );
   });
@@ -261,7 +274,7 @@ export class GitBranchTagPickerDialogComponent {
     return this.searched()
       .filter((ref) => filter === 'all' || ref.kind === filter)
       .map((ref) => ({
-        name: ref.name,
+        name: gitRefDisplayName(ref),
         kind: this.i18n.t(this.kindLabelKey(ref.kind)),
         hash: ref.targetHash.slice(0, 7),
         current: ref.isHead ? 'HEAD' : '',

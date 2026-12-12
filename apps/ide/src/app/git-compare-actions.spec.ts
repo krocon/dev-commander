@@ -1,5 +1,7 @@
 import { Provider } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { GitDirectoryDiffDialogComponent } from '@dev-commander/git-browser';
 import {
   BranchRef,
   ChangedFileEntry,
@@ -54,10 +56,29 @@ const HISTORY: readonly CommitGraphRow[] = [
   commitRow('a1a1a1a1cccc3333', 'chore: first commit'),
 ];
 
+/** Refs as the desktop backend reports them when a branch and a tag are both named `feature`. */
 const REFS: readonly BranchRef[] = [
-  { name: 'main', kind: 'local', isHead: true, targetHash: 'c3c3c3c3aaaa1111' },
-  { name: 'feature', kind: 'local', isHead: false, targetHash: 'f0f0f0f0dddd4444' },
-  { name: 'v1.0', kind: 'tag', isHead: false, targetHash: 'a1a1a1a1cccc3333' },
+  {
+    name: 'main',
+    fullRef: 'refs/heads/main',
+    kind: 'local',
+    isHead: true,
+    targetHash: 'c3c3c3c3aaaa1111',
+  },
+  {
+    name: 'heads/feature',
+    fullRef: 'refs/heads/feature',
+    kind: 'local',
+    isHead: false,
+    targetHash: 'f0f0f0f0dddd4444',
+  },
+  {
+    name: 'tags/feature',
+    fullRef: 'refs/tags/feature',
+    kind: 'tag',
+    isHead: false,
+    targetHash: 'a1a1a1a1cccc3333',
+  },
 ];
 
 const MODIFIED_README: WorkingTreeFile = {
@@ -449,6 +470,37 @@ describe('Prompt 032 - Compare with Branch or Tag...', () => {
     expect(ide.toastTitles()).toEqual([]);
   });
 
+  it('compares with the tag when a tag and a branch share their name', async () => {
+    const ide = await bootIde();
+    ide.state.changes = [{ path: 'README.md', status: 'modified', additions: 1, deletions: 1 }];
+    await ide.explorerAction('gitCompareWithBranch', 'README.md');
+
+    // Tags tab, then Enter on the only row: the tag `feature`.
+    ide.host.querySelector<HTMLButtonElement>('[role="tab"][data-filter="tag"]')?.click();
+    await ide.settle();
+    ide.host
+      .querySelector<HTMLInputElement>('[data-testid="git-ref-picker-search"]')
+      ?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+    await ide.settle();
+
+    // Git gets the full ref the backend reported, never a name rebuilt from the short name.
+    expect(ide.git.getFileRevisionsDiff).toHaveBeenCalledTimes(1);
+    expect(ide.git.getFileRevisionsDiff).toHaveBeenCalledWith(ide.root, 'README.md', {
+      commitHash: 'refs/tags/feature',
+      compareWithLocal: true,
+    });
+    expect(ide.git.diffPathAgainstRev).toHaveBeenCalledWith(
+      ide.root,
+      'refs/tags/feature',
+      'README.md',
+      true,
+    );
+    expect(ide.app.wb.compareLeftLabel()).toBe('feature: README.md');
+    expect(ide.app.wb.compareLeftContent()).toBe('README.md at refs/tags/feature\n');
+  });
+
   it('tells the user when the file is identical in the branch', async () => {
     const ide = await bootIde();
     ide.state.changes = [];
@@ -510,6 +562,42 @@ describe('Prompt 032 - Compare with Branch or Tag...', () => {
     expect(
       ide.host.querySelector('[data-testid="git-directory-diff-empty"]')?.textContent?.trim(),
     ).toBe('No differences between apps/ and feature');
+  });
+
+  it('warns in the directory diff preview when the previewed file has unsaved edits', async () => {
+    const ide = await bootIde();
+    ide.state.changes = [
+      { path: 'README.md', status: 'modified', additions: 1, deletions: 1 },
+      { path: 'package.json', status: 'modified', additions: 1, deletions: 1 },
+    ];
+    await openDirtyReadme(ide);
+    ide.explorer.selectPath(ide.root);
+    TestBed.inject(KeyboardDispatcherService).activeContext.set('projectTree');
+    TestBed.inject(ActionCatalogService).execute('git.compareWithBranchOrTag');
+    await ide.settle();
+    await pickRef(ide, 'refs/heads/feature', 'feature');
+    const dialog = ide.fixture.debugElement.query(By.directive(GitDirectoryDiffDialogComponent))
+      ?.componentInstance as GitDirectoryDiffDialogComponent | undefined;
+    if (!dialog) {
+      throw new Error('directory diff dialog missing');
+    }
+    const hint = () =>
+      ide.host.querySelector('[data-testid="git-directory-diff-unsaved"]')?.textContent?.trim() ??
+      null;
+
+    // README.md is open with unsaved edits: the preview says that it shows the saved file.
+    dialog.grid.onMouseClicked({ areaIdent: 'body', rowIndex: 0, clickCount: 1 });
+    await ide.settle();
+    expect(dialog.activeDiff()?.path).toBe('README.md');
+    expect(hint()).toBe(
+      'README.md has unsaved changes in the editor. The preview shows the saved file.',
+    );
+
+    // package.json is not open in the editor: no hint.
+    dialog.grid.onMouseClicked({ areaIdent: 'body', rowIndex: 1, clickCount: 1 });
+    await ide.settle();
+    expect(dialog.activeDiff()?.path).toBe('package.json');
+    expect(hint()).toBeNull();
   });
 
   it('reports a binary file as such instead of opening a garbled diff', async () => {

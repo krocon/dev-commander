@@ -247,6 +247,8 @@ export const EN_WORKBENCH_CATALOG: I18nCatalog = {
   'git.directoryDiff.count': '{count, plural, one {# file differs} other {# files differ}}',
   'git.directoryDiff.diffLoading': 'Loading file diff...',
   'git.directoryDiff.selectHint': 'Click a file or press Enter to see its diff.',
+  'git.directoryDiff.unsavedHint':
+    '{name} has unsaved changes in the editor. The preview shows the saved file.',
   'git.directoryDiff.openInCompare': 'Open in Compare Panel',
   'git.directoryDiff.unsupported': 'This Git backend cannot compare against a revision.',
   'git.directoryDiff.col.status': 'Status',

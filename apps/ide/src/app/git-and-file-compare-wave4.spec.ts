@@ -188,9 +188,27 @@ describe('Prompt 052: Git-Browser Complete Workflows & File-Compare UX', () => {
 
     // 2. Real tag classification vs branch names starting with 'v'
     cmp.branches.set([
-      { name: 'v2-migration', kind: 'local', isHead: false, targetHash: 'abc1234' },
-      { name: 'release-2026', kind: 'tag', isHead: false, targetHash: 'abc1234' },
-      { name: 'origin/main', kind: 'remote', isHead: false, targetHash: 'abc1234' },
+      {
+        name: 'v2-migration',
+        fullRef: 'refs/heads/v2-migration',
+        kind: 'local',
+        isHead: false,
+        targetHash: 'abc1234',
+      },
+      {
+        name: 'release-2026',
+        fullRef: 'refs/tags/release-2026',
+        kind: 'tag',
+        isHead: false,
+        targetHash: 'abc1234',
+      },
+      {
+        name: 'origin/main',
+        fullRef: 'refs/remotes/origin/main',
+        kind: 'remote',
+        isHead: false,
+        targetHash: 'abc1234',
+      },
     ]);
     expect(cmp.refIcon('v2-migration')).toBe('git-branch');
     expect(cmp.refIcon('release-2026')).toBe('tag');
@@ -298,8 +316,20 @@ describe('Prompt 052: Git-Browser Complete Workflows & File-Compare UX', () => {
 
     // Checked-out branch in the branch tree also carries the concentric circle marker.
     cmp.branches.set([
-      { name: 'main', kind: 'local', isHead: true, targetHash: 'aaaa111' },
-      { name: 'feat/demo', kind: 'local', isHead: false, targetHash: 'cccc333' },
+      {
+        name: 'main',
+        fullRef: 'refs/heads/main',
+        kind: 'local',
+        isHead: true,
+        targetHash: 'aaaa111',
+      },
+      {
+        name: 'feat/demo',
+        fullRef: 'refs/heads/feat/demo',
+        kind: 'local',
+        isHead: false,
+        targetHash: 'cccc333',
+      },
     ]);
     fixture.detectChanges();
     const hostEl = fixture.nativeElement as HTMLElement;

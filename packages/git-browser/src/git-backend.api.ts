@@ -1,7 +1,13 @@
 export type BranchKind = 'local' | 'remote' | 'tag';
 
 export interface BranchRef {
+  /**
+   * Short name as Git abbreviates it. Not always the name below `refs/heads`, `refs/remotes` or
+   * `refs/tags`: a branch and a tag of the same name arrive as `heads/<name>` and `tags/<name>`.
+   */
   readonly name: string;
+  /** Full, unambiguous ref name, e.g. `refs/heads/feature`. Pass this to Git. */
+  readonly fullRef: string;
   readonly kind: BranchKind;
   readonly isHead: boolean;
   readonly targetHash: string;

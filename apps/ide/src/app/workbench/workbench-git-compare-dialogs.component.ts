@@ -3,10 +3,12 @@ import {
   GitBranchTagPickerDialogComponent,
   GitDirectoryDiffDialogComponent,
   GitRevisionPickerDialogComponent,
-  gitFullRefName,
+  gitRefDisplayName,
 } from '@dev-commander/git-browser';
 import type { BranchRef, CommitGraphRow } from '@dev-commander/git-browser/backend';
+import { sameFsPath } from '@dev-commander/ide-workbench/tokens';
 import { IdeWorkbenchController } from './ide-workbench.controller';
+import { resolvePath } from './services/workbench-helpers';
 
 /**
  * Hosts the dialogs behind `Git > Compare with Revision...` and `Compare with Branch or Tag...`
@@ -53,6 +55,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
             [dirLabel]="request.label"
             [refName]="request.refName"
             [refLabel]="request.refLabel"
+            [unsavedCheck]="hasUnsavedEdits"
             (openInCompareRequested)="
               wb.gitActions.onCompareResult({ kind: 'file', pair: $event.pair })
             "
@@ -77,10 +80,26 @@ export class WorkbenchGitCompareDialogsComponent {
   onRefPicked(ref: BranchRef): void {
     this.wb.gitActions.onCompareResult({
       kind: 'ref',
-      refName: gitFullRefName(ref),
-      refLabel: ref.name,
+      refName: ref.fullRef,
+      refLabel: gitRefDisplayName(ref),
     });
   }
+
+  /**
+   * Does the editor hold unsaved edits of a file of the repository the directory diff is open
+   * for? The preview of the dialog shows the file on disk.
+   */
+  readonly hasUnsavedEdits = async (relPath: string): Promise<boolean> => {
+    const repoPath = this.wb.gitActions.compareRequest()?.repoPath;
+    if (!repoPath) {
+      return false;
+    }
+    const localPath = resolvePath(repoPath, relPath);
+    const buffers = (await this.wb.editorRef()?.getOpenBuffersSnapshot()) ?? [];
+    return buffers.some(
+      (buffer) => buffer.dirty && !!buffer.path && sameFsPath(buffer.path, localPath),
+    );
+  };
 
   close(): void {
     this.wb.gitActions.compareRequest.set(null);

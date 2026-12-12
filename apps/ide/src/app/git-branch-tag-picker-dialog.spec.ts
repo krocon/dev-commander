@@ -2,18 +2,59 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import {
   GitBadgeCellRenderer,
   GitBranchTagPickerDialogComponent,
-  gitFullRefName,
+  gitRefDisplayName,
 } from '@dev-commander/git-browser';
 import { BranchRef, GIT_BACKEND_API } from '@dev-commander/git-browser/backend';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+/**
+ * The refs exactly as the desktop backend reports them for a clone that has a branch and a tag
+ * named `feature` (Git 2.51): Git abbreviates the two ambiguous refs to `heads/feature` and
+ * `tags/feature`, everything else to the plain name.
+ */
 const REFS: readonly BranchRef[] = [
-  { name: 'v1.0', kind: 'tag', isHead: false, targetHash: 'eeee5555aaaa0000' },
-  { name: 'origin/main', kind: 'remote', isHead: false, targetHash: 'aaaa1111bbbb0000' },
-  { name: 'main', kind: 'local', isHead: true, targetHash: 'aaaa1111bbbb0000' },
-  { name: 'feature', kind: 'local', isHead: false, targetHash: 'bbbb2222cccc0000' },
-  { name: 'origin/feature', kind: 'remote', isHead: false, targetHash: 'bbbb2222cccc0000' },
-  { name: 'feature', kind: 'tag', isHead: false, targetHash: 'dddd4444eeee0000' },
+  {
+    name: 'v1.0',
+    fullRef: 'refs/tags/v1.0',
+    kind: 'tag',
+    isHead: false,
+    targetHash: 'eeee5555aaaa0000',
+  },
+  {
+    name: 'origin/main',
+    fullRef: 'refs/remotes/origin/main',
+    kind: 'remote',
+    isHead: false,
+    targetHash: 'aaaa1111bbbb0000',
+  },
+  {
+    name: 'main',
+    fullRef: 'refs/heads/main',
+    kind: 'local',
+    isHead: true,
+    targetHash: 'aaaa1111bbbb0000',
+  },
+  {
+    name: 'heads/feature',
+    fullRef: 'refs/heads/feature',
+    kind: 'local',
+    isHead: false,
+    targetHash: 'bbbb2222cccc0000',
+  },
+  {
+    name: 'origin/feature',
+    fullRef: 'refs/remotes/origin/feature',
+    kind: 'remote',
+    isHead: false,
+    targetHash: 'bbbb2222cccc0000',
+  },
+  {
+    name: 'tags/feature',
+    fullRef: 'refs/tags/feature',
+    kind: 'tag',
+    isHead: false,
+    targetHash: 'dddd4444eeee0000',
+  },
 ];
 
 type ListRefs = (repoPath: string) => Promise<readonly BranchRef[]>;
@@ -243,15 +284,13 @@ describe('Prompt 032 - GitBranchTagPickerDialogComponent', () => {
 
     grid.onMouseClicked({ areaIdent: 'body', rowIndex: 0, clickCount: 1 });
     grid.onMouseClicked({ areaIdent: 'body', rowIndex: 0, clickCount: 2 });
-    expect(picked.map((ref) => `${ref.kind}:${ref.name}`)).toEqual(['local:feature']);
+    expect(picked.map((ref) => ref.fullRef)).toEqual(['refs/heads/feature']);
 
     grid.onMouseClicked({ areaIdent: 'body', rowIndex: 4, clickCount: 1 });
     await settle(fixture);
     byTestId<HTMLButtonElement>(fixture, 'git-ref-picker-confirm').click();
-    expect(picked.map((ref) => `${ref.kind}:${ref.name}`)).toEqual([
-      'local:feature',
-      'tag:feature',
-    ]);
+    // The emitted ref carries the full name Git needs, for the branch and for the tag.
+    expect(picked.map((ref) => ref.fullRef)).toEqual(['refs/heads/feature', 'refs/tags/feature']);
 
     host(fixture)
       .querySelector('dialog')
@@ -260,12 +299,35 @@ describe('Prompt 032 - GitBranchTagPickerDialogComponent', () => {
     expect(closedCount()).toBe(1);
   });
 
-  it('builds unambiguous full ref names for a branch and a tag of the same name', () => {
-    expect(gitFullRefName({ name: 'feature', kind: 'local' })).toBe('refs/heads/feature');
-    expect(gitFullRefName({ name: 'feature', kind: 'tag' })).toBe('refs/tags/feature');
-    expect(gitFullRefName({ name: 'origin/feature', kind: 'remote' })).toBe(
-      'refs/remotes/origin/feature',
-    );
+  it('shows a branch and a tag of the same name by their plain name and keeps their full refs apart', async () => {
+    const { fixture, picked } = await open();
+
+    // Git's `heads/feature` and `tags/feature` are shown as `feature`; the type column differs.
+    const featureRows = gridRows(fixture).filter((row) => row[0] === 'feature');
+    expect(featureRows).toEqual([
+      ['feature', '', 'Local branch', 'bbbb222'],
+      ['feature', '', 'Tag', 'dddd444'],
+    ]);
+    expect(
+      gridRows(fixture).some((row) => row[0].includes('heads/') || row[0].includes('tags/')),
+    ).toBe(false);
+
+    // Searching for the plain name finds the branch, the remote branch and the tag.
+    await type(fixture, 'feature');
+    expect(gridRows(fixture).map((row) => `${row[2]}:${row[0]}`)).toEqual([
+      'Local branch:feature',
+      'Remote branch:origin/feature',
+      'Tag:feature',
+    ]);
+    tab(fixture, 'tag').click();
+    await settle(fixture);
+    await press(fixture, 'Enter');
+    expect(picked.map((ref) => ref.fullRef)).toEqual(['refs/tags/feature']);
+
+    expect(gitRefDisplayName(REFS[3])).toBe('feature');
+    expect(gitRefDisplayName(REFS[5])).toBe('feature');
+    expect(gitRefDisplayName(REFS[1])).toBe('origin/main');
+    expect(gitRefDisplayName(REFS[0])).toBe('v1.0');
   });
 
   it('shows honest empty and error states', async () => {
