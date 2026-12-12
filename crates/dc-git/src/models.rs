@@ -15,7 +15,13 @@ pub enum BranchKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchRef {
+    /// Short name as Git abbreviates it (`%(refname:short)`). Not always the name below
+    /// `refs/heads`, `refs/remotes` or `refs/tags`: a branch and a tag of the same name are
+    /// reported as `heads/<name>` and `tags/<name>`.
     pub name: String,
+    /// Full, unambiguous ref name (`refs/heads/feature`, `refs/remotes/origin/main`,
+    /// `refs/tags/v1.0`). Pass this to Git when a specific ref is meant.
+    pub full_ref: String,
     pub kind: BranchKind,
     pub is_head: bool,
     pub target_hash: String,

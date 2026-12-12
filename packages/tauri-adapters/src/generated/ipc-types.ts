@@ -1503,7 +1503,17 @@ export interface BranchCoverageHit {
 export type BranchKind = 'local' | 'remote' | 'tag';
 
 export interface BranchRef {
+  /**
+   * Short name as Git abbreviates it (`%(refname:short)`). Not always the name below
+   * `refs/heads`, `refs/remotes` or `refs/tags`: a branch and a tag of the same name are
+   * reported as `heads/<name>` and `tags/<name>`.
+   */
   name: string;
+  /**
+   * Full, unambiguous ref name (`refs/heads/feature`, `refs/remotes/origin/main`,
+   * `refs/tags/v1.0`). Pass this to Git when a specific ref is meant.
+   */
+  fullRef: string;
   kind: BranchKind;
   isHead: boolean;
   targetHash: string;

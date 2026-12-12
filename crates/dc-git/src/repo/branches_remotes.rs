@@ -1,7 +1,8 @@
 use super::*;
 
 impl GitRepo {
-    /// Lists all local branches, remote-tracking branches, and tags.
+    /// Lists all local branches, remote-tracking branches, and tags. The symbolic
+    /// `refs/remotes/<remote>/HEAD` aliases are left out.
     pub fn list_branches_and_tags(&self) -> DcResult<Vec<BranchRef>> {
         let out = self.run_git(&[
             "for-each-ref",
@@ -30,8 +31,9 @@ impl GitRepo {
             let kind = if full_ref.starts_with("refs/heads/") {
                 BranchKind::Local
             } else if full_ref.starts_with("refs/remotes/") {
-                // Skip symbolic HEAD aliases like origin/HEAD.
-                if short_name.ends_with("/HEAD") {
+                // Skip symbolic HEAD aliases like origin/HEAD. Decided on the full name: newer
+                // Git abbreviates `refs/remotes/origin/HEAD` to just `origin`.
+                if full_ref.ends_with("/HEAD") {
                     continue;
                 }
                 BranchKind::Remote
@@ -43,6 +45,7 @@ impl GitRepo {
 
             refs.push(BranchRef {
                 name: short_name.to_string(),
+                full_ref: full_ref.to_string(),
                 kind,
                 is_head,
                 target_hash: target_hash.to_string(),

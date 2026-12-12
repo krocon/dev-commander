@@ -5,30 +5,35 @@ fn groups_branches_into_prefix_folders() {
     let refs = vec![
         BranchRef {
             name: "main".into(),
+            full_ref: "refs/heads/main".into(),
             kind: BranchKind::Local,
             is_head: true,
             target_hash: "aaa".into(),
         },
         BranchRef {
             name: "feat/super-editor".into(),
+            full_ref: "refs/heads/feat/super-editor".into(),
             kind: BranchKind::Local,
             is_head: false,
             target_hash: "bbb".into(),
         },
         BranchRef {
             name: "fix/pty-cleanup".into(),
+            full_ref: "refs/heads/fix/pty-cleanup".into(),
             kind: BranchKind::Local,
             is_head: false,
             target_hash: "ccc".into(),
         },
         BranchRef {
             name: "origin/main".into(),
+            full_ref: "refs/remotes/origin/main".into(),
             kind: BranchKind::Remote,
             is_head: false,
             target_hash: "aaa".into(),
         },
         BranchRef {
             name: "v0.1.0".into(),
+            full_ref: "refs/tags/v0.1.0".into(),
             kind: BranchKind::Tag,
             is_head: false,
             target_hash: "aaa".into(),
@@ -1245,4 +1250,187 @@ fn compare_revision_with_local_refuses_binary_and_oversized_sides() {
         .unwrap_err();
     assert_eq!(big.code, DcErrorCode::InvalidInput);
     assert!(big.message.contains("16 MB"), "{}", big.message);
+}
+
+// --- Prompt 032, review round 2: full ref names from the backend -------------------------------
+
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A clone with `origin/HEAD`, a remote branch `origin/feature`, and a local branch and a tag
+/// that are both named `feature` but point at different commits.
+fn clone_with_ambiguous_refs() -> (tempfile::TempDir, tempfile::TempDir, GitRepo) {
+    let (origin_dir, origin) = init_repo_with_commit();
+    origin.run_git(&["branch", "-M", "main"]).expect("rename");
+    write_file(origin_dir.path(), "notes.txt", "main\n");
+    commit_all(&origin, "notes on main");
+    origin
+        .run_git(&["checkout", "-q", "-b", "feature"])
+        .expect("feature");
+    write_file(origin_dir.path(), "notes.txt", "remote feature branch\n");
+    commit_all(&origin, "remote feature work");
+    origin.run_git(&["checkout", "-q", "main"]).expect("main");
+
+    let clone_dir = tempfile::TempDir::new().expect("clone dir");
+    git_in(
+        clone_dir.path(),
+        &["clone", "-q", &origin_dir.path().to_string_lossy(), "work"],
+    );
+    let work = clone_dir.path().join("work");
+    let repo = GitRepo::new(&work);
+    for (key, value) in [
+        ("user.name", "Tester"),
+        ("user.email", "tester@example.com"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        repo.run_git(&["config", key, value]).expect("config");
+    }
+    // Tag `feature` on the main commit, then a local branch `feature` with its own commit.
+    repo.run_git(&["tag", "feature"]).expect("tag feature");
+    repo.run_git(&["checkout", "-q", "-b", "feature"])
+        .expect("local feature");
+    write_file(&work, "notes.txt", "local feature branch\n");
+    commit_all(&repo, "local feature work");
+    repo.run_git(&["checkout", "-q", "main"]).expect("main");
+    (origin_dir, clone_dir, repo)
+}
+
+#[test]
+fn list_branches_and_tags_reports_full_refs_and_skips_remote_head_aliases() {
+    let (_origin_dir, _clone_dir, repo) = clone_with_ambiguous_refs();
+    // The clone really has the symbolic alias the list must leave out.
+    let symbolic = repo
+        .run_git(&["symbolic-ref", "refs/remotes/origin/HEAD"])
+        .expect("origin/HEAD exists in a clone");
+    assert_eq!(symbolic.trim(), "refs/remotes/origin/main");
+
+    let refs = repo.list_branches_and_tags().expect("list refs");
+    let full: Vec<(&str, BranchKind)> =
+        refs.iter().map(|r| (r.full_ref.as_str(), r.kind)).collect();
+    assert_eq!(
+        full,
+        vec![
+            ("refs/heads/feature", BranchKind::Local),
+            ("refs/heads/main", BranchKind::Local),
+            ("refs/remotes/origin/feature", BranchKind::Remote),
+            ("refs/remotes/origin/main", BranchKind::Remote),
+            ("refs/tags/feature", BranchKind::Tag),
+        ]
+    );
+    assert!(
+        refs.iter()
+            .all(|r| r.name != "origin" && !r.full_ref.ends_with("/HEAD")),
+        "{refs:?}"
+    );
+    assert!(
+        refs.iter()
+            .any(|r| r.full_ref == "refs/heads/main" && r.is_head)
+    );
+
+    // Git abbreviates the two ambiguous refs differently; prefixing the short name again would
+    // name refs that do not exist (`refs/heads/heads/feature`).
+    let branch = refs
+        .iter()
+        .find(|r| r.full_ref == "refs/heads/feature")
+        .expect("branch");
+    let tag = refs
+        .iter()
+        .find(|r| r.full_ref == "refs/tags/feature")
+        .expect("tag");
+    assert_eq!(branch.name, "heads/feature");
+    assert_eq!(tag.name, "tags/feature");
+}
+
+#[test]
+fn every_listed_ref_can_be_compared_and_diffed_through_its_full_name() {
+    let (_origin_dir, _clone_dir, repo) = clone_with_ambiguous_refs();
+    let refs = repo.list_branches_and_tags().expect("list refs");
+    let expected = [
+        ("refs/heads/feature", "local feature branch\n"),
+        ("refs/heads/main", "main\n"),
+        ("refs/remotes/origin/feature", "remote feature branch\n"),
+        ("refs/remotes/origin/main", "main\n"),
+        ("refs/tags/feature", "main\n"),
+    ];
+    assert_eq!(refs.len(), expected.len());
+    for (full_ref, content) in expected {
+        let listed = refs
+            .iter()
+            .find(|r| r.full_ref == full_ref)
+            .unwrap_or_else(|| panic!("{full_ref} not listed"));
+        let (left, right) = repo
+            .compare_revision_with_local("notes.txt", &listed.full_ref)
+            .unwrap_or_else(|e| panic!("compare with {full_ref}: {e:?}"));
+        assert_eq!(left, content, "{full_ref}");
+        assert_eq!(right, "main\n", "{full_ref}");
+        let stored = repo
+            .read_file_at_revision(&listed.full_ref, "notes.txt")
+            .unwrap_or_else(|e| panic!("read at {full_ref}: {e:?}"));
+        assert_eq!(stored.content, content, "{full_ref}");
+        let changed = repo
+            .diff_path_against_rev(&listed.full_ref, None, true)
+            .unwrap_or_else(|e| panic!("diff against {full_ref}: {e:?}"));
+        let differs = content != "main\n";
+        assert_eq!(
+            changed_paths(&changed),
+            if differs {
+                vec!["notes.txt"]
+            } else {
+                Vec::new()
+            },
+            "{full_ref}"
+        );
+    }
+}
+
+#[test]
+fn revision_views_handle_spaces_and_non_ascii_characters_in_paths_and_branch_names() {
+    let (dir, repo) = init_repo_with_commit();
+    repo.run_git(&["branch", "-M", "main"]).expect("rename");
+    write_file(dir.path(), "docs/über uns.md", "main\n");
+    commit_all(&repo, "docs");
+    repo.run_git(&["checkout", "-q", "-b", "feat/größe-#1"])
+        .expect("branch");
+    write_file(dir.path(), "docs/über uns.md", "on the branch\n");
+    commit_all(&repo, "branch work");
+    repo.run_git(&["checkout", "-q", "main"]).expect("main");
+    write_file(dir.path(), "docs/neu & roh.txt", "untracked\n");
+
+    let listed = repo
+        .list_branches_and_tags()
+        .expect("list refs")
+        .into_iter()
+        .find(|r| r.full_ref == "refs/heads/feat/größe-#1")
+        .expect("branch with non-ASCII name is listed");
+    let stored = repo
+        .read_file_at_revision(&listed.full_ref, "docs/über uns.md")
+        .expect("read");
+    assert_eq!(stored.content, "on the branch\n");
+    assert_eq!(stored.path, "docs/über uns.md");
+    let (left, right) = repo
+        .compare_revision_with_local("docs/über uns.md", &listed.full_ref)
+        .expect("compare");
+    assert_eq!(
+        (left.as_str(), right.as_str()),
+        ("on the branch\n", "main\n")
+    );
+    let changed = repo
+        .diff_path_against_rev(&listed.full_ref, Some("docs"), true)
+        .expect("diff");
+    assert_eq!(
+        changed_paths(&changed),
+        vec!["docs/neu & roh.txt", "docs/über uns.md"]
+    );
 }
