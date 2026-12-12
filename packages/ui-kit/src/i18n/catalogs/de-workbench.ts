@@ -169,8 +169,11 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
   'git.menu.removeFromGitignore': 'Aus .gitignore entfernen',
   'git.menu.blame': 'Mit Git Blame annotieren',
   'git.menu.showDiff': 'Diff anzeigen',
+  'git.menu.compareWithRevision': 'Mit Revision vergleichen...',
+  'git.menu.compareWithBranchOrTag': 'Mit Branch oder Tag vergleichen...',
   'git.menu.showHistory': 'Verlauf anzeigen',
   'git.menu.showHistorySelection': 'Verlauf für Auswahl anzeigen',
+  'git.menu.showCurrentRevision': 'Aktuelle Revision anzeigen',
   'git.menu.rollback': 'Änderungen verwerfen...',
 
   // Git commit view path scope
@@ -201,6 +204,61 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
   'git.rollback.running': 'Wird verworfen...',
   'git.rollback.unsupported': 'Dieses Git-Backend kann keine Pfade zurücksetzen.',
 
+  // Git revision picker (Compare with Revision...)
+  'git.revisionPicker.title': 'Mit Revision vergleichen',
+  'git.revisionPicker.searchAria': 'Revisionen nach Hash, Autor oder Nachricht filtern',
+  'git.revisionPicker.searchPlaceholder': 'Nach Hash, Autor oder Nachricht filtern...',
+  'git.revisionPicker.loading': 'Revisionen werden geladen...',
+  'git.revisionPicker.empty': 'Keine Commits für {path} gefunden.',
+  'git.revisionPicker.noMatch': 'Keine Revision entspricht dem Filter.',
+  'git.revisionPicker.gridAria': 'Revisionen von {path}',
+  'git.revisionPicker.count': '{count, plural, one {# Revision} other {# Revisionen}}',
+  'git.revisionPicker.confirm': 'Vergleichen',
+  'git.revisionPicker.col.hash': 'Hash',
+  'git.revisionPicker.col.subject': 'Betreff',
+  'git.revisionPicker.col.author': 'Autor',
+  'git.revisionPicker.col.date': 'Datum',
+
+  // Git branch and tag picker (Compare with Branch or Tag...)
+  'git.refPicker.title': 'Mit Branch oder Tag vergleichen',
+  'git.refPicker.searchAria': 'Branches und Tags nach Namen filtern',
+  'git.refPicker.searchPlaceholder': 'Branches und Tags filtern...',
+  'git.refPicker.tabsAria': 'Art der Referenz',
+  'git.refPicker.tab.all': 'Alle',
+  'git.refPicker.tab.local': 'Lokal',
+  'git.refPicker.tab.remote': 'Remote',
+  'git.refPicker.tab.tags': 'Tags',
+  'git.refPicker.kind.local': 'Lokaler Branch',
+  'git.refPicker.kind.remote': 'Remote-Branch',
+  'git.refPicker.kind.tag': 'Tag',
+  'git.refPicker.currentBranch': 'Aktueller Branch: {name}',
+  'git.refPicker.loading': 'Branches und Tags werden geladen...',
+  'git.refPicker.empty': 'Dieses Repository hat noch keine Branches oder Tags.',
+  'git.refPicker.noMatch': 'Kein Branch oder Tag entspricht dem Filter.',
+  'git.refPicker.gridAria': 'Branches und Tags',
+  'git.refPicker.confirm': 'Vergleichen',
+  'git.refPicker.col.name': 'Name',
+  'git.refPicker.col.current': 'Aktuell',
+  'git.refPicker.col.type': 'Typ',
+  'git.refPicker.col.hash': 'Hash',
+
+  // Git directory diff (folder against a revision, branch or tag)
+  'git.directoryDiff.title': 'Verzeichnis vergleichen',
+  'git.directoryDiff.summary': '{dir} verglichen mit {ref}',
+  'git.directoryDiff.loading': 'Dateien werden verglichen...',
+  'git.directoryDiff.empty': 'Keine Unterschiede zwischen {dir} und {ref}',
+  'git.directoryDiff.gridAria': 'Abweichende Dateien in {dir}',
+  'git.directoryDiff.count':
+    '{count, plural, one {# Datei weicht ab} other {# Dateien weichen ab}}',
+  'git.directoryDiff.diffLoading': 'Datei-Diff wird geladen...',
+  'git.directoryDiff.selectHint': 'Datei anklicken oder Enter drücken, um den Diff zu sehen.',
+  'git.directoryDiff.openInCompare': 'Im Vergleichs-Panel öffnen',
+  'git.directoryDiff.unsupported': 'Dieses Git-Backend kann nicht gegen eine Revision vergleichen.',
+  'git.directoryDiff.col.status': 'Status',
+  'git.directoryDiff.col.path': 'Pfad',
+  'git.directoryDiff.col.changes': 'Änderungen',
+  'git.compare.localLabel': 'Lokal: {name}',
+
   // Git context actions (toasts)
   'git.toast.notARepo': 'Dieser Ordner ist kein Git-Repository',
   'git.toast.otherProject': 'Zu Projekt {name} wechseln, um diese Git-Ansicht zu nutzen',
@@ -215,4 +273,14 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
     '{count, plural, one {# Datei zurückgesetzt} other {# Dateien zurückgesetzt}}',
   'git.toast.rolledBackDeleted':
     '{count, plural, one {# lokale Datei gelöscht} other {# lokale Dateien gelöscht}}',
+  'git.toast.noFileTarget': 'Datei öffnen oder auswählen, um ihre aktuelle Revision zu zeigen',
+  'git.toast.binaryRevision': 'Binärdatei kann nicht als Text-Revision angezeigt werden',
+  'git.toast.notInHead': '{name} existiert in HEAD nicht',
+  'git.toast.revisionFailed': 'Die aktuelle Revision von {name} konnte nicht gelesen werden',
+  'git.toast.revisionUnsupported': 'Dieses Git-Backend kann keine anderen Revisionen lesen.',
+  'git.toast.identicalToRef': '{name} ist in {ref} identisch',
+  'git.toast.missingInRef': '{name} existiert in {ref} nicht',
+  'git.toast.compareFailed': '{name} konnte nicht mit {ref} verglichen werden',
+  'git.revision.readOnlyHint':
+    'Schreibgeschützte Ansicht von {name} in {rev}. Die lokale Datei bleibt unverändert.',
 };

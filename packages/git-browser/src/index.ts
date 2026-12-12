@@ -4,3 +4,7 @@ export * from './git-file-history-tab.component';
 export * from './git-browser.component';
 export * from './git-rollback-dialog.component';
 export * from './git-browser-scope.service';
+export * from './git-picker-grid.helper';
+export * from './git-revision-picker-dialog.component';
+export * from './git-branch-tag-picker-dialog.component';
+export * from './git-directory-diff-dialog.component';

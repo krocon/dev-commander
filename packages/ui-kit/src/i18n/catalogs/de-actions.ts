@@ -177,6 +177,8 @@ export const DE_ACTIONS_CATALOG: I18nCatalog = {
   'action.git.fileHistorySelection': 'Aktuelle Datei: Verlauf für Auswahl anzeigen',
   'action.git.blame': 'Aktuelle Datei: Mit Git Blame annotieren',
   'action.git.compareWithRevision': 'Aktuelle Datei: Mit Revision vergleichen...',
+  'action.git.compareWithBranchOrTag': 'Mit Branch oder Tag vergleichen...',
+  'action.git.showCurrentRevision': 'Aktuelle Revision anzeigen',
   'action.git.addToGitignore': 'Zu .gitignore hinzufügen',
   'action.git.manageRemotes': 'Remotes verwalten...',
   'action.git.clone': 'Repository klonen...',

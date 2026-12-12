@@ -29,6 +29,27 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
 }
 
 /**
+ * jsdom implements `window.scrollTo` only. The GuiExpert table scrolls its viewport element with
+ * `Element.scrollTo` (`ensureRowIsVisible`, `scrollToIndex`), which every real browser has.
+ */
+if (typeof Element !== 'undefined' && typeof Element.prototype.scrollTo !== 'function') {
+  Element.prototype.scrollTo = function scrollTo(
+    this: Element,
+    optionsOrX?: ScrollToOptions | number,
+    y?: number,
+  ): void {
+    const left = typeof optionsOrX === 'number' ? optionsOrX : optionsOrX?.left;
+    const top = typeof optionsOrX === 'number' ? y : optionsOrX?.top;
+    if (typeof left === 'number') {
+      this.scrollLeft = left;
+    }
+    if (typeof top === 'number') {
+      this.scrollTop = top;
+    }
+  };
+}
+
+/**
  * Wait for dynamic imports that are still loading when a spec file ends.
  *
  * The Angular test builder runs Vitest without isolation, so all spec files of a worker share one
