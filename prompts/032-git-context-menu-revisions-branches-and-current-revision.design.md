@@ -3,7 +3,7 @@
 > **Prompt:** `prompts/032-git-context-menu-revisions-branches-and-current-revision.md`
 > **Abhaengigkeiten:** `031` liegt samt `.design.md` in `prompts/done/` (geprueft am 2026-12-12).
 > **Basis:** `main` auf `bccb5dc`, `git status` sauber, `pnpm check` gruen (vom Orchestrator geprueft).
-> **Status:** Design erstellt vor allen Code-Aenderungen.
+> **Status:** Design erstellt vor allen Code-Aenderungen (Commit `3968fa6`); nach der Umsetzung um die Abschnitte "Nachtrag" ergaenzt. Was sich gegenueber dem ersten Entwurf geaendert hat, steht in Abschnitt 4.
 
 ---
 
@@ -25,13 +25,18 @@
 - **A5 - `git_file_diff_pair` liefert bei `compareWithLocal` fuer eine in der Revision fehlende Datei bereits eine leere linke Seite** (`compare_file_revisions` nutzt `unwrap_or_default`). Ob die Datei dort fehlt oder identisch ist, laesst sich daraus nicht ablesen; das beantwortet `diffPathAgainstRev` fuer genau diese Datei (E8).
 - **A6 - Die Per-Buffer-`readOnly`-Mechanik aus Prompt 064** existiert als `CreateBufferOptions.readOnly` -> `editor_create_buffer(read_only)` -> `EditorSession::set_read_only(true)` (Rust lehnt Edits ab) und `BufferSummary.readOnly` (Editor zeigt den Schreibschutz-Hinweis). Der Tab-Eintrag `Disable Read-Only Mode` kann den Schutz aber wieder aufheben, und ein geschlossener Tab landet in der `Reopen Closed Tab`-History, aus der er als editierbarer Puffer zurueckkaeme. Beides wuerde die Forderung "niemals Dirty-Save-Dialog" unterlaufen, deshalb E7.
 - **A7 - Sprach-Erkennung fuer pfadlose Puffer.** `editor_create_buffer` erkennt die Sprache nur ueber `path` oder das explizite `language`. Ein Revisions-Tab darf keinen Pfad tragen (sonst koennte `Save` die echte Datei treffen), also uebergibt die IDE `language = detectLanguageFromPath(fileName, ersteZeile)`. Sprachen, die nur ueber Sprachpakete (`languagePackId` aus dem Pfad) aufgeloest werden, erscheinen im Revisions-Tab als Plain Text (bekannte Einschraenkung).
-- **A8 - Bundle.** Start-Stand laut Orchestrator: 1.437.187 Bytes Initial-Total. Alle neuen Dialoge liegen hinter genau einem `@defer`-Block, alle Handler in der bereits lazy geladenen `GitContextActionOps`. Eager kommen nur hinzu: zwei Action-Definitionen, drei Menue-Eintraege im Builder, ein Signal plus vier kurze Methoden in der Fassade, ein `@defer`-Block im Modals-Host und eine Methode im Super-Editor.
+- **A8 - Bundle.** Start-Stand laut Orchestrator: 1.437.187 Bytes Initial-Total. Alle neuen Dialoge liegen hinter genau einem `@defer`-Block, alle Handler in der bereits lazy geladenen `GitContextActionOps`. Eager kommen nur hinzu: zwei Action-Definitionen, drei Menue-Eintraege im Builder, ein Signal plus eine Methode in der Fassade, ein `@defer`-Block im Modals-Host und die Snapshot-Sperre im Super-Editor. Ergebnis: 1.439.960 Bytes (+2.773), 40.040 Bytes unter der Warnschwelle.
+- **A9 - `fileHistory` ohne Branch listet die Commits aller Branches** (`log_commits` haengt dann `--all` an). Der Prompt nennt den Aufruf `fileHistory(repoPath, relPath, 200)`; damit erschien im Desktop-Lauf ein Commit des Branches `feature` in der Revisionsliste einer Datei auf `main`. Der Picker fragt deshalb mit `{ branch: 'HEAD' }`, wie es `Show History` standardmaessig tut. Gefunden durch `e2e/desktop/git-compare-revisions.spec.ts`, nicht durch die Fake-Tests.
+- **A10 - GuiExpert in jsdom.** jsdom kennt kein `Element.scrollTo` (die Tabelle scrollt damit in `ensureRowIsVisible`) und kein Layout, die Tabelle rendert dort nur die erste Zelle. `apps/ide/src/test-setup.ts` bekommt einen `Element.scrollTo`-Ersatz (wie der vorhandene `ResizeObserver`-Ersatz). Die Vitest-Specs pruefen den Grid-Inhalt ueber das Tabellenmodell, an das `<dc-data-grid>` gebunden ist, plus die gerenderte erste Zelle; Mausklicks auf Zeilen laufen ueber den Handler, den die Tabelle aufruft (`GitPickerGrid.onMouseClicked`). Dass die Zeilen wirklich gerendert werden und echte Mausereignisse ankommen, belegt die Desktop-Spec.
+- **A11 - Zeilenhoehen.** GuiExpert misst Zeilen seit 1.1.107 mit den Hoehen des Tabellenmodells; `defaultRowHeights` in den Options allein bleibt wirkungslos (34 px statt 26/25). Die Picker uebergeben die Hoehen deshalb auch an `TableFactory.createTableModel`. Die uebrigen Grids der IDE sind davon ebenfalls betroffen (Nebenbefund, nicht Teil von `032`).
 
 ---
 
 ## 2. Entscheidungen
 
-### E1 - Rust-Kern (`crates/dc-git/src/repo/log_history.rs`, `models.rs`)
+### E1 - Rust-Kern (`crates/dc-git/src/repo/revision_ops.rs`, `models.rs`)
+
+Beide Funktionen liegen in dem neuen Modul `revision_ops.rs` statt in `log_history.rs` (Prompt): Sie gehoeren zusammen, brauchen `run_git_literal` und `normalize_pathspecs` aus `path_ops.rs` und halten `log_history.rs` klein.
 
 ```rust
 /// models.rs, #[derive(ts_rs::TS)], camelCase
@@ -114,7 +119,7 @@ Anbindung: Explorer ueber `project-explorer-git-menu.ts` (neue `ProjectExplorerA
 ### E4 - `GitRevisionPickerDialogComponent` (`packages/git-browser/src/git-revision-picker-dialog.component.ts`)
 
 - Selector `dc-git-revision-picker-dialog`. Inputs `open`, `repoPath`, `relPath` (leer = Repo-Wurzel), `isDir`, `targetLabel`. Outputs `revisionPicked: CommitGraphRow`, `closed`.
-- Laedt beim Oeffnen `fileHistory(repoPath, relPath || '.', 200)`; Zustaende: Laden (`role="status"`), Fehler (`role="alert"`), leer (0 Commits), kein Treffer (Filter), Liste.
+- Laedt beim Oeffnen `fileHistory(repoPath, relPath || '.', 200, { branch: 'HEAD' })` (A9); Zustaende: Laden (`role="status"`), Fehler (`role="alert"`), leer (0 Commits), kein Treffer (Filter), Liste.
 - Suchfeld (`data-autofocus`) filtert ueber Hash (voll und kurz), Autor und Subject.
 - Liste als `<dc-data-grid>`: Spalten `Hash` (7 Zeichen), `Subject`, `Author`, `Date`.
 - Tastatur und Maus: siehe E6. `Enter`, Doppelklick oder der Button `Compare` melden `revisionPicked`; `Escape` und `Cancel` schliessen.
@@ -134,7 +139,7 @@ GuiExpert baut die Tabelle bei jedem neuen Modell neu auf (`llms.txt` R2), jede 
 
 Eine Tastaturlogik fuer Suchfeld und Grid: Der Dialog-Body behandelt `ArrowUp`/`ArrowDown`/`PageUp`/`PageDown`/`Home`/`End` (Auswahl bewegen) und `Enter` (uebernehmen). Die eingebauten Tastenaktionen des Grids sind abgeschaltet (`shortcutActionsDisabled`), sonst wuerden Grid und Dialog dieselbe Taste doppelt auswerten. Maus: `onMouseClicked` setzt die Auswahl, `clickCount === 2` uebernimmt.
 
-`GitPickerGrid<T>` kapselt das (Signal `api`, `selectedIndex`, `options`, `onKeydown`, `selected()`), die drei Dialoge teilen es.
+`GitPickerGrid<T>` kapselt das (Signal `api`, `selectedIndex`, `options`, `onKeydown`, `onMouseClicked`, `confirm`, `selected()`), die drei Dialoge teilen es. Im Ordner-Diff aktiviert schon ein einfacher Klick die Zeile (`activateOnClick`), in den Pickern erst der Doppelklick. `Home`/`End` bleiben beim Textcursor eines Suchfelds, `Enter` auf einem fokussierten Button bleibt beim Button. Der Ordner-Diff hat kein Suchfeld; dort bekommt der Dialog-Body selbst den Anfangsfokus, damit die Pfeiltasten sofort wirken.
 
 ### E7 - Schreibgeschuetzter Revisions-Tab (`packages/super-editor`)
 
@@ -144,7 +149,7 @@ Neue Methode `SuperEditorComponent.openReadOnlySnapshot({ title, text, language,
   - `toggleReadOnly` bleibt gesperrt (Hinweis statt Umschalten), der Puffer kann also nie dirty werden;
   - `closeTab` legt sie nicht in die `Reopen Closed Tab`-History;
   - der Schreibschutz-Hinweis nennt die Revision statt der Large-File-Formulierung.
-- Kein Pfad -> `Save`, `Save All` und Auto-Save koennen die echte Datei nicht treffen; `saveAllBuffers` ueberspringt `readOnly`-Puffer ohnehin.
+- Kein Pfad -> `Save`, `Save All` und Auto-Save koennen die echte Datei nicht treffen; `saveAllBuffers` ueberspringt `readOnly`-Puffer ohnehin, `saveBufferById` lehnt gesperrte Snapshots zusaetzlich ab (auch mit Zielpfad).
 
 Titel: `<fileName> (HEAD:<shortHash>)`.
 
@@ -152,19 +157,20 @@ Titel: `<fileName> (HEAD:<shortHash>)`.
 
 Fassade `WorkbenchGitContextActionsService` (eager, bewusst klein):
 - `registerActions`: `git.compareWithRevision` (verlaesst `workbench-git.service.ts`, Ende des HEAD-Stubs), `git.compareWithBranchOrTag`, `git.showCurrentRevision`.
-- Signal `compareRequest: GitCompareRequest | null` (eine Union fuer alle drei Dialoge) und die Delegates `onRevisionPicked`, `onRefPicked`, `onDirectoryDiffOpen`, `closeCompareDialog`.
+- Signal `compareRequest: GitCompareRequest | null` (eine Union fuer alle drei Dialoge) und genau ein Delegate `onCompareResult(result)`, das den offenen Dialog schliesst und das Ergebnis an die Ops reicht. Die Wrapper-Komponente uebersetzt die Ereignisse der Dialoge in dieses Ergebnis (Commit -> Hash, Ref -> voller Ref-Name), damit die Fassade keinen Wert aus `@dev-commander/git-browser` importiert.
 
 ```ts
 export type GitCompareRequest =
-  | { kind: 'revision'; repoPath; relPath; isDir; label }
-  | { kind: 'branchTag'; repoPath; relPath; isDir; label }
-  | { kind: 'directoryDiff'; repoPath; relDir; dirLabel; refName; refLabel };
+  | { kind: 'revision' | 'branchTag'; repoPath; relPath; isDir; label }
+  | { kind: 'directoryDiff'; repoPath; relPath; label; refName; refLabel };
+export type GitCompareResult =
+  | { kind: 'ref'; refName; refLabel }       // gewaehlte Revision, Branch oder Tag
+  | { kind: 'file'; pair: GitFileDiffPair }; // Datei aus dem Ordner-Diff fuer das Compare-Panel
 ```
 
 `GitContextActionOps` (lazy):
-- `compareWithRevision(target)` / `compareWithBranchOrTag(target)`: Ziel aufloesen (bekanntes Git-Repository vorausgesetzt, sonst `git.toast.notARepo`), `compareRequest` setzen.
-- `onRevisionPicked(commit)`: Datei -> `openRefFileDiff(root, rel, commit.hash, commit.shortHash)`; Ordner/Wurzel -> `compareRequest = directoryDiff` mit `refName = commit.hash`, `refLabel = commit.shortHash`.
-- `onRefPicked(ref)`: wie oben mit der vollen Ref als Git-Argument (`refs/heads/<name>`, `refs/remotes/<name>`, `refs/tags/<name>`, eindeutig auch wenn Branch und Tag gleich heissen) und dem Kurznamen als Label.
+- `requestCompare(kind, target)`: Ziel aufloesen (bekanntes Git-Repository vorausgesetzt, sonst `git.toast.notARepo`), `compareRequest` setzen. `compareCurrent(kind)` nimmt fuer die Katalog-Actions das aktuelle Ziel, sonst die Repo-Wurzel.
+- `onCompareResult(request, result)`: Bei `kind: 'ref'` oeffnet eine Datei `openRefFileDiff(root, rel, refName, refLabel)`, ein Ordner oder die Wurzel setzt `compareRequest = directoryDiff`. Fuer einen Commit ist `refName` der volle Hash und `refLabel` der 7-stellige Hash, fuer einen Branch oder Tag die volle Ref (`refs/heads/<name>`, `refs/remotes/<name>`, `refs/tags/<name>`, eindeutig auch wenn Branch und Tag gleich heissen) und der Kurzname. Bei `kind: 'file'` wandert die Datei aus dem Ordner-Diff ins Compare-Panel.
 - `openRefFileDiff`: `getFileRevisionsDiff(root, rel, { commitHash: rev, compareWithLocal: true })` und parallel `diffPathAgainstRev(root, rev, rel, true)`. Oeffnet das Compare-Panel ueber `openCustomDiff` mit `<label>: <fileName>` links, `Local: <fileName>` rechts und `rightPath` = absolute Datei (rechte Seite editierbar und speicherbar wie bei `Show Diff`). Toast `git.toast.identicalToRef`, wenn der Pfad-Diff leer ist; Toast `git.toast.missingInRef`, wenn die Datei dort nicht existiert (Status `added`/`untracked`), die linke Seite bleibt dann leer.
 - `showCurrentRevision(target)`: `readFileAtRevision(root, 'HEAD', rel)`; `isBinary` -> Info-Toast `git.toast.binaryRevision`; `NotFound` -> Info-Toast `git.toast.notInHead`; sonst `editor.openReadOnlySnapshot(...)` mit Titel `<fileName> (HEAD:<shortHash>)`. Die Arbeitskopie und ein offener Puffer der Datei bleiben unberuehrt.
 - Ziel einer Action ohne Menue wie in `031`: selektierte Explorer-Zeile bei Tastaturkontext `projectTree`, sonst die aktive Datei.
@@ -209,10 +215,42 @@ Dialog-Host: neue lazy Komponente `apps/ide/src/app/workbench/workbench-git-comp
 | Vitest | `apps/ide/src/app/git-revision-picker-dialog.spec.ts` | Commits im Grid, Filter nach Text und Hash, Auswahl per Tastatur/Doppelklick/Button meldet die Revision, leerer Zustand, Fehlerzustand |
 | Vitest | `apps/ide/src/app/git-branch-tag-picker-dialog.spec.ts` | Gruppierung, Tabs `Local`/`Remote`/`Tags`, Suchfilter, HEAD-Badge, Tastatur-Auswahl |
 | Vitest | `apps/ide/src/app/git-directory-diff-dialog.spec.ts` | geaenderte Dateien im Grid, Klick laedt den Side-by-Side-Diff, `Open in Compare Panel`, leerer Zustand, Rename |
-| Vitest | `apps/ide/src/app/git-compare-actions.spec.ts` | `git.compareWithRevision` oeffnet den Picker (kein HEAD-Diff mehr), Datei- und Ordnerpfad nach der Auswahl, Branch-Vergleich mit Toasts (identisch, fehlt in Ref), `Show Current Revision`: Read-Only-Tab mit `HEAD`-Inhalt, Titel `HEAD:<shortHash>`, nicht dirty, Arbeitskopie unveraendert, Binaer-Toast |
-| Vitest | `apps/ide/src/app/super-editor-readonly-snapshot.spec.ts` | `openReadOnlySnapshot`: Schreibschutz nicht aufhebbar, kein Dirty-Dialog beim Schliessen, nicht in der Closed-Tab-History |
+| Vitest | `apps/ide/src/app/git-compare-actions.spec.ts` | `git.compareWithRevision` oeffnet den Picker (kein HEAD-Diff mehr), Datei- und Ordnerpfad nach der Auswahl, Branch-Vergleich mit Toasts (identisch, fehlt in Ref), `Show Current Revision`: Read-Only-Tab mit `HEAD`-Inhalt, Titel `HEAD:<shortHash>`, nicht dirty, Arbeitskopie unveraendert, Binaer-Toast; dazu die Snapshot-Sperre des Super-Editors (nicht editierbar, nicht entsperrbar, nicht speicherbar, kein Dirty-Dialog beim Schliessen, nicht in der Closed-Tab-History) |
+| Vitest | `apps/ide/src/app/git-dir-status-aggregation.spec.ts`, `git-and-local-history.spec.ts` | Explorer- und Editor-Menue melden die drei neuen Aktionen |
+| Rust | `apps/ide/src-tauri/src/git_revision_trust_tests.rs` | beide IPC-Commands scheitern im Restricted Mode mit `PermissionDenied` und liefern in einem vertrauten echten Repository die erwarteten Daten (`trust.rs` steht am Cap, deshalb eine eigene Testdatei wie `collab_trust_tests.rs`) |
 | Desktop-E2E | `e2e/desktop/git-compare-revisions.spec.ts` | echtes Temp-Repo mit >= 2 Commits und den Branches `main`/`feature`: `Show Current Revision`, `Compare with Revision...`, `Compare with Branch or Tag...` auf Datei und Ordner |
 | Desktop-E2E | `e2e/desktop/git-context-menu.spec.ts` | Reihenfolge-Erwartung um die drei neuen Eintraege ergaenzt (das Menue hat laut Prompt drei Eintraege mehr; keine Assertion entfaellt) |
 | Gate | `pnpm check` | komplett |
 
 Angepasste Bestandstests: Tests, die die Liste der Menue-Eintraege vollstaendig pruefen (`git-context-menu-builder.spec.ts`, `e2e/desktop/git-context-menu.spec.ts`, ggf. `git-and-local-history.spec.ts` / `webstorm-parity-features.spec.ts`), bekommen die drei neuen Eintraege an der vom Prompt verlangten Stelle. Das ist eine Erweiterung der Erwartung, kein Abschwaechen.
+
+---
+
+## 4. Nachtrag nach der Umsetzung
+
+### 4.1 Was sich gegenueber dem ersten Entwurf geaendert hat
+
+| Thema | Entwurf | Umsetzung | Grund |
+|---|---|---|---|
+| Ort der Rust-Funktionen | `log_history.rs` | neues Modul `revision_ops.rs` | Zusammenhalt, Zugriff auf `path_ops` (E1) |
+| Revisionsliste | `fileHistory(repo, path, 200)` | zusaetzlich `{ branch: 'HEAD' }` | sonst Commits aller Branches (A9) |
+| Fassade | vier Delegates | ein `onCompareResult` | weniger Code im Start-Bundle (E8) |
+| Snapshot-Test | eigene Spec-Datei | Teil von `git-compare-actions.spec.ts` | die Sperre wird dort am echten Editor in der IDE geprueft |
+| Zeilenhoehen | nur Table-Options | zusaetzlich im Tabellenmodell | GuiExpert liest die Hoehen aus dem Modell (A11) |
+| Fokus im Ordner-Diff | nicht festgelegt | Dialog-Body mit `data-autofocus` | ohne Suchfeld landete der Fokus auf dem Schliessen-Knopf, die Pfeiltasten wirkten nicht (im Desktop-Lauf gemessen) |
+| Breite des Revisions-Pickers | 780 px | 800 px | die vier Spalten (750 px) passten nicht in 746 px (im Desktop-Lauf gemessen) |
+
+### 4.2 Angepasste Bestandstests (kein Abschwaechen)
+
+- `apps/ide/src/app/git-context-menu-builder.spec.ts`, `git-dir-status-aggregation.spec.ts`, `git-and-local-history.spec.ts`: Die Listen der Menue-Eintraege enthalten die drei neuen Eintraege an der vom Prompt verlangten Stelle. In `git-and-local-history.spec.ts` rueckt `Show History for Selection` dadurch von Index 6 auf Index 8; die Pruefung "ohne Selektion deaktiviert" bleibt und nennt den Eintrag jetzt zusaetzlich beim Namen.
+- `e2e/desktop/git-context-menu.spec.ts`: dieselbe Erweiterung der Reihenfolge-Erwartung; die Menue-Helfer liegen jetzt in `e2e/desktop/git-menu-driver.ts` und werden von beiden Desktop-Specs benutzt.
+- Keine Assertion wurde entfernt oder gelockert, kein Test uebersprungen, kein Budget und kein Cap angehoben.
+
+### 4.3 Bekannte Einschraenkungen
+
+- **Projektordner unterhalb der Repo-Wurzel:** `read_file_at_revision` und `diff_path_against_rev` rechnen relativ zum Projektordner und sind dort korrekt. Der Datei-Diff selbst laeuft ueber das vorhandene `git_file_diff_pair` (`compare_file_revisions`), das `<rev>:<pfad>` relativ zur Repo-Wurzel aufloest; in dieser Konstellation bleibt die linke Seite leer oder zeigt eine gleichnamige Datei der Wurzel (Altbestand, betrifft auch `Show Diff`).
+- **Binaerdateien im Vergleich:** `Show Current Revision` erkennt sie und zeigt nichts an. `Compare with ...` nutzt wie vom Prompt verlangt `getFileRevisionsDiff`, das Binaerinhalt verlustbehaftet als Text liefert (Altbestand).
+- **Sprachpakete im Revisions-Tab:** Sprachen, die nur ueber Sprachpakete erkannt werden, erscheinen als Plain Text (A7).
+- **Fokus nach dem Schliessen:** Wie beim Rollback-Dialog aus `031` wird ein per `Cancel` geschlossener Dialog aus dem DOM entfernt, ohne dass der Fokus an das vorher fokussierte Element zurueckgeht (`Escape` und der Schliessen-Knopf stellen ihn wieder her).
+- **Remote-Workspaces:** Die zwei neuen Commands sind an `dc-server` geroutet und dort getestet. `git_file_history` hat weiterhin kein Remote-Routing (Altbestand), der Revisions-Picker fragt in einer Remote-Session also das lokale Dateisystem.
+- **Standalone-Git-Browser:** Die Dialoge sind exportiert und die IPC-Commands registriert, aber dort nicht in ein Menue eingebunden (Annahme 10).
