@@ -250,6 +250,10 @@ function formatHistoryDate(iso: string): string {
               [rightContent]="diff.rightContent"
               (rightApplyRequested)="onApplyModifiedLocal($event)"
             />
+          } @else if (diffError(); as message) {
+            <div class="dc-gh-empty error" role="alert" data-testid="git-history-diff-error">
+              {{ message }}
+            </div>
           } @else {
             <div class="dc-gh-empty">Select a commit on the left to inspect its diff.</div>
           }
@@ -504,6 +508,8 @@ export class GitFileHistoryTabComponent {
   readonly showDiffPane = signal<boolean>(true);
   readonly diffViewMode = signal<CompareViewMode>('unified');
   readonly activeDiff = signal<GitFileDiffPair | null>(null);
+  /** Why the diff of the selected revision could not be shown (binary file, too large, ...). */
+  readonly diffError = signal<string | null>(null);
   readonly historyTableApi = signal<TableApi | undefined>(undefined);
   readonly historyTableOptions = {
     defaultRowHeights: {
@@ -597,6 +603,7 @@ export class GitFileHistoryTabComponent {
       const withLocal = this.compareWithLocal();
       if (!repo || !path || !selected) {
         this.activeDiff.set(null);
+        this.diffError.set(null);
         return;
       }
       untracked(() => {
@@ -757,6 +764,7 @@ export class GitFileHistoryTabComponent {
   ): Promise<void> {
     const seq = ++this.diffSeq;
     this.diffLoading.set(true);
+    this.diffError.set(null);
     try {
       let pair: GitFileDiffPair;
       if (this.backend.getFileRevisionsDiff) {
@@ -772,11 +780,14 @@ export class GitFileHistoryTabComponent {
         return;
       }
       this.activeDiff.set(pair);
-    } catch {
+    } catch (err: unknown) {
       if (seq !== this.diffSeq) {
         return;
       }
+      // Say why there is no diff (e.g. a binary file or a folder compared with the local
+      // version) instead of falling back to the "select a commit" placeholder.
       this.activeDiff.set(null);
+      this.diffError.set(err instanceof Error ? err.message : String(err));
     } finally {
       if (seq === this.diffSeq) {
         this.diffLoading.set(false);
