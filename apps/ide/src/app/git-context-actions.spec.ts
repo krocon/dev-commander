@@ -473,6 +473,7 @@ describe('Prompt 031 - IDE Git context actions: menu commands and keymap', () =>
       stashCount: 0,
       remoteCount: 0,
       repoHasLocalChanges: true,
+      repoHasCommits: true,
       hostingProvider: null,
     });
     expect(resolve(`${ide.root}/Cargo.toml`)?.gitStatus).toBe('clean');

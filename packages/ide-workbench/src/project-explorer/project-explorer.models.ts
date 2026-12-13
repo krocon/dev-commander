@@ -59,7 +59,11 @@ export interface GitRepoFacts {
   readonly stashCount: number;
   readonly remoteCount: number;
   readonly hostingProvider: 'github' | 'gitlab' | null;
-  /** Any local change in the repository (from the indexed working tree). */
+  /** `HEAD` points at a commit (false in a repository without commits). */
+  readonly hasCommits: boolean;
+  /** An open editor buffer inside the repository has unsaved changes. */
+  readonly hasDirtyBuffers: boolean;
+  /** Any local change in the repository: working tree changes or unsaved editor buffers. */
   readonly hasLocalChanges: boolean;
 }
 

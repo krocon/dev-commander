@@ -1,3 +1,4 @@
+import { Type } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import {
   GitPullDialogComponent,
@@ -29,6 +30,7 @@ const commit = (n: number, subject: string): CommitEntry => ({
 const PREVIEW: GitPushPreview = {
   branch: 'main',
   detached: false,
+  hasCommits: true,
   remote: 'origin',
   remoteBranch: 'main',
   hasUpstream: true,
@@ -495,5 +497,103 @@ describe('Prompt 033 - browser fake of the new backend methods', () => {
     expect((await fake.repoContextSummary('/repo')).stashCount).toBe(before + 1);
     expect(await fake.stashShowPatch('/repo', 0)).toContain('diff --git');
     await expect(fake.stashShowPatch('/repo', 99)).rejects.toMatchObject({ code: 'notFound' });
+  });
+});
+
+/** Tab on the last and Shift+Tab on the first focusable element stay inside the dialog. */
+function expectFocusTrap(fixture: ComponentFixture<unknown>): void {
+  const dialog = (fixture.nativeElement as HTMLElement).querySelector('dialog');
+  if (!dialog) {
+    throw new Error('dialog missing');
+  }
+  const focusable = Array.from(
+    dialog.querySelectorAll<HTMLElement>(
+      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((el) => !el.hasAttribute('disabled'));
+  expect(focusable.length).toBeGreaterThan(1);
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  last.focus();
+  last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(first);
+  first.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }),
+  );
+  expect(document.activeElement).toBe(last);
+  // Inside the list, Tab is left to the browser.
+  const middle = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+  first.focus();
+  first.dispatchEvent(middle);
+  expect(middle.defaultPrevented).toBe(false);
+}
+
+describe('Prompt 033 - focus trap and unborn HEAD of the sync dialogs', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function mount<T>(component: Type<T>, backend: Record<string, unknown>) {
+    TestBed.configureTestingModule({
+      imports: [component],
+      providers: [{ provide: GIT_BACKEND_API, useValue: backend }],
+    });
+    const fixture = TestBed.createComponent(component);
+    fixture.componentRef.setInput('repoPath', '/repo');
+    fixture.componentRef.setInput('open', true);
+    await settle(fixture);
+    return fixture;
+  }
+  const REMOTES = [{ name: 'origin', fetchUrl: 'x', pushUrl: 'x' }];
+  const status = {
+    branch: 'main',
+    detached: false,
+    ahead: 0,
+    behind: 0,
+    files: [],
+    hasConflicts: false,
+  };
+
+  it('keeps the focus inside the push, pull and rebase dialogs', async () => {
+    expectFocusTrap(
+      await mount(GitPushDialogComponent, {
+        listRemotes: vi.fn(async () => REMOTES),
+        pushPreview: vi.fn(async () => PREVIEW),
+        push: vi.fn(),
+      }),
+    );
+    TestBed.resetTestingModule();
+    expectFocusTrap(
+      await mount(GitPullDialogComponent, {
+        listRemotes: vi.fn(async () => REMOTES),
+        listBranchesAndTags: vi.fn(async () => REFS),
+        pushPreview: vi.fn(async () => PREVIEW),
+        getStatus: vi.fn(async () => status),
+        pull: vi.fn(),
+      }),
+    );
+    TestBed.resetTestingModule();
+    expectFocusTrap(
+      await mount(GitRebaseDialogComponent, {
+        listBranchesAndTags: vi.fn(async () => REFS),
+        getStatus: vi.fn(async () => status),
+        rebase: vi.fn(),
+      }),
+    );
+  });
+
+  it('explains that a repository without commits has nothing to push', async () => {
+    const push = vi.fn();
+    const fixture = await mount(GitPushDialogComponent, {
+      listRemotes: vi.fn(async () => REMOTES),
+      pushPreview: vi.fn(async () => ({
+        ...PREVIEW,
+        hasCommits: false,
+        commits: [],
+        remoteBranchExists: false,
+        hasUpstream: false,
+      })),
+      push,
+    });
+    expect(el(fixture, 'git-push-no-commits').textContent).toContain('no commit yet');
+    expect((el(fixture, 'git-push-confirm') as HTMLButtonElement).disabled).toBe(true);
   });
 });

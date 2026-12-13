@@ -153,13 +153,22 @@ describe('Prompt 031 - directory Git status aggregation', () => {
         hasUntrackedChanges: true,
         affectedPaths: ['apps/ide/src/new-file.ts', 'apps/ide/src/app.component.ts'],
         // Prompt 033: repository facts; none reported yet, local changes from the working tree.
-        repo: { stashCount: 0, remoteCount: 0, hostingProvider: null, hasLocalChanges: true },
+        repo: {
+          stashCount: 0,
+          remoteCount: 0,
+          hostingProvider: null,
+          hasCommits: true,
+          hasDirtyBuffers: false,
+          hasLocalChanges: true,
+        },
       });
       explorer.setRepoFacts(ROOT, { stashCount: 2, remoteCount: 1, hostingProvider: 'gitlab' });
       expect(explorer.gitContextFor(`${ROOT}/README.md`).repo).toEqual({
         stashCount: 2,
         remoteCount: 1,
         hostingProvider: 'gitlab',
+        hasCommits: true,
+        hasDirtyBuffers: false,
         hasLocalChanges: true,
       });
       const root = explorer.gitContextFor(ROOT);
@@ -173,6 +182,11 @@ describe('Prompt 031 - directory Git status aggregation', () => {
 
       explorer.setWorkingTreeFiles(ROOT, []);
       expect(explorer.gitContextFor(ROOT).repo.hasLocalChanges).toBe(false);
+      // An unsaved editor buffer of the repository counts as a local change (Stash saves it).
+      explorer.setRepoFacts(ROOT, { hasDirtyBuffers: true });
+      expect(explorer.gitContextFor(ROOT).repo.hasLocalChanges).toBe(true);
+      expect(explorer.gitContextFor(ROOT).repo.stashCount).toBe(2);
+      explorer.setRepoFacts(ROOT, { hasDirtyBuffers: false });
       explorer.setRepoFacts(ROOT, null);
       expect(explorer.gitContextFor(ROOT).repo.stashCount).toBe(0);
       explorer.clearWorkingTree(ROOT);

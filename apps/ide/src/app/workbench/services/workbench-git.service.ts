@@ -196,6 +196,7 @@ export class WorkbenchGitService {
               remoteCount: summary.remoteCount,
               hostingProvider:
                 provider === 'gitHub' ? 'github' : provider === 'gitLab' ? 'gitlab' : null,
+              hasCommits: !!summary.headShortHash,
             }
           : null,
       );

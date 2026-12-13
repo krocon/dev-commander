@@ -99,6 +99,10 @@ export class GitContextActionOps {
   gitCommandCurrent(command: GitContextMenuSyncCommand): Promise<void> {
     // Push, Pull, Stash & Co. act on the repository; only the web links point at a path.
     const pathScoped = command === 'openOnHosting' || command === 'copyHostingLink';
+    if (pathScoped && this.revisionTabIsTarget()) {
+      this.reportRevisionTab();
+      return Promise.resolve();
+    }
     const target = (pathScoped ? this.currentTarget() : null) ?? this.rootTarget();
     const activePath = this.wb.computed.activeFileDisplayPath();
     const isActiveFile = !target.isDir && !!activePath && sameFsPath(activePath, target.path);
@@ -160,8 +164,24 @@ export class GitContextActionOps {
   }
 
   /** `git.rollback` from the keymap: the current target, otherwise the whole repository. */
-  rollbackCurrent(): Promise<void> {
+  rollbackCurrent(): Promise<void> | void {
+    if (this.revisionTabIsTarget()) {
+      return this.reportRevisionTab();
+    }
     return this.requestRollback(this.currentTarget() ?? this.rootTarget());
+  }
+
+  /**
+   * The keyboard is in the editor and its active tab has no file (a read-only revision tab or
+   * another pathless buffer): file actions must not fall back to the repository silently.
+   */
+  private revisionTabIsTarget(): boolean {
+    const buffer = this.wb.activeEditorBuffer();
+    return !!buffer && !buffer.path && this.wb.keyboardDispatcher.activeContext() !== 'projectTree';
+  }
+
+  private reportRevisionTab(): void {
+    this.wb.toastService.show(this.i18n.t('git.toast.revisionTabTarget'), { severity: 'info' });
   }
 
   /** `git.blame` from the keymap: toggles inline blame for the active editor. */
@@ -618,7 +638,9 @@ export class GitContextActionOps {
     if (fromRow && this.wb.keyboardDispatcher.activeContext() === 'projectTree') {
       return fromRow;
     }
-    const activePath = this.wb.computed.activeFileDisplayPath();
+    // A pathless buffer (read-only revision tab) has only a title, never a file to act on.
+    const activeBuffer = this.wb.activeEditorBuffer();
+    const activePath = activeBuffer ? activeBuffer.path : this.wb.computed.activeFileDisplayPath();
     if (activePath) {
       return { path: activePath, isDir: false, name: this.wb.computed.activeFileDisplayName() };
     }

@@ -105,8 +105,7 @@ export class GitSyncActionOps {
     }
     const dialog = DIALOG_KINDS[command];
     if (dialog) {
-      this.syncRequest.set({ kind: dialog, repoPath: target.root });
-      return;
+      return this.openDialog(dialog, target.root);
     }
     const delegated = DELEGATED_ACTIONS[command];
     if (delegated) {
@@ -135,6 +134,32 @@ export class GitSyncActionOps {
     }
   }
 
+  /**
+   * Opens a sync dialog. Palette, keymap and native menu bypass the disabled rules of the
+   * context menu, so the states the menu disables are checked here as well (Checklist E20).
+   */
+  private async openDialog(kind: GitSyncDialogRequest['kind'], root: string): Promise<void> {
+    const info = (key: string): void => {
+      this.wb.toastService.show(this.i18n.t(key), { severity: 'info' });
+    };
+    if (kind === 'stash') {
+      if (!this.wb.explorerService.gitContextFor(root).repo.hasCommits) {
+        return info('git.stash.noInitialCommit');
+      }
+      const [status, unsaved] = await Promise.all([
+        this.wb.gitBackend.getStatus(root),
+        this.workingCopy.unsavedFiles(root),
+      ]);
+      if (status.files.length === 0 && unsaved.length === 0) {
+        return info('git.stash.nothingToStash');
+      }
+    }
+    if (kind === 'unstash' && (await this.wb.gitBackend.stashList(root)).length === 0) {
+      return info('git.toast.stashEmpty');
+    }
+    this.syncRequest.set({ kind, repoPath: root });
+  }
+
   /** A sync dialog finished: toast with Git's output, then status and menu facts. */
   async onSyncCompleted(request: GitSyncDialogRequest | null, ev: GitSyncCompletedEvent) {
     this.wb.toastService.show(this.i18n.t(TOAST_KEYS[ev.kind], { target: ev.target }), {
@@ -150,6 +175,10 @@ export class GitSyncActionOps {
   /** `Git > Fetch`: all remotes with `--prune`; no dialog, like WebStorm. */
   async fetch(root: string): Promise<void> {
     try {
+      if ((await this.wb.gitBackend.listRemotes(root)).length === 0) {
+        this.wb.toastService.show(this.i18n.t('git.toast.noRemote'), { severity: 'info' });
+        return;
+      }
       const out = (await this.wb.gitBackend.fetch?.(root, undefined, true)) ?? '';
       this.wb.toastService.show(this.i18n.t('git.toast.fetched'), {
         detail: out || undefined,

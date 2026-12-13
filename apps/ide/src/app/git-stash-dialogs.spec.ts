@@ -250,3 +250,56 @@ describe('Prompt 033 - GitUnstashDialogComponent', () => {
     expect((el(fixture, 'git-unstash-pop') as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+describe('Prompt 033 - focus trap of the stash dialogs', () => {
+  const trap = (fixture: ComponentFixture<unknown>) => {
+    const dialog = (fixture.nativeElement as HTMLElement).querySelector('dialog');
+    const focusable = Array.from(
+      dialog?.querySelectorAll<HTMLElement>(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      ) ?? [],
+    ).filter((node) => !node.hasAttribute('disabled'));
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    last.focus();
+    last.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe(first);
+    first.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe(last);
+  };
+
+  it('keeps the focus inside Stash Changes and Unstash Changes', async () => {
+    TestBed.configureTestingModule({
+      imports: [GitStashDialogComponent],
+      providers: [{ provide: GIT_BACKEND_API, useValue: { stashPush: vi.fn() } }],
+    });
+    const stash = TestBed.createComponent(GitStashDialogComponent);
+    stash.componentRef.setInput('repoPath', '/repo');
+    stash.componentRef.setInput('open', true);
+    await settle(stash);
+    trap(stash);
+    TestBed.resetTestingModule();
+
+    TestBed.configureTestingModule({
+      imports: [GitUnstashDialogComponent],
+      providers: [
+        {
+          provide: GIT_BACKEND_API,
+          useValue: {
+            stashList: vi.fn(async () => [entry(0, 'wip')]),
+            stashShowPatch: vi.fn(async () => 'diff'),
+          },
+        },
+      ],
+    });
+    const unstash = TestBed.createComponent(GitUnstashDialogComponent);
+    unstash.componentRef.setInput('repoPath', '/repo');
+    unstash.componentRef.setInput('open', true);
+    await settle(unstash);
+    trap(unstash);
+  });
+});

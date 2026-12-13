@@ -129,4 +129,12 @@ export const EN_GIT_CATALOG: I18nCatalog = {
   'git.toast.pushBranchFirst':
     'Push the branch first: it has no upstream on the hosting remote yet.',
   'git.toast.gistReadFailed': 'Could not read {name} for the Gist',
+  'git.push.noCommits': 'The repository has no commit yet. Commit first, then push.',
+  'git.stash.nothingToStash': 'No local changes to stash',
+  'git.stash.noInitialCommit':
+    'The repository has no commit yet, so there is nothing to stash against.',
+  'git.toast.noRemote': 'This repository has no remote yet',
+  'git.toast.stashEmpty': 'The stash is empty',
+  'git.toast.revisionTabTarget':
+    'The active tab is a read-only revision, not a file of the project. Select the file in the Project view or open it.',
 };

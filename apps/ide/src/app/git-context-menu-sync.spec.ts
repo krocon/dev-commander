@@ -139,6 +139,9 @@ describe('Prompt 033 - Git context menu groups 3 to 7', () => {
     expect(item(build({ stashCount: 1 }), 'explorer.gitUnstash').disabled).toBe(false);
     expect(item(build({ stashCount: 3 }), 'explorer.gitUnstash').disabled).toBe(false);
     expect(item(build({ repoHasLocalChanges: false }), 'explorer.gitStash').disabled).toBe(true);
+    // Without a commit there is nothing to stash against.
+    expect(item(build({ repoHasCommits: false }), 'explorer.gitStash').disabled).toBe(true);
+    expect(item(build({ repoHasCommits: true }), 'explorer.gitStash').disabled).toBe(false);
     // A clean file in a repository with changes elsewhere can still stash them.
     expect(
       item(build({ gitStatus: 'clean', hasUnstagedChanges: false }), 'explorer.gitStash').disabled,

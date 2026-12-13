@@ -12,6 +12,9 @@ const NO_REPO_FACTS: GitRepoFacts = {
   stashCount: 0,
   remoteCount: 0,
   hostingProvider: null,
+  // Unknown until the first summary: do not disable anything for it.
+  hasCommits: true,
+  hasDirtyBuffers: false,
   hasLocalChanges: false,
 };
 
@@ -231,7 +234,8 @@ export class GitStatusLookup {
         ? {
             ...NO_REPO_FACTS,
             ...this.facts.get(located.root),
-            hasLocalChanges: located.index.summary('') !== null,
+            hasLocalChanges:
+              located.index.summary('') !== null || !!this.facts.get(located.root)?.hasDirtyBuffers,
           }
         : NO_REPO_FACTS,
     };
@@ -248,13 +252,27 @@ export class GitWorkingTreeStore {
     this.lookup = computed(() => new GitStatusLookup(this.trees(), legacyStatuses(), this.facts()));
   }
 
-  /** Stores the stash, remote and hosting facts of one root (`null` forgets them). */
-  setFacts(root: string, facts: Omit<GitRepoFacts, 'hasLocalChanges'> | null): void {
+  /**
+   * Merges facts of one root (summary facts or the unsaved-buffer flag); `null` forgets them.
+   * An update that changes nothing keeps the lookup as it is.
+   */
+  setFacts(root: string, facts: Partial<Omit<GitRepoFacts, 'hasLocalChanges'>> | null): void {
+    const key = normalizeKey(root);
+    const prev = this.facts().get(key);
     const next = new Map(this.facts());
-    if (facts) {
-      next.set(normalizeKey(root), facts);
+    if (!facts) {
+      if (!prev) {
+        return;
+      }
+      next.delete(key);
     } else {
-      next.delete(normalizeKey(root));
+      const { hasLocalChanges: _derived, ...defaults } = NO_REPO_FACTS;
+      const merged: Omit<GitRepoFacts, 'hasLocalChanges'> = { ...defaults, ...prev, ...facts };
+      const keys = Object.keys(merged) as (keyof typeof merged)[];
+      if (prev && keys.every((k) => prev[k] === merged[k])) {
+        return;
+      }
+      next.set(key, merged);
     }
     this.facts.set(next);
   }

@@ -27,8 +27,10 @@ export interface GitContextMenuTarget {
   readonly stashCount?: number;
   /** Configured remotes of the repository (`Push...`, `Pull...`, `Fetch`). */
   readonly remoteCount?: number;
-  /** The repository has local changes anywhere (`Stash Changes...`). */
+  /** The repository has local changes anywhere, unsaved editor buffers included. */
   readonly repoHasLocalChanges?: boolean;
+  /** `HEAD` points at a commit; `false` disables `Stash Changes...` (nothing to stash against). */
+  readonly repoHasCommits?: boolean;
   /** Provider of the preferred remote: names the hosting submenu. */
   readonly hostingProvider?: GitMenuHostingProvider | null;
 }
@@ -395,7 +397,7 @@ function buildSyncGroups(
       ids.stash,
       t('git.menu.stash'),
       'stash',
-      repo && !!target.repoHasLocalChanges,
+      repo && !!target.repoHasLocalChanges && target.repoHasCommits !== false,
       'stash',
       sep,
     ),

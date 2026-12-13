@@ -49,6 +49,11 @@ const REJECTED_PUSH = /\[rejected\]|non-fast-forward|fetch first|stale info/i;
                 {{ i18n.t('git.sync.manageRemotes') }}
               </button>
             </div>
+          } @else if (!p.hasCommits) {
+            <div class="dc-gsd-note" data-testid="git-push-no-commits">
+              <dc-icon name="info" [size]="14" tone="accent" />
+              <span>{{ i18n.t('git.push.noCommits') }}</span>
+            </div>
           } @else if (!p.branch) {
             <div class="dc-gsd-note" data-testid="git-push-detached">
               <dc-icon name="warning" [size]="14" tone="warning" />
@@ -203,7 +208,14 @@ export class GitPushDialogComponent {
 
   readonly canPush = computed(() => {
     const p = this.preview();
-    if (!p || this.busy() || !p.branch || !this.remote() || !this.targetBranch().trim()) {
+    if (
+      !p ||
+      this.busy() ||
+      !p.hasCommits ||
+      !p.branch ||
+      !this.remote() ||
+      !this.targetBranch().trim()
+    ) {
       return false;
     }
     return p.commits.length > 0 || !p.remoteBranchExists || this.forceWithLease();

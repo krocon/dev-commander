@@ -332,6 +332,21 @@ export function registerWorkbenchEffects(wb: WorkbenchHost): void {
     wb.searchService.openFiles.set(paths);
   });
 
+  // Prompt 033: `Stash Changes...` counts unsaved editor buffers of a repository as local
+  // changes, because the Stash dialog saves them first.
+  effect(() => {
+    const dirty = (wb.editorRef()?.buffers() ?? [])
+      .filter((buf) => buf.dirty && !!buf.path)
+      .map((buf) => buf.path as string);
+    const roots = wb.explorerService.openProjects().map((project) => project.rootPath);
+    untracked(() => {
+      for (const root of roots) {
+        const hasDirtyBuffers = dirty.some((path) => isPathInsideProjectRoot(root, path));
+        wb.explorerService.setRepoFacts(root, { hasDirtyBuffers });
+      }
+    });
+  });
+
   effect(() => {
     if (wb.unsavedCloseModalOpen()) {
       queueMicrotask(() => wb.unsavedCancelBtn()?.nativeElement.focus());

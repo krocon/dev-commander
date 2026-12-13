@@ -134,4 +134,12 @@ export const DE_GIT_CATALOG: I18nCatalog = {
   'git.toast.pushBranchFirst':
     'Zuerst den Branch pushen: Er hat auf dem Hosting-Remote noch keinen Upstream.',
   'git.toast.gistReadFailed': '{name} konnte für den Gist nicht gelesen werden',
+  'git.push.noCommits': 'Das Repository hat noch keinen Commit. Erst committen, dann pushen.',
+  'git.stash.nothingToStash': 'Keine lokalen Änderungen zum Zurückstellen',
+  'git.stash.noInitialCommit':
+    'Das Repository hat noch keinen Commit; es gibt nichts, wogegen zurückgestellt werden könnte.',
+  'git.toast.noRemote': 'Dieses Repository hat noch kein Remote',
+  'git.toast.stashEmpty': 'Der Stash ist leer',
+  'git.toast.revisionTabTarget':
+    'Der aktive Tab ist eine schreibgeschützte Revision, keine Datei des Projekts. Die Datei in der Projektansicht wählen oder öffnen.',
 };

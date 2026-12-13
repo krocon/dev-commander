@@ -6,6 +6,8 @@ import {
   GitRemoteWebUrlRequest,
   GitRepoContextSummary,
   GitStatusSummary,
+  RemoteInfo,
+  StashEntry,
   WorkingTreeFile,
 } from '@dev-commander/git-browser/backend';
 import { ProjectExplorerService } from '@dev-commander/ide-workbench';
@@ -59,7 +61,12 @@ async function bootIde() {
   };
   const git = {
     getStatus: vi.fn(async () => statusOf([MODIFIED_README], state.conflicts)),
-    listRemotes: vi.fn(async () => []),
+    listRemotes: vi.fn(async (): Promise<RemoteInfo[]> => [
+      { name: 'origin', fetchUrl: 'git@github.com:octo/hello.git', pushUrl: '' },
+    ]),
+    stashList: vi.fn(async (): Promise<StashEntry[]> => [
+      { index: 0, reference: 'stash@{0}', branch: 'main', message: 'wip', timestamp: '' },
+    ]),
     gutterDiffHunks: vi.fn(async () => []),
     blameFile: vi.fn(async () => []),
     repoContextSummary: vi.fn(async () => state.summary),
@@ -158,6 +165,8 @@ describe('Prompt 033 - IDE Git sync, stash and hosting actions', () => {
       stashCount: 2,
       remoteCount: 1,
       hostingProvider: 'github',
+      hasCommits: true,
+      hasDirtyBuffers: false,
       hasLocalChanges: true,
     });
     // The editor menus read the same cached facts through the host resolver.
@@ -235,6 +244,91 @@ describe('Prompt 033 - IDE Git sync, stash and hosting actions', () => {
     await ide.gitCommand('fetch');
     expect(ide.git.fetch).toHaveBeenCalledWith(ide.root, undefined, true);
     expect(ide.toasts.mock.calls.map((call) => call[0])).toContain('Fetched all remotes');
+
+    // Without a remote (keymap or native menu bypass the disabled menu entry): no false success.
+    ide.git.listRemotes.mockResolvedValue([]);
+    ide.git.fetch.mockClear();
+    await ide.app.wb.actionCatalog.execute('git.fetch');
+    await ide.settle();
+    expect(ide.git.fetch).not.toHaveBeenCalled();
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('This repository has no remote yet');
+  });
+
+  it('checks from every entry point that there is something to stash or unstash', async () => {
+    const ide = await bootIde();
+    ide.git.getStatus.mockResolvedValue(statusOf([]));
+    await ide.app.wb.actionCatalog.execute('git.stash');
+    await ide.settle();
+    expect(ide.app.wb.gitActions.syncRequest()).toBeNull();
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('No local changes to stash');
+
+    // An unsaved editor buffer counts: the dialog saves it first.
+    const editor = ide.app.wb.editorRef();
+    await editor?.openFileAt(`${ide.root}/README.md`, 1, 1, 'on disk\n');
+    await editor?.replaceActiveBufferContent('unsaved\n');
+    await ide.settle();
+    expect(ide.explorer.gitContextFor(ide.root).repo.hasLocalChanges).toBe(true);
+    await ide.gitCommand('stash');
+    expect(ide.app.wb.gitActions.syncRequest()?.kind).toBe('stash');
+    ide.app.wb.gitActions.syncRequest.set(null);
+
+    ide.git.stashList.mockResolvedValue([]);
+    await ide.app.wb.actionCatalog.execute('git.unstash');
+    await ide.settle();
+    expect(ide.app.wb.gitActions.syncRequest()).toBeNull();
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('The stash is empty');
+
+    // A repository without commits has nothing to stash against.
+    ide.state.summary = { ...ide.state.summary, headShortHash: null };
+    await ide.app.wb.git.refreshGitStatusesOnly(ide.root);
+    await ide.settle();
+    expect(ide.explorer.gitContextFor(ide.root).repo.hasCommits).toBe(false);
+    await ide.app.wb.actionCatalog.execute('git.stash');
+    await ide.settle();
+    expect(ide.app.wb.gitActions.syncRequest()).toBeNull();
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toContain('no commit yet');
+  });
+
+  it('refuses file actions on a read-only revision tab instead of falling back to the repository', async () => {
+    const ide = await bootIde();
+    const editor = ide.app.wb.editorRef();
+    await editor?.openReadOnlySnapshot({
+      title: 'README.md (HEAD:abc1234)',
+      text: 'head\n',
+      language: 'plainText',
+      hint: 'revision',
+    });
+    await ide.settle();
+    expect(ide.app.wb.activeEditorBuffer()?.path ?? null).toBeNull();
+    for (const id of ['git.openOnHosting', 'git.copyHostingLink', 'git.rollback']) {
+      ide.toasts.mockClear();
+      await ide.app.wb.actionCatalog.execute(id);
+      await ide.settle();
+      expect(ide.toasts.mock.calls.at(-1)?.[0], id).toContain('read-only revision');
+    }
+    expect(ide.git.buildRemoteWebUrl).not.toHaveBeenCalled();
+    expect(ide.app.wb.gitActions.rollbackRequest()).toBeNull();
+  });
+
+  it('never loses unsaved edits behind the delegated Merge, Reset HEAD and Checkout flows', async () => {
+    // These flows run in the Git tool window dialogs; when Git rewrites a file there, the
+    // reload from disk asks before it replaces an unsaved buffer (File Changed on Disk).
+    const ide = await bootIde();
+    await ide.gitCommand('merge');
+    expect(ide.executed).toHaveBeenCalledWith('git.merge');
+    const editor = ide.app.wb.editorRef();
+    const readme = `${ide.root}/README.md`;
+    await editor?.openFileAt(readme, 1, 1, 'before merge\n');
+    await editor?.replaceActiveBufferContent('unsaved edit\n');
+    await ide.settle();
+    // What the disk holds after Git merged into README.md.
+    vi.spyOn(ide.app.wb.projFiles, 'readDiskContentForWatch').mockResolvedValue('merged by git\n');
+    await ide.app.wb.projFiles.syncOpenFilesWithDisk([readme]);
+    const buffer = editor?.buffers().find((b) => b.path === readme);
+    expect(buffer?.dirty).toBe(true);
+    expect(await editor?.getBufferText(buffer?.id ?? '')).toBe('unsaved edit\n');
+    expect(ide.app.wb.externalFileConflict()?.path).toBe(readme);
+    expect(ide.app.wb.externalFileConflict()?.diskContent).toBe('merged by git\n');
   });
 
   it('opens the GitHub link of a file with the selected lines in the system browser', async () => {

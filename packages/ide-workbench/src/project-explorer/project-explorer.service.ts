@@ -949,7 +949,7 @@ export class ProjectExplorerService {
   }
 
   /** Caches the stash, remote and hosting facts of a root for the `Git >` menu. */
-  setRepoFacts(root: string, facts: Omit<GitRepoFacts, 'hasLocalChanges'> | null): void {
+  setRepoFacts(root: string, facts: Partial<Omit<GitRepoFacts, 'hasLocalChanges'>> | null): void {
     this.gitTrees.setFacts(root, facts);
   }
 

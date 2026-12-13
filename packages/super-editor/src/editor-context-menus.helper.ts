@@ -55,6 +55,7 @@ export interface EditorGitContext {
   readonly stashCount?: number;
   readonly remoteCount?: number;
   readonly repoHasLocalChanges?: boolean;
+  readonly repoHasCommits?: boolean;
   readonly hostingProvider?: GitMenuHostingProvider | null;
 }
 
@@ -127,6 +128,7 @@ export function buildEditorGitSubmenu(
       stashCount: context?.stashCount,
       remoteCount: context?.remoteCount,
       repoHasLocalChanges: context?.repoHasLocalChanges,
+      repoHasCommits: context?.repoHasCommits,
       hostingProvider: context?.hostingProvider,
     },
     { t: deps.t, shortcuts: deps.shortcuts, run },

@@ -53,6 +53,7 @@ export function buildExplorerGitSubmenu(
       stashCount: context.repo.stashCount,
       remoteCount: context.repo.remoteCount,
       repoHasLocalChanges: context.repo.hasLocalChanges,
+      repoHasCommits: context.repo.hasCommits,
       hostingProvider: context.repo.hostingProvider,
     },
     {

@@ -25,6 +25,7 @@ let modalIdSeq = 0;
       [attr.aria-labelledby]="titleId"
       [attr.closedby]="lightDismiss() ? 'any' : 'closerequest'"
       (cancel)="onCancel($event)"
+      (keydown)="onKeydown($event)"
       (close)="onNativeClose()"
       (pointerdown)="onPointerDown($event)"
       (pointerup)="onPointerUp($event)"
@@ -227,6 +228,40 @@ export class ModalDialogComponent {
     }
     this.restoreFocus();
     this.closed.emit();
+  }
+
+  /**
+   * Focus trap: `Tab` on the last and `Shift+Tab` on the first focusable element wrap around
+   * inside the dialog. A modal `<dialog>` makes the page inert, but the browser would still move
+   * the focus out to its own chrome; WebViews differ there.
+   */
+  onKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Tab' || event.defaultPrevented) {
+      return;
+    }
+    const dialog = this.dialogRef()?.nativeElement;
+    if (!dialog) {
+      return;
+    }
+    const focusable = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true');
+    if (focusable.length === 0) {
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = dialog.ownerDocument.activeElement;
+    const outside = !active || !dialog.contains(active);
+    if (event.shiftKey && (active === first || outside)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (active === last || outside)) {
+      event.preventDefault();
+      first.focus();
+    }
   }
 
   onCancel(event: Event): void {
