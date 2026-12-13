@@ -121,13 +121,14 @@ jobs:
 
       - name: Install Linux Tauri, WebKitDriver and Xvfb dependencies
         if: runner.os == 'Linux'
+        # xclip lets git-context-menu.spec.ts read the real X11 clipboard after Copy Link.
         run: |
           sudo apt-get update
           WEBDRIVER_PKG="webkitgtk-webdriver"
           if ! apt-cache show "$WEBDRIVER_PKG" >/dev/null 2>&1; then
             WEBDRIVER_PKG="webkit2gtk-driver"
           fi
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf "$WEBDRIVER_PKG" xvfb
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf "$WEBDRIVER_PKG" xvfb xclip
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

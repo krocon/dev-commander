@@ -23,6 +23,46 @@ import {
   waitForRowStatus,
 } from './git-menu-driver';
 
+/** True when `cmd` is on PATH (Linux only; used to find a clipboard reader). */
+function onPath(cmd: string): boolean {
+  try {
+    execFileSync('which', [cmd], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reads the system clipboard with the platform's own tool, or `null` when none is available
+ * (Linux without `xclip` / `wl-paste`; CI installs `xclip`). Errors read as an empty clipboard.
+ */
+function systemClipboardReader(): (() => string) | null {
+  const reader = (cmd: string, args: string[]) => () => {
+    try {
+      const out = execFileSync(cmd, args, {
+        encoding: 'utf8',
+        timeout: 5_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      return out.replace(/\r?\n$/, '');
+    } catch {
+      return '';
+    }
+  };
+  if (process.platform === 'darwin') return reader('pbpaste', []);
+  if (process.platform === 'win32') {
+    return reader('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-Clipboard']);
+  }
+  if (process.env['WAYLAND_DISPLAY'] && onPath('wl-paste')) {
+    return reader('wl-paste', ['--no-newline']);
+  }
+  if (process.env['DISPLAY'] && onPath('xclip')) {
+    return reader('xclip', ['-selection', 'clipboard', '-o']);
+  }
+  return null;
+}
+
 /**
  * Real Tauri Desktop E2E for the shared `Git >` context menu (Prompt 031).
  *
@@ -284,7 +324,8 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
       });
       await waitForRowStatus(app, sitePath, 'untracked');
 
-      // The clipboard write is recorded and forwarded to the real clipboard.
+      // Copy Link writes natively in Rust (`clipboard_write_text`); WebView writes are recorded
+      // only to prove that the WebView clipboard (rejected by WebKitGTK after an await) is unused.
       await app.evalAsync(`
         window.__dcE2eCopied = [];
         if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -716,12 +757,6 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
         'Create Gist...',
       ]);
       const permalink = `${GITHUB}/blob/${headSha}/src/math.ts`;
-      const copied = await app.waitFor<string[]>(
-        `return window.__dcE2eCopied.length > 0 ? window.__dcE2eCopied : false;`,
-        {},
-        15_000,
-      );
-      expect(copied).toEqual([permalink]);
       const copyToast = await app.waitFor<string>(
         `
           const text = document.querySelector('dc-toast-host')?.textContent || '';
@@ -732,6 +767,17 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
       );
       expect(copyToast).toContain('Link copied to the clipboard');
       expect(copyToast).toContain(permalink);
+      expect(await app.evalAsync<string[]>('return window.__dcE2eCopied;')).toEqual([]);
+      // The link really is on the system clipboard (read by the OS tool, outside the app).
+      const readClipboard = systemClipboardReader();
+      if (readClipboard) {
+        await expect.poll(readClipboard, { timeout: 10_000 }).toBe(permalink);
+      } else {
+        test.info().annotations.push({
+          type: 'skipped-check',
+          description: 'No system clipboard reader (xclip / wl-paste) on this Linux host',
+        });
+      }
 
       await openGitSubmenu(app, mathPath);
       await clickGitHostingEntry(app, 'GitHub', 'Open on GitHub');
