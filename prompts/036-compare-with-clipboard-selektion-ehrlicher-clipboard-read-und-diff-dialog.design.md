@@ -9,19 +9,19 @@
 
 ## 1. Ist-Zustand: Verifikation von Abschnitt 1 des Prompts
 
-| # | Befund im Prompt | Ergebnis der Pruefung im Code |
-|---|---|---|
-| 1 | Eintrag vergleicht nie die Selektion | Bestaetigt, Zeilen verschoben: `editor-context-menus.helper.ts:599-605` (`ed.compareClip`, englisch hartkodiert, immer aktiv), Pflicht-Callback `:147`. `editor-menus-tabs.service.ts:361-372`: `void Promise.all([clipboard.readText(), buffersSvc.getActiveBufferText()])`, kein `.catch`, Editor links / Zwischenablage rechts, `getActiveSelectionLineRange()` (`:232`) ungenutzt. |
-| 2 | Seiten/Beschriftung | Bestaetigt: `workbench-git.service.ts:357-368` (`<Titel> (Editor)` / `Clipboard`, ohne i18n, ohne Pfad/Versatz). |
-| 3 | Geteilter Compare-Slot | Bestaetigt: `openCustomDiff` (`workbench-git.service.ts:336-355`) ueberschreibt `compare*`-Signale und ruft `ensureBottomTool('compare')`. |
-| 4 | Clipboard-Read unehrlich | Bestaetigt: `editor-clipboard.service.ts:34-51` faellt bei Fehler **und** bei leerem Ergebnis auf den internen Ring zurueck. **Abweichung:** Inzwischen gibt es `tauri-plugin-clipboard-manager` 2.5.0 (Workspace-`Cargo.toml:78`) mit dem nativen Schreibpfad `clipboard_write_text` (`apps/ide/src-tauri/src/clipboard_commands.rs`, Adapter `packages/tauri-adapters/src/clipboard.ts`, Gate `SYSTEM_CLIPBOARD_COMMANDS`). Ein Lesepfad fehlt. |
-| 4a | Verhalten von `navigator.clipboard.readText()` in der WebView | Protokoll siehe 1.1. |
-| 5 | Einstiegspunkte | Bestaetigt: einziger Abnehmer `apps/ide/src/app/app.html:246`; Standalone (`apps/super-editor-app/src/app/app.ts`) bindet nichts -> toter Eintrag. Kein Action-Katalog-Eintrag, nicht im nativen Menue `View`. Abgeloeste Fenster: siehe 1.2. |
-| 6 | Keine Tests | Bestaetigt (`git-and-local-history.spec.ts:250`, `webstorm-parity-features.spec.ts:728`, je `compareWithClipboard: noop`). |
-| 7 | Bausteine | Vorhanden. `<dc-file-compare>` rechnet den Diff selbst (Effekt auf `leftContent`/`rightContent`/`options`, Sequenzzaehler `diffRequestSeq`), **ohne** `catch` (ein IPC-Fehler bleibt still) und ohne Fertig-Signal. Er laedt beim Erzeugen ausserdem Ordner-Vergleich (`/workspace/main`) und 3-Way-Merge mit Beispieltexten - beides wird im Dialog ueber leere Eingaben abgeschaltet. `embedded` zeigt: Navigation, Zaehler, "Read Change", Einklappen, Whitespace, Case, Diff-Zusammenfassung, Ansicht-Umschalter (nicht: Algorithmus, EOL, Swap, Raw-Edit). |
-| 7a | `getSelectedText` ohne Bereich/Revision | Bestaetigt; `Document::revision()` existiert (`document.rs:963`). Der Rope ist **LF-normalisiert**; das Zeilenende der Datei steht als `Document::line_ending()` (eine Endung je Dokument; gemischte Dateien werden beim Laden auf die erste gefundene Endung festgelegt). |
-| 8 | Dateigroessen | `file-compare.component.ts` 999 (bestaetigt), `super-editor.component.ts` 963, `action-catalog.service.ts` **1.500** (nicht 1.643, Cap 1.650), `in-memory-editor.backend.ts` 989, `editor-context-menus.helper.ts` 631, `workbench-git.service.ts` 767. `editor.rs`/`editor_commands.rs` voll -> neue Dateien. |
-| 9 | Syntax-Highlighting generisch | Bestaetigt, bleibt. |
+| #   | Befund im Prompt                                              | Ergebnis der Pruefung im Code                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Eintrag vergleicht nie die Selektion                          | Bestaetigt, Zeilen verschoben: `editor-context-menus.helper.ts:599-605` (`ed.compareClip`, englisch hartkodiert, immer aktiv), Pflicht-Callback `:147`. `editor-menus-tabs.service.ts:361-372`: `void Promise.all([clipboard.readText(), buffersSvc.getActiveBufferText()])`, kein `.catch`, Editor links / Zwischenablage rechts, `getActiveSelectionLineRange()` (`:232`) ungenutzt.                                                                                                                                                                          |
+| 2   | Seiten/Beschriftung                                           | Bestaetigt: `workbench-git.service.ts:357-368` (`<Titel> (Editor)` / `Clipboard`, ohne i18n, ohne Pfad/Versatz).                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| 3   | Geteilter Compare-Slot                                        | Bestaetigt: `openCustomDiff` (`workbench-git.service.ts:336-355`) ueberschreibt `compare*`-Signale und ruft `ensureBottomTool('compare')`.                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 4   | Clipboard-Read unehrlich                                      | Bestaetigt: `editor-clipboard.service.ts:34-51` faellt bei Fehler **und** bei leerem Ergebnis auf den internen Ring zurueck. **Abweichung:** Inzwischen gibt es `tauri-plugin-clipboard-manager` 2.5.0 (Workspace-`Cargo.toml:78`) mit dem nativen Schreibpfad `clipboard_write_text` (`apps/ide/src-tauri/src/clipboard_commands.rs`, Adapter `packages/tauri-adapters/src/clipboard.ts`, Gate `SYSTEM_CLIPBOARD_COMMANDS`). Ein Lesepfad fehlt.                                                                                                               |
+| 4a  | Verhalten von `navigator.clipboard.readText()` in der WebView | Protokoll siehe 1.1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 5   | Einstiegspunkte                                               | Bestaetigt: einziger Abnehmer `apps/ide/src/app/app.html:246`; Standalone (`apps/super-editor-app/src/app/app.ts`) bindet nichts -> toter Eintrag. Kein Action-Katalog-Eintrag, nicht im nativen Menue `View`. Abgeloeste Fenster: siehe 1.2.                                                                                                                                                                                                                                                                                                                   |
+| 6   | Keine Tests                                                   | Bestaetigt (`git-and-local-history.spec.ts:250`, `webstorm-parity-features.spec.ts:728`, je `compareWithClipboard: noop`).                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 7   | Bausteine                                                     | Vorhanden. `<dc-file-compare>` rechnet den Diff selbst (Effekt auf `leftContent`/`rightContent`/`options`, Sequenzzaehler `diffRequestSeq`), **ohne** `catch` (ein IPC-Fehler bleibt still) und ohne Fertig-Signal. Er laedt beim Erzeugen ausserdem Ordner-Vergleich (`/workspace/main`) und 3-Way-Merge mit Beispieltexten - beides wird im Dialog ueber leere Eingaben abgeschaltet. `embedded` zeigt: Navigation, Zaehler, "Read Change", Einklappen, Whitespace, Case, Diff-Zusammenfassung, Ansicht-Umschalter (nicht: Algorithmus, EOL, Swap, Raw-Edit). |
+| 7a  | `getSelectedText` ohne Bereich/Revision                       | Bestaetigt; `Document::revision()` existiert (`document.rs:963`). Der Rope ist **LF-normalisiert**; das Zeilenende der Datei steht als `Document::line_ending()` (eine Endung je Dokument; gemischte Dateien werden beim Laden auf die erste gefundene Endung festgelegt).                                                                                                                                                                                                                                                                                      |
+| 8   | Dateigroessen                                                 | `file-compare.component.ts` 999 (bestaetigt), `super-editor.component.ts` 963, `action-catalog.service.ts` **1.500** (nicht 1.643, Cap 1.650), `in-memory-editor.backend.ts` 989, `editor-context-menus.helper.ts` 631, `workbench-git.service.ts` 767. `editor.rs`/`editor_commands.rs` voll -> neue Dateien.                                                                                                                                                                                                                                                  |
+| 9   | Syntax-Highlighting generisch                                 | Bestaetigt, bleibt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 Zusaetzlich gefunden:
 
@@ -32,12 +32,12 @@ Zusaetzlich gefunden:
 
 ### 1.1 Protokoll zu 1.4 (`navigator.clipboard.readText()` in der echten WebView)
 
-| Plattform | Verfahren | Ergebnis |
-|---|---|---|
+| Plattform                                                                         | Verfahren                                                                                                                                                                                                                                                                 | Ergebnis                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | macOS 27.2.1 (WKWebView), Debug-Binary `dev-commander-ide --features desktop-e2e` | Wegwerf-Sonde `e2e/desktop/zz-probe-036.spec.ts` (nicht committet): Systemzwischenablage per `pbcopy` mit Fremdtext gefuellt (vorheriger Inhalt gesichert und danach wiederhergestellt), dann in der WebView `Promise.race([navigator.clipboard.readText(), 5s-Timeout])` | **Die WebView blockiert vollstaendig**: weder das Promise noch der 5-s-Timer kommen zurueck; jede weitere Auswertung (`document.readyState`) laeuft nach 30 s in den Timeout. WebKit zeigt bei `readText()` ohne gleich-originigen Inhalt eine native "Einsetzen/Paste"-Blase, deren Menue-Schleife den WebContent-Prozess anhaelt, bis der Nutzer klickt. Ein Bildschirmfoto der Blase war ohne Bildschirmaufnahme-Recht nicht moeglich (schwarzes Bild). |
-| macOS, mit echter Nutzergeste | Nicht mit synthetischen Ereignissen nachstellbar (die Sonde treibt die WebView per JS). WebKit-Doku (Async Clipboard API): auch mit Geste erscheint die "Paste"-Blase, sofern der Inhalt nicht von derselben Seite stammt | Zusaetzliche Blase = Ziel "eine Nutzeraktion" verfehlt. Handpruefung mit echter Maus: Abschnitt 8. |
-| Windows (WebView2) | Doku/CI | Chromium-Berechtigung `clipboard-read`: WebView2 zeigt standardmaessig eine Berechtigungsabfrage bzw. lehnt ohne Handler ab. Nicht am Geraet geprueft. |
-| Linux (WebKitGTK) | Doku/CI | Wie WKWebView (gleiche WebKit-Implementierung, Paste-Blase); laut bestehendem Kommentar in `clipboard_commands.rs` schon beim Schreiben nach `await` unzuverlaessig. Nicht am Geraet geprueft. |
+| macOS, mit echter Nutzergeste                                                     | Nicht mit synthetischen Ereignissen nachstellbar (die Sonde treibt die WebView per JS). WebKit-Doku (Async Clipboard API): auch mit Geste erscheint die "Paste"-Blase, sofern der Inhalt nicht von derselben Seite stammt                                                 | Zusaetzliche Blase = Ziel "eine Nutzeraktion" verfehlt. Handpruefung mit echter Maus: Abschnitt 8.                                                                                                                                                                                                                                                                                                                                                         |
+| Windows (WebView2)                                                                | Doku/CI                                                                                                                                                                                                                                                                   | Chromium-Berechtigung `clipboard-read`: WebView2 zeigt standardmaessig eine Berechtigungsabfrage bzw. lehnt ohne Handler ab. Nicht am Geraet geprueft.                                                                                                                                                                                                                                                                                                     |
+| Linux (WebKitGTK)                                                                 | Doku/CI                                                                                                                                                                                                                                                                   | Wie WKWebView (gleiche WebKit-Implementierung, Paste-Blase); laut bestehendem Kommentar in `clipboard_commands.rs` schon beim Schreiben nach `await` unzuverlaessig. Nicht am Geraet geprueft.                                                                                                                                                                                                                                                             |
 
 **Folgerung:** `navigator.clipboard.readText()` erfuellt das Ziel auf keiner der drei Plattformen; der Desktop-Pfad liest nativ (Entscheidung E2).
 
@@ -50,6 +50,8 @@ Zusaetzlich gefunden:
 ## 2. Entscheidungen
 
 ### E1 Semantik "was wird verglichen" (Rust, `dc-editor-core::compare_source`)
+
+> **Ueberholt durch Abschnitt 10.2 (Abnahme Runde 2):** verglichen wird exakt, was Cmd/Ctrl+C kopiert; die Regel "primaere Selektion" unten gilt nicht mehr.
 
 - Editor-Seite = primaere Selektion (`primary_caret()` der angefragten Ansicht `view_id`), wenn nicht leer: exakt der selektierte Text (zeichengenau, Rueckwaerts-Selektion `head < anchor` wird geordnet). Sonst das ganze Dokument. Sekundaere Carets/Selektionen werden ignoriert, auch wenn eine von ihnen nicht leer ist (Annahme A1). Blockselektion: der Rust-Kern bildet sie als Caret-Liste ab; es zaehlt deren erster Eintrag (wie `primary_caret`).
 - Text **wie in der Datei**: der LF-normalisierte Rope-Ausschnitt wird mit dem Zeilenende des Dokuments (`Document::line_ending()`) ausgegeben, also so, wie er gespeichert wird. Eine CRLF-Datei liefert CRLF, die Infozeile zeigt `CRLF`; `ignoreEol` (Standard an) blendet reine Zeilenende-Unterschiede zur Zwischenablage aus. Kein weiteres Normalisieren (Tabs, BOM, Unicode bleiben).
@@ -65,12 +67,12 @@ Zusaetzlich gefunden:
 - **macOS-Pasteboard-Datenschutz** (nachgelesen: Apple-Doku `NSPasteboard.AccessBehavior`, seit macOS 15.4; Standard fuer das General-Pasteboard "nachfragen bei programmatischem Zugriff"; laut Berichten in macOS 26 nur per `defaults` aktiv): Ist der Schutz aktiv, zeigt macOS eine Systemabfrage - zulaessig laut Prompt. Lehnt der Nutzer ab, liefert `NSPasteboard` `nil`, arboard meldet `ContentNotAvailable` -> Zustand `Empty`. Ein eigener Zustand "abgelehnt" ist mit arboard nicht unterscheidbar; der Toast fuer `Empty` nennt deshalb auf allen Plattformen die Ursache "keinen Text" (Annahme A6, Grenze in Abschnitt 7 notiert).
 - **Bedrohungsbetrachtung / Einstufung im IPC-Gate:**
 
-| Risiko | Abwehr |
-|---|---|
+| Risiko                                                                                     | Abwehr                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Kompromittierte WebView liest Geheimnisse (Passwort-Manager-Kopien) aus der Zwischenablage | Command nur fuer Fenster, die den Editor hosten (`main-ide.toml`, `detached-editor.toml`, E9); Preview-/Markdown-/Web-Studio-Iframes haben keinen IPC-Zugriff (unveraendert: CSP `frame-src`, Isolation). Kein Workspace-Trust-Bezug: die Zwischenablage ist kein Workspace-Inhalt, ein Restricted-Workspace aendert an der Gefahr nichts (gleiche Einstufung wie `clipboard_write_text`). Eine kompromittierte Haupt-WebView koennte heute schon jeden offenen Buffer lesen; der neue Command erweitert das um die Zwischenablage - bewusst in Kauf genommen, weil der Nutzer die Aktion ausdruecklich ausloest und es ohne nativen Pfad keinen Weg ohne Blockade gibt (1.1). |
-| Riesiger Inhalt friert IPC/WebView ein | Grenzen in Rust (E8) vor dem Uebertragen. |
-| Inhalt landet in Logs/Telemetrie/KI/Verlauf | Rust: Text wird nur zurueckgegeben, nie geloggt; Fehlermeldungen enthalten nur Groessen. TS: `readSystemText()` ruft kein `record()`; der Text lebt nur im Dialog-Request-Signal und wird beim Schliessen auf `null` gesetzt; kein `localStorage`, kein Telemetrie-/Crash-Aufruf. Grep-Nachweis im Nachtrag. |
-| Lesen ohne Nutzeraktion (Polling) | Einziger Aufrufer ist der Ablauf der Action/des Menueeintrags; Gate prueft, dass `clipboard_read_text` die Grenzpruefung aufruft; Vitest: Aktiv-Zustand und Menueaufbau lesen nicht. |
+| Riesiger Inhalt friert IPC/WebView ein                                                     | Grenzen in Rust (E8) vor dem Uebertragen.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Inhalt landet in Logs/Telemetrie/KI/Verlauf                                                | Rust: Text wird nur zurueckgegeben, nie geloggt; Fehlermeldungen enthalten nur Groessen. TS: `readSystemText()` ruft kein `record()`; der Text lebt nur im Dialog-Request-Signal und wird beim Schliessen auf `null` gesetzt; kein `localStorage`, kein Telemetrie-/Crash-Aufruf. Grep-Nachweis im Nachtrag.                                                                                                                                                                                                                                                                                                                                                                   |
+| Lesen ohne Nutzeraktion (Polling)                                                          | Einziger Aufrufer ist der Ablauf der Action/des Menueeintrags; Gate prueft, dass `clipboard_read_text` die Grenzpruefung aufruft; Vitest: Aktiv-Zustand und Menueaufbau lesen nicht.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 - Gate (`scripts/check-ipc-wiring.mjs`): `SYSTEM_CLIPBOARD_COMMANDS` bekommt `['clipboard_read_text', /\bcheck_compare_text_limits\s*\(/]`; nicht `DANGEROUS_COMMANDS` (schreibt nichts, startet keinen Prozess). Die bestehende Regel "keine `clipboard-manager:`-Rechte in Capabilities" bleibt.
 
@@ -82,11 +84,27 @@ Zusaetzlich gefunden:
 
 ```ts
 type CompareWithClipboardOutcome =
-  | { kind: 'ready'; bufferId; fileName; filePath: string | null; language; source: EditorCompareSource; clipboardText: string;
-      clipboardByteLen: number; clipboardLineCount: number; clipboardEol: CompareEol }
+  | {
+      kind: 'ready';
+      bufferId;
+      fileName;
+      filePath: string | null;
+      language;
+      source: EditorCompareSource;
+      clipboardText: string;
+      clipboardByteLen: number;
+      clipboardLineCount: number;
+      clipboardEol: CompareEol;
+    }
   | { kind: 'clipboardEmpty' }
   | { kind: 'clipboardUnavailable'; reason: string }
-  | { kind: 'tooLarge'; side: 'editor' | 'clipboard'; size: number; limit: number; unit: 'bytes' | 'lines' }
+  | {
+      kind: 'tooLarge';
+      side: 'editor' | 'clipboard';
+      size: number;
+      limit: number;
+      unit: 'bytes' | 'lines';
+    }
   | { kind: 'noTextBuffer' }
   | { kind: 'failed'; message: string };
 ```
@@ -117,12 +135,12 @@ Vorher auslagern: Binaer-Erkennung/-Vorschau (`isBinaryDiff`, `binarySummaryLabe
 
 Messung (Release-Build, Apple Silicon, `dc_diff::compute_diff` + `serde_json::to_string` des Ergebnisses, Wegwerf-Crate im Scratchpad):
 
-| Fall (je Seite) | 64 KiB | 128 KiB | 256 KiB | 512 KiB | 1 MiB |
-|---|---|---|---|---|---|
-| voellig verschiedene, sehr kurze Zeilen (`a123\n`) | 0,42 s | 1,40 s | 5,1 s | 19,7 s | 70,8 s (JSON 51 MB) |
-| aehnlich, jede 50. Zeile geaendert | 2 ms | 5 ms | 11 ms | 32 ms | 91 ms (JSON 31 MB) |
-| eine einzige sehr lange Zeile | <1 ms | <1 ms | <1 ms | 1 ms | 1,5 ms |
-| voellig verschieden, 80 Spalten | 6 ms | 17 ms | 52 ms | 177 ms | 651 ms |
+| Fall (je Seite)                                    | 64 KiB | 128 KiB | 256 KiB | 512 KiB | 1 MiB               |
+| -------------------------------------------------- | ------ | ------- | ------- | ------- | ------------------- |
+| voellig verschiedene, sehr kurze Zeilen (`a123\n`) | 0,42 s | 1,40 s  | 5,1 s   | 19,7 s  | 70,8 s (JSON 51 MB) |
+| aehnlich, jede 50. Zeile geaendert                 | 2 ms   | 5 ms    | 11 ms   | 32 ms   | 91 ms (JSON 31 MB)  |
+| eine einzige sehr lange Zeile                      | <1 ms  | <1 ms   | <1 ms   | 1 ms    | 1,5 ms              |
+| voellig verschieden, 80 Spalten                    | 6 ms   | 17 ms   | 52 ms   | 177 ms  | 651 ms              |
 
 Die Laufzeit waechst quadratisch mit der **Zeilenzahl** eines grossen geaenderten Blocks (22.000 Zeilen ~1,4 s, 44.000 ~5 s), nicht mit den Bytes. 16 MiB waeren im schlechtesten Fall Stunden und ein JSON von Gigabytes. Entscheidung (Annahme A3): `MAX_COMPARE_TEXT_BYTES = 1 MiB` **und** `MAX_COMPARE_LINES = 20.000` je Seite, beide in Rust geprueft (Editor-Seite vor dem Materialisieren, Zwischenablage vor der Rueckgabe). Schlechtester Fall damit ~1,2 s Diff + < 0,1 s Serialisierung; realistische Faelle (aehnliche Texte) im Millisekundenbereich. Nichts wird abgeschnitten; `diff_compute` bleibt fuer alle anderen Aufrufer unveraendert. Large-File-Modus (`021`, ab 20 MiB oder 500.000 Zeilen) ohne Selektion faellt immer unter `tooLarge`; mit kleiner Selektion funktioniert der Vergleich.
 
@@ -142,10 +160,10 @@ Kontextmenue (Position wie heute, Icon `git-diff`, i18n-Label), Action `editor.c
 
 ## 3. IPC-Vertraege
 
-| Command | Crate/Datei | Rechte | Eingabe | Ausgabe | Fehler |
-|---|---|---|---|---|---|
+| Command                 | Crate/Datei                                                                                                                                         | Rechte                                                                 | Eingabe                                                 | Ausgabe                                                                                           | Fehler                                                                                                                                                                                 |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `editor_compare_source` | IDE: `apps/ide/src-tauri/src/editor_compare_commands.rs`; Bridge: `apps/tauri-bridge/src/editor_compare.rs`; Logik `dc-editor-core::compare_source` | `main-ide.toml`, `detached-editor.toml`, Standalone `main-window.toml` | `bufferId: string`, `viewId?: 'primary' \| 'secondary'` | `CompareSource { text, wholeDocument, start, end, startLine, lineCount, byteLen, eol, revision }` | unbekannter Buffer: `NotFound` (bestehendes `with_session`); `errors.compare.tooLarge` / `errors.compare.tooManyLines` (`InvalidInput`, Params `size`/`lines`, `limit`, `side=editor`) |
-| `clipboard_read_text` | `apps/ide/src-tauri/src/clipboard_commands.rs` | `main-ide.toml`, `detached-editor.toml` | - | `ClipboardText` (`text` / `empty` / `unavailable`) | `errors.compare.tooLarge` / `tooManyLines` mit `side=clipboard`; Worker-Fehler `Internal` |
+| `clipboard_read_text`   | `apps/ide/src-tauri/src/clipboard_commands.rs`                                                                                                      | `main-ide.toml`, `detached-editor.toml`                                | -                                                       | `ClipboardText` (`text` / `empty` / `unavailable`)                                                | `errors.compare.tooLarge` / `tooManyLines` mit `side=clipboard`; Worker-Fehler `Internal`                                                                                              |
 
 Beide `async` + `spawn_blocking`. `editor_compare_source` im Remote-Modus aus dem lokalen Spiegel. Nicht Trust-gated (`editor_get_selected_text` ist es auch nicht; die Zwischenablage ist kein Workspace-Inhalt).
 
@@ -155,7 +173,7 @@ TS: `EditorBackendApi.getCompareSource(bufferId, viewId?)` (Pflichtmethode, Taur
 
 ## 4. Annahmen ohne Rueckfrage
 
-- **A1** Mehrfach-Carets: nur die primaere Selektion zaehlt (Prompt 2.A.1); ist sie leer, die ganze Datei - auch wenn eine sekundaere Selektion nicht leer ist (so verhaelt sich auch WebStorm mit Multi-Caret: Primary Caret).
+- **A1** (ueberholt, siehe 10.2: exakt wie Cmd/Ctrl+C) Mehrfach-Carets: nur die primaere Selektion zaehlt (Prompt 2.A.1); ist sie leer, die ganze Datei - auch wenn eine sekundaere Selektion nicht leer ist (so verhaelt sich auch WebStorm mit Multi-Caret: Primary Caret).
 - **A2** "Ohne Abnehmer kein Eintrag" ueber ein explizites Input `compareWithClipboardEnabled` statt einer Output-Introspektion.
 - **A3** Grenze 1 MiB **und** 20.000 Zeilen je Seite (Messung E8) statt 16 MiB.
 - **A4** Standalone ohne Dialog (E10).
@@ -169,6 +187,7 @@ TS: `EditorBackendApi.getCompareSource(bufferId, viewId?)` (Pflichtmethode, Taur
 ## 5. Testplan
 
 ### Rust (`crates/dc-editor-core/src/compare_source.rs`)
+
 - Selektion vorwaerts/rueckwaerts, mitten in der Zeile, ueber Zeilenende, Umlaute/Emoji/CJK (Spalten in Skalaren, Bytes UTF-8), ohne Selektion = ganzes Dokument, Mehrfach-Carets (primaere leer + sekundaere nicht leer -> ganzes Dokument; primaere nicht leer -> nur sie), sekundaere Ansicht, leeres Dokument (`line_count` 0, `eol` None).
 - `start_line`/`line_count`/`eol`: LF-, CRLF-, CR-Dokument (Ausgabe mit Datei-Endung, `byte_len` inkl. Endung), ohne Umbruch, abschliessender Umbruch.
 - `revision` aendert sich nach Edit.
@@ -177,6 +196,7 @@ TS: `EditorBackendApi.getCompareSource(bufferId, viewId?)` (Pflichtmethode, Taur
 - `check_compare_text_limits` an/ueber der Grenze, Mehrbyte-Zeichen.
 
 ### Tauri/Bridge
+
 - `editor_compare_source` unbekannter Buffer -> definierter Fehler (IDE und Bridge, wie Nachbartests).
 - `clipboard_read_text` ueber eine injizierbare Lesefunktion: `text`/`empty` (leerer String und `ContentNotAvailable`)/`unavailable`, Grenze Bytes und Zeilen in Rust (Text erreicht den Aufrufer nicht).
 - Rechte: beide Commands in `main-ide.toml` und `detached-editor.toml`, `clipboard_write_text` weiter nicht in `detached-editor.toml`, keine Plugin-Rechte.
@@ -185,13 +205,16 @@ TS: `EditorBackendApi.getCompareSource(bufferId, viewId?)` (Pflichtmethode, Taur
 - Windows-Lints: neue Rust-Stellen ohne `#[cfg]`; `cargo clippy --target x86_64-pc-windows-msvc` versuchen (Lessons 28).
 
 ### Vitest
+
 - `packages/super-editor`: Helper-Outcome je Fall (`ready` mit Selektion nur Selektionstext, ohne Selektion ganzes Dokument, `getBufferText` wird nicht aufgerufen; `noTextBuffer`, `tooLarge` editor/clipboard, `clipboardEmpty`, `clipboardUnavailable`, `failed`); Sequenzzaehler verwirft das alte Ergebnis; `readSystemText()`: Ring gefuellt + System leer -> `empty`, kein neuer Verlaufseintrag, Fehler -> `unavailable`, Token bevorzugt; Kontextmenue ohne `compareWithClipboardEnabled` ohne Eintrag, mit Bild-Buffer ohne Eintrag; Rechtsklick (`button 2`) laesst Selektion stehen; `InMemoryEditorBackend.getCompareSource` gleiche Semantik wie Rust (Kernfaelle inkl. CRLF, Grenze).
 - `packages/file-compare`: Dialog - Clipboard links/Editor rechts, Titel/Koepfe (mit/ohne Selektion, unbenannt), Zeilenversatz Side-by-Side und Unified, Infozeilen, "identisch" (+ Optionen-Zusatz), `F7`/`Shift+F7`, beide Seiten read-only (keine Apply/Save/Swap-Bedienelemente), Ladezustand, Fehlerzustand bei Diff-Fehler, veraltete Antworten verworfen, `Escape` schliesst, Focus-Trap (Tab/Shift+Tab bleiben im Dialog), axe hell/dunkel; Helper (mittige Kuerzung, Infozeile, EOL-Erkennung).
 - `apps/ide`: Service - jeder Problemfall Toast + kein Dialog, `ready` oeffnet Dialog, Compare-Slot (`hasCustomCompare` vorher gesetzt) unveraendert, `close()` verwirft Text und fokussiert den Editor; Action `editor.compareWithClipboard` registriert, ruft `editorRef().compareWithClipboard()`, ohne Editor Toast; Katalog-Eintrag ohne Shortcut; die zwei `noop`-Stellen ersetzt.
 - Ein-Worker-Lauf (`isolate:false`) der neuen/geaenderten Specs zusammen mit Nachbarn (Lessons 11).
 
 ### Desktop-E2E (`e2e/desktop/compare-with-clipboard.spec.ts`)
+
 Fixture-Workspace (mit `package.json`), Dateien vor App-Start: `a.ts` (Block) und `b.ts` (> 100 Zeilen Vorlauf, derselbe Block mit einer geaenderten und einer fehlenden Zeile). Systemzwischenablage vorher sichern und am Ende wiederherstellen (macOS `pbpaste`/`pbcopy`, Windows `Get-Clipboard`/`Set-Clipboard`, Linux `xclip`/`wl-paste`; ohne Werkzeug keine Wiederherstellung moeglich -> Annotation).
+
 1. `a.ts` oeffnen, Block per Tastatur selektieren, `Cmd/Ctrl+C` (echter Editor-Kopierpfad); per OS-Werkzeug pruefen, dass er in der Systemzwischenablage liegt (Linux: falls WebKitGTK das Schreiben verweigert, Annotation + Setzen per `xclip`, Nebenbefund statt stillem Ueberspringen).
 2. `b.ts` oeffnen, Block selektieren, Kontextmenue `Compare with Clipboard` -> Dialog, Titel `Clipboard vs b.ts`, rechter Kopf `Selection from b.ts (...)`.
 3. Rechte Zeilennummern ab echter Startzeile, Zaehler `2 differences`, `F7` springt (Status `Difference 2 of 2`).
@@ -199,10 +222,11 @@ Fixture-Workspace (mit `package.json`), Dateien vor App-Start: `a.ts` (Block) un
 5. Leere Zwischenablage (OS-Werkzeug leert) -> Toast `The clipboard contains no text`, kein Dialog.
 6. Command Palette -> `Compare with Clipboard` -> derselbe Dialog.
 7. Nach dem Schliessen: Caret/Selektion unveraendert (Frame), Buffer nicht dirty, vorher geoeffneter Compare-Slot (Bottom Dock, per `openCustomDiff` gesetzt) unveraendert.
-Zusaetzlich: CRLF-Zwischenablage gegen LF-Datei -> `Contents are identical` mit Infozeilen `CRLF`/`LF`; Text ueber der Grenze -> Toast mit Groesse/Grenze. Zweimal hintereinander gruen, zusaetzlich mit `GIT_CONFIG_GLOBAL=<win-gitconfig>` (Lessons 9/12). Warten immer auf Inhalt (Zaehlertext, Zeilennummer), nie auf feste Zeit.
-CI: Windows (PowerShell) und Linux (`xclip`, in CI installiert) bedienen die Zwischenablage; es laeuft dieselbe Spec. Ohne Werkzeug (z. B. Linux ohne xclip) wird der betroffene Schritt mit Annotation uebersprungen und das im Bericht genannt.
+   Zusaetzlich: CRLF-Zwischenablage gegen LF-Datei -> `Contents are identical` mit Infozeilen `CRLF`/`LF`; Text ueber der Grenze -> Toast mit Groesse/Grenze. Zweimal hintereinander gruen, zusaetzlich mit `GIT_CONFIG_GLOBAL=<win-gitconfig>` (Lessons 9/12). Warten immer auf Inhalt (Zaehlertext, Zeilennummer), nie auf feste Zeit.
+   CI: Windows (PowerShell) und Linux (`xclip`, in CI installiert) bedienen die Zwischenablage; es laeuft dieselbe Spec. Ohne Werkzeug (z. B. Linux ohne xclip) wird der betroffene Schritt mit Annotation uebersprungen und das im Bericht genannt.
 
 ### Lessons-Checkliste (vorab eingeplant)
+
 4/18 (leer/nicht lesbar/zu gross ehrlich, kein Rueckfall), 5 (Aktion veraendert keine Datei, dirty-Puffer wird mit seinem aktuellen Inhalt verglichen - kein Speichern noetig; E2E prueft "nicht dirty" danach), 6/25 (Bestandseinstiege: `openCustomDiff`-Aufrufer `rg`, Bottom-Dock-Compare unveraendert, Paste/`readText()` unveraendert, Kontextmenue-Reihenfolge), 8 (Einstufung E2), 9/10/28 (CRLF in Datei und Zwischenablage, Pfadnormalisierung in E2E, keine neuen `#[cfg]`), 11/12 (Ein-Worker-Lauf, inhaltsbasiertes Warten), 20 (vier Einstiege inkl. Standalone ohne toten Eintrag), 21/30 (Focus-Trap-Test; Dialog haelt keine Eingaben, `Escape` darf ihn schliessen).
 
 ---
@@ -237,16 +261,16 @@ TS: `packages/super-editor/src/{editor-backend.models.ts, editor-clipboard.servi
 
 Durchgefuehrt per Wegwerf-Sonde am echten Binary (nicht committet), Zwischenablage jeweils gesichert und wiederhergestellt:
 
-| Pruefung | Ergebnis |
-|---|---|
-| Text aus einer anderen App (`pbcopy`-Prozess) -> Vergleich | Dialog mit genau diesem Text links, keine WebView-Blase, keine Systemabfrage (macOS-Pasteboard-Schutz nicht aktiv). Auch in der Desktop-E2E bei jedem Lauf. |
-| Bild in der Zwischenablage (`osascript ... «class PNGf»`) | Toast "The clipboard contains no text / Copy some text first. Images and files cannot be compared.", kein Dialog. |
-| Sehr grosser Text (1 MiB + 10 B) | Toast "The clipboard text is too large to compare" mit "1,048,586 B (limit 1,048,576 B)", kein Dialog (Desktop-E2E). |
-| Selektion mitten in einer Zeile mit Umlauten/Emoji (`äöü 😀`, Spalten 16-21) | rechter Kopf `Selection from h.ts (...)` mit mittig gekuerztem Ordner, Infozeile `1 line · 11 B · no line break`, Zeilennummer 1, `Contents are identical`. |
-| CRLF-Text gegen LF-Datei | `Contents are identical`, linke Infozeile `CRLF` (Desktop-E2E). |
-| Echter Mausklick (Nutzergeste) auf den Eintrag | **offen - Handpruefung Eigentuemer.** Die Sonde treibt die WebView per JS; eine echte Maus haette eine Bildschirmsteuerungs-Freigabe gebraucht, die ohne erreichbaren Eigentuemer nicht erteilt werden kann. Der native Pfad haengt nicht von einer Geste ab (Rust liest), daher ist keine Abweichung zu erwarten. |
-| Abgeloestes Editor-Fenster | Rechte vergeben und per Rust-Test geprueft; die Bedienung im Fenster ist **nicht** automatisiert (der E2E-Treiber spricht nur das Hauptfenster an) - offen fuer den Eigentuemer. |
-| Standalone Super-Editor | kein Eintrag (Input `compareWithClipboardEnabled` = `false`), damit kein toter Eintrag mehr (E10). |
+| Pruefung                                                                     | Ergebnis                                                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Text aus einer anderen App (`pbcopy`-Prozess) -> Vergleich                   | Dialog mit genau diesem Text links, keine WebView-Blase, keine Systemabfrage (macOS-Pasteboard-Schutz nicht aktiv). Auch in der Desktop-E2E bei jedem Lauf.                                                                                                                                                        |
+| Bild in der Zwischenablage (`osascript ... «class PNGf»`)                    | Toast "The clipboard contains no text / Copy some text first. Images and files cannot be compared.", kein Dialog.                                                                                                                                                                                                  |
+| Sehr grosser Text (1 MiB + 10 B)                                             | Toast "The clipboard text is too large to compare" mit "1,048,586 B (limit 1,048,576 B)", kein Dialog (Desktop-E2E).                                                                                                                                                                                               |
+| Selektion mitten in einer Zeile mit Umlauten/Emoji (`äöü 😀`, Spalten 16-21) | rechter Kopf `Selection from h.ts (...)` mit mittig gekuerztem Ordner, Infozeile `1 line · 11 B · no line break`, Zeilennummer 1, `Contents are identical`.                                                                                                                                                        |
+| CRLF-Text gegen LF-Datei                                                     | `Contents are identical`, linke Infozeile `CRLF` (Desktop-E2E).                                                                                                                                                                                                                                                    |
+| Echter Mausklick (Nutzergeste) auf den Eintrag                               | **offen - Handpruefung Eigentuemer.** Die Sonde treibt die WebView per JS; eine echte Maus haette eine Bildschirmsteuerungs-Freigabe gebraucht, die ohne erreichbaren Eigentuemer nicht erteilt werden kann. Der native Pfad haengt nicht von einer Geste ab (Rust liest), daher ist keine Abweichung zu erwarten. |
+| Abgeloestes Editor-Fenster                                                   | Rechte vergeben und per Rust-Test geprueft; die Bedienung im Fenster ist **nicht** automatisiert (der E2E-Treiber spricht nur das Hauptfenster an) - offen fuer den Eigentuemer.                                                                                                                                   |
+| Standalone Super-Editor                                                      | kein Eintrag (Input `compareWithClipboardEnabled` = `false`), damit kein toter Eintrag mehr (E10).                                                                                                                                                                                                                 |
 
 Windows (WebView2) und Linux (WebKitGTK): Bewertung ueber Doku (1.1) und den CI-Lauf der Desktop-E2E (Windows: PowerShell `Set-Clipboard`/`Get-Clipboard -Raw`; Linux: `xclip`, in CI installiert). Erreicht das Editor-Kopieren dort die Systemzwischenablage nicht, setzt die Spec den Text per OS-Werkzeug und vermerkt eine Annotation (auf macOS ist das ein Fehler) - das ist der Nebenbefund aus Abschnitt 7, nicht Teil dieses Prompts.
 
@@ -282,8 +306,42 @@ Das Dokument normalisiert beim Laden weiterhin auf eine Endung (keine Aenderung 
 
 - **6 i18n-Gate:** beide Templates in `ENFORCED_TEMPLATES`, Gate gruen (35 Templates).
 - **7 Ladezustand vor dem Dialog:** Output `compareWithClipboardBusy` (true beim Start, false mit dem Ergebnis); die IDE zeigt nach 250 ms einen dauerhaften Hinweis "Reading the clipboard..." und entfernt ihn mit dem Ergebnis (schnelle Lesevorgaenge zeigen nichts). Tests: Host-Spec "shows a busy hint ..." und "the editor reports busy around a slow clipboard read".
-- **8 Natives Menue an alle Fenster:** `shouldRunNativeMenuAction` laesst `editor.compareWithClipboard` nur im fokussierten Fenster laufen (`document.hasFocus()` im Listener von `dc://menu-action`). Der uebrige Menue-Altbestand (alle anderen Aktionen laufen weiterhin in jedem Fenster) ist nur benannt, nicht umgebaut. Test im Host-Spec.
+- **8 Natives Menue an alle Fenster:** (in Runde 2 durch `emit_to` in Rust ersetzt, siehe 10.7) `shouldRunNativeMenuAction` liess `editor.compareWithClipboard` nur im fokussierten Fenster laufen (`document.hasFocus()` im Listener von `dc://menu-action`). Der uebrige Menue-Altbestand (alle anderen Aktionen laufen weiterhin in jedem Fenster) ist nur benannt, nicht umgebaut. Test im Host-Spec.
 
 ### 9.7 Nebenbefunde der Abnahme (nur Liste)
 
 `dc_diff` im Debug-Build sehr langsam (87 s fuer 20.000 verschiedene Zeilen), andere Diff-Einstiege ohne Grenze; `editor_compare_source` im Standalone ohne Aufrufer; zwei zusaetzliche Tab-Stopps in allen Diff-Ansichten durch `role=region tabindex=0`; natives Menue loest alle uebrigen Aktionen in allen Fenstern aus.
+
+## 10. Nachtrag "Abnahme Runde 2"
+
+### 10.1 G1: zustandsbasierte Echo-Erkennung statt 300-ms-Fenster
+
+Das Zeitfenster (Runde 1) ist entfernt. `EditorImeInputService.restoreAfterFocus` setzt `focusEchoPending`; das Flag endet mit der naechsten Taste (`onKeydownStart`), Texteingabe (`onImeInput`) oder echten Selektion. Solange es gesetzt ist, gilt ein `select` als Echo der Engine, wenn er nur einen kollabierten Caret an den Anfang oder das Ende der Spiegel-Textarea setzt (das, was WebKitGTK beim Fokussieren einer geleerten/neu befuellten Textarea wiederherstellt); das Echo wird nicht uebernommen, die DOM-Selektion wird auf den gespiegelten Editorzustand zurueckgesetzt (keine stille Abweichung). Jede andere Selektion ist echt und wird sofort uebernommen. Unveraendert: kein Abbilden, solange `textarea.value` nicht der Spiegelung entspricht. Bekannte Grenze: ein Screenreader, der direkt nach dem Fokus (vor jeder Taste) den Caret genau an Anfang/Ende der Spiegelung setzt, wird als Echo behandelt; die Spiegelung zeigt dann weiter die Editor-Selektion. Tests: "keeps the selection when the focus returns from a dialog", "applies a genuine textarea selection right after the focus (screen reader path)", "ignores a late focus echo (no time window) and keeps the DOM in sync" (Echo nach 400 ms).
+
+### 10.2 G2: exakt wie Cmd/Ctrl+C
+
+Regel jetzt ohne Ausnahme: sobald ein Caret eine Selektion hat, liefert jeder Caret sein Segment (auch leer) in Dokumentreihenfolge, verbunden mit `\n` - identisch mit `copy_selection_or_lines`/`editor_get_selected_text`. Selektion in Zeile 5 plus Caret in Zeile 2 ergibt also `"\nline"` wie Cmd+C. Ohne jede Selektion das ganze Dokument (Cmd+C wuerde dann ganze Zeilen kopieren; der Prompt verlangt hier das Dokument). Test `a_caret_without_selection_contributes_like_copy` (vergleicht direkt mit `copy_selection_or_lines`). Doc-Kommentare (`editor_compare_commands.rs`, `tauri-bridge/src/editor_compare.rs`, `CompareSource.whole_document`) und E1/A1 angeglichen.
+
+### 10.3 G3: lineNumbersExact
+
+Exakt nur, wenn jedes Segment auf der Zeile nach dem Ende des vorigen beginnt **und** das vorige nicht mit eigenem Zeilenumbruch endet (sonst erzeugt der Trenner eine Leerzeile, die im Dokument nicht existiert). Test `selection_ending_with_a_line_break_is_not_numbered_as_exact`.
+
+### 10.4 G4: EditorConfig loescht das Mixed-Flag nicht mehr
+
+`Document::set_line_ending` (auch von `apply_editorconfig` beim Oeffnen benutzt) laesst das Flag stehen; geloescht wird es nur durch die ausdrueckliche Wahl des Nutzers (`EditorSession::set_line_ending`, der Weg des IPC-Commands `editor_set_line_ending`) und beim Speichern (`atomic_save`, `mark_saved_at_revision` - danach ist die Datei einheitlich). Begruendung: das Flag beschreibt die Datei, wie sie geoeffnet wurde; EditorConfig ist keine Nutzeraktion. Test `editorconfig_on_open_keeps_the_mixed_flag_user_choice_and_save_clear_it`.
+
+### 10.5 G5: In-Memory-Backend mit gleicher Semantik
+
+`in-memory-compare-source.helper.ts` bildet die Segmente wie `getSelectedTextInMemory` (alle Carets, sobald einer selektiert) und berechnet `lineNumbersExact` nach derselben Regel. Vitest "uses the same copy semantics as Rust for several carets", "marks a selection ending with a line break as not exactly numbered". Einzige Abweichung: `mixedEolOnLoad` ist dort immer `false` (der In-Memory-Puffer kennt keinen Ladezustand; nur Web-Modus/Vitest).
+
+### 10.6 G6: Lizenzen
+
+`objc2` (MIT), `objc2-foundation` (MIT), `objc2-app-kit` und `objc2-web-kit` (Zlib OR Apache-2.0 OR MIT), nachgeprueft in den `Cargo.toml` der Crates, in `THIRD_PARTY_NOTICES.md` ergaenzt.
+
+### 10.7 Nebenbefund natives Menue (umgesetzt, klein und sicher)
+
+`document.hasFocus()` im WebView haengt unter WebKitGTK/WebView2 davon ab, ob die WebView selbst den Fokus hat; ein Menueklick koennte dort still wirkungslos bleiben. Daher entscheidet jetzt Rust: `menu.rs::emit_menu_action` schickt `editor.compareWithClipboard` per `emit_to` nur an das fokussierte Webview-Fenster (`is_focused`), ersatzweise an das Hauptfenster; der Filter im Frontend ist entfernt. Alle anderen Menue-Eintraege gehen unveraendert an alle Fenster (Altbestand, nur benannt). Test `clipboard_compare_menu_action_targets_one_window`. Ein echter Menueklick unter Linux/Windows bleibt Handpruefung.
+
+### 10.8 Nebenbefunde (nur Liste)
+
+Bridge-Wrapper `editor_compare_source` ohne eigenen Test (Logik in `EditorSessionStore::compare_source` getestet); uebrige native Menue-Aktionen laufen in allen Fenstern.

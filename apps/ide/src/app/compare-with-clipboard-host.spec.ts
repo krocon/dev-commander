@@ -14,10 +14,7 @@ import { BUILTIN_ACTIONS } from '@dev-commander/ui-kit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
-import {
-  CLIPBOARD_COMPARE_BUSY_DELAY_MS,
-  shouldRunNativeMenuAction,
-} from './workbench/services/workbench-clipboard-compare.service';
+import { CLIPBOARD_COMPARE_BUSY_DELAY_MS } from './workbench/services/workbench-clipboard-compare.service';
 
 /** Prompt 036: Compare with Clipboard in the real IDE shell (host service, action, dialog). */
 
@@ -305,12 +302,5 @@ describe('Prompt 036 - Compare with Clipboard host', () => {
     release();
     await run;
     expect(busy).toEqual([true, false]);
-  });
-
-  it('the native menu reaches every window; only the focused one runs the clipboard compare', () => {
-    expect(shouldRunNativeMenuAction('editor.compareWithClipboard', false)).toBe(false);
-    expect(shouldRunNativeMenuAction('editor.compareWithClipboard', true)).toBe(true);
-    // The other native menu entries keep their current behaviour.
-    expect(shouldRunNativeMenuAction('view.toggleTerminal', false)).toBe(true);
   });
 });

@@ -4,11 +4,6 @@ import type { CompareWithClipboardOutcome } from '@dev-commander/super-editor/co
 import { ActionCatalogService } from '@dev-commander/ui-kit';
 import { WorkbenchHost } from './workbench-host.token';
 
-/** The native menu event reaches every window; only the focused one reads the clipboard. */
-export function shouldRunNativeMenuAction(actionId: string, windowHasFocus: boolean): boolean {
-  return actionId !== 'editor.compareWithClipboard' || windowHasFocus;
-}
-
 /** Delay before the busy hint appears (snapshot + read normally finish well before). */
 export const CLIPBOARD_COMPARE_BUSY_DELAY_MS = 250;
 
