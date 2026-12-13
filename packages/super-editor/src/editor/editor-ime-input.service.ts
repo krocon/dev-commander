@@ -21,6 +21,9 @@ import { SuperEditorHost } from './editor-host.token';
  */
 export type KeyEcho = 'lineBreak' | 'tab' | 'any';
 
+/** How long `select` events after a refocus are treated as engine echoes. */
+const SELECT_ECHO_WINDOW_MS = 300;
+
 @Injectable()
 export class EditorImeInputService {
   private se!: SuperEditorHost;
@@ -103,8 +106,24 @@ export class EditorImeInputService {
     }
   }
 
+  /** `select` events right after the focus came back are engine echoes, not user selections. */
+  private selectEchoUntilMs = 0;
+
+  /**
+   * Refills the mirror textarea after it regained the focus and ignores the `select` echoes some
+   * engines (WebKitGTK) fire while focusing; otherwise the editor selection would collapse when
+   * the focus returns from a dialog (Prompt 036, Abnahme Runde 1).
+   */
+  restoreAfterFocus(pane: EditorViewId, frame: ViewportFrame | null): void {
+    this.selectEchoUntilMs = Date.now() + SELECT_ECHO_WINDOW_MS;
+    if (frame) {
+      this.syncTextareaFromFrame(pane, frame);
+    }
+  }
+
   onImeSelectionChange(pane: EditorViewId = 'primary'): void {
     if (this.se.isSyncingTextarea || this.se.isComposing()) return;
+    if (Date.now() < this.selectEchoUntilMs) return;
     const el =
       pane === 'secondary'
         ? this.se.secondaryImeInput()?.nativeElement
@@ -116,6 +135,11 @@ export class EditorImeInputService {
     const state =
       pane === 'secondary' ? this.se.secondaryTextareaState : this.se.primaryTextareaState;
     if (el.selectionStart === state.selectionStart && el.selectionEnd === state.selectionEnd) {
+      return;
+    }
+    // The DOM selection only means something while the textarea mirrors the frame (`onImeBlur`
+    // empties it); mapping an offset into an empty mirror would collapse the editor selection.
+    if (el.value !== state.value) {
       return;
     }
     const id = this.se.pointerSvc.bufferIdForPane(pane);

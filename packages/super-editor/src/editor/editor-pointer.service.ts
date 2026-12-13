@@ -131,6 +131,10 @@ export class EditorPointerService {
     } else {
       this.se.editorFocused.set(true);
     }
+    // `onImeBlur` emptied the mirror textarea; refill it from the current frame so the DOM
+    // selection matches the editor selection again (focus returning from a dialog must not
+    // move the caret on any engine).
+    this.se.imeInputSvc.restoreAfterFocus(pane, this.frameForPane(pane));
   }
 
   onImeBlur(pane: EditorViewId = 'primary'): void {
