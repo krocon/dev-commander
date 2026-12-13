@@ -192,3 +192,55 @@ Eager neu: `WorkbenchCloneService` (~40 Zeilen), ein `@defer`-Block, ein Menue-E
 | Gate | `pnpm check`, Vitest in einem Worker, Rust + Desktop mit `GIT_CONFIG_GLOBAL=<win-gitconfig>` | komplett |
 
 Randfaelle aus der Checkliste, ausdruecklich im Plan: Pfade mit Leerzeichen/Umlaut/`#`/`&` (Ziel- und Quellpfad im Rust-Test und im E2E-Ziel `Klon Ü#&`), leeres Remote-Repository (Clone gelingt mit Gits Warnung, `.git` vorhanden, Projekt oeffnet leer - Checkliste 18 "Clone ohne Inhalt": Erfolg wird gemeldet, weil das Repository wirklich angelegt wurde; der Dialog zeigt Gits Hinweis "empty repository"), ungueltige URL, Ziel ist Datei, Ziel nicht leer, Windows-Pfadtrenner in Assertions normalisiert, `core.autocrlf=true` (Windows-Simulation).
+
+---
+
+## 6. Nachtrag nach der Umsetzung
+
+### 6.1 Abweichungen vom Entwurf
+
+| Thema | Entwurf | Umsetzung | Grund |
+|---|---|---|---|
+| Fehlerschluessel `errors.clone.<kind>` | `format!` | Literal je Art (`CloneFailureKind::message_key`) | `pnpm i18n:check` erkennt nur Literale als benutzt |
+| Registry | Map | `Vec` + RAII-Eintrag `CloneRegistration` (entfernt sich bei Erfolg, Fehler, Abbruch und Panic) | `const fn new()` fuer `static`, kein `LazyLock` noetig |
+| Ziel beanspruchen | Git legt an | Rust legt den Zielordner vor dem Prozessstart mit `create_dir` an (atomar), Git klont in den leeren Ordner | Das Cleanup darf dann sicher `remove_dir_all` ausfuehren: alles im Ordner stammt von diesem Clone (TOCTOU, Checkliste 26) |
+| Freigabe-Ordner mit fehlender Ebene | - | `git_clone_authorize_parent` gibt auch einen noch fehlenden Ordner frei, wenn sein Elternordner existiert (z. B. `~/DevCommanderProjects` beim ersten Clone) | sonst muesste der Nutzer beim ersten Clone das ganze Home-Verzeichnis freigeben |
+| Security Center | Erweiterung der Trust-Ansicht | eigene kleine Komponente `dc-clone-destination-grants` im Tab `Trust`; damit `security-diagnostics-panel.component.ts` unter seinem Cap bleibt, wandern zwei Konstantenlisten nach `security.models.ts` (Cap sinkt von 1.277 auf 1.262) | 1.000-Zeilen-Gate |
+| Settings-Sync | "mitziehen" | `defaultCloneDirectory` wird beim Sync wie Binaerpfade entfernt (`MACHINE_SPECIFIC_PATH_KEYS`), Export/Import behalten ihn (A8). Beim Uebernehmen eines synchronisierten Profils faellt der lokale Wert auf "automatisch" zurueck | ein Pfad eines anderen Rechners waere falsch |
+| `apps/tauri-bridge/src/git.rs` | - | `git_clone` entfernt, Cap von 1.383 auf 1.364 gesenkt | - |
+| Dialog-Validierung | Feld `validatedKey` | Signal | Vitest-Befund: ein einfaches Feld machte die `computed`-Meldungen stale (Meldung "nicht leer" erschien nicht) |
+| Init des Dialogs | `Promise.all` | jede Abfrage einzeln abgefangen | ein fehlendes Default-Verzeichnis darf den Dialog nicht brechen (Vitest-Befund mit Teil-Backend) |
+| Hinweis `authenticationFailed` | - | ergaenzt um "Hosting-Dienste fragen auch bei nicht existierenden Repositorys nach einer Anmeldung" | GitHub antwortet bei unbekannten Repos ohne Anmeldung mal mit 404, mal mit Anmeldeaufforderung |
+
+### 6.2 Gate-Gegenprobe (`scripts/check-ipc-wiring.mjs`, 2026-12-13)
+
+1. `require_authorized_clone_destination(...)` in `git_clone_start` voruebergehend durch `dc_git::resolve_clone_target_or_error(...)` ersetzt -> `apps/ide/src-tauri/src/git_clone_commands.rs: clone command "git_clone_start" is missing the require_authorized_clone_destination guard`.
+2. `confirm_clone_parent_natively(...)` in `git_clone_authorize_parent` voruebergehend entfernt -> `git_clone_authorize_parent must enforce native OS confirmation via confirm_clone_parent_natively`.
+3. `"allow-git-clone-start"` voruebergehend in `detached-editor.toml` -> `forbidden permission "allow-git-clone-start"`.
+Danach jeweils zurueckgesetzt; `pnpm ipc:check` PASSED (0 dead, 0 missing).
+
+### 6.3 Handpruefung am echten Desktop-Binary (Debug-Build mit `desktop-e2e`, Playwright-Sonde, isoliertes Config-Verzeichnis, Ziele nur in Temp-Ordnern; Sonde nicht eingecheckt)
+
+| Fall | Ergebnis |
+|---|---|
+| Oeffentliches HTTPS-Repo `https://github.com/octocat/Hello-World.git` ohne Projekt | Clone in 0,6 s, Projekt oeffnet sich, `git rev-list --count HEAD` = 3 |
+| Abbruch waehrend `Receiving objects` (`https://github.com/git/git.git`, bei 1 % von 426.209 Objekten) | Hinweis "The clone was cancelled. Nothing was left behind.", Zielordner entfernt, kein `git-remote-https`/`index-pack`-Prozess mehr |
+| App beenden waehrend `Receiving objects` (git.git) | App beendet, Zielordner nach < 1 s entfernt, kein Git-Prozess uebrig |
+| Falsche URL `https://github.com/octocat/this-repo-does-not-exist-034.git` | Fehlerblock "Repository not found" mit Hinweis und Gits Meldung, Eingaben bleiben |
+| Unbekannter Host `https://nohost.invalid/x/y.git` | "Server not reachable" mit Hinweis |
+| Ordner-Button | Nativer Dialog nicht automatisierbar; im E2E-Build ueber `DC_DESKTOP_E2E_CLONE_PICK_DIRECTORY` bedienbar, Vitest deckt die UI-Logik ab. **Offen - Handpruefung Eigentuemer** (nativer Dialog von Hand) |
+| Privates Repo ueber SSH-Agent | **Offen - Handpruefung Eigentuemer** (braucht eigene Zugaenge) |
+| Nativer Freigabe-Dialog (Text, Knoepfe) | **Offen - Handpruefung Eigentuemer** (im E2E deterministisch beantwortet) |
+
+### 6.4 Nachweise
+
+- Rust: `crates/dc-git/src/clone_tests.rs` (14), `clone_run_tests.rs` (8, echte Clones, Abbruch gegen haengenden Loopback-Socket inkl. Nachweis, dass die Verbindung von `git-remote-http` geschlossen wurde), `crates/dc-core/src/clone_authorization.rs` (3), `settings_sync_secrets.rs` (1 neu), `apps/ide/src-tauri/src/git_clone_trust_tests.rs` (4), `apps/tauri-bridge/src/git_clone.rs` (1). Alle auch mit `GIT_CONFIG_GLOBAL=<win-gitconfig>` gruen.
+- Vitest: `clone-repository-dialog.spec.ts` (12), `clone-repository-entry.spec.ts` (5), `clone-adapter-contract.spec.ts` (1), `clone-settings-and-grants.spec.ts` (3); zusammen mit Nachbar-Specs in einem Worker gruen.
+- Desktop-E2E: `e2e/desktop/clone-repository.spec.ts` (2 Tests, Schritte 1-7 plus Abbruch, Recent Projects, URL-History, Trust-Abfrage, direkter IPC-Umgehungsversuch); mehrfach gruen, auch mit simulierter Windows-Git-Konfiguration; `remote-workspace.spec.ts` und `git-context-menu.spec.ts` weiter gruen.
+- axe: `e2e/clone-repository-a11y.spec.ts` (Web-Vorschau): 0 kritische/ernste Verstoesse in `islands-light`, `islands-dark`, `high-contrast-dark` (mit offener History-Liste und Fehlermeldungen); deutsche Beschriftungen bei 200 % UI-Zoom ohne abgeschnittenen Text.
+
+### 6.5 Bekannte Grenzen
+
+- Der native Freigabe-Dialog und der Ordner-Dialog sind im E2E-Build ueber Umgebungsvariablen beantwortet; ihr Aussehen ist nicht automatisiert geprueft.
+- `git_clone_validate_target` meldet `parentNotWritable` unter Windows nur ueber das Read-only-Attribut (ACLs werden nicht ausgewertet); der echte Fehler kommt dann beim Start.
+- In der Standalone-Git-Browser-App gibt es kein Security Center; persistierte Freigaben sind dort nicht widerrufbar (sie liegen im selben Config-Verzeichnis wie die der IDE und erscheinen dort).
