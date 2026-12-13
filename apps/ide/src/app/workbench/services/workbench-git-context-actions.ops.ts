@@ -148,6 +148,9 @@ export class GitContextActionOps {
 
   /** `git.add` from the keymap or the command palette. */
   addCurrent(): Promise<void> | void {
+    if (this.revisionTabIsTarget()) {
+      return this.reportRevisionTab();
+    }
     const target = this.currentTarget();
     if (target) {
       return this.addPath(target);
@@ -157,6 +160,9 @@ export class GitContextActionOps {
 
   /** `git.showDiff` from the keymap (Project Explorer context). */
   showDiffCurrent(): void {
+    if (this.revisionTabIsTarget()) {
+      return this.reportRevisionTab();
+    }
     const target = this.currentTarget();
     if (target) {
       this.showDiff(target);
@@ -191,11 +197,17 @@ export class GitContextActionOps {
 
   /** `git.compareWithRevision` / `git.compareWithBranchOrTag` from the keymap or the palette. */
   compareCurrent(kind: 'revision' | 'branchTag'): void {
+    if (this.revisionTabIsTarget()) {
+      return this.reportRevisionTab();
+    }
     this.requestCompare(kind, this.currentTarget() ?? this.rootTarget());
   }
 
   /** `git.showCurrentRevision` from the keymap or the palette. */
   showCurrentRevisionCurrent(): Promise<void> | void {
+    if (this.revisionTabIsTarget()) {
+      return this.reportRevisionTab();
+    }
     const target = this.currentTarget();
     if (target && !target.isDir) {
       return this.showCurrentRevision(target);

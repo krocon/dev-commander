@@ -717,7 +717,7 @@ export class GitBrowserComponent {
   addGitRemote = () => this.ops.addGitRemote();
   removeGitRemote = (name: string) => this.ops.removeGitRemote(name);
   fetchRemotes = () => this.ops.fetchRemotes();
-  pullChanges = (rebase: boolean) => this.ops.pullChanges(rebase);
+  pullChanges = (rebase: boolean | null) => this.ops.pullChanges(rebase);
   pushChanges = (forceWithLease: boolean) => this.ops.pushChanges(forceWithLease);
   requestDeleteBranch = (name: string) => this.ops.requestDeleteBranch(name);
   deleteTag = (name: string) => this.ops.deleteTag(name);

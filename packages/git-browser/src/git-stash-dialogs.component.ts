@@ -10,9 +10,10 @@ import {
   untracked,
 } from '@angular/core';
 import { DcIconComponent, I18nService, ModalDialogComponent } from '@dev-commander/ui-kit';
-import { GIT_BACKEND_API, StashEntry } from './git-backend.api';
+import { GIT_BACKEND_API, GitOperationKind, StashEntry } from './git-backend.api';
 import {
   GitConflictNoteComponent,
+  GitOperationNoteComponent,
   GitUnsavedNoteComponent,
 } from './git-sync-dialog-parts.component';
 import {
@@ -20,6 +21,7 @@ import {
   GitWorkingCopyHost,
   errorText,
   hasConflicts,
+  operationInProgress,
   runOnWorkingCopy,
 } from './git-sync-dialogs.models';
 
@@ -29,7 +31,12 @@ import {
  */
 @Component({
   selector: 'dc-git-stash-dialog',
-  imports: [DcIconComponent, GitUnsavedNoteComponent, ModalDialogComponent],
+  imports: [
+    DcIconComponent,
+    GitOperationNoteComponent,
+    GitUnsavedNoteComponent,
+    ModalDialogComponent,
+  ],
   styleUrl: './git-sync-dialogs.css',
   template: `
     <dc-modal-dialog
@@ -39,6 +46,15 @@ import {
       (closed)="closed.emit()"
     >
       <div class="dc-gsd-body" data-testid="git-stash-dialog">
+        @if (operation(); as op) {
+          <dc-git-operation-note
+            [kind]="op"
+            [repoPath]="repoPath()"
+            [workingCopy]="workingCopy()"
+            (resolve)="resolveConflictsRequested.emit()"
+            (aborted)="operation.set(null)"
+          />
+        }
         <label class="dc-gsd-grid">
           <span>{{ i18n.t('git.stash.message') }}</span>
           <input
@@ -95,7 +111,7 @@ import {
           type="button"
           class="dc-gsd-btn dc-gsd-btn-primary"
           data-testid="git-stash-confirm"
-          [disabled]="busy()"
+          [disabled]="busy() || !!operation()"
           (click)="stash()"
         >
           {{ busy() ? i18n.t('git.stash.running') : i18n.t('git.stash.confirm') }}
@@ -113,6 +129,8 @@ export class GitStashDialogComponent {
   readonly workingCopy = input<GitWorkingCopyHost | null>(null);
 
   readonly stashed = output<GitSyncCompletedEvent>();
+  readonly resolveConflictsRequested = output<void>();
+  readonly operation = signal<GitOperationKind | null>(null);
   readonly closed = output<void>();
 
   readonly message = signal('');
@@ -126,6 +144,9 @@ export class GitStashDialogComponent {
     effect(() => {
       if (this.open()) {
         untracked(() => {
+          void operationInProgress(this.backend, this.repoPath()).then((op) =>
+            this.operation.set(op),
+          );
           const host = this.workingCopy();
           void (host?.unsavedFiles(this.repoPath()) ?? Promise.resolve([])).then(
             (files) => this.unsaved.set(files),
@@ -145,7 +166,7 @@ export class GitStashDialogComponent {
   }
 
   async stash(): Promise<void> {
-    if (this.busy()) {
+    if (this.busy() || this.operation()) {
       return;
     }
     const repoPath = this.repoPath();
@@ -177,7 +198,12 @@ export class GitStashDialogComponent {
  */
 @Component({
   selector: 'dc-git-unstash-dialog',
-  imports: [GitConflictNoteComponent, GitUnsavedNoteComponent, ModalDialogComponent],
+  imports: [
+    GitConflictNoteComponent,
+    GitOperationNoteComponent,
+    GitUnsavedNoteComponent,
+    ModalDialogComponent,
+  ],
   styleUrl: './git-sync-dialogs.css',
   template: `
     <dc-modal-dialog
@@ -187,6 +213,15 @@ export class GitStashDialogComponent {
       (closed)="closed.emit()"
     >
       <div class="dc-gsd-body" data-testid="git-unstash-dialog">
+        @if (operation(); as op) {
+          <dc-git-operation-note
+            [kind]="op"
+            [repoPath]="repoPath()"
+            [workingCopy]="workingCopy()"
+            (resolve)="resolveConflictsRequested.emit()"
+            (aborted)="operation.set(null)"
+          />
+        }
         @if (loading()) {
           <p class="dc-gsd-muted" role="status">{{ i18n.t('git.sync.loading') }}</p>
         } @else if (entries().length === 0) {
@@ -333,7 +368,10 @@ export class GitUnstashDialogComponent {
   readonly error = signal<string | null>(null);
   readonly conflict = signal(false);
   readonly confirmDrop = signal(false);
-  readonly canAct = computed(() => !this.busy() && !!this.selected() && !this.confirmDrop());
+  readonly operation = signal<GitOperationKind | null>(null);
+  readonly canAct = computed(
+    () => !this.busy() && !!this.selected() && !this.confirmDrop() && !this.operation(),
+  );
 
   private patchSeq = 0;
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -352,10 +390,12 @@ export class GitUnstashDialogComponent {
     const repoPath = this.repoPath();
     this.loading.set(this.entries().length === 0);
     try {
-      const [entries, unsaved] = await Promise.all([
+      const [entries, unsaved, operation] = await Promise.all([
         this.backend.stashList(repoPath),
         this.workingCopy()?.unsavedFiles(repoPath) ?? Promise.resolve([]),
+        operationInProgress(this.backend, repoPath),
       ]);
+      this.operation.set(operation);
       this.entries.set(entries);
       this.unsaved.set(unsaved);
       const next = entries.find((e) => e.index === keepIndex) ?? entries[0] ?? null;

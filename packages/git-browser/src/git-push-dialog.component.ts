@@ -9,8 +9,14 @@ import {
   untracked,
 } from '@angular/core';
 import { DcIconComponent, I18nService, ModalDialogComponent } from '@dev-commander/ui-kit';
-import { GIT_BACKEND_API, GitPushPreview, RemoteInfo } from './git-backend.api';
-import { GitSyncCompletedEvent, errorText } from './git-sync-dialogs.models';
+import { GIT_BACKEND_API, GitOperationKind, GitPushPreview, RemoteInfo } from './git-backend.api';
+import { GitOperationNoteComponent } from './git-sync-dialog-parts.component';
+import {
+  GitSyncCompletedEvent,
+  GitWorkingCopyHost,
+  errorText,
+  operationInProgress,
+} from './git-sync-dialogs.models';
 
 /** Git's wording when the remote has commits the local branch does not have. */
 const REJECTED_PUSH = /\[rejected\]|non-fast-forward|fetch first|stale info/i;
@@ -22,7 +28,7 @@ const REJECTED_PUSH = /\[rejected\]|non-fast-forward|fetch first|stale info/i;
  */
 @Component({
   selector: 'dc-git-push-dialog',
-  imports: [DcIconComponent, ModalDialogComponent],
+  imports: [DcIconComponent, GitOperationNoteComponent, ModalDialogComponent],
   styleUrl: './git-sync-dialogs.css',
   template: `
     <dc-modal-dialog
@@ -32,6 +38,15 @@ const REJECTED_PUSH = /\[rejected\]|non-fast-forward|fetch first|stale info/i;
       (closed)="closed.emit()"
     >
       <div class="dc-gsd-body" data-testid="git-push-dialog">
+        @if (operation(); as op) {
+          <dc-git-operation-note
+            [kind]="op"
+            [repoPath]="repoPath()"
+            [workingCopy]="workingCopy()"
+            (resolve)="resolveConflictsRequested.emit()"
+            (aborted)="operation.set(null)"
+          />
+        }
         @if (loading()) {
           <p class="dc-gsd-muted" role="status">{{ i18n.t('git.sync.loading') }}</p>
         } @else if (loadError(); as message) {
@@ -189,6 +204,10 @@ export class GitPushDialogComponent {
 
   readonly open = input(false);
   readonly repoPath = input.required<string>();
+  readonly workingCopy = input<GitWorkingCopyHost | null>(null);
+  readonly resolveConflictsRequested = output<void>();
+  /** A merge or rebase Git stopped in: no push until it is finished or aborted. */
+  readonly operation = signal<GitOperationKind | null>(null);
 
   readonly pushed = output<GitSyncCompletedEvent>();
   readonly manageRemotesRequested = output<void>();
@@ -211,6 +230,7 @@ export class GitPushDialogComponent {
     if (
       !p ||
       this.busy() ||
+      this.operation() ||
       !p.hasCommits ||
       !p.branch ||
       !this.remote() ||
@@ -255,16 +275,18 @@ export class GitPushDialogComponent {
     this.loadError.set(null);
     this.pushError.set(null);
     try {
-      const [remotes, preview] = await Promise.all([
+      const [remotes, preview, operation] = await Promise.all([
         this.backend.listRemotes(repoPath),
         this.backend.pushPreview(repoPath, {
           remote: remote || undefined,
           branch: branch || undefined,
         }),
+        operationInProgress(this.backend, repoPath),
       ]);
       if (seq !== this.loadSeq) {
         return;
       }
+      this.operation.set(operation);
       this.remotes.set(remotes);
       this.preview.set(preview);
       this.remote.set(preview.remote ?? '');

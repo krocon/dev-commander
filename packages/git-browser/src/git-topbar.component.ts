@@ -162,7 +162,7 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
         <button
           type="button"
           class="dc-gb-btn"
-          (click)="gb.pullChanges(false)"
+          (click)="gb.pullChanges(null)"
           aria-label="Pull changes"
           title="Git Pull"
         >

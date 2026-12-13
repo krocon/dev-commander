@@ -45,6 +45,10 @@ export class WorkbenchGitWorkingCopy implements GitWorkingCopyHost {
     }
   }
 
+  exclusive<T>(repoPath: string, operation: () => Promise<T>): Promise<T> {
+    return this.wb.git.runGitExclusive(repoPath, operation);
+  }
+
   async afterWorkingTreeChange(repoPath: string): Promise<void> {
     // Git wrote these files, not the editor. A save right before the operation would otherwise
     // make the reload skip them as the editor's own write.

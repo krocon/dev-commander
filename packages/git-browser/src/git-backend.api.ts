@@ -376,6 +376,9 @@ export interface GitPushPreview {
 
 export type GitHostingProvider = 'gitHub' | 'gitLab';
 
+/** A multi-step Git operation that stopped and waits for the user. */
+export type GitOperationKind = 'merge' | 'rebase' | 'cherryPick' | 'revert' | 'bisect';
+
 /** Repository facts for the `Git >` context menu, see `repoContextSummary`. */
 export interface GitRepoContextSummary {
   readonly isGitRepo: boolean;
@@ -385,6 +388,8 @@ export interface GitRepoContextSummary {
   readonly remoteCount: number;
   readonly hostingProvider?: GitHostingProvider | null;
   readonly hasLocalChanges: boolean;
+  /** Merge, rebase, cherry-pick, revert or bisect in progress (also without conflict entries). */
+  readonly operationInProgress?: GitOperationKind | null;
 }
 
 /** Request of `buildRemoteWebUrl`; `relPath` is relative to the project folder. */
@@ -494,6 +499,8 @@ export interface GitBackendApi {
   ): Promise<GitPushPreview>;
   /** Cheap repository facts for the `Git >` menu; never rejects for a folder outside Git. */
   repoContextSummary(repoPath: string): Promise<GitRepoContextSummary>;
+  /** Aborts the operation Git stopped in; resolves with its kind, `null` when none was running. */
+  abortOperation(repoPath: string): Promise<GitOperationKind | null>;
   /** GitHub/GitLab browser link; rejects when no hosted remote or no commit exists. */
   buildRemoteWebUrl(repoPath: string, request: GitRemoteWebUrlRequest): Promise<GitRemoteWebLink>;
   stashList(repoPath: string): Promise<readonly StashEntry[]>;

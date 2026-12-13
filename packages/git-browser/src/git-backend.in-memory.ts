@@ -558,6 +558,10 @@ export class InMemoryGitBackend implements GitBackendApi {
     return fakePushPreview(this.branches, this.commits, this.remotes, this.ahead, options);
   }
 
+  async abortOperation(): Promise<null> {
+    return null;
+  }
+
   async repoContextSummary(_repoPath?: string): Promise<GitRepoContextSummary> {
     const changed = this.workingFiles.length > 0;
     return fakeContextSummary(

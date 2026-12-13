@@ -22,9 +22,53 @@ import { Injectable } from '@angular/core';
 import { WorkbenchHost } from './workbench-host.token';
 import { basenameOf, resolvePath, toRelativeRepoPath } from './workbench-helpers';
 
+const rootKey = (root: string): string => root.replace(/\\/g, '/').replace(/\/+$/, '');
+
 @Injectable({ providedIn: 'root' })
 export class WorkbenchGitService {
   private wb!: WorkbenchHost;
+  /** Roots with a writing Git operation of the IDE in progress (Stash, Pull, Rebase, ...). */
+  private readonly gitWriters = new Map<string, number>();
+  /** Background Git queries of the IDE that are still running. */
+  private readonly backgroundGit = new Set<Promise<unknown>>();
+  /** Roots whose status refresh was held back during a writing operation. */
+  private readonly deferredRefresh = new Set<string>();
+
+  /** True while a writing Git operation of the IDE runs for `root`. */
+  isGitWriteActive(root: string): boolean {
+    return (this.gitWriters.get(rootKey(root)) ?? 0) > 0;
+  }
+
+  /**
+   * Runs a writing Git operation without background queries of the IDE for that repository:
+   * waits for the running ones (status, facts, gutter diffs) and holds new ones back until the
+   * operation ends. `git diff` and friends take `index.lock`; a writer that meets it fails half
+   * way (Checklist E19/E23).
+   */
+  async runGitExclusive<T>(root: string, operation: () => Promise<T>): Promise<T> {
+    const key = rootKey(root);
+    this.gitWriters.set(key, (this.gitWriters.get(key) ?? 0) + 1);
+    try {
+      await Promise.allSettled([...this.backgroundGit]);
+      return await operation();
+    } finally {
+      const left = (this.gitWriters.get(key) ?? 1) - 1;
+      if (left > 0) {
+        this.gitWriters.set(key, left);
+      } else {
+        this.gitWriters.delete(key);
+        if (this.deferredRefresh.delete(key)) {
+          this.scheduleGitStatusRefresh(0);
+        }
+      }
+    }
+  }
+
+  private trackBackgroundGit<T>(query: Promise<T>): Promise<T> {
+    this.backgroundGit.add(query);
+    void query.finally(() => this.backgroundGit.delete(query)).catch(() => undefined);
+    return query;
+  }
 
   attach(host: WorkbenchHost): void {
     this.wb = host;
@@ -156,9 +200,13 @@ export class WorkbenchGitService {
     if (!root || this.wb.runtime.gitStatusRefreshInFlight) {
       return;
     }
+    if (this.isGitWriteActive(root)) {
+      this.deferredRefresh.add(rootKey(root));
+      return;
+    }
     this.wb.runtime.gitStatusRefreshInFlight = true;
     try {
-      const status = await this.wb.gitBackend.getStatus(root);
+      const status = await this.trackBackgroundGit(this.wb.gitBackend.getStatus(root));
       if (this.wb.computed.activeProjectRoot() !== root) {
         return;
       }
@@ -185,8 +233,12 @@ export class WorkbenchGitService {
    * the last known facts (the menu reads them synchronously from the explorer cache).
    */
   async refreshRepoFacts(root: string): Promise<void> {
+    if (this.isGitWriteActive(root)) {
+      this.deferredRefresh.add(rootKey(root));
+      return;
+    }
     try {
-      const summary = await this.wb.gitBackend.repoContextSummary(root);
+      const summary = await this.trackBackgroundGit(this.wb.gitBackend.repoContextSummary(root));
       const provider = summary.hostingProvider;
       this.wb.explorerService.setRepoFacts(
         root,
@@ -482,8 +534,15 @@ export class WorkbenchGitService {
       this.wb.activeEditorBlameAnnotations.set([]);
       return;
     }
+    if (this.isGitWriteActive(root)) {
+      // Picked up by the refresh after the writing operation.
+      this.deferredRefresh.add(rootKey(root));
+      return;
+    }
     try {
-      const rawHunks = await this.wb.gitBackend.gutterDiffHunks(root, relPath);
+      const rawHunks = await this.trackBackgroundGit(
+        this.wb.gitBackend.gutterDiffHunks(root, relPath),
+      );
       if (gen !== this.wb.runtime.vcsOverlayGeneration) {
         return;
       }
@@ -506,7 +565,7 @@ export class WorkbenchGitService {
       return;
     }
     try {
-      const blameLines = await this.wb.gitBackend.blameFile(root, relPath);
+      const blameLines = await this.trackBackgroundGit(this.wb.gitBackend.blameFile(root, relPath));
       if (gen !== this.wb.runtime.vcsOverlayGeneration) {
         return;
       }

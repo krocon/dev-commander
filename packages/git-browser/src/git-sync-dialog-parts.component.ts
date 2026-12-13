@@ -1,5 +1,16 @@
-import { Component, inject, input, output } from '@angular/core';
-import { DcIconComponent, I18nService } from '@dev-commander/ui-kit';
+import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { DcIconComponent, I18nService, ModalDialogComponent } from '@dev-commander/ui-kit';
+import { GIT_BACKEND_API, GitOperationKind } from './git-backend.api';
+import { GitWorkingCopyHost, errorText, runOnWorkingCopy } from './git-sync-dialogs.models';
+
+/** Catalog keys per stopped operation (literal for the i18n check). */
+const OPERATION_KEYS: Readonly<Record<GitOperationKind, string>> = {
+  merge: 'git.operation.merge',
+  rebase: 'git.operation.rebase',
+  cherryPick: 'git.operation.cherryPick',
+  revert: 'git.operation.revert',
+  bisect: 'git.operation.bisect',
+};
 
 /** Notice of the Pull, Rebase, Stash and Unstash dialogs: these unsaved files are saved first. */
 @Component({
@@ -78,4 +89,130 @@ export class GitConflictNoteComponent {
   readonly busy = input(false);
   readonly resolve = output<void>();
   readonly abort = output<void>();
+}
+
+/**
+ * A merge, rebase, cherry-pick, revert or bisect that Git stopped in, also without conflict
+ * entries (failed commit signature, foreign index.lock): said plainly, with `Abort` and the way
+ * to the conflict resolution. Writing actions stay disabled while it is shown (Checklist E24).
+ */
+@Component({
+  selector: 'dc-git-operation-note',
+  imports: [DcIconComponent],
+  styleUrl: './git-sync-dialogs.css',
+  host: { style: 'display: contents' },
+  template: `
+    <div class="dc-gsd-conflict" data-testid="git-operation-note" role="alert">
+      <span class="dc-gsd-head">
+        <dc-icon name="warning" [size]="14" tone="danger" />
+        {{ message() }}
+      </span>
+      @if (detail()) {
+        <span class="dc-gsd-error-text">{{ detail() }}</span>
+      }
+      @if (error(); as text) {
+        <span class="dc-gsd-error-text" data-testid="git-operation-error">{{ text }}</span>
+      }
+      <div class="dc-gsd-actions">
+        <button
+          type="button"
+          class="dc-gsd-btn dc-gsd-btn-danger"
+          data-testid="git-operation-abort"
+          [disabled]="busy()"
+          (click)="abort()"
+        >
+          {{ i18n.t('git.operation.abort') }}
+        </button>
+        <button
+          type="button"
+          class="dc-gsd-btn"
+          data-testid="git-operation-resolve"
+          (click)="resolve.emit()"
+        >
+          {{ i18n.t('git.sync.resolveConflicts') }}
+        </button>
+      </div>
+    </div>
+  `,
+})
+export class GitOperationNoteComponent {
+  readonly i18n = inject(I18nService);
+  private readonly backend = inject(GIT_BACKEND_API);
+  readonly kind = input.required<GitOperationKind>();
+  readonly repoPath = input.required<string>();
+  readonly workingCopy = input<GitWorkingCopyHost | null>(null);
+  /** Git's output of the step that stopped, if the dialog has it. */
+  readonly detail = input('');
+  readonly resolve = output<void>();
+  /** The operation was aborted; the dialog reloads. */
+  readonly aborted = output<void>();
+
+  readonly busy = signal(false);
+  readonly error = signal<string | null>(null);
+  readonly message = computed(() => this.i18n.t(OPERATION_KEYS[this.kind()]));
+
+  async abort(): Promise<void> {
+    const repoPath = this.repoPath();
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      await runOnWorkingCopy(this.workingCopy(), repoPath, () =>
+        this.backend.abortOperation(repoPath),
+      );
+      this.aborted.emit();
+    } catch (err: unknown) {
+      this.error.set(errorText(err));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+}
+
+/**
+ * Shown instead of Merge, Reset HEAD or Update Project while Git is stopped in another
+ * operation: what is running, `Abort`, and the way to the conflict resolution.
+ */
+@Component({
+  selector: 'dc-git-operation-dialog',
+  imports: [GitOperationNoteComponent, ModalDialogComponent],
+  styleUrl: './git-sync-dialogs.css',
+  template: `
+    <dc-modal-dialog
+      [open]="open()"
+      [title]="i18n.t('git.operation.title')"
+      width="520px"
+      (closed)="closed.emit()"
+    >
+      <div class="dc-gsd-body" data-testid="git-operation-dialog">
+        <dc-git-operation-note
+          [kind]="kind()"
+          [repoPath]="repoPath()"
+          [workingCopy]="workingCopy()"
+          (resolve)="resolveConflictsRequested.emit()"
+          (aborted)="aborted.emit()"
+        />
+      </div>
+      <div dcModalFooter class="dc-gsd-footer">
+        <button
+          type="button"
+          class="dc-gsd-btn"
+          data-autofocus="true"
+          data-testid="git-operation-close"
+          (click)="closed.emit()"
+        >
+          {{ i18n.t('common.close') }}
+        </button>
+      </div>
+    </dc-modal-dialog>
+  `,
+})
+export class GitOperationDialogComponent {
+  readonly i18n = inject(I18nService);
+  readonly open = input(false);
+  readonly repoPath = input.required<string>();
+  readonly kind = input.required<GitOperationKind>();
+  readonly workingCopy = input<GitWorkingCopyHost | null>(null);
+  readonly closed = output<void>();
+  readonly aborted = output<void>();
+  readonly resolveConflictsRequested = output<void>();
 }

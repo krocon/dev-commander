@@ -9,9 +9,10 @@ import {
   untracked,
 } from '@angular/core';
 import { DcIconComponent, I18nService, ModalDialogComponent } from '@dev-commander/ui-kit';
-import { BranchRef, GIT_BACKEND_API, RemoteInfo } from './git-backend.api';
+import { BranchRef, GIT_BACKEND_API, GitOperationKind, RemoteInfo } from './git-backend.api';
 import {
   GitConflictNoteComponent,
+  GitOperationNoteComponent,
   GitUnsavedNoteComponent,
 } from './git-sync-dialog-parts.component';
 import {
@@ -19,6 +20,7 @@ import {
   GitWorkingCopyHost,
   errorText,
   hasConflicts,
+  operationInProgress,
   runOnWorkingCopy,
 } from './git-sync-dialogs.models';
 
@@ -43,6 +45,7 @@ function remoteBranchName(ref: BranchRef, remote: string): string | null {
   imports: [
     DcIconComponent,
     GitConflictNoteComponent,
+    GitOperationNoteComponent,
     GitUnsavedNoteComponent,
     ModalDialogComponent,
   ],
@@ -129,14 +132,20 @@ function remoteBranchName(ref: BranchRef, remote: string): string | null {
           <dc-git-unsaved-note [files]="unsaved()" />
         }
 
-        @if (conflict()) {
+        @if (operation(); as op) {
+          <dc-git-operation-note
+            [kind]="op"
+            [repoPath]="repoPath()"
+            [workingCopy]="workingCopy()"
+            [detail]="error() ?? ''"
+            (resolve)="resolveConflictsRequested.emit()"
+            (aborted)="onAborted()"
+          />
+        } @else if (conflict()) {
           <dc-git-conflict-note
             [message]="i18n.t('git.pull.conflicts')"
             [detail]="error() ?? ''"
-            [canAbort]="rebase() && !!backend.abortRebase"
-            [busy]="busy()"
             (resolve)="resolveConflictsRequested.emit()"
-            (abort)="abortRebase()"
           />
         } @else if (error(); as message) {
           <div class="dc-gsd-error" data-testid="git-pull-error" role="alert">
@@ -155,7 +164,7 @@ function remoteBranchName(ref: BranchRef, remote: string): string | null {
           data-testid="git-pull-cancel"
           (click)="closed.emit()"
         >
-          {{ conflict() ? i18n.t('common.close') : i18n.t('common.cancel') }}
+          {{ conflict() || operation() ? i18n.t('common.close') : i18n.t('common.cancel') }}
         </button>
         <button
           type="button"
@@ -198,6 +207,7 @@ export class GitPullDialogComponent {
   readonly error = signal<string | null>(null);
   readonly conflict = signal(false);
   readonly notice = signal<string | null>(null);
+  readonly operation = signal<GitOperationKind | null>(null);
 
   readonly branches = computed(() => {
     const remote = this.remote();
@@ -208,7 +218,8 @@ export class GitPullDialogComponent {
   });
 
   readonly canPull = computed(
-    () => !this.busy() && !this.conflict() && !!this.remote() && !!this.branch(),
+    () =>
+      !this.busy() && !this.conflict() && !this.operation() && !!this.remote() && !!this.branch(),
   );
 
   /** Upstream of the checked out branch, used for the initial selection. */
@@ -239,13 +250,15 @@ export class GitPullDialogComponent {
     this.error.set(null);
     this.conflict.set(false);
     try {
-      const [remotes, refs, preview, status, unsaved] = await Promise.all([
+      const [remotes, refs, preview, status, unsaved, operation] = await Promise.all([
         this.backend.listRemotes(repoPath),
         this.backend.listBranchesAndTags(repoPath),
         this.backend.pushPreview(repoPath, { limit: 0 }),
         this.backend.getStatus(repoPath),
         this.workingCopy()?.unsavedFiles(repoPath) ?? Promise.resolve([]),
+        operationInProgress(this.backend, repoPath),
       ]);
+      this.operation.set(operation);
       this.remotes.set(remotes);
       this.refs.set(refs);
       this.unsaved.set(unsaved);
@@ -291,28 +304,18 @@ export class GitPullDialogComponent {
       this.pulled.emit({ kind: 'pull', output: out, target: `${remote}/${branch}` });
     } catch (err: unknown) {
       this.error.set(errorText(err));
+      this.operation.set(await operationInProgress(this.backend, repoPath));
       this.conflict.set(await hasConflicts(this.backend, repoPath));
     } finally {
       this.busy.set(false);
     }
   }
 
-  async abortRebase(): Promise<void> {
-    const abortFn = this.backend.abortRebase?.bind(this.backend);
-    if (!abortFn) {
-      return;
-    }
-    const repoPath = this.repoPath();
-    this.busy.set(true);
-    try {
-      await runOnWorkingCopy(this.workingCopy(), repoPath, () => abortFn(repoPath));
-      this.conflict.set(false);
-      this.error.set(null);
-      this.notice.set(this.i18n.t('git.rebase.aborted'));
-    } catch (err: unknown) {
-      this.error.set(errorText(err));
-    } finally {
-      this.busy.set(false);
-    }
+  /** The stopped merge or rebase was aborted: back to a clean dialog. */
+  onAborted(): void {
+    this.operation.set(null);
+    this.conflict.set(false);
+    this.error.set(null);
+    this.notice.set(this.i18n.t('git.operation.aborted'));
   }
 }

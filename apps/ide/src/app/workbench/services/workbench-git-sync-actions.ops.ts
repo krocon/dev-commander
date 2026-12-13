@@ -1,5 +1,5 @@
 import type { GitRemoteWebLink } from '@dev-commander/git-browser/backend';
-import { runOnWorkingCopy } from '@dev-commander/git-browser';
+import { errorText, runOnWorkingCopy } from '@dev-commander/git-browser';
 import type { GitSyncCompletedEvent } from '@dev-commander/git-browser';
 import { sameFsPath } from '@dev-commander/ide-workbench/tokens';
 import { GitContextMenuSyncCommand, I18nService } from '@dev-commander/ui-kit';
@@ -55,10 +55,6 @@ const TOAST_KEYS: Readonly<Record<GitSyncCompletedEvent['kind'], string>> = {
   drop: 'git.toast.stashDropped',
 };
 
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 /** `owner/repo/compare/<branch>` (GitHub) or the new merge request page (GitLab). */
 export function pullRequestUrl(link: GitRemoteWebLink, branch: string): string {
   if (link.provider === 'gitLab') {
@@ -109,11 +105,7 @@ export class GitSyncActionOps {
     }
     const delegated = DELEGATED_ACTIONS[command];
     if (delegated) {
-      // These flows live in the Git tool window, which shows the active project.
-      if (this.requireActiveProject(target.root)) {
-        void this.wb.actionCatalog.execute(delegated);
-      }
-      return;
+      return this.delegate(command, delegated, target.root);
     }
     switch (command) {
       case 'fetch':
@@ -160,6 +152,36 @@ export class GitSyncActionOps {
     this.syncRequest.set({ kind, repoPath: root });
   }
 
+  /**
+   * Merge and Reset HEAD run in the Git tool window dialogs; while Git is stopped in another
+   * operation they would fail or make it worse, so the operation is shown instead (E24).
+   */
+  private async delegate(
+    command: GitContextMenuSyncCommand,
+    actionId: string,
+    root: string,
+  ): Promise<void> {
+    if (!this.requireActiveProject(root)) {
+      return;
+    }
+    if ((command === 'merge' || command === 'resetHead') && (await this.showOperation(root))) {
+      return;
+    }
+    void this.wb.actionCatalog.execute(actionId);
+  }
+
+  /** Opens the operation dialog when Git is stopped in a merge, rebase, ...; true if so. */
+  private async showOperation(root: string): Promise<boolean> {
+    const operation = await this.wb.gitBackend
+      .repoContextSummary(root)
+      .then((summary) => summary.operationInProgress ?? null)
+      .catch(() => null);
+    if (operation) {
+      this.syncRequest.set({ kind: 'operation', repoPath: root, operation });
+    }
+    return !!operation;
+  }
+
   /** A sync dialog finished: toast with Git's output, then status and menu facts. */
   async onSyncCompleted(request: GitSyncDialogRequest | null, ev: GitSyncCompletedEvent) {
     this.wb.toastService.show(this.i18n.t(TOAST_KEYS[ev.kind], { target: ev.target }), {
@@ -196,7 +218,7 @@ export class GitSyncActionOps {
   /** `Update Project`: `git pull --rebase` without a dialog, with the working-copy protection. */
   async updateProject(root: string): Promise<void> {
     const pull = this.wb.gitBackend.pull?.bind(this.wb.gitBackend);
-    if (!root || !pull) {
+    if (!root || !pull || (await this.showOperation(root))) {
       return;
     }
     try {
@@ -208,12 +230,15 @@ export class GitSyncActionOps {
         severity: 'success',
       });
     } catch (err: unknown) {
-      const conflicts = (await this.wb.gitBackend.getStatus(root).catch(() => null))?.hasConflicts;
+      // A rebase stopped part way (conflict, signature, foreign lock) is shown with Abort.
+      const stopped = await this.showOperation(root);
+      const conflicts =
+        stopped || (await this.wb.gitBackend.getStatus(root).catch(() => null))?.hasConflicts;
       this.wb.toastService.show(
         this.i18n.t(conflicts ? 'git.toast.updateConflicts' : 'git.toast.updateFailed'),
         { detail: errorText(err), severity: 'error' },
       );
-      if (conflicts) {
+      if (conflicts && !stopped) {
         this.wb.git.openGitSection('commit');
       }
     }

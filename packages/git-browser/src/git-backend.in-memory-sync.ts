@@ -141,6 +141,7 @@ export function fakeContextSummary(
     remoteCount: remotes.length,
     hostingProvider: /github/i.test(url) ? 'gitHub' : /gitlab/i.test(url) ? 'gitLab' : null,
     hasLocalChanges,
+    operationInProgress: null,
   };
 }
 

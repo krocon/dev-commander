@@ -1,5 +1,6 @@
 import { Component, inject } from '@angular/core';
 import {
+  GitOperationDialogComponent,
   GitPullDialogComponent,
   GitPushDialogComponent,
   GitRebaseDialogComponent,
@@ -19,6 +20,7 @@ import { WorkbenchGitWorkingCopy } from './services/workbench-git-working-copy';
 @Component({
   selector: 'dc-workbench-git-sync-dialogs',
   imports: [
+    GitOperationDialogComponent,
     GitPullDialogComponent,
     GitPushDialogComponent,
     GitRebaseDialogComponent,
@@ -33,7 +35,9 @@ import { WorkbenchGitWorkingCopy } from './services/workbench-git-working-copy';
           <dc-git-push-dialog
             [open]="true"
             [repoPath]="request.repoPath"
+            [workingCopy]="workingCopy"
             (pushed)="wb.gitActions.onSyncCompleted($event)"
+            (resolveConflictsRequested)="resolveConflicts()"
             (manageRemotesRequested)="runAction('git.manageRemotes')"
             (closed)="close()"
           />
@@ -66,6 +70,18 @@ import { WorkbenchGitWorkingCopy } from './services/workbench-git-working-copy';
             [repoPath]="request.repoPath"
             [workingCopy]="workingCopy"
             (stashed)="wb.gitActions.onSyncCompleted($event)"
+            (resolveConflictsRequested)="resolveConflicts()"
+            (closed)="close()"
+          />
+        }
+        @case ('operation') {
+          <dc-git-operation-dialog
+            [open]="true"
+            [repoPath]="request.repoPath"
+            [kind]="request.operation ?? 'merge'"
+            [workingCopy]="workingCopy"
+            (aborted)="close()"
+            (resolveConflictsRequested)="resolveConflicts()"
             (closed)="close()"
           />
         }

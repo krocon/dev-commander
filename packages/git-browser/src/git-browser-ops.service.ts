@@ -391,10 +391,11 @@ export class GitBrowserOpsService {
     }
   }
 
-  async pullChanges(rebase: boolean): Promise<void> {
+  /** `null`: no explicit strategy, Git follows the user's `pull.rebase` (toolbar `Pull`). */
+  async pullChanges(rebase: boolean | null): Promise<void> {
     if (!this.backend.pull) return;
     try {
-      const out = await this.backend.pull(this.gb.repoPath(), { rebase });
+      const out = await this.backend.pull(this.gb.repoPath(), rebase === null ? {} : { rebase });
       await this.gb.refreshAll();
       this.gb.notify(out || (rebase ? 'Pulled with rebase.' : 'Pulled upstream changes.'), false);
     } catch (err) {

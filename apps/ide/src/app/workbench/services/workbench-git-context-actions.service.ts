@@ -3,7 +3,11 @@ import type {
   GitRollbackScopeKind,
   GitSyncCompletedEvent,
 } from '@dev-commander/git-browser';
-import type { GitFileDiffPair, WorkingTreeFile } from '@dev-commander/git-browser/backend';
+import type {
+  GitFileDiffPair,
+  GitOperationKind,
+  WorkingTreeFile,
+} from '@dev-commander/git-browser/backend';
 import { ProjectExplorerActionEvent } from '@dev-commander/ide-workbench/tokens';
 import { EditorGitContext, EditorTabActionEvent } from '@dev-commander/super-editor/core';
 import {
@@ -57,8 +61,11 @@ export type GitCompareRequest =
 
 /** The open Push, Pull, Rebase, Stash or Unstash dialog (`null` while none is open). */
 export interface GitSyncDialogRequest {
-  readonly kind: 'push' | 'pull' | 'rebase' | 'stash' | 'unstash';
+  /** `operation`: Git is stopped in a merge/rebase/...; shown instead of the requested action. */
+  readonly kind: 'push' | 'pull' | 'rebase' | 'stash' | 'unstash' | 'operation';
   readonly repoPath: string;
+  /** For `operation`: what Git stopped in. */
+  readonly operation?: GitOperationKind;
 }
 
 /** What a Git compare dialog reported: a picked revision/ref or a file of the directory diff. */

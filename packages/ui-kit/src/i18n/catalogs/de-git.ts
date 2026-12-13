@@ -89,7 +89,6 @@ export const DE_GIT_CATALOG: I18nCatalog = {
   'git.rebase.openInteractive': 'Interaktiven Rebase öffnen...',
   'git.rebase.conflicts': 'Der Rebase wurde mit Konflikten angehalten.',
   'git.rebase.abort': 'Rebase abbrechen',
-  'git.rebase.aborted': 'Der Rebase wurde abgebrochen; der Branch steht wieder wie vorher.',
   'git.rebase.confirm': 'Rebase',
   'git.rebase.running': 'Rebase läuft...',
 
@@ -142,4 +141,16 @@ export const DE_GIT_CATALOG: I18nCatalog = {
   'git.toast.stashEmpty': 'Der Stash ist leer',
   'git.toast.revisionTabTarget':
     'Der aktive Tab ist eine schreibgeschützte Revision, keine Datei des Projekts. Die Datei in der Projektansicht wählen oder öffnen.',
+  'git.operation.title': 'Git-Vorgang läuft',
+  'git.operation.merge':
+    'Ein Merge läuft und wartet auf dich (Konflikte oder ein Commit, der nicht erstellt werden konnte).',
+  'git.operation.rebase':
+    'Ein Rebase läuft und wartet auf dich (Konflikte oder ein Schritt, der nicht abgeschlossen werden konnte).',
+  'git.operation.cherryPick': 'Ein Cherry-Pick läuft und wartet auf dich.',
+  'git.operation.revert': 'Ein Revert läuft und wartet auf dich.',
+  'git.operation.bisect': 'Eine Bisect-Sitzung läuft.',
+  'git.operation.abort': 'Abbrechen',
+  'git.operation.aborted': 'Der Vorgang wurde abgebrochen; das Repository steht wieder wie vorher.',
+  'git.pull.autostashConflict':
+    'Aktualisiert, aber deine lokalen Änderungen ergaben beim Zurückholen Konflikte. Sie bleiben im Stash; Konflikte lösen oder den Stash später anwenden.',
 };

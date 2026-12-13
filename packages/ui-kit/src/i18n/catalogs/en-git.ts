@@ -86,7 +86,6 @@ export const EN_GIT_CATALOG: I18nCatalog = {
   'git.rebase.openInteractive': 'Open Interactive Rebase...',
   'git.rebase.conflicts': 'The rebase stopped with conflicts.',
   'git.rebase.abort': 'Abort Rebase',
-  'git.rebase.aborted': 'The rebase was aborted; the branch is back where it was.',
   'git.rebase.confirm': 'Rebase',
   'git.rebase.running': 'Rebasing...',
 
@@ -137,4 +136,16 @@ export const EN_GIT_CATALOG: I18nCatalog = {
   'git.toast.stashEmpty': 'The stash is empty',
   'git.toast.revisionTabTarget':
     'The active tab is a read-only revision, not a file of the project. Select the file in the Project view or open it.',
+  'git.operation.title': 'Git Operation in Progress',
+  'git.operation.merge':
+    'A merge is in progress and waits for you (conflicts or a commit that could not be created).',
+  'git.operation.rebase':
+    'A rebase is in progress and waits for you (conflicts or a step that could not be completed).',
+  'git.operation.cherryPick': 'A cherry-pick is in progress and waits for you.',
+  'git.operation.revert': 'A revert is in progress and waits for you.',
+  'git.operation.bisect': 'A bisect session is in progress.',
+  'git.operation.abort': 'Abort',
+  'git.operation.aborted': 'The operation was aborted; the repository is back where it was.',
+  'git.pull.autostashConflict':
+    'Updated, but your local changes conflicted when they were put back. They are kept in the stash; resolve the conflicts or apply the stash later.',
 };
