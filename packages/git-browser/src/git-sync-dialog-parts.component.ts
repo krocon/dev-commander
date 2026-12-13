@@ -1,7 +1,7 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { DcIconComponent, I18nService, ModalDialogComponent } from '@dev-commander/ui-kit';
 import { GIT_BACKEND_API, GitOperationKind } from './git-backend.api';
-import { GitWorkingCopyHost, errorText, runOnWorkingCopy } from './git-sync-dialogs.models';
+import { GitWorkingCopyHost, errorText, runWithoutSaving } from './git-sync-dialogs.models';
 
 /** Catalog keys per stopped operation (literal for the i18n check). */
 const OPERATION_KEYS: Readonly<Record<GitOperationKind, string>> = {
@@ -113,13 +113,38 @@ export class GitConflictNoteComponent {
       @if (error(); as text) {
         <span class="dc-gsd-error-text" data-testid="git-operation-error">{{ text }}</span>
       }
+      @if (confirming()) {
+        <div class="dc-gsd-note" data-testid="git-operation-confirm" role="alertdialog">
+          <span>{{ i18n.t('git.operation.abortConfirm') }}</span>
+          <div class="dc-gsd-actions">
+            <button
+              type="button"
+              class="dc-gsd-btn dc-gsd-btn-danger"
+              data-testid="git-operation-abort-yes"
+              [disabled]="busy()"
+              (click)="abort()"
+            >
+              {{ i18n.t('git.operation.abort') }}
+            </button>
+            <button
+              type="button"
+              class="dc-gsd-btn"
+              data-testid="git-operation-abort-no"
+              [disabled]="busy()"
+              (click)="confirming.set(false)"
+            >
+              {{ i18n.t('common.cancel') }}
+            </button>
+          </div>
+        </div>
+      }
       <div class="dc-gsd-actions">
         <button
           type="button"
           class="dc-gsd-btn dc-gsd-btn-danger"
           data-testid="git-operation-abort"
-          [disabled]="busy()"
-          (click)="abort()"
+          [disabled]="busy() || confirming()"
+          (click)="confirming.set(true)"
         >
           {{ i18n.t('git.operation.abort') }}
         </button>
@@ -149,16 +174,24 @@ export class GitOperationNoteComponent {
 
   readonly busy = signal(false);
   readonly error = signal<string | null>(null);
+  /** `Abort` asks first: it discards what happened since Git stopped. */
+  readonly confirming = signal(false);
   readonly message = computed(() => this.i18n.t(OPERATION_KEYS[this.kind()]));
 
+  /**
+   * Aborts after the confirmation. Unsaved editor buffers are NOT saved first: `--abort` resets
+   * the working tree and would throw a just saved change away. They stay unsaved; the reload
+   * afterwards asks before it touches a buffer with unsaved edits (File Changed on Disk).
+   */
   async abort(): Promise<void> {
     const repoPath = this.repoPath();
     this.busy.set(true);
     this.error.set(null);
     try {
-      await runOnWorkingCopy(this.workingCopy(), repoPath, () =>
+      await runWithoutSaving(this.workingCopy(), repoPath, () =>
         this.backend.abortOperation(repoPath),
       );
+      this.confirming.set(false);
       this.aborted.emit();
     } catch (err: unknown) {
       this.error.set(errorText(err));

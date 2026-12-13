@@ -277,15 +277,36 @@ Erweitert um die neuen Eintraege an der verlangten Stelle (keine Assertion entfe
 
 - **G1** Der Test `background_status_does_not_write_the_index_while_plain_git_status_would` belegt jetzt etwas: bei stat-veraltetem Index laesst `GitRepo::status()` die Indexdatei unveraendert, ein normales `git status` schreibt sie (Kontrolle im selben Test). Fuer `git diff` (Gutter-Hunks) gilt das nicht; dort wirkt die Serialisierung aus W1.
 - **G2** `git.add`, `git.showDiff`, `git.compareWithRevision`, `git.compareWithBranchOrTag`, `git.showCurrentRevision` melden bei aktivem Revisions-Tab wie Rollback und die Hosting-Links "The active tab is a read-only revision ..." (gleicher Helfer `revisionTabIsTarget`); Vitest mit allen acht Actions.
-- **G3** Bestandsaufrufer ohne Strategiewahl: Git-Browser-Toolbar `Pull` sendet keine Strategie (`pullChanges(null)`), der Adapter `rebase: null`, IDE/Standalone/`dc-server` rufen `pull_choice(None)` -> `pull_with_user_strategy`: `pull.rebase` true/merges/interactive -> Rebase, sonst Merge (Gits Verhalten vor der Pflicht zur Strategie; bei Divergenz ohne Config also ein Merge statt einer Verweigerung). Die VCS-Popup-Eintraege `Pull (Merge)` / `Pull (--rebase)` und der Dialog bleiben explizit. Test `pull_without_a_choice_follows_the_user_pull_rebase_setting`.
+- **G3** Bestandsaufrufer ohne Strategiewahl: siehe 7.2 (W-1). Die Fassung aus Runde 2 (eigene Auswertung von `pull.rebase`) war unvollstaendig und ist ersetzt.
 - **G4** Altdialoge Merge/Reset/Tag/Remotes (`git-modals.component.ts`): weiter fest englisch, nicht mitgezogen (Umfang); Merge und Reset HEAD starten bei angehaltener Operation nicht mehr (W2).
 - **G5** Dialoge und Sync-Toasts zeigen Gits eigene Meldung ohne den Praefix "Internal error:" (`errorText` nimmt die uebersetzte Meldung bei `messageKey`, sonst die Rohmeldung des Backends); `Abort Merge` siehe W2.
 
 ### 6.3 Checkliste 23-25
 
-23 erledigt (W1: kein Retry, Ursache serialisiert, Stoerung mitten in der Operation getestet). 24 erledigt (W2: alle Marker, alle Einstiege, Abort). 25 erledigt (W3: Update Project mit ungespeichertem Puffer am Binary wie vor 033 erfolgreich und ohne Verlust; Git-Browser-Toolbar-Pull folgt wieder `pull.rebase`).
+23 erledigt (W1: kein Retry, Ursache serialisiert, Stoerung mitten in der Operation getestet). 24 erledigt (W2: alle Marker, alle Einstiege, Abort). 25 erledigt fuer Update Project (W3: am Binary wie vor 033 erfolgreich und ohne Verlust); der Toolbar-Pull wurde erst mit 7.2 (W-1) wirklich gleichwertig.
 
 ### 6.4 Bekannte Grenzen nach Runde 2
 
 - Die Serialisierung deckt die Hintergrund-Abfragen der IDE ab, nicht die eigenen Abfragen des Git-Browser-Panels und keine fremden Prozesse; deren Kollision fuehrt zu Gits Fehlermeldung bzw. zur Anzeige des angehaltenen Zustands mit Abort, nie zu einer Wiederholung.
 - Mit `commit.gpgsign=true` scheitert jeder Merge-Commit der IDE, weil die Haertung `gpg.program=false` setzt (Altbestand); der Zustand wird jetzt ehrlich angezeigt und laesst sich abbrechen.
+
+
+---
+
+## 7. Nachtrag: Abnahme Runde 3 und Abschlusskorrektur
+
+Die dritte Abnahme (HEAD `9fbc67f`) war nicht sauber; 033 wird als "Teilweise" geschlossen. Behoben wurden nur die drei folgenden Punkte.
+
+### 7.1 K-1 Abort ohne Vorab-Speichern, mit Bestaetigung
+
+- **Ursache:** `GitOperationNoteComponent.abort()` lief ueber `runOnWorkingCopy`, das ungespeicherte Puffer vorher speichert; `git rebase --abort` setzte die Arbeitskopie danach hart zurueck, der gespeicherte Text war verloren.
+- **Behebung:** Neuer Helfer `runWithoutSaving` (`git-sync-dialogs.models.ts`): exklusiv (Serialisierung) und danach `afterWorkingTreeChange`, aber kein `saveUnsaved`. Ungespeicherte Puffer bleiben dirty mit ihrem Text; der Reload fragt bei abweichender Platte ueber `File Changed on Disk`. `Abort` fragt jetzt in jedem Einstieg (Operation-Dialog und die Notizen in Pull/Rebase/Push/Stash/Unstash, alle ueber dieselbe Komponente) mit dem Hinweis, dass alles seit dem Anhalten verworfen wird, auch gespeicherte Aenderungen in den Dateien des Vorgangs (`git.operation.abortConfirm`, EN/DE). `Resolve Conflicts...` navigiert nur und speichert nichts; ein `Continue` gibt es nicht.
+- **Tests:** Vitest "shows the stopped rebase, still reloads the editors and aborts it" (Abbrechen der Bestaetigung ruft `abortOperation` nicht; Abort ohne `save` im Ablauf), "aborts a stopped operation without saving unsaved buffers, which keep their text" (echte IDE, kein `saveBufferById`, Puffer dirty mit Text); Desktop `git-context-menu.spec.ts` Schritt 3d: angehaltener Merge, ungespeicherte Aenderung in der unbeteiligten `src/app.ts`, `git.updateProject` -> Operation-Dialog -> Abort mit Bestaetigung -> `MERGE_HEAD` weg, Datei auf Platte unveraendert, Puffer dirty mit Text.
+
+### 7.2 W-1 Pull ohne Strategiewahl wie vor 033
+
+`GitRepo::pull_with_user_strategy` (`branches_remotes.rs`): Ist `pull.rebase`, `pull.ff` oder `branch.<name>.rebase` gesetzt (beliebiger Wert), laeuft ein schlichtes `git pull [<remote> <branch>]` ohne eigene Flags; Git wertet die Konfiguration selbst aus (Booleans wie `yes`/`1`, `merges`, `pull.ff=only` mit Verweigerung bei Divergenz). Nur ohne jede Konfiguration kommt `--no-rebase --no-edit` dazu (Gits Verhalten vor der Pflicht zur Strategie, statt der Verweigerung). Kein `--autostash` auf diesem Pfad, weil es das Verhalten von `git pull` vor 033 bei schmutziger Arbeitskopie aendern wuerde. Test `pull_without_a_choice_does_what_plain_git_pull_does_for_every_configuration`: `pull.rebase` true/yes/1/false/merges, `branch.main.rebase=true`, `pull.ff=only` (auch mit `pull.rebase=false`) jeweils gegen das Ergebnis eines schlichten `git pull` in einem parallelen Fixture (gleiche Elternzahl bzw. beide verweigern); ohne Konfiguration verweigert `git pull`, der Toolbar-Pfad merged (gewollte, dokumentierte Abweichung).
+
+### 7.3 G-1 Rebase mit Autostash-Konflikt
+
+`GitRepo::rebase` liefert bei abgeschlossenem Rebase und konfliktbehaftetem Zurueckholen des Autostash einen Fehler mit `git.rebase.autostashConflict` ("Rebased, but your local changes conflicted when they were put back. They are kept in the stash ...") statt `has_conflicts`; der Rebase-Dialog zeigt diese Meldung statt "The rebase stopped with conflicts". Tests: `a_rebase_whose_autostash_conflicts_is_reported_as_such_and_not_as_a_stopped_rebase`, Vitest "reports a completed rebase whose autostash conflicted honestly".

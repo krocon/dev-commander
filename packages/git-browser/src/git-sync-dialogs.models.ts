@@ -93,3 +93,23 @@ export async function runOnWorkingCopy<T>(
     }
   }
 }
+
+/**
+ * Like [`runOnWorkingCopy`] but without saving unsaved editor buffers first: for operations
+ * that reset the working tree (`--abort`), where saving would hand the change to the reset.
+ * Still exclusive and still followed by the editor reload.
+ */
+export async function runWithoutSaving<T>(
+  host: GitWorkingCopyHost | null,
+  repoPath: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  if (!host) {
+    return operation();
+  }
+  try {
+    return await host.exclusive(repoPath, operation);
+  } finally {
+    await host.afterWorkingTreeChange(repoPath).catch(() => undefined);
+  }
+}

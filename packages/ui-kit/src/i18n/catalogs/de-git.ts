@@ -153,4 +153,8 @@ export const DE_GIT_CATALOG: I18nCatalog = {
   'git.operation.aborted': 'Der Vorgang wurde abgebrochen; das Repository steht wieder wie vorher.',
   'git.pull.autostashConflict':
     'Aktualisiert, aber deine lokalen Änderungen ergaben beim Zurückholen Konflikte. Sie bleiben im Stash; Konflikte lösen oder den Stash später anwenden.',
+  'git.operation.abortConfirm':
+    'Wirklich abbrechen? Alles seit dem Anhalten wird verworfen, auch Änderungen, die du in den Dateien dieses Vorgangs gemacht und gespeichert hast. Ungespeicherte Änderungen im Editor werden nicht gespeichert und bleiben im Editor.',
+  'git.rebase.autostashConflict':
+    'Rebase abgeschlossen, aber deine lokalen Änderungen ergaben beim Zurückholen Konflikte. Sie bleiben im Stash; Konflikte lösen oder den Stash später anwenden.',
 };

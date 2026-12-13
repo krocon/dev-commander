@@ -436,6 +436,12 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
       await app.evalAsync(
         `document.querySelector('dc-git-pull-dialog [data-testid="git-operation-abort"]').click();`,
       );
+      // Abort asks first.
+      await app.waitFor(
+        `const yes = document.querySelector('dc-git-pull-dialog [data-testid="git-operation-abort-yes"]'); if (!yes) return false; yes.click(); return true;`,
+        {},
+        10_000,
+      );
       await expect
         .poll(() => fs.existsSync(path.join(fixture.rootDir, '.git', 'MERGE_HEAD')), {
           timeout: 15_000,
@@ -526,6 +532,48 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
         {},
         15_000,
       );
+      // A merge that Git stopped in (started outside the IDE) blocks Update Project; Abort
+      // (with confirmation) must not save and discard the unsaved change of src/app.ts.
+      fixture.git(['checkout', '-q', '-b', 'side']);
+      fixture.writeFile('SIDE.md', 'side\n');
+      fixture.git(['add', 'SIDE.md']);
+      fixture.git(['commit', '-q', '-m', 'side']);
+      fixture.git(['checkout', '-q', 'main']);
+      fixture.git(['merge', '--no-ff', '--no-commit', 'side']);
+      const appOnDisk = fixture.readFile('src/app.ts');
+      await app.evalAsync(
+        `await window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'dc://menu-action', payload: 'git.updateProject' });`,
+      );
+      await app.waitFor(
+        `return (document.querySelector('dc-git-operation-dialog [data-testid="git-operation-note"]')?.textContent || '').includes('A merge is in progress');`,
+        {},
+        15_000,
+      );
+      await app.evalAsync(
+        `document.querySelector('dc-git-operation-dialog [data-testid="git-operation-abort"]').click();`,
+      );
+      await app.waitFor(
+        `return (document.querySelector('dc-git-operation-dialog [data-testid="git-operation-confirm"]')?.textContent || '').includes('discarded');`,
+        {},
+        10_000,
+      );
+      await app.evalAsync(
+        `document.querySelector('dc-git-operation-dialog [data-testid="git-operation-abort-yes"]').click();`,
+      );
+      await expect
+        .poll(() => fs.existsSync(path.join(fixture.rootDir, '.git', 'MERGE_HEAD')), {
+          timeout: 15_000,
+        })
+        .toBe(false);
+      await app.waitFor(`return !document.querySelector('dc-git-operation-dialog');`, {}, 10_000);
+      expect(fixture.readFile('src/app.ts')).toBe(appOnDisk);
+      const keptBuffer = await app.evalAsync<{ dirty: boolean; text: string } | null>(
+        `${READ_BUFFERS} return bufferByPath('src/app.ts') || null;`,
+      );
+      expect(keptBuffer?.dirty).toBe(true);
+      expect(keptBuffer?.text).toContain('unsaved-before-update-033');
+      fixture.git(['branch', '-q', '-D', 'side']);
+
       await app.evalAsync(
         `await window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'dc://menu-action', payload: 'git.updateProject' });`,
       );

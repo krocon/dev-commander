@@ -195,24 +195,38 @@ impl GitRepo {
         }
     }
 
-    /// Pull without an explicit choice (Git browser toolbar, remote sessions): follows the
-    /// user's `pull.rebase` (`true`, `merges`, `interactive` = rebase), otherwise a merge, which
-    /// was Git's own default before it started to refuse divergent branches.
+    /// Pull without an explicit choice (Git browser toolbar, remote sessions): behaves like
+    /// `git pull` did before Prompt 033. When the user configured a strategy (`pull.rebase`,
+    /// `branch.<name>.rebase` or `pull.ff`, any value), a plain `git pull` lets Git apply it
+    /// exactly (booleans like `yes`/`1`, `pull.ff=only` refusing a divergence included). Only
+    /// without any configuration it passes `--no-rebase`, Git's own default before it started
+    /// to refuse divergent branches. No `--autostash` on this path: it would change what a
+    /// plain `git pull` does with a dirty working tree.
     pub fn pull_with_user_strategy(
         &self,
         remote: Option<&str>,
         branch: Option<&str>,
     ) -> DcResult<String> {
-        let out = self.run_git_raw(&["config", "--get", "pull.rebase"])?;
-        let value = String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .to_ascii_lowercase();
-        let rebase = out.success
-            && matches!(
-                value.as_str(),
-                "true" | "merges" | "interactive" | "i" | "m"
-            );
-        self.pull(remote, branch, rebase)
+        let is_set = |key: &str| -> DcResult<bool> {
+            Ok(self.run_git_raw(&["config", "--get", key])?.success)
+        };
+        let mut configured = is_set("pull.rebase")? || is_set("pull.ff")?;
+        if !configured && let Some(name) = self.current_branch()? {
+            configured = is_set(&format!("branch.{name}.rebase"))?;
+        }
+        let mut args = vec!["pull"];
+        if !configured {
+            args.extend(["--no-rebase", "--no-edit"]);
+        }
+        if let Some(r) = remote.map(str::trim).filter(|s| !s.is_empty()) {
+            validate_ref_arg(r)?;
+            args.push(r);
+            if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+                validate_ref_arg(b)?;
+                args.push(b);
+            }
+        }
+        self.run_git_combined(&args)
     }
 
     /// Fetches remote references (`--all` when `remote` is `None`, optionally `--prune`).
@@ -329,16 +343,13 @@ impl GitRepo {
         let trimmed = upstream.trim();
         validate_ref_arg(trimmed)?;
         // `--autostash`: the editor buffers saved before the rebase must not block it.
-        let mut result = self.run_conflict_aware_op(&["rebase", "--autostash", trimmed])?;
+        let result = self.run_conflict_aware_op(&["rebase", "--autostash", trimmed])?;
         if result.merged && autostash_conflicted(&result.output) {
-            result.has_conflicts = true;
-            result.conflicting_files = self
-                .status()?
-                .files
-                .into_iter()
-                .filter(|f| f.status == FileStatusKind::Conflicted)
-                .map(|f| f.path)
-                .collect();
+            // The rebase itself is complete; only putting the local changes back conflicted.
+            return Err(
+                DcError::with_path(DcErrorCode::InvalidInput, result.output, &self.root)
+                    .with_i18n("git.rebase.autostashConflict", Default::default()),
+            );
         }
         Ok(result)
     }

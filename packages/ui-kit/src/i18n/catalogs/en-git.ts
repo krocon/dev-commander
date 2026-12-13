@@ -148,4 +148,8 @@ export const EN_GIT_CATALOG: I18nCatalog = {
   'git.operation.aborted': 'The operation was aborted; the repository is back where it was.',
   'git.pull.autostashConflict':
     'Updated, but your local changes conflicted when they were put back. They are kept in the stash; resolve the conflicts or apply the stash later.',
+  'git.operation.abortConfirm':
+    'Abort it? Everything that happened since Git stopped is discarded, including changes you made and saved in the files of this operation. Unsaved editor changes are not saved and stay in the editor.',
+  'git.rebase.autostashConflict':
+    'Rebased, but your local changes conflicted when they were put back. They are kept in the stash; resolve the conflicts or apply the stash later.',
 };

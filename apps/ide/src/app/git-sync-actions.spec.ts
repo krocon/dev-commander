@@ -20,6 +20,7 @@ import { ActionCatalogService, I18nService } from '@dev-commander/ui-kit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
+import { runWithoutSaving } from '@dev-commander/git-browser';
 import { pullRequestUrl } from './workbench/services/workbench-git-sync-actions.ops';
 import { WorkbenchGitWorkingCopy } from './workbench/services/workbench-git-working-copy';
 
@@ -565,6 +566,28 @@ describe('Prompt 033 - IDE Git sync, stash and hosting actions', () => {
     expect(ide.app.wb.runtime.recentSelfSaves.has(readme.replace(/\\/g, '/'))).toBe(false);
     expect(sync).toHaveBeenCalledWith();
     expect(ide.git.repoContextSummary).toHaveBeenCalledWith(ide.root);
+  });
+
+  it('aborts a stopped operation without saving unsaved buffers, which keep their text', async () => {
+    const ide = await bootIde();
+    const editor = ide.app.wb.editorRef();
+    if (!editor) {
+      throw new Error('editor missing');
+    }
+    const appTs = `${ide.root}/README.md`;
+    await editor.openFileAt(appTs, 1, 1, 'on disk\n');
+    await editor.replaceActiveBufferContent('/* UNSAVED_ABORT */\n');
+    await ide.settle();
+    const save = vi.spyOn(editor, 'saveBufferById');
+    const copy = new WorkbenchGitWorkingCopy(ide.app.wb, TestBed.inject(I18nService));
+    vi.spyOn(ide.app.wb.projFiles, 'readDiskContentForWatch').mockResolvedValue('on disk\n');
+    const abort = vi.fn(async () => 'rebase' as const);
+    await runWithoutSaving(copy, ide.root, abort);
+    expect(abort).toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    const buffer = editor.buffers().find((b) => b.path === appTs);
+    expect(buffer?.dirty).toBe(true);
+    expect(await editor.getBufferText(buffer?.id ?? '')).toBe('/* UNSAVED_ABORT */\n');
   });
 
   it('runs Update Project with the working-copy protection and reports conflicts', async () => {

@@ -828,26 +828,102 @@ fn a_conflicting_autostash_is_reported_and_the_changes_stay_in_the_stash() {
     );
 }
 
+/// Outcome of a pull in a fresh diverged fixture: `Ok(parent count of HEAD)` or the error.
+fn pull_outcome(
+    config: &[(&str, &str)],
+    run: impl Fn(&Path, &GitRepo) -> Result<(), String>,
+) -> Result<usize, String> {
+    let (_tmp, work, repo) = diverged(config);
+    run(&work, &repo)?;
+    Ok(git_in(&work, &["log", "-1", "--format=%P"])
+        .split_whitespace()
+        .count())
+}
+
+fn plain_git_pull(dir: &Path) -> Result<(), String> {
+    let out = Command::new("git")
+        .args(["-c", "commit.gpgsign=false", "pull", "origin", "main"])
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_MERGE_AUTOEDIT", "no")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+}
+
 #[test]
-fn pull_without_a_choice_follows_the_user_pull_rebase_setting() {
-    let (_tmp, work, repo) = diverged(&[("pull.rebase", "true")]);
-    repo.pull_with_user_strategy(Some("origin"), Some("main"))
-        .expect("rebase pull");
+fn pull_without_a_choice_does_what_plain_git_pull_does_for_every_configuration() {
+    let configs: [&[(&str, &str)]; 8] = [
+        &[("pull.rebase", "true")],
+        &[("pull.rebase", "yes")],
+        &[("pull.rebase", "1")],
+        &[("pull.rebase", "false")],
+        &[("pull.rebase", "merges")],
+        &[("branch.main.rebase", "true")],
+        &[("pull.ff", "only")],
+        &[("pull.rebase", "false"), ("pull.ff", "only")],
+    ];
+    for config in configs {
+        let ours = pull_outcome(config, |_, repo| {
+            repo.pull_with_user_strategy(Some("origin"), Some("main"))
+                .map(|_| ())
+                .map_err(|e| e.message)
+        });
+        let plain = pull_outcome(config, |dir, _| plain_git_pull(dir));
+        match (&ours, &plain) {
+            (Ok(a), Ok(b)) => assert_eq!(a, b, "{config:?}: parents differ"),
+            (Err(a), Err(_)) => assert!(!a.is_empty(), "{config:?}: honest refusal"),
+            _ => panic!("{config:?}: ours {ours:?} vs plain git pull {plain:?}"),
+        }
+    }
+    // Rebase configurations rebase, `pull.ff=only` refuses the divergence.
     assert_eq!(
-        git_in(&work, &["log", "-1", "--format=%P"])
-            .split_whitespace()
-            .count(),
-        1
+        pull_outcome(&[("pull.rebase", "yes")], |_, r| r
+            .pull_with_user_strategy(Some("origin"), Some("main"))
+            .map(|_| ())
+            .map_err(|e| e.message)),
+        Ok(1)
     );
-    let (_tmp, work, repo) = diverged(&[]);
-    repo.pull_with_user_strategy(Some("origin"), Some("main"))
-        .expect("merge pull");
+    assert!(
+        pull_outcome(&[("pull.ff", "only")], |_, r| r
+            .pull_with_user_strategy(Some("origin"), Some("main"))
+            .map(|_| ())
+            .map_err(|e| e.message))
+        .is_err()
+    );
+    // Nothing configured: Git refuses, the toolbar path merges (Git's default before 2.27).
+    assert!(pull_outcome(&[], |dir, _| plain_git_pull(dir)).is_err());
     assert_eq!(
-        git_in(&work, &["log", "-1", "--format=%P"])
-            .split_whitespace()
-            .count(),
-        2
+        pull_outcome(&[], |_, r| r
+            .pull_with_user_strategy(Some("origin"), Some("main"))
+            .map(|_| ())
+            .map_err(|e| e.message)),
+        Ok(2)
     );
+}
+
+#[test]
+fn a_rebase_whose_autostash_conflicts_is_reported_as_such_and_not_as_a_stopped_rebase() {
+    let (tmp, work, repo) = diverged(&[]);
+    let other = tmp.path().join("other");
+    commit(&other, "README.md", "remote readme\n", "remote readme");
+    git_in(&other, &["push", "-q", "origin", "HEAD:main"]);
+    git_in(&work, &["fetch", "-q", "origin"]);
+    write(&work, "README.md", "local readme\n");
+    let err = repo
+        .rebase("refs/remotes/origin/main")
+        .expect_err("autostash conflict");
+    assert_eq!(
+        err.message_key.as_deref(),
+        Some("git.rebase.autostashConflict")
+    );
+    // The rebase is complete; the local changes wait in the stash.
+    assert_eq!(repo.operation_in_progress().expect("state"), None);
+    assert_eq!(repo.stash_list().expect("list").len(), 1);
 }
 
 #[test]

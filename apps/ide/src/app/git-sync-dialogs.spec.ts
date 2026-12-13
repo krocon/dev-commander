@@ -379,13 +379,25 @@ describe('Prompt 033 - GitPullDialogComponent', () => {
     expect((el(fixture, 'git-pull-confirm') as HTMLButtonElement).disabled).toBe(true);
     el(fixture, 'git-operation-resolve').click();
     expect(resolveCount()).toBe(1);
+    // Abort asks first; cancelling the question aborts nothing.
     el(fixture, 'git-operation-abort').click();
+    await settle(fixture);
+    expect(el(fixture, 'git-operation-confirm').textContent).toContain('Everything that happened');
+    el(fixture, 'git-operation-abort-no').click();
+    await settle(fixture);
+    expect(maybe(fixture, 'git-operation-confirm')).toBeNull();
+    expect(backend.abortOperation).not.toHaveBeenCalled();
+    el(fixture, 'git-operation-abort').click();
+    await settle(fixture);
+    el(fixture, 'git-operation-abort-yes').click();
     await settle(fixture);
     expect(backend.abortOperation).toHaveBeenCalledWith('/repo');
     expect(maybe(fixture, 'git-operation-note')).toBeNull();
     expect((fixture.nativeElement as HTMLElement).textContent).toContain(
       'The operation was aborted',
     );
+    // The abort does not save unsaved buffers (the reset would discard them), but stays
+    // exclusive and reloads the editors afterwards.
     expect(log).toEqual([
       'lock',
       'save',
@@ -393,7 +405,6 @@ describe('Prompt 033 - GitPullDialogComponent', () => {
       'unlock',
       'sync',
       'lock',
-      'save',
       'abort',
       'unlock',
       'sync',
@@ -531,6 +542,25 @@ describe('Prompt 033 - GitRebaseDialogComponent', () => {
     expect(interactive()).toBe(1);
   });
 
+  it('reports a completed rebase whose autostash conflicted honestly', async () => {
+    const { fixture } = await open(async () => {
+      throw Object.assign(
+        new Error(
+          'Rebased, but your local changes conflicted when they were put back. They are kept in the stash; resolve the conflicts or apply the stash later.',
+        ),
+        { messageKey: 'git.rebase.autostashConflict' },
+      );
+    });
+    el(fixture, 'git-rebase-confirm').click();
+    await settle(fixture);
+    expect(el(fixture, 'git-rebase-error').textContent).toContain('kept in the stash');
+    expect(maybe(fixture, 'git-sync-conflict')).toBeNull();
+    expect(maybe(fixture, 'git-operation-note')).toBeNull();
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain(
+      'rebase stopped with conflicts',
+    );
+  });
+
   it('shows a rebase stopped part way without conflict entries and aborts it', async () => {
     let stopped: 'rebase' | null = null;
     const { fixture, backend } = await open(async () => {
@@ -557,6 +587,8 @@ describe('Prompt 033 - GitRebaseDialogComponent', () => {
     expect(note.textContent).toContain('index.lock');
     expect((el(fixture, 'git-rebase-confirm') as HTMLButtonElement).disabled).toBe(true);
     el(fixture, 'git-operation-abort').click();
+    await settle(fixture);
+    el(fixture, 'git-operation-abort-yes').click();
     await settle(fixture);
     expect(maybe(fixture, 'git-operation-note')).toBeNull();
     expect((el(fixture, 'git-rebase-confirm') as HTMLButtonElement).disabled).toBe(false);
