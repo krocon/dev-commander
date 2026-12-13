@@ -84,6 +84,13 @@ const FAILURE_KINDS: readonly CloneFailureKind[] = [
   'other',
 ];
 
+/** Why a folder was left behind (`params.leftoverReason` from Rust). */
+const LEFTOVER_KEYS: Record<string, string> = {
+  changed: 'clone.leftover.changed',
+  foreign: 'clone.leftover.foreign',
+  failed: 'clone.leftover.failed',
+};
+
 export interface CloneErrorInfo {
   /** Failure class when the backend reported one (`errors.clone.<kind>`). */
   readonly kind: CloneFailureKind | null;
@@ -91,6 +98,8 @@ export interface CloneErrorInfo {
   readonly messageKey: string | null;
   /** Git's message (redacted by the backend) or the plain error text. */
   readonly detail: string;
+  /** Folder the cleanup left behind instead of deleting it, and why (i18n key). */
+  readonly leftover: { readonly path: string; readonly key: string } | null;
 }
 
 /** Reads kind, key and detail from a backend error (structured IPC error or plain `Error`). */
@@ -113,7 +122,15 @@ export function cloneErrorInfo(err: unknown): CloneErrorInfo {
   const plain = typeof rec.message === 'string' ? rec.message : String(err);
   const suffix = key?.startsWith('errors.clone.') ? key.slice('errors.clone.'.length) : null;
   const kind = FAILURE_KINDS.find((k) => k === suffix) ?? null;
-  return { kind, messageKey: key, detail: fromParams ?? fromCause ?? plain };
+  const leftoverPath = typeof params?.['leftover'] === 'string' ? params['leftover'] : null;
+  const leftover = leftoverPath
+    ? {
+        path: leftoverPath,
+        key: LEFTOVER_KEYS[String(params?.['leftoverReason'])] ?? LEFTOVER_KEYS['failed'],
+      }
+    : null;
+  const detail = fromParams ?? fromCause ?? plain;
+  return { kind, messageKey: key, detail, leftover };
 }
 
 let cloneSeq = 0;

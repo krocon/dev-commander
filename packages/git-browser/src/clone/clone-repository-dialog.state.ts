@@ -177,7 +177,14 @@ export class CloneRepositoryDialogState {
   /** Native folder dialog; the picked folder becomes the base and derivation resumes. */
   async pickDirectory(): Promise<void> {
     const start = this.autoDerive() ? this.baseDirectory() : this.destination();
-    const picked = await this.backend.pickCloneDirectory(start || null);
+    let picked: string | null;
+    try {
+      picked = await this.backend.pickCloneDirectory(start || null);
+    } catch (err) {
+      // e.g. a filesystem root, which is never released for cloning.
+      this.error.set(cloneErrorInfo(err));
+      return;
+    }
     if (!picked) {
       return;
     }
@@ -316,7 +323,13 @@ export class CloneRepositoryDialogState {
       const info = cloneErrorInfo(err);
       this.phase.set('editing');
       this.progress.set(null);
-      if (info.kind === 'cancelled') {
+      if (info.kind === 'cancelled' && info.leftover) {
+        this.notice.set({
+          key: info.leftover.key,
+          params: { path: info.leftover.path },
+          severity: 'warning',
+        });
+      } else if (info.kind === 'cancelled') {
         this.notice.set({ key: 'clone.cancelled', severity: 'info' });
       } else {
         this.error.set(info);

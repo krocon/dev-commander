@@ -42,6 +42,11 @@ export const DE_CLONE_CATALOG: I18nCatalog = {
   'clone.clone': 'Klonen',
   'clone.cancelClone': 'Klonen abbrechen',
   'clone.cancelling': 'Breche ab...',
+  'clone.leftover.changed':
+    'Das Klonen wurde beendet. {path} hat sich währenddessen geändert (z. B. durch einen Link ersetzt) und wurde nicht angefasst.',
+  'clone.leftover.foreign':
+    'Das Klonen wurde beendet. {path} wurde behalten, weil der Ordner Dateien enthält, die nicht aus diesem Klon stammen.',
+  'clone.leftover.failed': 'Das Klonen wurde beendet, aber {path} konnte nicht aufgeräumt werden.',
   'clone.cancelled': 'Das Klonen wurde abgebrochen. Es ist nichts zurückgeblieben.',
   'clone.authorize.declined':
     'Klonen nach {path} wurde nicht erlaubt. Wählen Sie einen anderen Ordner oder erlauben Sie es bei der Rückfrage.',
@@ -127,5 +132,9 @@ export const DE_CLONE_CATALOG: I18nCatalog = {
   'errors.clone.destination.parentMissing':
     'Der übergeordnete Ordner fehlt. Es kann nur eine fehlende Ordnerebene angelegt werden.',
   'errors.clone.destination.parentNotWritable': 'Der übergeordnete Ordner ist schreibgeschützt.',
+  'errors.clone.destination.hidden':
+    'Versteckte Ordner (Namen mit führendem Punkt) sind als Klonziel nicht erlaubt.',
+  'errors.clone.grant.tooBroad':
+    'Ein Dateisystem- oder Laufwerksstamm kann nicht für das Klonen freigegeben werden; wählen Sie einen Unterordner.',
   'errors.clone.destination.symlink': 'Das Ziel ist ein symbolischer Link.',
 };

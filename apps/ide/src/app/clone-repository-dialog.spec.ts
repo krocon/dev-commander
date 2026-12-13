@@ -528,4 +528,60 @@ describe('Prompt 034 - CloneRepositoryDialogComponent', () => {
       expect(cloned).toEqual([{ path: '/home/me/DevCommanderProjects/repo', action }]);
     }
   });
+
+  it('moves the focus to Cancel Clone while cloning and to Open or the form afterwards', async () => {
+    const backend = fakeBackend();
+    let rejectRun: ((e: unknown) => void) | null = null;
+    let resolveRun: ((path: string) => void) | null = null;
+    backend.startClone.mockImplementation(
+      () =>
+        new Promise<string>((resolve, reject) => {
+          resolveRun = resolve;
+          rejectRun = reject;
+        }),
+    );
+    backend.cancelClone.mockImplementation(async () => {
+      rejectRun?.(
+        Object.assign(new Error('c'), {
+          messageKey: 'errors.clone.cancelled',
+          params: { leftover: '/home/me/DevCommanderProjects/repo', leftoverReason: 'foreign' },
+        }),
+      );
+      return true;
+    });
+    const { fixture, url } = await open(backend, true);
+    type(url(), 'https://github.com/o/repo.git');
+    await afterValidation(fixture);
+    el(fixture, 'clone-confirm').focus();
+    el(fixture, 'clone-confirm').click();
+    await settle(fixture);
+    await sleep(5);
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('clone-cancel-running');
+    el(fixture, 'clone-cancel-running').click();
+    await settle(fixture, 5);
+    await sleep(5);
+    expect(document.activeElement).toBe(url());
+    // Honest about what the cleanup kept.
+    expect(el(fixture, 'clone-notice').textContent).toContain(
+      '/home/me/DevCommanderProjects/repo was kept because it contains files',
+    );
+
+    el(fixture, 'clone-confirm').click();
+    await settle(fixture);
+    resolveRun!('/home/me/DevCommanderProjects/repo');
+    await settle(fixture, 5);
+    await sleep(5);
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('clone-done-open');
+  });
+
+  it('reports a folder the native folder dialog may not release instead of failing silently', async () => {
+    const backend = fakeBackend();
+    backend.pickCloneDirectory.mockRejectedValueOnce(
+      Object.assign(new Error('root'), { messageKey: 'errors.clone.grant.tooBroad' }),
+    );
+    const { fixture } = await open(backend);
+    el(fixture, 'clone-pick-directory').click();
+    await settle(fixture);
+    expect(el(fixture, 'clone-error').textContent).toContain('cannot be released for cloning');
+  });
 });

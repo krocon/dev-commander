@@ -1,5 +1,6 @@
 import {
   Component,
+  ElementRef,
   OnDestroy,
   OnInit,
   computed,
@@ -325,6 +326,11 @@ const FAILURE_TEXT: Record<CloneFailureKind, readonly [string, string]> = {
                   <p data-testid="clone-error-hint">{{ hint }}</p>
                 }
                 <pre class="dc-clone-mono dc-clone-error-detail">{{ err.detail }}</pre>
+                @if (err.leftover) {
+                  <p data-testid="clone-error-leftover">
+                    {{ i18n.t(err.leftover.key, { path: err.leftover.path }) }}
+                  </p>
+                }
               </div>
             }
             @if (state.notice(); as notice) {
@@ -409,6 +415,7 @@ const FAILURE_TEXT: Record<CloneFailureKind, readonly [string, string]> = {
 })
 export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
   readonly i18n = inject(I18nService);
+  private readonly host = inject(ElementRef);
   readonly state = new CloneRepositoryDialogState(inject(GIT_BACKEND_API));
   readonly sources: readonly CloneSourceProvider[] = [...inject(CLONE_SOURCE_PROVIDERS)].sort(
     (a, b) => a.order - b.order,
@@ -472,17 +479,60 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
     return null;
   });
 
+  private previousPhase: string = 'editing';
+
   constructor() {
-    // Focus the URL field once the form is back after an error or a declined release.
+    // Keyboard users keep their place: the Clone button disappears while cloning, so the focus
+    // moves to `Cancel Clone`, then to the completion actions, or back to the form.
     effect(() => {
-      if (this.state.phase() === 'editing' && this.state.error()) {
-        untracked(() => queueMicrotask(() => this.urlBox()?.focus()));
-      }
+      const phase = this.state.phase();
+      const hasError = this.state.error() !== null;
+      untracked(() => {
+        const previous = this.previousPhase;
+        this.previousPhase = phase;
+        if (phase === previous && !(phase === 'editing' && hasError)) {
+          return;
+        }
+        const target =
+          phase === 'cloning' || phase === 'cancelling'
+            ? 'clone-cancel-running'
+            : phase === 'done'
+              ? 'clone-done-open'
+              : phase === 'editing' && (hasError || previous !== 'editing')
+                ? 'clone-url-input'
+                : null;
+        if (target) {
+          setTimeout(() => this.focusTestId(target), 0);
+        }
+      });
     });
   }
 
+  private focusTestId(testId: string): void {
+    const root = this.host.nativeElement as HTMLElement;
+    const el = root.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+    if (el && !(el as HTMLButtonElement).disabled) {
+      el.focus();
+    } else if (testId === 'clone-url-input') {
+      this.urlBox()?.focus();
+    }
+  }
+
   ngOnInit(): void {
-    void this.state.init();
+    // `data-autofocus` focuses the URL right after `showModal()`. WebKitGTK runs the dialog's own
+    // focusing steps later and moves the focus to the first tab; once the defaults are loaded the
+    // URL gets the focus again, unless the user already went to another field.
+    void this.state.init().then(() => {
+      const active = document.activeElement as HTMLElement | null;
+      const root = this.host.nativeElement as HTMLElement;
+      const typing =
+        active !== null &&
+        root.contains(active) &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA');
+      if (!typing && this.state.phase() === 'editing') {
+        this.urlBox()?.focus();
+      }
+    });
   }
 
   ngOnDestroy(): void {
