@@ -294,9 +294,57 @@ Danach jeweils zurueckgesetzt; `pnpm ipc:check` PASSED (0 dead, 0 missing).
   - Ursache: Der Test brach nach einer festen Wartezeit (400 ms nach dem Anlegen des Ziels) ab. Auf dem Windows-Runner war `git-remote-http` da noch gar nicht verbunden. Es gab also keine Verbindung, die hätte schließen können.
   - Beleg: Der Produktabbruch beendet den Helfer unter Windows. Der Windows-Desktop-E2E-Job desselben Laufs war grün, und sein Schritt prüft `closedConnections === connections` nach `Cancel Clone`.
   - Korrektur: Der Test wartet jetzt, bis der Server eine Verbindung angenommen hat (bis 30 s), prüft das ausdrücklich und bricht erst dann ab. Die Assertion bleibt unverändert.
-- **Ubuntu, Desktop-E2E Zeile 169 (Fokus im URL-Feld):**
-  - Lokal nicht ausführbar. Wahrscheinlichste Ursache: Unter WebKitGTK (xvfb, tauri-driver) setzen die eigenen Fokusschritte von `<dialog>.showModal()` den Fokus nach dem `queueMicrotask`-Autofokus auf das erste fokussierbare Element (den Sidebar-Tab).
-  - Gegenmaßnahmen: Der Dialog fokussiert das URL-Feld zusätzlich, sobald die Defaults geladen sind (ein IPC-Roundtrip, wie der Revision-Picker, dessen Fokusprüfung unter Linux grün ist), aber nur, solange der Nutzer kein anderes Feld gewählt hat.
-  - Die Spec wartet auf `dialog[open]` (wirklich angezeigt statt nur gerendert) und auf den Fokus. Schlägt das fehl, meldet sie, wo der Fokus liegt und ob der Dialog offen ist.
-  - Die Wartezeit für den Fokus beträgt 10 s statt 5 s, weil der Fokus jetzt an einem IPC-Ergebnis hängt und nicht an einem Timer.
-  - Die E2E-Hooks `DC_DESKTOP_E2E_CLONE_*` sind reine Umgebungsvariablen und plattformneutral; Pfade werden normalisiert.
+- **Ubuntu, Desktop-E2E Zeile 169 (Fokus im URL-Feld):** Die Vermutung "WebKitGTK" aus Runde 1 war **falsch**. Die richtige Ursache steht in 8.1 (L2).
+
+---
+
+## 8. Nachtrag: Abnahme Runde 2 (Stand 2b73ee2) und CI-Lauf 49064652670
+
+### 8.1 Wesentlich
+
+- **L1 Halber Ordner nach Abbruch im Checkout** (Regression aus Runde 1):
+  - Ursache: Während des Checkouts hält Git nur `index.lock`; den Index gibt es erst am Ende. Die Namen kamen aber aus dem Index.
+  - Jetzt (`checked_out_top_level_names`): Die obersten Namen kommen aus dem Baum von `HEAD`, den Git vor dem Checkout setzt (`git --git-dir=<…>/.git ls-tree --name-only -z HEAD`, gehärtet), plus der Index, falls er schon geschrieben ist. Vor `HEAD` gibt es noch keine ausgecheckten Dateien.
+  - Die Regel für fremde Dateien bleibt einheitlich für neue und vorher leere Ziele: Was nicht aus diesem Klon stammt, bleibt. Ein neu angelegter Ordner wird entfernt, wenn danach nichts übrig ist.
+  - Tests:
+    - `cleanup_mid_checkout_removes_the_checked_out_files_without_an_index`: deterministisch, Zustand wie mitten im Checkout (Dateien da, `HEAD` gesetzt, nur `index.lock`), für neues, vorher leeres und geteiltes Ziel.
+    - `cancelling_in_the_middle_of_the_checkout_leaves_no_half_folder`: echter Abbruch eines Clones mit 20.000 Dateien, sobald `index.lock` und die ersten Ordner existieren, für neues und vorher leeres Ziel. Der Test prüft, dass der Abbruch wirklich mitten im Checkout lag.
+- **L2 Onboarding-Wizard statt WebKitGTK** (die Vermutung aus 7.3 war falsch):
+  - Ursache: Beim ersten Start ohne Workspace öffnet sich der Einrichtungsassistent automatisch (`workbench-effects.helper.ts`). Die Spec klickte den Welcome-Button per Skript durch dieses Modal hindurch, also in einem Zustand, den kein Nutzer erreicht.
+  - **Produkt:** Es ist immer nur ein Modal offen.
+    - `WorkbenchCloneService.open()` schließt einen offenen Assistenten. Er wird dabei nicht als erledigt markiert und kommt beim nächsten Start wieder; die ausdrückliche Wahl des Nutzers gewinnt.
+    - Der Assistent öffnet sich nicht automatisch, wenn schon ein Clone-Dialog offen ist.
+    - Test: "one modal at a time: Clone closes the first-run wizard instead of stacking on it".
+  - **Spec, echter Nutzerablauf:**
+    - Sie wartet auf den Assistenten, öffnet `Git > Clone...` aus dem nativen Menü und prüft, dass genau ein Modal offen ist.
+    - Danach schließt sie den Dialog mit `Cancel` und klickt erst dann den nun freien Welcome-Button.
+    - Ein Vorbelegen von `onboardingCompleted` hätte den realen Erststart verdeckt; deshalb diese Variante.
+
+### 8.2 Gering
+
+- **L3 Verschwiegenheit auch bei Start und Freigabe:**
+  - `dc_git::authorize_clone_target` wird von beiden Guards genutzt. Zuerst laufen die lexikalischen Prüfungen, dann die Freigabeprüfung.
+  - Für nicht freigegebene Ordner kommt immer `errors.clone.destinationNotAuthorized` mit `params.path` = Elternordner wie eingegeben, nie aufgelöst.
+  - `parentMissing`/`parentIsFile` gibt es nur innerhalb einer Freigabe.
+  - `resolve_clone_parent_for_grant` antwortet bei fehlenden Ebenen oder einer Datei einheitlich mit `errors.clone.grant.unavailable`.
+  - Test: `the_clone_guard_discloses_nothing_about_unreleased_folders`.
+- **L4 Ehrliche Meldung nach Git-Fehlschlag:**
+  - Ist das Ziel nach einem Fehlschlag (nicht nach einem Abbruch) vertauscht, lautet der Grund `changedAfterGitCleanup` statt `changed`. Text: Git hat dort vor dem Beenden seine Dateien über den Namen entfernt; Dev Commander hat den Ordner nicht weiter angefasst; bitte prüfen.
+  - Test: `a_failure_after_a_swapped_destination_never_claims_it_was_left_untouched`.
+  - **Eigentümer-Punkt, Restrisiko:** Gits eigenes `remove_junk` nach einem Fehlschlag folgt einem untergeschobenen Link. Voraussetzung ist Schreibrecht im Elternordner während des Clones. Die Alternative wäre ein Umbau auf `git init` + `fetch` + `checkout`: kein `remove_junk`, Cleanup vollständig in Rust. Laut Entscheidung des Orchestrators gibt es diesen Umbau in 034 nicht.
+- **L5 Ordner-Dialog mit denselben Regeln:**
+  - `git_clone_pick_directory` (IDE und Bridge) lehnt Wurzeln ab.
+  - Home, Ordner oberhalb von Home (`/Users`, `/home`, `C:\Users`) und versteckte Ordner werden erst nach dem nativen Warn-Dialog freigegeben (Ablehnung → keine Freigabe).
+  - `clone_grant_warning` warnt jetzt auch für Vorfahren von Home.
+  - Test: `release_warnings_cover_home_its_ancestors_and_hidden_folders`.
+- **L6 Schreibgeschützter Elternordner bzw. offene Handles:**
+  - Lässt sich der Ordner nicht beiseite benennen, arbeitet das Cleanup an Ort und Stelle und prüft die Identität vor jedem einzelnen Löschschritt erneut.
+  - Bleibt `.git` übrig, lautet der Grund `failed` statt `foreign`.
+  - Test: `cleanup_works_in_place_when_the_parent_is_not_writable` (Unix, chmod 555).
+  - Restfenster: Im In-place-Fall kann ein Tausch zwischen Prüfung und Löschen eines Eintrags theoretisch einen Eintrag hinter einem Link treffen. Dafür braucht es dasselbe Schreibrecht wie in L4.
+- **L7 Fokus-Nachführung:** Nur noch, wenn der Fokus nicht im Dialog liegt (z. B. `body`). Eine Schaltfläche, die der Nutzer schon gewählt hat, behält den Fokus. Test: "after loading the defaults the URL gets the focus only if the focus is not in the dialog".
+
+### 8.3 Nur Liste
+
+- `git-context-menu.spec.ts:283` (Ubuntu, einmal fehlgeschlagen, im Retry grün): Rollback nach Unstash; die Datei war nach 15 s noch nicht zurückgesetzt. Ein eindeutiger, kleiner Timing-Wettlauf ist im Code nicht erkennbar (die Spec wartet auf den aktivierten Bestätigungsknopf); nicht geändert, Nebenbefund.
+- Windows-Identität nur über die Erstellzeit; die Versteckt-Regel deckt `~/Library` und `AppData` nicht ab (die Home-Warnung fängt die Freigabe von `~` ab, nicht aber Unterordner).
