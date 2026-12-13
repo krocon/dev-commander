@@ -4,7 +4,7 @@ use std::io::Read;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -232,14 +232,18 @@ fn depth_and_url_are_validated_before_anything_is_created() {
 }
 
 /// Accepts connections and never answers, so `git-remote-http` hangs inside the clone.
-fn hanging_server() -> (u16, Arc<Mutex<Vec<bool>>>) {
+/// Returns the port, the number of accepted connections and the closed connections.
+fn hanging_server() -> (u16, Arc<AtomicUsize>, Arc<Mutex<Vec<bool>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let accepted_in_thread = Arc::clone(&accepted);
     let closed = Arc::new(Mutex::new(Vec::new()));
     let closed_in_thread = Arc::clone(&closed);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
+            accepted_in_thread.fetch_add(1, Ordering::SeqCst);
             let closed = Arc::clone(&closed_in_thread);
             std::thread::spawn(move || {
                 let mut buf = [0_u8; 1024];
@@ -254,11 +258,19 @@ fn hanging_server() -> (u16, Arc<Mutex<Vec<bool>>>) {
             });
         }
     });
-    (port, closed)
+    (port, accepted, closed)
 }
 
 fn cancel_while_running(dest: &Path) -> (dc_core::DcError, Arc<Mutex<Vec<bool>>>, Duration) {
-    let (port, closed) = hanging_server();
+    cancel_while_running_after(dest, || {})
+}
+
+/// Starts a clone that hangs on a loopback socket, runs `meanwhile` while Git runs, cancels.
+fn cancel_while_running_after(
+    dest: &Path,
+    meanwhile: impl FnOnce(),
+) -> (dc_core::DcError, Arc<Mutex<Vec<bool>>>, Duration) {
+    let (port, accepted, closed) = hanging_server();
     let registry = CloneRegistry::new();
     let registration = registry.register("cancel-test").expect("register");
     let opts = options(&format!("http://127.0.0.1:{port}/slow.git"), dest, None);
@@ -266,13 +278,19 @@ fn cancel_while_running(dest: &Path) -> (dc_core::DcError, Arc<Mutex<Vec<bool>>>
     let err = std::thread::scope(|scope| {
         let worker =
             scope.spawn(|| GitRepo::clone_with_options(&opts, registration.flag(), |_| {}));
-        // Wait until Git really talks to the server, then cancel.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !dest.exists() && Instant::now() < deadline {
+        // Wait until Git's HTTP helper is connected to the server (starting `git` and
+        // `git-remote-http` takes well over a fixed delay on Windows runners), then cancel.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while (accepted.load(Ordering::SeqCst) == 0 || !dest.exists()) && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(10));
         }
-        std::thread::sleep(Duration::from_millis(400));
+        assert!(
+            accepted.load(Ordering::SeqCst) > 0,
+            "git never connected to the server"
+        );
         assert!(!worker.is_finished(), "the clone must still be running");
+        meanwhile();
         assert!(registry.cancel("cancel-test"));
         worker.join().expect("join").expect_err("cancelled")
     });
@@ -392,4 +410,147 @@ fn cloning_an_empty_repository_succeeds_and_says_so() {
     let done = events.last().expect("done event");
     assert_eq!(done.phase, CloneProgressPhase::Done);
     assert!(done.message.contains("empty repository"), "{done:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cancel_never_follows_a_symlink_swapped_in_for_the_destination() {
+    let tmp = TempDir::new().expect("tmp");
+    let root = canon(tmp.path());
+    let victim = root.join("victim");
+    std::fs::create_dir_all(&victim).expect("victim");
+    std::fs::write(victim.join("precious.txt"), "keep me").expect("precious");
+    for pre_existing in [false, true] {
+        let dest = root.join(format!("dest-{pre_existing}"));
+        if pre_existing {
+            std::fs::create_dir_all(&dest).expect("empty dest");
+        }
+        let moved = root.join(format!("moved-{pre_existing}"));
+        let (err, _, _) = cancel_while_running_after(&dest, || {
+            std::fs::rename(&dest, &moved).expect("move away");
+            std::os::unix::fs::symlink(&victim, &dest).expect("swap in symlink");
+        });
+        assert_eq!(err.code, dc_core::DcErrorCode::Cancelled);
+        assert_eq!(
+            std::fs::read_to_string(victim.join("precious.txt")).expect("still there"),
+            "keep me"
+        );
+        assert_eq!(std::fs::read_dir(&victim).expect("victim").count(), 1);
+        assert!(
+            std::fs::symlink_metadata(&dest)
+                .expect("link")
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            err.params.get("leftover").map(PathBuf::from),
+            Some(dest.clone())
+        );
+        assert_eq!(
+            err.params.get("leftoverReason").map(String::as_str),
+            Some("changed")
+        );
+        assert!(err.message.contains("changed during the clone"));
+        std::fs::remove_file(&dest).expect("unlink");
+    }
+}
+
+#[test]
+fn cancel_keeps_files_someone_else_wrote_into_the_destination() {
+    let tmp = TempDir::new().expect("tmp");
+    let root = canon(tmp.path());
+    for pre_existing in [false, true] {
+        let dest = root.join(format!("shared-{pre_existing}"));
+        if pre_existing {
+            std::fs::create_dir_all(&dest).expect("empty dest");
+        }
+        let (err, _, _) = cancel_while_running_after(&dest, || {
+            std::fs::write(dest.join("foreign-note.txt"), "not from git").expect("foreign");
+        });
+        assert_eq!(err.code, dc_core::DcErrorCode::Cancelled);
+        assert_eq!(
+            std::fs::read_to_string(dest.join("foreign-note.txt")).expect("kept"),
+            "not from git"
+        );
+        assert!(
+            !dest.join(".git").exists(),
+            "the clone's own data is removed"
+        );
+        assert_eq!(
+            err.params.get("leftover").map(PathBuf::from),
+            Some(dest.clone())
+        );
+        assert_eq!(
+            err.params.get("leftoverReason").map(String::as_str),
+            Some("foreign")
+        );
+    }
+}
+
+#[test]
+fn cleanup_removes_only_git_data_and_checked_out_entries() {
+    let tmp = TempDir::new().expect("tmp");
+    let root = canon(tmp.path());
+    let bare = bare_remote(&root, "remote", 2);
+    let dest = root.join("checked-out");
+    run_clone(&options(&file_url(&bare), &dest, None))
+        .0
+        .expect("clone");
+    std::fs::write(dest.join("mine.txt"), "foreign").expect("foreign");
+    let identity = match crate::clone_run::probe_path(&dest) {
+        crate::clone_run::PathProbe::Dir(id) => id,
+        other => panic!("{other:?}"),
+    };
+    let mut cleanup = crate::clone_run::CloneCleanup {
+        destination: dest.clone(),
+        created_destination: true,
+        identity: Some(identity),
+        created_parent: None,
+        armed: true,
+    };
+    let left = cleanup.run().expect("foreign file reported");
+    assert_eq!(left.path, dest);
+    assert_eq!(left.reason, crate::clone_run::LeftoverReason::Foreign);
+    let left: Vec<String> = std::fs::read_dir(&dest)
+        .expect("kept")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, vec!["mine.txt".to_string()]);
+    // Without foreign files a folder this call created disappears completely.
+    let clean = root.join("clean");
+    run_clone(&options(&file_url(&bare), &clean, None))
+        .0
+        .expect("clone");
+    let crate::clone_run::PathProbe::Dir(id) = crate::clone_run::probe_path(&clean) else {
+        panic!("dir");
+    };
+    let mut cleanup = crate::clone_run::CloneCleanup {
+        destination: clean.clone(),
+        created_destination: true,
+        identity: Some(id),
+        created_parent: None,
+        armed: true,
+    };
+    assert!(cleanup.run().is_none());
+    assert!(!clean.exists());
+}
+
+#[test]
+fn two_clones_into_the_same_missing_parent_both_succeed() {
+    let tmp = TempDir::new().expect("tmp");
+    let root = canon(tmp.path());
+    let bare = bare_remote(&root, "remote", 1);
+    let url = file_url(&bare);
+    for round in 0..5 {
+        let parent = root.join(format!("new-group-{round}"));
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| run_clone(&options(&url, &parent.join("a"), None)).0);
+            let b = scope.spawn(|| run_clone(&options(&url, &parent.join("b"), None)).0);
+            (a.join().expect("a"), b.join().expect("b"))
+        });
+        a.expect("first clone");
+        b.expect("second clone");
+        assert!(parent.join("a").join(".git").exists());
+        assert!(parent.join("b").join(".git").exists());
+    }
 }

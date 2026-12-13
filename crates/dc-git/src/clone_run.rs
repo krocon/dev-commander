@@ -20,7 +20,7 @@ use crate::clone::{
     inspect_clone_destination, parse_clone_progress_line, redact_clone_line,
     resolve_clone_destination, user_home_dir, validate_clone_depth, validate_clone_url,
 };
-use crate::repo::{GitRepo, apply_hardened_git_args};
+use crate::repo::{GitRepo, apply_hardened_git_args, build_hardened_git_args};
 
 /// Non-progress stderr lines kept for an error message.
 const ERROR_TAIL_LINES: usize = 8;
@@ -74,46 +74,180 @@ fn destination_state_error(state: CloneDestinationState, dest: &Path) -> Option<
     Some(err)
 }
 
-/// Removes what this clone created: the destination it created (or the contents of a destination
-/// that was empty before) and the parent folder it created when that is empty again.
-struct CloneCleanup {
-    destination: PathBuf,
-    destination_existed: bool,
-    created_parent: Option<PathBuf>,
-    armed: bool,
+/// Identity of a real directory (not a symbolic link, junction or other reparse point): device
+/// and inode on Unix, creation time on Windows (stable `std` has no file id there; a directory
+/// swapped in during the clone has a different creation time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DirIdentity(u64, u64);
+
+/// What is at a path, without following links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathProbe {
+    Missing,
+    Dir(DirIdentity),
+    /// A file, symbolic link, junction or other reparse point.
+    Other,
+}
+
+pub(crate) fn probe_path(path: &Path) -> PathProbe {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => return PathProbe::Missing,
+        Err(_) => return PathProbe::Other,
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return PathProbe::Other;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        PathProbe::Dir(DirIdentity(meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return PathProbe::Other;
+        }
+        PathProbe::Dir(DirIdentity(meta.creation_time(), 0))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        PathProbe::Dir(DirIdentity(0, 0))
+    }
+}
+
+/// Removes one entry without following links: a link or file is unlinked, a real directory is
+/// removed recursively (`remove_dir_all` never follows links inside).
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
+    }
+}
+
+/// Top-level names Git checked out in `dir` (from the clone's own index); empty before checkout.
+fn checked_out_top_level_names(dir: &Path) -> Vec<String> {
+    let git_dir = dir.join(".git");
+    if !git_dir.join("index").is_file() {
+        return Vec::new();
+    }
+    let git_dir_arg = format!("--git-dir={}", git_dir.to_string_lossy());
+    let output = Command::new("git")
+        .arg(&git_dir_arg)
+        .args(build_hardened_git_args(&["ls-files", "-z"]))
+        .current_dir(dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for path in output.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let text = String::from_utf8_lossy(path);
+        if let Some(first) = text.split('/').next()
+            && !first.is_empty()
+            && first != "."
+            && first != ".."
+            && !names.iter().any(|n| n == first)
+        {
+            names.push(first.to_string());
+        }
+    }
+    names
+}
+
+/// Removes what this clone created, identity-safe (Prompt 034, review round 1):
+/// - only when the destination is still the very directory this call claimed (same device and
+///   inode), never through a symbolic link, junction or reparse point swapped in meanwhile;
+/// - the directory is first renamed to a private name next to it and checked again, so a swap
+///   between the check and the deletion cannot redirect the deletion;
+/// - only `.git` and the top-level entries Git checked out are removed; anything else (written
+///   by someone else during the clone) stays, and the folder with it;
+/// - the folder itself is removed only if this call created it and it is empty, a folder that
+///   existed (empty) before stays; the parent only if this call created it and it is empty.
+///   Whatever is left is reported (`leftover`), nothing is deleted silently.
+pub(crate) struct CloneCleanup {
+    pub(crate) destination: PathBuf,
+    pub(crate) created_destination: bool,
+    pub(crate) identity: Option<DirIdentity>,
+    pub(crate) created_parent: Option<PathBuf>,
+    pub(crate) armed: bool,
 }
 
 impl CloneCleanup {
-    fn run(&mut self) {
+    /// Runs once; returns the folder left behind and why, if anything remained.
+    pub(crate) fn run(&mut self) -> Option<Leftover> {
         if !self.armed {
-            return;
+            return None;
         }
         self.armed = false;
-        if self.destination_existed {
-            if let Ok(entries) = std::fs::read_dir(&self.destination) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    with_retries(|| {
-                        let is_dir = entry
-                            .file_type()
-                            .map(|t| t.is_dir() && !t.is_symlink())
-                            .unwrap_or(false);
-                        if is_dir {
-                            std::fs::remove_dir_all(&path)
-                        } else {
-                            std::fs::remove_file(&path)
-                        }
-                    });
-                }
-            }
-        } else {
-            with_retries(|| match std::fs::remove_dir_all(&self.destination) {
+        let leftover = self.clean_destination();
+        if let Some(parent) = self.created_parent.take()
+            && matches!(probe_path(&parent), PathProbe::Dir(_))
+        {
+            let _ = std::fs::remove_dir(parent);
+        }
+        leftover
+    }
+
+    fn clean_destination(&self) -> Option<Leftover> {
+        let dest = &self.destination;
+        let changed = || Some(Leftover::new(dest.clone(), LeftoverReason::Changed));
+        let id = match (probe_path(dest), self.identity) {
+            (PathProbe::Missing, _) => return None,
+            (PathProbe::Dir(now), Some(claimed)) if now == claimed => claimed,
+            _ => return changed(),
+        };
+        let parent = dest.parent()?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let private = parent.join(format!(".dc-clone-cleanup-{}-{nanos}", std::process::id()));
+        let mut renamed = false;
+        with_retries(|| {
+            std::fs::rename(dest, &private).map(|()| {
+                renamed = true;
+            })
+        });
+        if !renamed {
+            return Some(Leftover::new(dest.clone(), LeftoverReason::Failed));
+        }
+        if probe_path(&private) != PathProbe::Dir(id) {
+            // Swapped between the check and the rename: put it back, delete nothing.
+            let _ = std::fs::rename(&private, dest);
+            return changed();
+        }
+        for name in checked_out_top_level_names(&private) {
+            let entry = private.join(&name);
+            with_retries(|| match remove_entry(&entry) {
                 Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
                 other => other,
             });
         }
-        if let Some(parent) = self.created_parent.take() {
-            let _ = std::fs::remove_dir(parent);
+        let git_dir = private.join(".git");
+        with_retries(|| match remove_entry(&git_dir) {
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            other => other,
+        });
+        let empty = std::fs::read_dir(&private).is_ok_and(|mut e| e.next().is_none());
+        if empty && self.created_destination {
+            let _ = std::fs::remove_dir(&private);
+            return None;
+        }
+        let restored = matches!(probe_path(dest), PathProbe::Missing)
+            && std::fs::rename(&private, dest).is_ok();
+        let kept = if restored { dest.clone() } else { private };
+        if empty {
+            None
+        } else {
+            Some(Leftover::new(kept, LeftoverReason::Foreign))
         }
     }
 }
@@ -122,6 +256,61 @@ impl Drop for CloneCleanup {
     fn drop(&mut self) {
         self.run();
     }
+}
+
+/// Why the cleanup left a folder behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeftoverReason {
+    /// The destination was swapped (link, other directory) during the clone: untouched.
+    Changed,
+    /// It holds files that did not come from this clone: kept with them.
+    Foreign,
+    /// It could not be moved aside for the cleanup.
+    Failed,
+}
+
+/// A folder the cleanup left behind instead of deleting it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Leftover {
+    pub(crate) path: PathBuf,
+    pub(crate) reason: LeftoverReason,
+}
+
+impl Leftover {
+    fn new(path: PathBuf, reason: LeftoverReason) -> Self {
+        Self { path, reason }
+    }
+
+    fn note(&self) -> String {
+        let why = match self.reason {
+            LeftoverReason::Changed => "was left untouched: it changed during the clone",
+            LeftoverReason::Foreign => {
+                "was kept: it contains files that did not come from this clone"
+            }
+            LeftoverReason::Failed => "could not be cleaned up",
+        };
+        format!("{} {why}", self.path.display())
+    }
+}
+
+/// Clone error carrying the folder the cleanup left behind (`params.leftover`,
+/// `params.leftoverReason`: `changed` / `foreign` / `failed`).
+fn with_leftover(mut err: DcError, leftover: Option<Leftover>) -> DcError {
+    if let Some(left) = leftover {
+        let reason = match left.reason {
+            LeftoverReason::Changed => "changed",
+            LeftoverReason::Foreign => "foreign",
+            LeftoverReason::Failed => "failed",
+        };
+        err.params.insert(
+            "leftover".to_string(),
+            left.path.to_string_lossy().into_owned(),
+        );
+        err.params
+            .insert("leftoverReason".to_string(), reason.to_string());
+        err.message = format!("{}\n{}", err.message, left.note());
+    }
+    err
 }
 
 /// Windows keeps files of a just-terminated process open for a moment; deleting them is retried
@@ -146,17 +335,9 @@ fn terminate_tree(child: &mut Child) {
     {
         // SAFETY: `pgid` is the leader of the process group created by `process_group(0)`;
         // signalling the group stops `git` and its helpers (`git-remote-https`, `ssh`).
-        unsafe {
-            libc::kill(-pgid, libc::SIGTERM);
-        }
-        let deadline = Instant::now() + Duration::from_millis(500);
-        while Instant::now() < deadline {
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        // SAFETY: as above; escalates for helpers that ignored SIGTERM.
+        // SIGKILL on purpose: on SIGTERM Git runs its own junk cleanup, which deletes by path and
+        // would follow a symbolic link swapped in for the destination. The identity-safe
+        // `CloneCleanup` removes what this clone created instead.
         unsafe {
             libc::kill(-pgid, libc::SIGKILL);
         }
@@ -292,31 +473,48 @@ impl GitRepo {
         {
             return Err(err);
         }
+        let destination_existed = !matches!(probe_path(&target.destination), PathProbe::Missing);
         let mut cleanup = CloneCleanup {
             destination: target.destination.clone(),
-            destination_existed: target.destination.exists(),
+            created_destination: !destination_existed,
+            identity: None,
             created_parent: None,
             armed: true,
         };
         if target.parent_missing {
-            std::fs::create_dir(&target.parent)
-                .map_err(|err| DcError::from_io(err, &target.parent))?;
-            cleanup.created_parent = Some(target.parent.clone());
-        }
-        if !cleanup.destination_existed {
-            // Claiming the folder first makes the cleanup safe: whatever is inside afterwards
-            // was written by this clone.
-            if let Err(err) = std::fs::create_dir(&target.destination) {
-                cleanup.armed = err.kind() != ErrorKind::AlreadyExists;
-                if !cleanup.armed {
-                    cleanup.run_parent_only();
+            match std::fs::create_dir(&target.parent) {
+                Ok(()) => cleanup.created_parent = Some(target.parent.clone()),
+                // A concurrent clone created it first: fine, but it is not ours to remove.
+                Err(err)
+                    if err.kind() == ErrorKind::AlreadyExists
+                        && matches!(probe_path(&target.parent), PathProbe::Dir(_)) => {}
+                Err(err) => {
+                    cleanup.armed = false;
+                    return Err(DcError::from_io(err, &target.parent));
                 }
-                return Err(if err.kind() == ErrorKind::AlreadyExists {
+            }
+        }
+        if !destination_existed {
+            // Claiming the folder first: the cleanup then knows exactly which directory is ours.
+            if let Err(err) = std::fs::create_dir(&target.destination) {
+                cleanup.created_destination = false;
+                cleanup.identity = None;
+                let claimed_by_someone = err.kind() == ErrorKind::AlreadyExists;
+                cleanup.run_parent_only();
+                return Err(if claimed_by_someone {
                     CloneFailureKind::DestinationNotEmpty
                         .to_error("The destination folder was created by someone else")
                 } else {
                     DcError::from_io(err, &target.destination)
                 });
+            }
+        }
+        match probe_path(&target.destination) {
+            PathProbe::Dir(id) => cleanup.identity = Some(id),
+            _ => {
+                cleanup.armed = false;
+                return Err(CloneFailureKind::Other
+                    .to_error("The destination changed before the clone started"));
             }
         }
         if cancel.load(Ordering::SeqCst) {
@@ -384,8 +582,11 @@ impl GitRepo {
         if cancelled {
             terminate_tree(&mut child);
             drop(lines);
-            cleanup.run();
-            return Err(CloneFailureKind::Cancelled.to_error("The clone was cancelled"));
+            let leftover = cleanup.run();
+            return Err(with_leftover(
+                CloneFailureKind::Cancelled.to_error("The clone was cancelled"),
+                leftover,
+            ));
         }
         let status = child
             .wait()
@@ -397,18 +598,29 @@ impl GitRepo {
             } else {
                 classify_clone_failure(&tail)
             };
-            cleanup.run();
+            // Git refused a destination that is not empty (content appeared after our check):
+            // nothing in it is ours, so nothing is cleaned up.
+            let leftover = if kind == CloneFailureKind::DestinationNotEmpty {
+                cleanup.armed = false;
+                cleanup.run_parent_only();
+                None
+            } else {
+                cleanup.run()
+            };
             let detail = if tail.is_empty() {
                 format!("git clone exited with {status}")
             } else {
                 tail
             };
-            return Err(kind.to_error(&detail));
+            return Err(with_leftover(kind.to_error(&detail), leftover));
         }
         if !target.destination.join(".git").exists() {
-            cleanup.run();
-            return Err(CloneFailureKind::Other
-                .to_error("Git reported success, but no repository was created"));
+            let leftover = cleanup.run();
+            return Err(with_leftover(
+                CloneFailureKind::Other
+                    .to_error("Git reported success, but no repository was created"),
+                leftover,
+            ));
         }
         cleanup.armed = false;
         (tracker.on_progress)(CloneProgressEvent {
@@ -426,10 +638,14 @@ impl GitRepo {
 
 impl CloneCleanup {
     /// Only the parent this call created (used when the destination was claimed by someone else).
-    fn run_parent_only(&mut self) {
-        if let Some(parent) = self.created_parent.take() {
+    fn run_parent_only(&mut self) -> Option<Leftover> {
+        self.armed = false;
+        if let Some(parent) = self.created_parent.take()
+            && matches!(probe_path(&parent), PathProbe::Dir(_))
+        {
             let _ = std::fs::remove_dir(parent);
         }
+        None
     }
 }
 
@@ -528,6 +744,15 @@ impl CloneRegistry {
     /// Whether no clone is running.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Requests cancellation of every running clone without waiting (each cleans up itself).
+    pub fn cancel_all(&self) -> usize {
+        let running = self.lock();
+        for (_, flag) in running.iter() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        running.len()
     }
 
     /// Cancels every running clone and waits (up to `timeout`) until all have cleaned up.
