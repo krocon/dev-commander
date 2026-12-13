@@ -54,7 +54,7 @@ export const EN_CLONE_CATALOG: I18nCatalog = {
   'clone.toast.cloned': 'Cloned into {path}',
   'clone.failure.authenticationFailed': 'Authentication failed',
   'clone.failure.authenticationFailed.hint':
-    'Git could not log in. Set up a credential helper (HTTPS) or add your key to the SSH agent, then try again.',
+    'Git could not log in. Set up a credential helper (HTTPS) or add your key to the SSH agent, then try again. Hosting services also ask for a login when the repository does not exist.',
   'clone.failure.hostKeyVerificationFailed': 'Host key verification failed',
   'clone.failure.hostKeyVerificationFailed.hint':
     'The server is not in known_hosts or its key changed. Connect once with ssh in a terminal and verify the fingerprint.',

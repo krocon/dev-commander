@@ -56,7 +56,7 @@ export const DE_CLONE_CATALOG: I18nCatalog = {
   'clone.toast.cloned': 'Geklont nach {path}',
   'clone.failure.authenticationFailed': 'Anmeldung fehlgeschlagen',
   'clone.failure.authenticationFailed.hint':
-    'Git konnte sich nicht anmelden. Richten Sie einen Credential-Helper (HTTPS) ein oder fügen Sie Ihren Schlüssel dem SSH-Agent hinzu und versuchen Sie es erneut.',
+    'Git konnte sich nicht anmelden. Richten Sie einen Credential-Helper (HTTPS) ein oder fügen Sie Ihren Schlüssel dem SSH-Agent hinzu und versuchen Sie es erneut. Hosting-Dienste fragen auch dann nach einer Anmeldung, wenn das Repository nicht existiert.',
   'clone.failure.hostKeyVerificationFailed': 'Host-Schlüssel nicht bestätigt',
   'clone.failure.hostKeyVerificationFailed.hint':
     'Der Server steht nicht in known_hosts oder sein Schlüssel hat sich geändert. Verbinden Sie sich einmal per ssh im Terminal und prüfen Sie den Fingerabdruck.',

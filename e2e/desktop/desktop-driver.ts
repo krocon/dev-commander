@@ -9,8 +9,11 @@ import { REPO_ROOT, removeDirBestEffort } from './fixture-workspace';
 export type DesktopDriverTransport = 'tauri-driver' | 'debug-bridge';
 
 export interface LaunchDesktopAppOptions {
-  /** Workspace root passed as CLI argument so Dev Commander opens it via real Rust IPC. */
-  readonly workspaceRoot: string;
+  /**
+   * Workspace root passed as CLI argument so Dev Commander opens it via real Rust IPC. Omitted:
+   * the app starts without a workspace and the driver waits for the Welcome screen.
+   */
+  readonly workspaceRoot?: string;
   /** Pre-seed trust for `workspaceRoot` inside the isolated temp config dir (default: true). */
   readonly trusted?: boolean;
   /** Optional explicit transport override (`tauri-driver` or `debug-bridge`). */
@@ -29,6 +32,7 @@ export interface LaunchDesktopAppOptions {
 export interface DesktopAppSession {
   readonly transport: DesktopDriverTransport;
   readonly configDir: string;
+  /** Empty when the app was started without a workspace. */
   readonly workspaceRoot: string;
   /**
    * Executes an async JavaScript body inside the real Tauri desktop WebView and returns its JSON result.
@@ -332,13 +336,10 @@ async function launchViaDebugBridge(
     ...mergeProcessEnv(process.env, opts.extraEnv),
     DC_DESKTOP_E2E_TOKEN: token,
     DC_DESKTOP_E2E_CONFIG_DIR: configDir,
-    DC_DESKTOP_E2E_WORKSPACE_ROOT: opts.workspaceRoot,
   };
-  if (opts.trusted !== false) {
-    env['DC_DESKTOP_E2E_TRUSTED_ROOT'] = opts.workspaceRoot;
-  }
+  applyWorkspaceEnv(env, opts);
 
-  const child = spawn(binaryPath, [opts.workspaceRoot], {
+  const child = spawn(binaryPath, opts.workspaceRoot ? [opts.workspaceRoot] : [], {
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -412,7 +413,7 @@ async function launchViaDebugBridge(
   const session: DesktopAppSession = {
     transport: 'debug-bridge',
     configDir,
-    workspaceRoot: opts.workspaceRoot,
+    workspaceRoot: opts.workspaceRoot ?? '',
     evalAsync,
     waitFor: <TResult, TArgs>(
       body: string,
@@ -440,7 +441,7 @@ async function launchViaDebugBridge(
     },
   };
 
-  await waitForWorkbenchBoot(session);
+  await waitForWorkbenchBoot(session, Boolean(opts.workspaceRoot));
   return session;
 }
 
@@ -454,13 +455,10 @@ async function launchViaTauriDriver(
   const env: NodeJS.ProcessEnv = {
     ...mergeProcessEnv(process.env, opts.extraEnv),
     DC_DESKTOP_E2E_CONFIG_DIR: configDir,
-    // msedgedriver does not hand `tauri:options.args` to the app as plain argv, so the
-    // workspace root also travels through the environment (read by the E2E harness).
-    DC_DESKTOP_E2E_WORKSPACE_ROOT: opts.workspaceRoot,
   };
-  if (opts.trusted !== false) {
-    env['DC_DESKTOP_E2E_TRUSTED_ROOT'] = opts.workspaceRoot;
-  }
+  // msedgedriver does not hand `tauri:options.args` to the app as plain argv, so the
+  // workspace root also travels through the environment (read by the E2E harness).
+  applyWorkspaceEnv(env, opts);
 
   const driver = spawn(
     'tauri-driver',
@@ -505,7 +503,7 @@ async function launchViaTauriDriver(
         alwaysMatch: {
           'tauri:options': {
             application: binaryPath,
-            args: [opts.workspaceRoot],
+            args: opts.workspaceRoot ? [opts.workspaceRoot] : [],
           },
         },
       },
@@ -592,7 +590,7 @@ async function launchViaTauriDriver(
   const session: DesktopAppSession = {
     transport: 'tauri-driver',
     configDir,
-    workspaceRoot: opts.workspaceRoot,
+    workspaceRoot: opts.workspaceRoot ?? '',
     evalAsync,
     waitFor: <TResult, TArgs>(
       body: string,
@@ -625,21 +623,41 @@ async function launchViaTauriDriver(
     },
   };
 
-  await waitForWorkbenchBoot(session);
+  await waitForWorkbenchBoot(session, Boolean(opts.workspaceRoot));
   return session;
 }
 
-async function waitForWorkbenchBoot(session: DesktopAppSession): Promise<void> {
-  // Wait for Angular workbench shell AND real Tauri internals AND initial workspace tree load
+/** The workspace (unless started without one) must no longer be set as a launch argument. */
+function applyWorkspaceEnv(env: NodeJS.ProcessEnv, opts: LaunchDesktopAppOptions): void {
+  delete env['DC_DESKTOP_E2E_WORKSPACE_ROOT'];
+  delete env['DC_DESKTOP_E2E_TRUSTED_ROOT'];
+  if (!opts.workspaceRoot) {
+    return;
+  }
+  env['DC_DESKTOP_E2E_WORKSPACE_ROOT'] = opts.workspaceRoot;
+  if (opts.trusted !== false) {
+    env['DC_DESKTOP_E2E_TRUSTED_ROOT'] = opts.workspaceRoot;
+  }
+}
+
+async function waitForWorkbenchBoot(
+  session: DesktopAppSession,
+  withWorkspace: boolean,
+): Promise<void> {
+  // Wait for Angular workbench shell AND real Tauri internals AND initial workspace tree load,
+  // or for the Welcome screen when the app was started without a workspace.
   await session.waitFor(
     `
       const hasTauri = typeof window.__TAURI_INTERNALS__?.invoke === 'function';
       const hasWorkbench = !!document.querySelector('.workbench');
+      if (!args.withWorkspace) {
+        return hasTauri && hasWorkbench && !!document.querySelector('.welcome-screen');
+      }
       const hasExplorer = !!document.querySelector('dc-project-explorer');
       const treeText = document.querySelector('dc-project-explorer')?.textContent ?? '';
       return hasTauri && hasWorkbench && hasExplorer && treeText.includes('package.json');
     `,
-    {},
+    { withWorkspace },
     30_000,
     250,
   );
