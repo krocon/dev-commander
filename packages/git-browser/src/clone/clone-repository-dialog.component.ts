@@ -78,7 +78,7 @@ const FAILURE_TEXT: Record<CloneFailureKind, readonly [string, string]> = {
 @Component({
   selector: 'dc-clone-repository-dialog',
   imports: [CloneUrlComboboxComponent, DcIconComponent, DropdownComponent, ModalDialogComponent],
-  styleUrl: './clone-repository-dialog.component.css',
+  styleUrls: ['./clone-repository-dialog.component.css', './clone-fields.css'],
   template: `
     <dc-modal-dialog
       [open]="open()"

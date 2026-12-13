@@ -11,6 +11,9 @@ let comboSeq = 0;
 @Component({
   selector: 'dc-clone-url-combobox',
   imports: [DcIconComponent],
+  styleUrl: './clone-fields.css',
+  // Fills the field column of the dialog grid (the URL input used to keep its intrinsic width).
+  host: { style: 'display: block; min-width: 0' },
   template: `
     <div class="dc-clone-combo">
       <input
