@@ -377,3 +377,19 @@ fn url_history_is_deduplicated_limited_and_free_of_credentials() {
     clear_clone_url_history(cfg.path()).expect("clear");
     assert!(load_clone_url_history(cfg.path()).expect("load").is_empty());
 }
+
+#[test]
+fn cloning_an_empty_repository_succeeds_and_says_so() {
+    let tmp = TempDir::new().expect("tmp");
+    let root = canon(tmp.path());
+    let bare = root.join("empty.git");
+    std::fs::create_dir_all(&bare).expect("bare");
+    git(&bare, &["init", "-q", "--bare"]);
+    let dest = root.join("empty-clone");
+    let (result, events) = run_clone(&options(&file_url(&bare), &dest, None));
+    result.expect("an empty repository clones");
+    assert!(dest.join(".git").exists());
+    let done = events.last().expect("done event");
+    assert_eq!(done.phase, CloneProgressPhase::Done);
+    assert!(done.message.contains("empty repository"), "{done:?}");
+}

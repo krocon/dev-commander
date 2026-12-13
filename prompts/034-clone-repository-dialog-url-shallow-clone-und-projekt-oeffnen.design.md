@@ -234,7 +234,7 @@ Danach jeweils zurueckgesetzt; `pnpm ipc:check` PASSED (0 dead, 0 missing).
 
 ### 6.4 Nachweise
 
-- Rust: `crates/dc-git/src/clone_tests.rs` (14), `clone_run_tests.rs` (8, echte Clones, Abbruch gegen haengenden Loopback-Socket inkl. Nachweis, dass die Verbindung von `git-remote-http` geschlossen wurde), `crates/dc-core/src/clone_authorization.rs` (3), `settings_sync_secrets.rs` (1 neu), `apps/ide/src-tauri/src/git_clone_trust_tests.rs` (4), `apps/tauri-bridge/src/git_clone.rs` (1). Alle auch mit `GIT_CONFIG_GLOBAL=<win-gitconfig>` gruen.
+- Rust: `crates/dc-git/src/clone_tests.rs` (14), `clone_run_tests.rs` (9, echte Clones, leeres Remote-Repository wird geklont und als solches gemeldet, Abbruch gegen haengenden Loopback-Socket inkl. Nachweis, dass die Verbindung von `git-remote-http` geschlossen wurde), `crates/dc-core/src/clone_authorization.rs` (3), `settings_sync_secrets.rs` (1 neu), `apps/ide/src-tauri/src/git_clone_trust_tests.rs` (4), `apps/tauri-bridge/src/git_clone.rs` (1). Alle auch mit `GIT_CONFIG_GLOBAL=<win-gitconfig>` gruen.
 - Vitest: `clone-repository-dialog.spec.ts` (12), `clone-repository-entry.spec.ts` (5), `clone-adapter-contract.spec.ts` (1), `clone-settings-and-grants.spec.ts` (3); zusammen mit Nachbar-Specs in einem Worker gruen.
 - Desktop-E2E: `e2e/desktop/clone-repository.spec.ts` (2 Tests, Schritte 1-7 plus Abbruch, Recent Projects, URL-History, Trust-Abfrage, direkter IPC-Umgehungsversuch); mehrfach gruen, auch mit simulierter Windows-Git-Konfiguration; `remote-workspace.spec.ts` und `git-context-menu.spec.ts` weiter gruen.
 - axe: `e2e/clone-repository-a11y.spec.ts` (Web-Vorschau): 0 kritische/ernste Verstoesse in `islands-light`, `islands-dark`, `high-contrast-dark` (mit offener History-Liste und Fehlermeldungen); deutsche Beschriftungen bei 200 % UI-Zoom ohne abgeschnittenen Text.
@@ -244,3 +244,4 @@ Danach jeweils zurueckgesetzt; `pnpm ipc:check` PASSED (0 dead, 0 missing).
 - Der native Freigabe-Dialog und der Ordner-Dialog sind im E2E-Build ueber Umgebungsvariablen beantwortet; ihr Aussehen ist nicht automatisiert geprueft.
 - `git_clone_validate_target` meldet `parentNotWritable` unter Windows nur ueber das Read-only-Attribut (ACLs werden nicht ausgewertet); der echte Fehler kommt dann beim Start.
 - In der Standalone-Git-Browser-App gibt es kein Security Center; persistierte Freigaben sind dort nicht widerrufbar (sie liegen im selben Config-Verzeichnis wie die der IDE und erscheinen dort).
+- Initial-Bundle nach `034`: `1.448.693` Bytes (`main` `1.356.880` + `styles` `91.813`), `+1.397` Bytes, 0 Budget-Warnungen (`pnpm check`).
