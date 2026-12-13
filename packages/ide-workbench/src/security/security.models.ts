@@ -199,3 +199,24 @@ export const SECURITY_CENTER_BACKEND_API = new InjectionToken<SecurityCenterBack
     factory: () => null,
   },
 );
+
+/** Severity filter chips of the Security Center (`all` first). */
+export const SECURITY_SEVERITY_FILTERS: readonly ('all' | SecuritySeverity)[] = [
+  'all',
+  'critical',
+  'high',
+  'moderate',
+  'low',
+];
+
+/** Log subsystem filter of the Security Center (`all` first). */
+export const SECURITY_LOG_SUBSYSTEMS: readonly ('all' | LogSubsystem)[] = [
+  'all',
+  'core',
+  'editor',
+  'lsp',
+  'git',
+  'debug',
+  'ai',
+  'ext',
+];

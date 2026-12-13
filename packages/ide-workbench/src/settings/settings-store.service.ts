@@ -294,6 +294,7 @@ function mergeWithDefaults(partial: Partial<IdeSettingsDocument> | null): IdeSet
     enableFileStatusColors:
       partial.versionControl?.enableFileStatusColors ?? base.versionControl.enableFileStatusColors,
     fileStatusColors: sanitizeFileStatusColors(partial.versionControl?.fileStatusColors),
+    defaultCloneDirectory: String(partial.versionControl?.defaultCloneDirectory ?? '').trim(),
   };
 
   const directories: DirectoriesSettings = {

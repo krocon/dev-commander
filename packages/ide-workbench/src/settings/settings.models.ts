@@ -253,6 +253,8 @@ export interface VersionControlSettings {
   readonly showInlineBlame: boolean;
   readonly enableFileStatusColors: boolean;
   readonly fileStatusColors: FileStatusColorOverrides;
+  /** Base folder of `Clone Repository`; empty = automatic (machine-specific, never synced). */
+  readonly defaultCloneDirectory: string;
 }
 
 export interface DirectoriesSettings {
@@ -500,6 +502,7 @@ export const DEFAULT_VERSION_CONTROL_SETTINGS: VersionControlSettings = {
   showInlineBlame: true,
   enableFileStatusColors: true,
   fileStatusColors: {},
+  defaultCloneDirectory: '',
 };
 
 export const DEFAULT_DIRECTORIES_SETTINGS: DirectoriesSettings = {

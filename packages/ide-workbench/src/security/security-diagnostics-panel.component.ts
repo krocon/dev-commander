@@ -34,8 +34,11 @@ import {
   SecuritySeverity,
   SettingsScope,
   VulnerabilityRow,
+  SECURITY_LOG_SUBSYSTEMS as LOG_SUBSYSTEMS,
+  SECURITY_SEVERITY_FILTERS as SEVERITY_FILTERS,
 } from './security.models';
 import { SecurityCenterService } from './security-center.service';
+import { CloneDestinationGrantsComponent } from './clone-destination-grants.component';
 
 interface SecurityTabDescriptor {
   readonly id: SecurityPanelTab;
@@ -50,33 +53,14 @@ const SECURITY_TABS: readonly SecurityTabDescriptor[] = [
   { id: 'env-workspaces', label: '.env & WS', icon: 'layers' },
 ];
 
-const SEVERITY_FILTERS: readonly ('all' | SecuritySeverity)[] = [
-  'all',
-  'critical',
-  'high',
-  'moderate',
-  'low',
-];
-
 const LOG_LEVELS: readonly ('ALL' | LogLevel)[] = ['ALL', 'ERROR', 'WARN', 'INFO', 'DEBUG'];
-
-const LOG_SUBSYSTEMS: readonly ('all' | LogSubsystem)[] = [
-  'all',
-  'core',
-  'editor',
-  'lsp',
-  'git',
-  'debug',
-  'ai',
-  'ext',
-];
 
 const SETTINGS_SCOPES: readonly SettingsScope[] = ['user', 'workspace', 'folder'];
 const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose', 'off'];
 
 @Component({
   selector: 'dc-security-diagnostics-panel',
-  imports: [DataGridComponent, DcIconComponent],
+  imports: [CloneDestinationGrantsComponent, DataGridComponent, DcIconComponent],
   host: {
     class: 'dc-sec-panel-host',
   },
@@ -185,6 +169,7 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
               </div>
             </div>
 
+            <dc-clone-destination-grants />
             <div class="dc-sec-split">
               <div class="dc-sec-pane">
                 <div class="dc-sec-toolbar dc-sec-wrap">

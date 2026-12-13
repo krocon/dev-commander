@@ -21,11 +21,13 @@ import {
   VcsFileStatusColorKey,
 } from '../settings.models';
 import { SettingsStoreService } from '../settings-store.service';
+import { SettingsCloneDirectoryComponent } from './settings-clone-directory.component';
 import { SettingsCollabSectionComponent } from './settings-collab-section.component';
 import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-styles';
 
 @Component({
   selector: 'dc-settings-vcs-page',
+  imports: [SettingsCloneDirectoryComponent],
   template: `
     <div class="dc-page">
       <div class="dc-section">
@@ -68,6 +70,7 @@ import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-sty
           />
           <span>Sign Git commits with GPG / SSH key</span>
         </label>
+        <dc-settings-clone-directory [searchQuery]="searchQuery()" />
       </div>
 
       <div
