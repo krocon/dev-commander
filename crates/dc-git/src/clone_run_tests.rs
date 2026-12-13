@@ -659,8 +659,8 @@ fn cancelling_in_the_middle_of_the_checkout_leaves_no_half_folder() {
     let root = canon(tmp.path());
     let bare = bare_remote_with_many_files(&root, 20_000);
     let url = file_url(&bare);
-    for pre_existing in [false, true] {
-        let dest = root.join(format!("big-{pre_existing}"));
+    for (pre_existing, foreign) in [(false, false), (true, false), (false, true), (true, true)] {
+        let dest = root.join(format!("big-{pre_existing}-{foreign}"));
         if pre_existing {
             std::fs::create_dir_all(&dest).expect("empty dest");
         }
@@ -677,6 +677,13 @@ fn cancelling_in_the_middle_of_the_checkout_leaves_no_half_folder() {
                 let locked = dest.join(".git").join("index.lock").exists();
                 if locked && dest.join("d0").exists() {
                     hit = true;
+                    if foreign {
+                        // Someone else writes into a folder the repository also has, and next
+                        // to it, while Git is still checking out.
+                        std::fs::write(dest.join("d0").join("foreign-mine.txt"), "mine")
+                            .expect("foreign in repo folder");
+                        std::fs::write(dest.join("foreign-notes.txt"), "notes").expect("foreign");
+                    }
                     registry.cancel("mid-checkout");
                     break;
                 }
@@ -687,13 +694,99 @@ fn cancelling_in_the_middle_of_the_checkout_leaves_no_half_folder() {
         assert!(hit, "the cancel must land in the middle of the checkout");
         let err = result.expect_err("cancelled");
         assert_eq!(err.code, dc_core::DcErrorCode::Cancelled);
-        assert!(!err.params.contains_key("leftover"), "{err:?}");
-        if pre_existing {
-            assert!(dest.is_dir());
-            assert_eq!(std::fs::read_dir(&dest).expect("read").count(), 0);
+        if foreign {
+            assert_eq!(
+                err.params.get("leftoverReason").map(String::as_str),
+                Some("foreign"),
+                "{err:?}"
+            );
+            // Exactly the foreign files remain, nothing of the clone.
+            let mut left: Vec<String> = Vec::new();
+            for entry in walk(&dest) {
+                left.push(
+                    entry
+                        .strip_prefix(&dest)
+                        .expect("rel")
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+            left.sort();
+            assert_eq!(left, vec!["d0", "d0/foreign-mine.txt", "foreign-notes.txt"]);
         } else {
-            assert!(!dest.exists(), "no half folder");
+            assert!(!err.params.contains_key("leftover"), "{err:?}");
+            if pre_existing {
+                assert!(dest.is_dir());
+                assert_eq!(std::fs::read_dir(&dest).expect("read").count(), 0);
+            } else {
+                assert!(!dest.exists(), "no half folder");
+            }
         }
+    }
+}
+
+/// Every entry below `dir` (files and folders), without following links.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("read").flatten() {
+        let path = entry.path();
+        out.push(path.clone());
+        if entry.file_type().expect("type").is_dir() {
+            out.extend(walk(&path));
+        }
+    }
+    out
+}
+
+#[test]
+fn foreign_files_in_repository_folders_survive_the_cleanup() {
+    let tmp = TempDir::new().expect("tmp");
+    let root = canon(tmp.path());
+    let bare = bare_remote_with_many_files(&root, 200);
+    for (pre_existing, mid_checkout) in [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let name = format!("shared-{pre_existing}-{mid_checkout}");
+        let dest = if mid_checkout {
+            mid_checkout_state(&root, &bare, &name, pre_existing)
+        } else {
+            let dest = root.join(&name);
+            if pre_existing {
+                std::fs::create_dir_all(&dest).expect("empty dest");
+            }
+            run_clone(&options(&file_url(&bare), &dest, None))
+                .0
+                .expect("clone");
+            dest
+        };
+        std::fs::write(dest.join("d9").join("foreign-mine.txt"), "mine").expect("foreign");
+        // A foreign file whose name differs from a repository file only in case, where the
+        // repository file is not (yet) on disk: never deleted, whatever the file system.
+        std::fs::remove_file(dest.join("d1").join("f1.txt")).expect("not checked out yet");
+        std::fs::write(dest.join("d1").join("F1.txt"), "case").expect("case twin");
+        let left = cleanup_for(&dest, !pre_existing)
+            .run()
+            .expect("foreign files reported");
+        assert_eq!(left.reason, crate::clone_run::LeftoverReason::Foreign);
+        assert_eq!(left.path, dest);
+        let mut entries: Vec<String> = walk(&dest)
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&dest)
+                    .expect("rel")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec!["d1", "d1/F1.txt", "d9", "d9/foreign-mine.txt"],
+            "{name}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("d9").join("foreign-mine.txt")).expect("kept"),
+            "mine"
+        );
     }
 }
 
@@ -759,4 +852,66 @@ fn a_failure_after_a_swapped_destination_never_claims_it_was_left_untouched() {
         "{err:?}"
     );
     assert!(!err.message.contains("left untouched"), "{}", err.message);
+}
+
+#[test]
+fn gitlinks_are_removed_only_as_empty_folders() {
+    let tmp = TempDir::new().expect("tmp");
+    let root = canon(tmp.path());
+    let work = root.join("with-gitlink-work");
+    std::fs::create_dir_all(&work).expect("work");
+    git(&work, &["init", "-q", "-b", "main"]);
+    for (k, v) in [
+        ("user.email", "clone-test@example.com"),
+        ("user.name", "Clone Test"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(&work, &["config", k, v]);
+    }
+    std::fs::write(work.join("a.txt"), "a\n").expect("a");
+    git(&work, &["add", "a.txt"]);
+    // A submodule entry (gitlink) without checking the submodule out.
+    git(
+        &work,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000,1111111111111111111111111111111111111111,sub",
+        ],
+    );
+    git(&work, &["commit", "-q", "-m", "with gitlink"]);
+    let bare = root.join("with-gitlink.git");
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            work.to_str().expect("utf8"),
+            bare.to_str().expect("utf8"),
+        ],
+    );
+    for foreign in [false, true] {
+        let dest = root.join(format!("gl-{foreign}"));
+        run_clone(&options(&file_url(&bare), &dest, None))
+            .0
+            .expect("clone");
+        assert!(dest.join("sub").is_dir(), "gitlink is an empty folder");
+        if foreign {
+            std::fs::write(dest.join("sub").join("mine.txt"), "mine").expect("foreign");
+        }
+        let left = cleanup_for(&dest, true).run();
+        if foreign {
+            let left = left.expect("reported");
+            assert_eq!(left.reason, crate::clone_run::LeftoverReason::Foreign);
+            assert!(dest.join("sub").join("mine.txt").is_file());
+            assert!(!dest.join("a.txt").exists());
+            assert!(!dest.join(".git").exists());
+        } else {
+            assert!(left.is_none());
+            assert!(!dest.exists());
+        }
+    }
 }

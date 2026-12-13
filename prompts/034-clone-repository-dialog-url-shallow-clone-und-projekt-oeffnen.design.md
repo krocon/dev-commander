@@ -266,7 +266,7 @@ Danach jeweils zurueckgesetzt; `pnpm ipc:check` PASSED (0 dead, 0 missing).
 ### 7.2 Gering
 
 - **L2 Fremde Dateien:**
-  - Regel: Gelöscht werden nur `.git` und die obersten Einträge, die Git laut Index des Klons ausgecheckt hat (`git --git-dir=<…>/.git ls-files -z`, gehärtet). Alles andere bleibt, und mit ihm der Ordner.
+  - Regel (Stand Runde 1, **in Runde 3 korrigiert**, siehe Abschnitt 9): Gelöscht wurden `.git` und die obersten Einträge laut Index. Das war nicht dateigenau: Ein fremder Eintrag in einem Ordner, den auch das Repository hat, ging mit dem Ordner verloren, und ohne Index (mitten im Checkout) blieb zu viel stehen. Seit Runde 3 wird dateigenau gelöscht.
   - Den Ordner selbst entfernt das Cleanup nur, wenn dieser Aufruf ihn angelegt hat und er danach leer ist. Ein vorher leerer Ordner bleibt bestehen.
   - Was bleibt, meldet der Dialog: `clone.leftover.foreign` / `.changed` / `.failed`.
   - Lehnt Git ein Ziel mit "already exists and is not an empty directory" ab (Inhalt nach unserer Prüfung erschienen), räumt das Cleanup gar nicht auf.
@@ -331,7 +331,7 @@ Danach jeweils zurueckgesetzt; `pnpm ipc:check` PASSED (0 dead, 0 missing).
 - **L4 Ehrliche Meldung nach Git-Fehlschlag:**
   - Ist das Ziel nach einem Fehlschlag (nicht nach einem Abbruch) vertauscht, lautet der Grund `changedAfterGitCleanup` statt `changed`. Text: Git hat dort vor dem Beenden seine Dateien über den Namen entfernt; Dev Commander hat den Ordner nicht weiter angefasst; bitte prüfen.
   - Test: `a_failure_after_a_swapped_destination_never_claims_it_was_left_untouched`.
-  - **Eigentümer-Punkt, Restrisiko:** Gits eigenes `remove_junk` nach einem Fehlschlag folgt einem untergeschobenen Link. Voraussetzung ist Schreibrecht im Elternordner während des Clones. Die Alternative wäre ein Umbau auf `git init` + `fetch` + `checkout`: kein `remove_junk`, Cleanup vollständig in Rust. Laut Entscheidung des Orchestrators gibt es diesen Umbau in 034 nicht.
+  - **Eigentümer-Punkt, Restrisiko:** Gits eigenes `remove_junk` nach einem Fehlschlag folgt einem untergeschobenen Link. Voraussetzung ist Schreibrecht im Elternordner während des Clones. Außerdem löscht Gits `remove_junk` nach einem Fehlschlag im vorher leeren Ziel den gesamten Inhalt, also auch Dateien, die jemand anders während des Clones dort abgelegt hat (nicht nur über Links). Die Alternative wäre ein Umbau auf `git init` + `fetch` + `checkout`: kein `remove_junk`, Cleanup vollständig und dateigenau in Rust. Laut Entscheidung des Orchestrators gibt es diesen Umbau in 034 nicht.
 - **L5 Ordner-Dialog mit denselben Regeln:**
   - `git_clone_pick_directory` (IDE und Bridge) lehnt Wurzeln ab.
   - Home, Ordner oberhalb von Home (`/Users`, `/home`, `C:\Users`) und versteckte Ordner werden erst nach dem nativen Warn-Dialog freigegeben (Ablehnung → keine Freigabe).
@@ -350,3 +350,44 @@ Danach jeweils zurueckgesetzt; `pnpm ipc:check` PASSED (0 dead, 0 missing).
 - Windows-Identität nur über die Erstellzeit; die Versteckt-Regel deckt `~/Library` und `AppData` nicht ab (die Home-Warnung fängt die Freigabe von `~` ab, nicht aber Unterordner).
 - `crates/dc-git/src/clone.rs` überschritt mit den Änderungen das 1.000-Zeilen-Gate. Zielordner-Logik (Auflösung, Guard-Entscheidung, Freigabe, Warnungen, Default, Validierung) liegt jetzt in `clone_target.rs` und wird aus `clone.rs` re-exportiert.
 - Initial-Bundle nach Runde 2: `1.449.200` Bytes (`main` `1.357.387` + `styles` `91.813`), 0 Budget-Warnungen.
+
+---
+
+## 9. Nachtrag: Abnahme Runde 3 und Abschlusskorrektur (HEAD 9b338d6)
+
+034 wird als "Teilweise" geschlossen. Korrigiert wurden nur zwei Punkte.
+
+### 9.1 CI Verify windows-latest (clippy `unused_mut`)
+
+- Ursache: In `clone_tests.rs` (`the_clone_guard_discloses_nothing_about_unreleased_folders`) stand `let mut targets`; das `push` lag nur unter `#[cfg(unix)]`, unter Windows wurde `mut` deshalb als unnötig gemeldet. Jetzt bindet ein `#[cfg(unix)]`-Block den Vec neu, ohne `mut` außerhalb.
+- Alle `#[cfg(unix)]`/`#[cfg(windows)]`-Stellen aus 034 wurden per Code-Lektüre geprüft (`clone_run.rs`, `clone_target.rs`, `clone_cleanup.rs`, `clone_tests.rs`, `clone_run_tests.rs`, `clone_authorization.rs`, IDE, Bridge). Befund:
+  - Windows-only-Imports stehen in den Funktionsrümpfen.
+  - Kein Helfer wird nur von Unix-Tests benutzt.
+  - Der neue Reparse-Point-Helfer hat für Nicht-Windows einen `_meta`-Parameter.
+- Ein lokaler Windows-clippy-Lauf war nicht möglich. Das Target `x86_64-pc-windows-msvc` ist installiert, aber `ring` (Abhängigkeit von `dc-core`) braucht zum Bauen Windows-C-Header (`assert.h`); weder `cargo-xwin` noch `clang-cl` oder MinGW sind vorhanden.
+
+### 9.2 Datenverlust: Cleanup löschte fremde Dateien in Repository-Ordnern
+
+- **Ursache:** Das Cleanup löschte jeden obersten Namen des `HEAD`-Baums rekursiv; ein fremdes `d9/foreign-mine.txt` ging mit `d9` verloren. Der Dialog meldete dazu "kept" bzw. "Nothing was left behind".
+- **Neu (`crates/dc-git/src/clone_cleanup.rs`, eingebunden in `CloneCleanup::clean_destination`):**
+  - Dateigenau: Gelöscht werden nur Pfade aus `git ls-tree -r -z --full-tree --name-only HEAD` und (falls vorhanden) `git ls-files -z`, gehalten als `HashSet`, plus `.git`.
+  - Danach werden nur noch **leere** Ordner von unten nach oben entfernt.
+  - Ein neu angelegtes Ziel verschwindet nur, wenn es danach leer ist.
+  - Die Meldung ist ehrlich: `foreign` nur, wenn außer fremden Dateien nichts übrig ist; `failed`, wenn Pfade des Klons nicht gelöscht werden konnten; `None` nur, wenn wirklich nichts bleibt.
+- **Keine Link-Verfolgung:** Jeder Ordner auf dem Weg muss ein echter Ordner sein (`symlink_metadata`, kein Symlink, keine Junction, kein Reparse Point), geprüft pro Ordner und gecacht.
+- **Exakte Namen (case-insensitive Dateisysteme):** Jeder Ordner wird einmal gelesen; gelöscht wird ein Pfad nur, wenn ein Eintrag mit genau diesem Namen existiert. Eine fremde Datei, die sich nur in Groß-/Kleinschreibung von einer noch nicht ausgecheckten Repository-Datei unterscheidet, bleibt.
+  - Gewählt, weil `remove_file("d1/f1.txt")` auf macOS/Windows sonst die Datei `d1/F1.txt` treffen würde.
+  - Eine Datei mit exakt gleichem Namen gehört dem Klon, denn Git schreibt genau diesen Pfad.
+- **Gitlinks (Submodule):** Sie stehen als Pfad in `ls-tree -r` und sind im Arbeitsbaum leere Ordner. Entfernt werden sie nur per `remove_dir`, also nur leer, nie rekursiv.
+- **Aufwand:** Pfade nach Ordner gruppiert, jeder Ordner höchstens einmal gelistet, die Kettenprüfung gecacht; linear auch bei 60.000 Dateien.
+- **Nebenbei (3.4):** Scheitert das Zurückbenennen aus dem privaten Namen, meldet das Cleanup den Ort (`failed` mit dem privaten Pfad) statt still nichts.
+- **Tests:**
+  - `foreign_files_in_repository_folders_survive_the_cleanup`: fremde Datei in `d9/` und Groß-/Kleinschreibungs-Zwilling `d1/F1.txt`, je neues und vorher leeres Ziel, je nach vollständigem Clone und im Zustand mitten im Checkout.
+  - `cancelling_in_the_middle_of_the_checkout_leaves_no_half_folder`: jetzt mit vier Varianten, darunter echter Abbruch mitten im Checkout eines Repos mit 20.000 Dateien und fremden Dateien in `d0/` und daneben. Es bleiben genau `d0/foreign-mine.txt` und `foreign-notes.txt` übrig, Grund `foreign`.
+  - `gitlinks_are_removed_only_as_empty_folders`.
+
+### 9.3 Restliste (nicht in dieser Korrektur)
+
+- Onboarding-Eingaben gehen beim Öffnen des Clone-Dialogs ohne Rückfrage verloren (3.3).
+- TOCTOU im In-place-Fallback unter Windows (3.5, theoretisch).
+- Gits `remove_junk` nach einem Fehlschlag (Eigentümer-Punkt, siehe 8.2 L4): folgt untergeschobenen Links und löscht auch fremde Dateien im vorher leeren Ziel.

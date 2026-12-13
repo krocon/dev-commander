@@ -600,18 +600,21 @@ fn the_clone_guard_discloses_nothing_about_unreleased_folders() {
     std::fs::create_dir_all(base.join("secret-real")).expect("real");
     std::fs::write(base.join("a-file"), "x").expect("file");
     let denied = |_: &Path| false;
-    let mut targets = vec![
+    let targets = vec![
         base.join("secret-real").join("x"),
         base.join("missing").join("x"),
         base.join("missing").join("deeper").join("x"),
         base.join("a-file").join("x"),
     ];
+    // Unix also checks a symlink (no `mut` on Windows, where this block does not exist).
     #[cfg(unix)]
-    {
+    let targets = {
         std::os::unix::fs::symlink(base.join("secret-real"), base.join("innocent-link"))
             .expect("link");
+        let mut targets = targets;
         targets.push(base.join("innocent-link").join("x"));
-    }
+        targets
+    };
     for target in targets {
         let err = authorize_clone_target(&target.to_string_lossy(), None, denied)
             .expect_err("not released");

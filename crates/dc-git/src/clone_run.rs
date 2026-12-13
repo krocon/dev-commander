@@ -20,7 +20,7 @@ use crate::clone::{
     inspect_clone_destination, parse_clone_progress_line, redact_clone_line,
     resolve_clone_destination, user_home_dir, validate_clone_depth, validate_clone_url,
 };
-use crate::repo::{GitRepo, apply_hardened_git_args, build_hardened_git_args};
+use crate::repo::{GitRepo, apply_hardened_git_args};
 
 /// Non-progress stderr lines kept for an error message.
 const ERROR_TAIL_LINES: usize = 8;
@@ -129,55 +129,6 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Top-level names of the tree being checked out in `dir`, from the clone's own `.git`: the
-/// names in `HEAD`'s tree (Git sets `HEAD` before the checkout starts) plus the index, if one was
-/// written. During the checkout Git only holds `index.lock`, so the tree is the reliable source;
-/// before `HEAD` exists nothing was checked out yet.
-fn checked_out_top_level_names(dir: &Path) -> Vec<String> {
-    let git_dir = dir.join(".git");
-    if !matches!(probe_path(&git_dir), PathProbe::Dir(_)) {
-        return Vec::new();
-    }
-    let git_dir_arg = format!("--git-dir={}", git_dir.to_string_lossy());
-    let run = |args: &[&str]| -> Vec<u8> {
-        Command::new("git")
-            .arg(&git_dir_arg)
-            .args(build_hardened_git_args(args))
-            .current_dir(dir)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map(|o| {
-                if o.status.success() {
-                    o.stdout
-                } else {
-                    Vec::new()
-                }
-            })
-            .unwrap_or_default()
-    };
-    let mut listing = run(&["ls-tree", "--name-only", "-z", "HEAD"]);
-    if git_dir.join("index").is_file() {
-        listing.push(0);
-        listing.extend(run(&["ls-files", "-z"]));
-    }
-    let mut names: Vec<String> = Vec::new();
-    for path in listing.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-        let text = String::from_utf8_lossy(path);
-        if let Some(first) = text.split('/').next()
-            && !first.is_empty()
-            && first != "."
-            && first != ".."
-            && first != ".git"
-            && !names.iter().any(|n| n == first)
-        {
-            names.push(first.to_string());
-        }
-    }
-    names
-}
-
 /// Removes what this clone created, identity-safe (Prompt 034, review round 1):
 /// - only when the destination is still the very directory this call claimed (same device and
 ///   inode), never through a symbolic link, junction or reparse point swapped in meanwhile;
@@ -243,20 +194,17 @@ impl CloneCleanup {
         };
         let in_place = &work == dest;
         let still_ours = || probe_path(&work) == PathProbe::Dir(id);
-        let mut entries: Vec<PathBuf> = checked_out_top_level_names(&work)
-            .into_iter()
-            .map(|name| work.join(name))
-            .collect();
-        entries.push(work.join(".git"));
-        for entry in entries {
-            if !still_ours() {
-                return changed();
-            }
-            with_retries(|| match remove_entry(&entry) {
-                Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-                other => other,
-            });
+        // File-exact: only paths of the clone, then folders that are empty afterwards.
+        let paths = crate::clone_cleanup::clone_paths(&work);
+        let removal = crate::clone_cleanup::remove_clone_paths(&work, &paths, &still_ours);
+        if !still_ours() {
+            return changed();
         }
+        let git_dir = work.join(".git");
+        with_retries(|| match remove_entry(&git_dir) {
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            other => other,
+        });
         let empty = std::fs::read_dir(&work).is_ok_and(|mut e| e.next().is_none());
         if empty && self.created_destination {
             if still_ours() {
@@ -265,19 +213,22 @@ impl CloneCleanup {
             return if matches!(probe_path(&work), PathProbe::Missing) {
                 None
             } else {
-                Some(Leftover::new(dest.clone(), LeftoverReason::Failed))
+                Some(Leftover::new(work, LeftoverReason::Failed))
             };
         }
         let restored = in_place
             || (matches!(probe_path(dest), PathProbe::Missing)
                 && std::fs::rename(&work, dest).is_ok());
-        let kept = if restored { dest.clone() } else { work };
+        if !restored {
+            // Could not be moved back: say where it is instead of leaving it there silently.
+            return Some(Leftover::new(work, LeftoverReason::Failed));
+        }
         if empty {
             None
-        } else if work_has_clone_data(&kept) {
-            Some(Leftover::new(kept, LeftoverReason::Failed))
+        } else if removal.failed > 0 || work_has_clone_data(dest) {
+            Some(Leftover::new(dest.clone(), LeftoverReason::Failed))
         } else {
-            Some(Leftover::new(kept, LeftoverReason::Foreign))
+            Some(Leftover::new(dest.clone(), LeftoverReason::Foreign))
         }
     }
 }

@@ -3,6 +3,7 @@
 
 pub mod advanced;
 pub mod clone;
+mod clone_cleanup;
 pub mod clone_run;
 #[cfg(test)]
 mod clone_run_tests;
