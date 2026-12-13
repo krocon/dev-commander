@@ -204,6 +204,9 @@ export class IdeWorkbenchController {
   readonly saveAllEditorBuffers = async (): Promise<void> => {
     await this.editorRef()?.saveAllBuffers();
   };
+  /** Git panel hook: saves unsaved editor files with a path before Git reads or commits. */
+  readonly saveEditorFilesForGit = async (): Promise<number> =>
+    (await this.editorRef()?.saveAllBuffers({ withPathOnly: true })) ?? 0;
   readonly commandPaletteOpen = signal<boolean>(false);
   readonly generatorOpen = signal<boolean>(false);
   readonly inlineAiOpen = signal<boolean>(false);

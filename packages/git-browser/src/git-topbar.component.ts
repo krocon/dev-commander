@@ -182,7 +182,7 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
         <button
           type="button"
           class="dc-gb-btn"
-          (click)="gb.refreshAll()"
+          (click)="gb.refreshAll(true)"
           aria-label="Refresh Git repository"
           title="Refresh Git repository"
         >
@@ -428,7 +428,7 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
           }}
         </p>
         @if (gb.repoPath().trim()) {
-          <button type="button" class="dc-gb-btn" (click)="gb.refreshAll()">
+          <button type="button" class="dc-gb-btn" (click)="gb.refreshAll(true)">
             <dc-icon name="refresh" [size]="13" />
             <span>Retry</span>
           </button>

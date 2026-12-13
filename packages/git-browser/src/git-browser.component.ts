@@ -104,6 +104,7 @@ export type { GitBrowserTab, GitFileHistoryTabEntry, WorkingPreviewMode };
   ],
   host: {
     '(keydown)': 'onHostKeydown($event)',
+    '(focusin)': 'syncUnsavedEditorFiles()',
   },
   styleUrl: './git-browser.component.css',
   template: `
@@ -175,6 +176,9 @@ export class GitBrowserComponent {
   readonly aiDisabledHint = input<string>(
     'Configure an AI provider in Settings to enable AI Git workflows.',
   );
+  /** Saves unsaved editor files on user actions in the panel (focus, Refresh, stage, commit) as in
+   * WebStorm; resolves to how many were saved. `null` in the standalone app. */
+  readonly saveBeforeGit = input<(() => Promise<number>) | null>(null);
 
   readonly commitSelected = output<CommitDetail>();
   readonly branchChanged = output<string>();
@@ -703,7 +707,9 @@ export class GitBrowserComponent {
     this.feedbackError.set(false);
   }
 
-  async refreshAll(): Promise<void> {
+  /** `saveFirst`: the user asked (Refresh button), so unsaved editor edits are saved first. */
+  async refreshAll(saveFirst = false): Promise<void> {
+    if (saveFirst) await this.saveEditorFiles();
     await this.loadRepositoryState(this.repoPath());
     await this.loadCommitLog(this.repoPath(), this.currentCommitFilter());
     this.notify('Repository refreshed.', false);
@@ -978,6 +984,8 @@ export class GitBrowserComponent {
 
   loadRepositoryState = (repo: string) => this.ops.loadRepositoryState(repo);
   reloadStatus = () => this.ops.reloadStatus();
+  saveEditorFiles = () => this.ops.saveEditorFiles();
+  syncUnsavedEditorFiles = () => void this.ops.syncUnsavedEditorFiles();
   openCommitForPath = (path: string, isDir: boolean) =>
     void this.scope.openForPath(path, isDir, 'message');
   openChangesForPath = (path: string, isDir: boolean) =>

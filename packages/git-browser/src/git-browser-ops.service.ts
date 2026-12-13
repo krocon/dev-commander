@@ -12,6 +12,7 @@ export class GitBrowserOpsService {
     inject(DIFF_BACKEND_API, { optional: true }) ?? new InMemoryDiffBackend();
   private gb!: GitBrowserHost;
   private repoLoadSeq = 0;
+  private pendingEditorSave: Promise<number> | null = null;
   private logLoadSeq = 0;
   private activeResizeCleanup: (() => void) | null = null;
 
@@ -123,6 +124,40 @@ export class GitBrowserOpsService {
       this.gb.activeLogDiff.set(pair);
     } catch (err) {
       this.gb.notify(err instanceof Error ? err.message : 'Failed to load file diff', true);
+    }
+  }
+
+  /**
+   * Saves unsaved editor files through the host's `saveBeforeGit` hook; resolves to how many were
+   * saved. Only for user actions in the panel (focus, Refresh, stage, commit): background reloads
+   * must not save, or they would bypass the IDE's unsaved-changes guards. Overlapping calls share
+   * one save. A failed save is reported, Git still runs.
+   */
+  saveEditorFiles(): Promise<number> {
+    const hook = this.gb.saveBeforeGit();
+    if (!hook) return Promise.resolve(0);
+    if (!this.pendingEditorSave) {
+      this.pendingEditorSave = hook()
+        .catch((err: unknown) => {
+          this.gb.notify(
+            err instanceof Error
+              ? `Could not save editor files: ${err.message}`
+              : 'Could not save editor files',
+            true,
+          );
+          return 0;
+        })
+        .finally(() => {
+          this.pendingEditorSave = null;
+        });
+    }
+    return this.pendingEditorSave;
+  }
+
+  /** Saves unsaved editor files and reloads the status if that changed anything on disk. */
+  async syncUnsavedEditorFiles(): Promise<void> {
+    if ((await this.saveEditorFiles()) > 0) {
+      await this.reloadStatus();
     }
   }
 

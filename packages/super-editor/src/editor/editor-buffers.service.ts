@@ -288,8 +288,15 @@ export class EditorBuffersService {
     return this.se.buffers().find((b) => b.id === targetId) ?? this.se.buffers()[0];
   }
 
-  async saveAllBuffers(): Promise<number> {
-    const dirtyBuffers = this.se.buffers().filter((b) => b.dirty && !b.readOnly && !b.truncated);
+  /**
+   * Saves every unsaved buffer and resolves to how many were saved. `withPathOnly` skips untitled
+   * buffers, which would need a Save As target (Git saves before it reads the working tree).
+   */
+  async saveAllBuffers(options: { readonly withPathOnly?: boolean } = {}): Promise<number> {
+    const dirtyBuffers = this.se
+      .buffers()
+      .filter((b) => b.dirty && !b.readOnly && !b.truncated && (!options.withPathOnly || !!b.path));
+    if (dirtyBuffers.length === 0) return 0;
     for (const buf of dirtyBuffers) {
       const saved = await this.se.backend.saveBuffer(buf.id);
       this.se.bufferSaved.emit(saved);

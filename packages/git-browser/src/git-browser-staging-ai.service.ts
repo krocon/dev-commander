@@ -26,6 +26,8 @@ export class GitBrowserStagingAiService {
 
   async toggleFileStage(file: WorkingTreeFile): Promise<void> {
     try {
+      // Stage what the editor shows, not an older state on disk.
+      await this.gb.saveEditorFiles();
       if (file.staged) {
         await this.backend.unstageFile(this.gb.repoPath(), file.path);
       } else {
@@ -39,6 +41,10 @@ export class GitBrowserStagingAiService {
 
   async stageAll(): Promise<void> {
     try {
+      // Files saved just now must be in the status before "all" is decided.
+      if ((await this.gb.saveEditorFiles()) > 0) {
+        await this.gb.reloadStatus();
+      }
       for (const file of this.gb.status().files) {
         if (!file.staged) {
           await this.backend.stageFile(this.gb.repoPath(), file.path);
@@ -367,6 +373,8 @@ export class GitBrowserStagingAiService {
       return;
     }
     try {
+      // Leave no unsaved edit behind the commit: the working tree then matches the editor.
+      await this.gb.saveEditorFiles();
       const hash = await this.backend.commit(
         this.gb.repoPath(),
         msg,
