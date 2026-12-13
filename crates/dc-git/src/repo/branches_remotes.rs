@@ -153,6 +153,12 @@ impl GitRepo {
     /// editor buffers saved right before) out of the way and puts them back afterwards; when
     /// putting them back conflicts, the result says so and the changes stay in the stash.
     ///
+    /// `--autostash` could not put the local changes back cleanly when a new stash entry
+    /// remains afterwards: Git stores the autostash there only in that case. This is read from
+    /// `refs/stash` instead of Git's message, which differs between Git versions (2.51: "Applying
+    /// autostash resulted in conflicts", later: "Your local changes are stashed, however
+    /// applying them resulted in conflicts") and with the user's locale.
+    ///
     /// Never repeated after a failure: a pull may have fetched, merged or started rebasing
     /// before it stopped (Checklist E23).
     pub fn pull(
@@ -175,8 +181,9 @@ impl GitRepo {
                 args.push(b);
             }
         }
+        let stash_before = self.stash_top()?;
         let output = self.run_git_combined(&args)?;
-        if autostash_conflicted(&output) {
+        if self.stash_top()? != stash_before {
             return Err(autostash_error(output, &self.root));
         }
         Ok(output)
@@ -343,8 +350,9 @@ impl GitRepo {
         let trimmed = upstream.trim();
         validate_ref_arg(trimmed)?;
         // `--autostash`: the editor buffers saved before the rebase must not block it.
+        let stash_before = self.stash_top()?;
         let result = self.run_conflict_aware_op(&["rebase", "--autostash", trimmed])?;
-        if result.merged && autostash_conflicted(&result.output) {
+        if result.merged && self.stash_top()? != stash_before {
             // The rebase itself is complete; only putting the local changes back conflicted.
             return Err(
                 DcError::with_path(DcErrorCode::InvalidInput, result.output, &self.root)
@@ -549,11 +557,6 @@ impl GitRepo {
             )
         })
     }
-}
-
-/// Git's report that `--autostash` could not put the local changes back cleanly.
-fn autostash_conflicted(output: &str) -> bool {
-    output.contains("Applying autostash resulted in conflicts")
 }
 
 fn autostash_error(output: String, root: &Path) -> DcError {

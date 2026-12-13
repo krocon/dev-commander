@@ -416,7 +416,7 @@ impl GitRepo {
     }
 
     /// Object id of `refs/stash`, or `None` without stash entries.
-    fn stash_top(&self) -> DcResult<Option<String>> {
+    pub(super) fn stash_top(&self) -> DcResult<Option<String>> {
         let out = self.run_git_raw(&["rev-parse", "--verify", "--quiet", "refs/stash"])?;
         Ok(out
             .success

@@ -840,6 +840,19 @@ fn pull_outcome(
         .count())
 }
 
+/// Whether the system or global Git config of this machine already sets a pull strategy.
+fn effective_pull_config_is_set() -> bool {
+    let dir = tempfile::TempDir::new().expect("tmp");
+    ["pull.rebase", "pull.ff"].iter().any(|key| {
+        Command::new("git")
+            .args(["config", "--get", key])
+            .current_dir(dir.path())
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false)
+    })
+}
+
 fn plain_git_pull(dir: &Path) -> Result<(), String> {
     let out = Command::new("git")
         .args(["-c", "commit.gpgsign=false", "pull", "origin", "main"])
@@ -896,6 +909,18 @@ fn pull_without_a_choice_does_what_plain_git_pull_does_for_every_configuration()
         .is_err()
     );
     // Nothing configured: Git refuses, the toolbar path merges (Git's default before 2.27).
+    // Git for Windows ships `pull.rebase=false` in its system config, so on such a machine the
+    // case "nothing configured" does not exist; there both paths follow that setting, which the
+    // comparison loop above already checks.
+    if effective_pull_config_is_set() {
+        let ours = pull_outcome(&[], |_, r| {
+            r.pull_with_user_strategy(Some("origin"), Some("main"))
+                .map(|_| ())
+                .map_err(|e| e.message)
+        });
+        assert_eq!(ours, pull_outcome(&[], |dir, _| plain_git_pull(dir)));
+        return;
+    }
     assert!(pull_outcome(&[], |dir, _| plain_git_pull(dir)).is_err());
     assert_eq!(
         pull_outcome(&[], |_, r| r
