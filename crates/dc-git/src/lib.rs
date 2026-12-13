@@ -27,12 +27,12 @@ pub use advanced::{
 pub use clone::{
     CloneDestinationProblem, CloneDestinationState, CloneFailureKind, CloneOptions,
     CloneProgressEvent, CloneProgressPhase, CloneTargetValidation, CloneUrlInfo, CloneUrlWarning,
-    DEFAULT_CLONE_DIRECTORY_NAME, MAX_CLONE_DEPTH, ResolvedCloneTarget, classify_clone_failure,
-    clone_grant_warning, configured_clone_directory, default_clone_directory,
-    derive_repo_directory_name, directory_name_problem, expand_home, inspect_clone_destination,
-    parse_clone_progress_line, redact_clone_line, resolve_clone_destination,
-    resolve_clone_parent_for_grant, same_folder, user_home_dir, validate_clone_depth,
-    validate_clone_target, validate_clone_url,
+    DEFAULT_CLONE_DIRECTORY_NAME, MAX_CLONE_DEPTH, ResolvedCloneTarget, authorize_clone_target,
+    classify_clone_failure, clone_grant_warning, configured_clone_directory,
+    default_clone_directory, derive_repo_directory_name, directory_name_problem, expand_home,
+    inspect_clone_destination, parse_clone_progress_line, redact_clone_line,
+    resolve_clone_destination, resolve_clone_parent_for_grant, same_folder, user_home_dir,
+    validate_clone_depth, validate_clone_target, validate_clone_url,
 };
 pub use clone_run::{
     CLONE_URL_HISTORY_FILE_NAME, CloneRegistration, CloneRegistry, MAX_CLONE_URL_HISTORY,

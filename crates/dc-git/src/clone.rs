@@ -625,6 +625,70 @@ pub fn resolve_clone_destination(
     })
 }
 
+/// The clone guard's decision (Prompt 034, review round 2): lexical checks first, then the
+/// release check; for a folder that is not released the answer is the same whatever exists
+/// there (`errors.clone.destinationNotAuthorized` with the parent as typed, never a resolved
+/// path). Filesystem details (missing parent, a file as parent) are reported only inside a
+/// released folder.
+pub fn authorize_clone_target(
+    raw: &str,
+    home: Option<&Path>,
+    is_authorized: impl Fn(&Path) -> bool,
+) -> DcResult<ResolvedCloneTarget> {
+    let invalid = |key: &str| {
+        DcError::localized(
+            DcErrorCode::InvalidPath,
+            key,
+            BTreeMap::new(),
+            format!("Invalid clone destination: {raw}"),
+        )
+    };
+    let expanded = expand_clone_path(raw, home).map_err(invalid)?;
+    match expanded.file_name().and_then(|n| n.to_str()) {
+        Some(name) => {
+            if let Some(key) = directory_name_problem(name) {
+                return Err(invalid(key));
+            }
+        }
+        None => return Err(invalid("errors.clone.destination.root")),
+    }
+    let denied = || {
+        let mut params = BTreeMap::new();
+        params.insert(
+            "path".to_string(),
+            expanded
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        );
+        DcError::localized(
+            DcErrorCode::PermissionDenied,
+            "errors.clone.destinationNotAuthorized",
+            params,
+            "Cloning into this folder is not allowed yet. Pick the folder with the folder button or allow it when asked.",
+        )
+    };
+    let anchor_authorized = || {
+        expanded
+            .ancestors()
+            .skip(1)
+            .find(|a| a.is_dir())
+            .and_then(canonical_dir)
+            .is_some_and(|a| is_authorized(&a))
+    };
+    match resolve_clone_destination(raw, home) {
+        Ok(target) if is_authorized(&target.parent) => Ok(target),
+        Ok(_) => Err(denied()),
+        Err(problem) if anchor_authorized() => Err(match problem {
+            CloneDestinationProblem::Invalid(key) => invalid(key),
+            CloneDestinationProblem::ParentMissing => {
+                invalid("errors.clone.destination.parentMissing")
+            }
+        }),
+        Err(_) => Err(denied()),
+    }
+}
+
 /// Resolves a folder to release for cloning (exists, or exactly its last level is missing).
 pub fn resolve_clone_parent_for_grant(raw: &str, home: Option<&Path>) -> DcResult<PathBuf> {
     let invalid = |key: &'static str| {
@@ -643,7 +707,7 @@ pub fn resolve_clone_parent_for_grant(raw: &str, home: Option<&Path>) -> DcResul
         return Ok(dir);
     }
     if expanded.exists() {
-        return Err(invalid("errors.clone.destination.parentIsFile"));
+        return Err(invalid("errors.clone.grant.unavailable"));
     }
     let name = expanded
         .file_name()
@@ -655,7 +719,7 @@ pub fn resolve_clone_parent_for_grant(raw: &str, home: Option<&Path>) -> DcResul
     let parent = expanded
         .parent()
         .and_then(canonical_dir)
-        .ok_or_else(|| invalid("errors.clone.destination.parentMissing"))?;
+        .ok_or_else(|| invalid("errors.clone.grant.unavailable"))?;
     Ok(parent.join(name))
 }
 
@@ -830,6 +894,18 @@ pub fn clone_grant_warning(folder: &Path, home: Option<&Path>) -> Option<&'stati
         return Some(
             "WARNING: This is your home folder. Every folder below it (hidden folders excepted) \
              would accept clones. Prefer a dedicated folder such as ~/DevCommanderProjects.",
+        );
+    }
+    let contains_home = home.is_some_and(|h| {
+        let h = dc_core::canonicalize(h).unwrap_or_else(|_| h.to_path_buf());
+        let f = dc_core::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+        h.starts_with(&f) && h != f
+    });
+    if contains_home {
+        return Some(
+            "WARNING: This folder contains your home folder (and those of other users). Every \
+             folder below it (hidden folders excepted) would accept clones. Prefer a dedicated \
+             folder such as ~/DevCommanderProjects.",
         );
     }
     if folder

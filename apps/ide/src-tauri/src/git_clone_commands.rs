@@ -7,7 +7,6 @@
 //! confirmed natively in `git_clone_authorize_parent`), enforced by
 //! [`require_authorized_clone_destination`] and checked by `pnpm ipc:check`.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -36,25 +35,11 @@ fn join_err(err: tokio::task::JoinError) -> DcError {
 pub(crate) fn require_authorized_clone_destination(
     destination: &str,
 ) -> DcResult<ResolvedCloneTarget> {
-    let target = dc_git::resolve_clone_target_or_error(destination)?;
-    if dc_core::is_clone_parent_authorized(
-        &trust_store_dir(),
-        &CLONE_SESSION_GRANTS.snapshot(),
-        &target.parent,
-    ) {
-        return Ok(target);
-    }
-    let mut params = BTreeMap::new();
-    params.insert(
-        "path".to_string(),
-        target.parent.to_string_lossy().into_owned(),
-    );
-    Err(DcError::localized(
-        DcErrorCode::PermissionDenied,
-        "errors.clone.destinationNotAuthorized",
-        params,
-        "Cloning into this folder is not allowed yet. Pick the folder with the folder button or allow it when asked.",
-    ))
+    let config_dir = trust_store_dir();
+    let session = CLONE_SESSION_GRANTS.snapshot();
+    dc_git::authorize_clone_target(destination, dc_git::user_home_dir().as_deref(), |parent| {
+        dc_core::is_clone_parent_authorized(&config_dir, &session, parent)
+    })
 }
 
 /// Clones a repository and returns the canonical path of the new repository.
@@ -165,6 +150,18 @@ pub async fn git_clone_pick_directory(
     let Some(picked) = pick_folder_natively(&app, default_path).await else {
         return Ok(None);
     };
+    // Same rules as a persisted release: never a filesystem root (`grant` refuses it), and the
+    // home folder, a folder above it or a hidden folder only after the native warning.
+    if dc_core::is_too_broad_for_clone_grant(&picked) {
+        CLONE_SESSION_GRANTS.grant(&picked)?;
+    }
+    if dc_git::clone_grant_warning(&picked, dc_git::user_home_dir().as_deref()).is_some() {
+        match confirm_clone_parent_natively(&app, &picked).await {
+            Ok(()) => {}
+            Err(err) if err.code == DcErrorCode::Cancelled => return Ok(None),
+            Err(err) => return Err(err),
+        }
+    }
     CLONE_SESSION_GRANTS.grant(&picked)?;
     Ok(Some(picked.to_string_lossy().into_owned()))
 }

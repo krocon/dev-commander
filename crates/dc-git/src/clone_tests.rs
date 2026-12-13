@@ -592,3 +592,87 @@ fn validation_of_unreleased_folders_is_uniform_and_unresolved() {
         );
     }
 }
+
+#[test]
+fn the_clone_guard_discloses_nothing_about_unreleased_folders() {
+    let tmp = TempDir::new().expect("tmp");
+    let base = canon(tmp.path());
+    std::fs::create_dir_all(base.join("secret-real")).expect("real");
+    std::fs::write(base.join("a-file"), "x").expect("file");
+    let denied = |_: &Path| false;
+    let mut targets = vec![
+        base.join("secret-real").join("x"),
+        base.join("missing").join("x"),
+        base.join("missing").join("deeper").join("x"),
+        base.join("a-file").join("x"),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(base.join("secret-real"), base.join("innocent-link"))
+            .expect("link");
+        targets.push(base.join("innocent-link").join("x"));
+    }
+    for target in targets {
+        let err = authorize_clone_target(&target.to_string_lossy(), None, denied)
+            .expect_err("not released");
+        assert_eq!(
+            err.code,
+            dc_core::DcErrorCode::PermissionDenied,
+            "{target:?}"
+        );
+        assert_eq!(
+            err.message_key.as_deref(),
+            Some("errors.clone.destinationNotAuthorized")
+        );
+        assert_eq!(
+            err.params.get("path").map(PathBuf::from),
+            target.parent().map(Path::to_path_buf),
+            "the parent as typed, never resolved"
+        );
+    }
+    // Inside a released folder the real reason is reported.
+    let allowed = |p: &Path| p.starts_with(&base);
+    let err = authorize_clone_target(
+        &base.join("a-file").join("x").to_string_lossy(),
+        None,
+        allowed,
+    )
+    .expect_err("file as parent");
+    assert_eq!(
+        err.message_key.as_deref(),
+        Some("errors.clone.destination.parentIsFile")
+    );
+    assert!(authorize_clone_target(&base.join("ok").to_string_lossy(), None, allowed).is_ok());
+    // Lexical problems need no filesystem and are always reported.
+    let err = authorize_clone_target("relative/x", None, denied).expect_err("relative");
+    assert_eq!(
+        err.message_key.as_deref(),
+        Some("errors.clone.destination.relative")
+    );
+    // Releasing a folder: missing levels or a file give one uniform answer.
+    for raw in [base.join("a").join("b"), base.join("a-file").join("x")] {
+        let err = resolve_clone_parent_for_grant(&raw.to_string_lossy(), None).expect_err("no");
+        assert_eq!(
+            err.message_key.as_deref(),
+            Some("errors.clone.grant.unavailable")
+        );
+    }
+}
+
+#[test]
+fn release_warnings_cover_home_its_ancestors_and_hidden_folders() {
+    // No hidden segment in the temp path itself (`TempDir` defaults to `.tmpXXXX`).
+    let tmp = tempfile::Builder::new()
+        .prefix("cg")
+        .tempdir()
+        .expect("tmp");
+    let base = canon(tmp.path());
+    let home = base.join("users").join("me");
+    std::fs::create_dir_all(home.join("projects")).expect("home");
+    std::fs::create_dir_all(home.join(".config")).expect("config");
+    assert!(clone_grant_warning(&home, Some(&home)).is_some());
+    let above = clone_grant_warning(&base.join("users"), Some(&home)).expect("ancestor");
+    assert!(above.contains("contains your home folder"));
+    assert!(clone_grant_warning(&home.join(".config"), Some(&home)).is_some());
+    assert!(clone_grant_warning(&home.join("projects"), Some(&home)).is_none());
+}
