@@ -237,3 +237,28 @@ Erweitert um die neuen Eintraege an der verlangten Stelle (keine Assertion entfe
 - **Create Pull/Merge Request** oeffnet die Webseite des Anbieters (A3); eine PR-Erstellung in der IDE braucht Konten (`035`).
 - **GitHub Enterprise / Self-Hosted** wird nur bei `github`/`gitlab` im Hostnamen erkannt (A5).
 - **Desktop-Spec**: `git-compare-subfolder-project.spec.ts` schlug in einem gemeinsamen Lauf mit `git-compare-ambiguous-refs.spec.ts` einmal fehl und war danach in fuenf Laeufen (einzeln und gemeinsam) gruen; die Fehlermeldung wurde nicht erfasst.
+
+---
+
+## 5. Nachtrag: Abnahme Runde 1
+
+### 5.1 Wesentlich
+
+- **W1 Pull-Strategie explizit.** `GitRepo::pull` (`crates/dc-git/src/repo/branches_remotes.rs`, Funktion `pull`) uebergibt jetzt immer `--rebase` oder `--no-rebase --ff --no-edit`. `--ff` auf der Kommandozeile hebt ein globales `pull.ff=only` auf, `--no-rebase` ein `pull.rebase=true`; `--no-edit` verhindert einen Editor ohne Terminal. Tests: `pull_with_merge_reconciles_divergent_branches_whatever_the_user_config_says`, `pull_with_rebase_rebases_divergent_branches_whatever_the_user_config_says` (je ohne Config, `pull.rebase`, `pull.ff=only`), `pull_with_merge_reports_a_conflict_and_leaves_the_conflict_in_the_working_tree` (`sync_tests.rs`). Desktop: `git-context-menu.spec.ts` Schritt 3b (zweiter Klon pusht, lokal ein weiterer Commit, `Pull...` mit Merge erzeugt einen Merge-Commit mit zwei Eltern), gruen auch mit `GIT_CONFIG_GLOBAL` mit `pull.rebase=true` und `pull.ff=only`. Geaenderte Bestandsaufrufer: Git-Browser-Toolbar `Pull` (`rebase: false`) merged jetzt immer (vorher entschied die Nutzer-Config bzw. Git verweigerte bei Divergenz), `dc-server` `git.pull` ebenso; `Update Project` und `git.pull` mit `rebase: true` sind unveraendert.
+- **W2 Stash ohne Aenderungen.** `stash_push_with_options` vergleicht `refs/stash` vor und nach `git stash push`; unveraendert -> `InvalidInput` mit `messageKey` `git.stash.nothingToStash` ("No local changes to stash"), ohne Commit -> `git.stash.noInitialCommit`. Die IDE-Fehlerformatierung uebersetzt den Schluessel, der Dialog zeigt ihn. Zusaetzlich prueft die Action selbst (Palette, Keymap, natives Menue) vorher Status und ungespeicherte Puffer (`GitSyncActionOps.openDialog`). Tests: `stash_push_without_changes_or_commits_is_reported_instead_of_succeeding`, Vitest "checks from every entry point that there is something to stash or unstash", Desktop Schritt 3c (natives Menue-Ereignis `git.stash` bei sauberem Repo -> Hinweis, kein Dialog, `git stash list` leer).
+- **W3 index.lock.** `GitRepo::status()` und die Status-Abfrage in `context_summary` laufen mit `GIT_OPTIONAL_LOCKS=0` (damit auch alle Status-Refreshes der IDE, die die 033-Ops ausloesen). Schreibende 033-Operationen (`stash push/pop/apply`, `pull`, `rebase`) wiederholen sich bis zu 10 x 100 ms, wenn Git genau mit `index.lock ... File exists` / `Another git process` ablehnt (`retry_on_index_lock`, `repo/mod.rs`). Wahl: Git lehnt in diesem Fall vor jeder Aenderung ab, eine Wiederholung ist also sicher; ein Warten auf IDE-Refreshes im Frontend wuerde fremde Git-Prozesse (Terminal, andere Tools) nicht abdecken; ein liegengebliebener Lock endet nach 1 s mit Gits eigener Meldung. Tests: `writing_operations_wait_for_a_short_lived_index_lock` (Lock-Datei 300 ms halten), `background_queries_work_without_taking_the_index_lock` (Status und Summary bei gehaltenem Lock, Lock-Datei unberuehrt).
+
+### 5.2 Gering
+
+- **G1** Create Pull/Merge Request oeffnet die Erstellungsseite des Anbieters (A3), keine Erstellung im Git-Browser; bleibt so.
+- **G2** Merge, Reset HEAD und Checkout laufen weiter in den bestehenden Git-Browser-Dialogen ohne Vorab-Speichern (ein Umbau dieser Dialoge auf den Arbeitskopie-Vertrag wuerde `git-browser.component.ts` mit 991 Zeilen und die Toolbar-Ablaeufe mit aendern). Test "never loses unsaved edits behind the delegated Merge, Reset HEAD and Checkout flows" belegt: Schreibt Git die Datei eines ungespeicherten Puffers, bleibt der Puffertext erhalten und der Dialog `File Changed on Disk` fragt.
+- **G3** Ohne Commit: `PushPreview.has_commits` -> Push-Dialog erklaert und deaktiviert (`git-push-no-commits`); `GitRepoFacts.hasCommits` deaktiviert `Stash Changes...` im Menue, die Action meldet es auch aus Palette/Keymap.
+- **G4** `GitRepoFacts.hasDirtyBuffers` (Effekt in `workbench-effects.helper.ts`) zaehlt ungespeicherte Puffer des Repositories als lokale Aenderung; `Stash Changes...` ist dann aktiv.
+- **G5** Ist der aktive Tab pfadlos (Revisions-Tab) und hat der Editor die Tastatur, melden `git.openOnHosting`, `git.copyHostingLink` und `git.rollback` "The active tab is a read-only revision ..." statt auf das Repository auszuweichen; `currentTarget` nimmt den Titel eines pfadlosen Puffers nie mehr als Pfad.
+- **G6** Focus-Trap in `ModalDialogComponent.onKeydown` (Tab/Shift+Tab wickeln innerhalb des Dialogs), Tests fuer alle fuenf Dialoge.
+- **G7** `http://` bleibt nur fuer lokale Hosts (`localhost`, `*.localhost`, `*.local`, `127.0.0.0/8`, `::1`, `10/8`, `172.16/12`, `192.168/16`), jeder andere HTTP-Remote ergibt einen `https://`-Link (`is_local_host`, Test in `gitlab_nested_groups_files_folders_and_line_ranges`).
+- **G8** `git.fetch` ohne Remote meldet "This repository has no remote yet" und startet kein Fetch.
+
+### 5.3 Checkliste E (17-22)
+
+17 erledigt (W1). 18 erledigt (W2, G8, Push ohne Commit). 19 erledigt (W3). 20 erledigt (Stash/Unstash/Fetch/Revisions-Tab aus jedem Einstieg). 21 erledigt (G6). 22: die ueber das Menue erreichbaren Altdialoge Merge/Reset/Tag/Remotes (`git-modals.component.ts`) haben fest englische Texte und keinen Vorab-Speicherschutz; benannt, nicht mitgezogen (Umfang), Pufferschutz-Verhalten per Test belegt (G2).

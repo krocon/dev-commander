@@ -335,7 +335,7 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
         .poll(() => fixture.git(['log', '-1', '--format=%s']), { timeout: 15_000 })
         .toBe(COMMIT);
       expect(fixture.git(['show', '--name-only', '--format=', 'HEAD'])).toBe('site/index.html');
-      const headSha = fixture.git(['rev-parse', 'HEAD']);
+      let headSha = fixture.git(['rev-parse', 'HEAD']);
 
       // ===== 3. Git > Push... shows the outgoing commit and pushes to the bare remote =========
       await pickGitEntry(app, sitePath, 'Push...');
@@ -367,6 +367,83 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
         {},
         15_000,
       );
+
+      // ===== 3b. Pull... with Merge reconciles divergent branches ===========================
+      // A second clone pushes a commit; locally another commit: `main` and `origin/main`
+      // diverge. Merge must work without any pull.* config (Git refuses an implicit strategy).
+      const otherDir = path.join(bareDir, '..', `${path.basename(bareDir)}-other`);
+      execFileSync(
+        'git',
+        ['clone', '-q', '-b', 'main', '-c', 'core.autocrlf=false', bareDir, otherDir],
+        {
+          env: { ...process.env, LC_ALL: 'C' },
+        },
+      );
+      const gitOther = (args: string[]): string =>
+        execFileSync('git', args, {
+          cwd: otherDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            LC_ALL: 'C',
+            GIT_AUTHOR_NAME: 'Other',
+            GIT_AUTHOR_EMAIL: 'other@example.com',
+            GIT_COMMITTER_NAME: 'Other',
+            GIT_COMMITTER_EMAIL: 'other@example.com',
+          },
+        }).trim();
+      try {
+        fs.writeFileSync(path.join(otherDir, 'REMOTE.md'), 'from the other clone\n');
+        gitOther(['add', 'REMOTE.md']);
+        gitOther(['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'remote: other clone']);
+        gitOther(['push', '-q', 'origin', 'HEAD:main']);
+      } finally {
+        removeDirBestEffort(otherDir);
+      }
+      fixture.writeFile('LOCAL.md', 'local only\n');
+      fixture.git(['add', 'LOCAL.md']);
+      fixture.git(['commit', '-q', '-m', 'local: diverging commit']);
+      await waitForGitEntry(app, sitePath, 'Pull...', true);
+      await pickGitEntry(app, sitePath, 'Pull...');
+      await app.waitFor(
+        `
+          const merge = document.querySelector('dc-git-pull-dialog [data-testid="git-pull-merge"]');
+          const branch = document.querySelector('dc-git-pull-dialog [data-testid="git-pull-branch"]');
+          const ok = document.querySelector('dc-git-pull-dialog [data-testid="git-pull-confirm"]');
+          if (!merge || !merge.checked || !branch || branch.value !== 'main' || !ok || ok.disabled) return false;
+          ok.click();
+          return true;
+        `,
+        {},
+        20_000,
+      );
+      await expect
+        .poll(() => fixture.git(['log', '-1', '--format=%P']).split(' ').length, {
+          timeout: 20_000,
+        })
+        .toBe(2);
+      expect(fs.existsSync(path.join(fixture.rootDir, 'REMOTE.md'))).toBe(true);
+      headSha = fixture.git(['rev-parse', 'HEAD']);
+      await app.waitFor(
+        `return !document.querySelector('dc-git-pull-dialog') && (document.querySelector('dc-toast-host')?.textContent || '').includes('Pulled origin/main');`,
+        {},
+        15_000,
+      );
+
+      // ===== 3c. Stash from the native menu with nothing to stash: an honest message ========
+      expect(fixture.git(['status', '--porcelain'])).toBe('');
+      await app.evalAsync(
+        `await window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'dc://menu-action', payload: 'git.stash' });`,
+      );
+      await app.waitFor(
+        `return (document.querySelector('dc-toast-host')?.textContent || '').includes('No local changes to stash');`,
+        {},
+        15_000,
+      );
+      expect(
+        await app.evalAsync<boolean>(`return !!document.querySelector('dc-git-stash-dialog');`),
+      ).toBe(false);
+      expect(fixture.git(['stash', 'list'])).toBe('');
 
       // ===== 4. Change a file: Show Diff, Show Current Revision, Compare with Revision... ===
       await app.waitFor(
