@@ -59,6 +59,37 @@ const DIALOG_HELPERS = `
   };
 `;
 
+/** State of the clone dialog for failure messages (values, flags, messages, focus). */
+const DIALOG_SNAPSHOT = `
+  const q = (id) => document.querySelector('[data-testid="' + id + '"]');
+  const v = (id) => (q(id) ? (q(id).value ?? q(id).textContent?.trim()) : null);
+  return JSON.stringify({
+    open: !!document.querySelector('dialog[open] [data-testid="clone-repository-dialog"]'),
+    dialogs: Array.from(document.querySelectorAll('dialog[open]')).map((d) => d.textContent.trim().slice(0, 60)),
+    url: v('clone-url-input'), dest: v('clone-destination-input'), depth: v('clone-depth'),
+    depthDisabled: q('clone-depth')?.disabled, shallow: q('clone-shallow')?.checked,
+    cloneDisabled: q('clone-confirm')?.disabled, urlMsg: v('clone-url-message'),
+    destMsg: v('clone-destination-message'), notice: v('clone-notice'), error: v('clone-error'),
+    progress: !!q('clone-progress'), done: !!q('clone-done'),
+    active: document.activeElement?.getAttribute('data-testid') || document.activeElement?.tagName,
+  });
+`;
+
+/** `app.waitFor` that reports the dialog state when the wait times out. */
+async function waitDialog<T>(
+  app: DesktopAppSession,
+  body: string,
+  args: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<T> {
+  try {
+    return await app.waitFor<T>(body, args, timeoutMs);
+  } catch (err) {
+    const snapshot = await app.evalAsync<string>(DIALOG_SNAPSHOT).catch(() => 'n/a');
+    throw new Error(`${String(err).slice(0, 300)}\n  clone dialog: ${snapshot}`);
+  }
+}
+
 async function emitMenuAction(app: DesktopAppSession, id: string): Promise<void> {
   await app.evalAsync(
     `await window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'dc://menu-action', payload: args.id });`,
@@ -74,11 +105,19 @@ async function openFromNativeMenu(app: DesktopAppSession): Promise<void> {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
     await emitMenuAction(app, 'git.clone');
-    const open = await app
-      .waitFor(`${DIALOG_HELPERS} return !!q('clone-url-input');`, {}, 2_000)
+    // Rendered at all: the menu event arrived, so do not send it again; wait until it is shown.
+    const rendered = await app
+      .waitFor(
+        `return !!document.querySelector('[data-testid="clone-repository-dialog"]');`,
+        {},
+        2_000,
+      )
       .then(() => true)
       .catch(() => false);
-    if (open) return;
+    if (rendered) {
+      await waitDialogOpen(app);
+      return;
+    }
   }
   throw new Error('the native menu entry git.clone never opened the dialog');
 }
@@ -189,7 +228,8 @@ test.describe('Prompt 034 - Clone Repository (real desktop build)', () => {
 
       // ===== 2. file:// URL -> Clone into is derived from the base folder =================
       await fillDialog(app, fileUrl(bare));
-      const derived = await app.waitFor<string>(
+      const derived = await waitDialog<string>(
+        app,
         `${DIALOG_HELPERS}
          const v = q('clone-destination-input')?.value || '';
          return v.replace(/\\\\/g, '/').endsWith('/remote src') && !q('clone-confirm')?.disabled ? v : false;`,
@@ -248,24 +288,26 @@ test.describe('Prompt 034 - Clone Repository (real desktop build)', () => {
         `${DIALOG_HELPERS}
          const box = q('clone-shallow'); box.checked = true; box.dispatchEvent(new Event('change'));`,
       );
-      await app.waitFor(
+      await waitDialog(
+        app,
         `${DIALOG_HELPERS} return q('clone-depth') && !q('clone-depth').disabled && q('clone-depth').value === '1' && !q('clone-confirm')?.disabled;`,
         {},
         15_000,
       );
       await app.evalAsync(`${DIALOG_HELPERS} q('clone-confirm').click();`);
-      await app.waitFor(`${DIALOG_HELPERS} return !!q('clone-done');`, {}, 60_000);
+      await waitDialog(app, `${DIALOG_HELPERS} return !!q('clone-done');`, {}, 60_000);
       expect(git(shallowTarget, ['rev-list', '--count', 'HEAD'])).toBe('1');
       expect(git(shallowTarget, ['rev-parse', '--is-shallow-repository'])).toBe('true');
       await app.evalAsync(`${DIALOG_HELPERS} q('clone-done-close').click();`);
-      await app.waitFor(`${DIALOG_HELPERS} return !q('clone-repository-dialog');`, {}, 10_000);
+      await waitDialog(app, `${DIALOG_HELPERS} return !q('clone-repository-dialog');`, {}, 10_000);
 
       // ===== 5. Same target again -> "not empty" at the field, Clone disabled =============
       const before = fs.readdirSync(shallowTarget).sort();
       const headBefore = git(shallowTarget, ['rev-parse', 'HEAD']);
       await openFromNativeMenu(app);
       await fillDialog(app, fileUrl(bare), shallowTarget);
-      const notEmpty = await app.waitFor<string>(
+      const notEmpty = await waitDialog<string>(
+        app,
         `${DIALOG_HELPERS}
          const m = q('clone-destination-message')?.textContent || '';
          return m.includes('not empty') && q('clone-confirm')?.disabled ? m : false;`,
@@ -286,13 +328,15 @@ test.describe('Prompt 034 - Clone Repository (real desktop build)', () => {
       // ===== 6. Target without release -> native confirmation denied -> nothing starts ====
       const deniedTarget = path.join(unreleased, 'repo');
       await fillDialog(app, fileUrl(bare), deniedTarget);
-      await app.waitFor(
+      await waitDialog(
+        app,
         `${DIALOG_HELPERS} return (q('clone-destination-message')?.textContent || '').includes('ask you to allow') && !q('clone-confirm')?.disabled;`,
         {},
         15_000,
       );
       await app.evalAsync(`${DIALOG_HELPERS} q('clone-confirm').click();`);
-      const notice = await app.waitFor<string>(
+      const notice = await waitDialog<string>(
+        app,
         `${DIALOG_HELPERS} const n = q('clone-notice')?.textContent || ''; return n.includes('was not allowed') ? n : false;`,
         {},
         15_000,
@@ -318,13 +362,14 @@ test.describe('Prompt 034 - Clone Repository (real desktop build)', () => {
       // ===== Cancel while Git hangs on a loopback socket: process stopped, folder removed ==
       const cancelTarget = path.join(base, 'cancelled');
       await fillDialog(app, `http://127.0.0.1:${hangingPort}/slow.git`, cancelTarget);
-      await app.waitFor(
+      await waitDialog(
+        app,
         `${DIALOG_HELPERS} return (q('clone-url-message')?.textContent || '').includes('Unencrypted') && !q('clone-confirm')?.disabled;`,
         {},
         15_000,
       );
       await app.evalAsync(`${DIALOG_HELPERS} q('clone-confirm').click();`);
-      await app.waitFor(`${DIALOG_HELPERS} return !!q('clone-progress');`, {}, 10_000);
+      await waitDialog(app, `${DIALOG_HELPERS} return !!q('clone-progress');`, {}, 10_000);
       const deadline = Date.now() + 15_000;
       while (connections === 0 && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -332,7 +377,8 @@ test.describe('Prompt 034 - Clone Repository (real desktop build)', () => {
       expect(connections).toBeGreaterThan(0);
       expect(fs.existsSync(cancelTarget)).toBe(true);
       await app.evalAsync(`${DIALOG_HELPERS} q('clone-cancel-running').click();`);
-      await app.waitFor(
+      await waitDialog(
+        app,
         `${DIALOG_HELPERS} return (q('clone-notice')?.textContent || '').includes('cancelled');`,
         {},
         20_000,
@@ -371,7 +417,8 @@ test.describe('Prompt 034 - Clone Repository (real desktop build)', () => {
       await openFromNativeMenu(app);
       // Without a configured folder the default is the parent of the open project.
       await fillDialog(app, fileUrl(bare));
-      const defaultDest = await app.waitFor<string>(
+      const defaultDest = await waitDialog<string>(
+        app,
         `${DIALOG_HELPERS} const v = q('clone-destination-input')?.value || ''; return v.replace(/\\\\/g, '/').endsWith('/attach-src') ? v : false;`,
         {},
         15_000,
@@ -379,9 +426,9 @@ test.describe('Prompt 034 - Clone Repository (real desktop build)', () => {
       expect(norm(defaultDest)).toBe(`${norm(path.dirname(fixture.rootDir))}/attach-src`);
       const attachTarget = path.join(base, 'attach-src');
       await fillDialog(app, fileUrl(bare), attachTarget);
-      await app.waitFor(`${DIALOG_HELPERS} return !q('clone-confirm')?.disabled;`, {}, 15_000);
+      await waitDialog(app, `${DIALOG_HELPERS} return !q('clone-confirm')?.disabled;`, {}, 15_000);
       await app.evalAsync(`${DIALOG_HELPERS} q('clone-confirm').click();`);
-      await app.waitFor(`${DIALOG_HELPERS} return !!q('clone-done');`, {}, 60_000);
+      await waitDialog(app, `${DIALOG_HELPERS} return !!q('clone-done');`, {}, 60_000);
       const doneButtons = await app.evalAsync<string[]>(
         `return Array.from(document.querySelectorAll('.dc-clone-footer button')).map((b) => b.textContent.trim());`,
       );
