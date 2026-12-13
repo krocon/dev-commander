@@ -224,4 +224,33 @@ TS: `packages/super-editor/src/{editor-backend.models.ts, editor-clipboard.servi
 
 ## 8. Nachtrag (nach der Umsetzung)
 
-_folgt_
+### 8.1 Abweichungen vom Plan
+
+- **Specs liegen unter `apps/ide/src/app`**, nicht in den Paketen: `pnpm test` fuehrt nur `apps/ide/src/**/*.spec.ts` aus (die 20 Specs unter `packages/*/src` laufen in keinem Gate - Nebenbefund). Der Helper ist dafuer zusaetzlich als Subpath `@dev-commander/super-editor/compare-clipboard` exportiert (kein statischer Import aus `core`, damit er lazy bleibt).
+- **Zeilenzaehlung im Rope** ueber `char_to_line` (O(log n)) statt Chunk-Scan: der erste Ansatz brauchte fuer ein 64-MiB-Dokument im Debug-Build > 500 ms; ropey zaehlt mit Feature `cr_lines` nur LF/CR/CRLF, der Rope ist LF-normalisiert.
+- **Der Clipboard-Read passiert erst nach erfolgreichem Schnappschuss** (statt parallel): ist die Editor-Seite zu gross oder fehlt der Buffer, wird die Zwischenablage gar nicht gelesen (keine unnoetige macOS-Systemabfrage).
+- **axe fand Verstoesse in `<dc-file-compare>` selbst** (gilt fuer alle Diff-Ansichten): `aria-label` ohne Rolle am Mittelsteg, nicht fokussierbarer Scrollbereich, Syntaxfarben auf eingefaerbten Zeilen 4,46:1 (hell) bzw. 4,12:1 (dunkel). Behoben in `fe7af3e` (Rolle `group`, Panes `role=region tabindex=0` mit Fokusrahmen, Syntaxfarben auf geaenderten Zeilen 28 % Richtung Editor-Textfarbe).
+- **Toolbar-Labels** der eingebetteten Compare-Toolbar (`Collapse Equal`, `WS: Exact`, `Case`, `Read Change`) bleiben englisch (Prompt 2.G: nicht Teil dieses Prompts).
+- **Windows-Clippy-Gegencheck** (`cargo clippy --target x86_64-pc-windows-msvc`) scheitert lokal am C-Cross-Compile von `ring`; die neuen Rust-Stellen enthalten kein `#[cfg]`, `arboard` kapselt die Plattformen. Bewertung bleibt beim CI-Lauf.
+
+### 8.2 Protokoll Handpruefungen (macOS 27.2.1, Debug-Binary `--features desktop-e2e`)
+
+Durchgefuehrt per Wegwerf-Sonde am echten Binary (nicht committet), Zwischenablage jeweils gesichert und wiederhergestellt:
+
+| Pruefung | Ergebnis |
+|---|---|
+| Text aus einer anderen App (`pbcopy`-Prozess) -> Vergleich | Dialog mit genau diesem Text links, keine WebView-Blase, keine Systemabfrage (macOS-Pasteboard-Schutz nicht aktiv). Auch in der Desktop-E2E bei jedem Lauf. |
+| Bild in der Zwischenablage (`osascript ... «class PNGf»`) | Toast "The clipboard contains no text / Copy some text first. Images and files cannot be compared.", kein Dialog. |
+| Sehr grosser Text (1 MiB + 10 B) | Toast "The clipboard text is too large to compare" mit "1,048,586 B (limit 1,048,576 B)", kein Dialog (Desktop-E2E). |
+| Selektion mitten in einer Zeile mit Umlauten/Emoji (`äöü 😀`, Spalten 16-21) | rechter Kopf `Selection from h.ts (...)` mit mittig gekuerztem Ordner, Infozeile `1 line · 11 B · no line break`, Zeilennummer 1, `Contents are identical`. |
+| CRLF-Text gegen LF-Datei | `Contents are identical`, linke Infozeile `CRLF` (Desktop-E2E). |
+| Echter Mausklick (Nutzergeste) auf den Eintrag | **offen - Handpruefung Eigentuemer.** Die Sonde treibt die WebView per JS; eine echte Maus haette eine Bildschirmsteuerungs-Freigabe gebraucht, die ohne erreichbaren Eigentuemer nicht erteilt werden kann. Der native Pfad haengt nicht von einer Geste ab (Rust liest), daher ist keine Abweichung zu erwarten. |
+| Abgeloestes Editor-Fenster | Rechte vergeben und per Rust-Test geprueft; die Bedienung im Fenster ist **nicht** automatisiert (der E2E-Treiber spricht nur das Hauptfenster an) - offen fuer den Eigentuemer. |
+| Standalone Super-Editor | kein Eintrag (Input `compareWithClipboardEnabled` = `false`), damit kein toter Eintrag mehr (E10). |
+
+Windows (WebView2) und Linux (WebKitGTK): Bewertung ueber Doku (1.1) und den CI-Lauf der Desktop-E2E (Windows: PowerShell `Set-Clipboard`/`Get-Clipboard -Raw`; Linux: `xclip`, in CI installiert). Erreicht das Editor-Kopieren dort die Systemzwischenablage nicht, setzt die Spec den Text per OS-Werkzeug und vermerkt eine Annotation (auf macOS ist das ein Fehler) - das ist der Nebenbefund aus Abschnitt 7, nicht Teil dieses Prompts.
+
+### 8.3 Messwerte
+
+- Initial-Bundle der IDE: 1.455.224 Bytes (Basis 1.449.200, +6.024; Warnschwelle 1.480.000). Dialog, Host-Komponente und Outcome-Helper sind lazy.
+- Desktop-E2E `compare-with-clipboard.spec.ts`: 5 Laeufe gruen (davon einer mit `GIT_CONFIG_GLOBAL=<win-gitconfig>`), 5,0 - 9,5 s.

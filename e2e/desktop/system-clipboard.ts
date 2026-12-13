@@ -25,8 +25,12 @@ function onPath(cmd: string): boolean {
   }
 }
 
+/** pbcopy/pbpaste pick the text encoding from the locale; without one they use MacRoman. */
+const UTF8_ENV = { ...process.env, LANG: 'en_US.UTF-8', LC_CTYPE: 'en_US.UTF-8' };
+
 const run = (cmd: string, args: string[], input?: string): string =>
   execFileSync(cmd, args, {
+    env: UTF8_ENV,
     encoding: 'utf8',
     timeout: 10_000,
     input,
@@ -35,7 +39,12 @@ const run = (cmd: string, args: string[], input?: string): string =>
 
 /** Writers fork a selection owner on X11/Wayland: never wait on its stdout. */
 const feed = (cmd: string, args: string[], input: string): void => {
-  execFileSync(cmd, args, { timeout: 10_000, input, stdio: ['pipe', 'ignore', 'ignore'] });
+  execFileSync(cmd, args, {
+    env: UTF8_ENV,
+    timeout: 10_000,
+    input,
+    stdio: ['pipe', 'ignore', 'ignore'],
+  });
 };
 
 function powershell(script: string): string {
