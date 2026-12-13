@@ -85,7 +85,8 @@ async function openFromNativeMenu(app: DesktopAppSession): Promise<void> {
 
 async function waitDialogOpen(app: DesktopAppSession): Promise<void> {
   await app.waitFor(
-    `${DIALOG_HELPERS} return !!q('clone-repository-dialog') && !!q('clone-url-input');`,
+    // Really shown (`dialog[open]`), not just rendered.
+    `${DIALOG_HELPERS} return !!document.querySelector('dialog[open] [data-testid="clone-url-input"]');`,
     {},
     15_000,
   );
@@ -99,9 +100,12 @@ async function fillDialog(
 ): Promise<void> {
   await app.evalAsync(`${DIALOG_HELPERS} setValue('clone-url-input', args.url);`, { url });
   if (destination !== undefined) {
-    await app.evalAsync(`${DIALOG_HELPERS} setValue('clone-destination-input', args.destination);`, {
-      destination,
-    });
+    await app.evalAsync(
+      `${DIALOG_HELPERS} setValue('clone-destination-input', args.destination);`,
+      {
+        destination,
+      },
+    );
   }
 }
 
@@ -166,11 +170,22 @@ test.describe('Prompt 034 - Clone Repository (real desktop build)', () => {
         `const b = document.querySelector('[data-testid="dc-welcome-clone-btn"]'); if (!b) throw new Error('no welcome button'); b.focus(); b.click();`,
       );
       await waitDialogOpen(app);
-      await app.waitFor(
-        `return document.activeElement?.getAttribute('data-testid') === 'clone-url-input';`,
-        {},
-        5_000,
-      );
+      // The URL field gets the focus on open and again once the defaults are loaded (one IPC
+      // round trip), so wait for that state; on failure report where the focus is.
+      let focus = { ok: false, active: '', open: false };
+      const focusDeadline = Date.now() + 10_000;
+      while (!focus.ok && Date.now() < focusDeadline) {
+        focus = await app.evalAsync<{ ok: boolean; active: string; open: boolean }>(
+          `const a = document.activeElement;
+           return {
+             ok: a?.getAttribute('data-testid') === 'clone-url-input',
+             active: a ? a.tagName + '#' + (a.getAttribute('data-testid') || a.className || '') : 'none',
+             open: !!document.querySelector('dialog[open] [data-testid="clone-repository-dialog"]'),
+           };`,
+        );
+        if (!focus.ok) await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      expect(focus.ok, `focus is on ${focus.active}, dialog open: ${focus.open}`).toBe(true);
 
       // ===== 2. file:// URL -> Clone into is derived from the base folder =================
       await fillDialog(app, fileUrl(bare));
@@ -197,7 +212,9 @@ test.describe('Prompt 034 - Clone Repository (real desktop build)', () => {
         `window.__dcCloneObserver?.disconnect(); return window.__dcClonePhases;`,
       );
       expect(phases.length, `progress phases: ${JSON.stringify(phases)}`).toBeGreaterThan(0);
-      expect(git(target, ['rev-list', '--count', 'HEAD'])).toBe(git(bare, ['rev-list', '--count', 'HEAD']));
+      expect(git(target, ['rev-list', '--count', 'HEAD'])).toBe(
+        git(bare, ['rev-list', '--count', 'HEAD']),
+      );
       expect(git(target, ['rev-list', '--count', 'HEAD'])).toBe('3');
       // Not trusted silently: the normal trust question appears for the cloned folder.
       await app.waitFor(
@@ -260,7 +277,9 @@ test.describe('Prompt 034 - Clone Repository (real desktop build)', () => {
       await app.evalAsync(
         `${DIALOG_HELPERS} q('clone-destination-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));`,
       );
-      expect(await app.evalAsync<boolean>(`${DIALOG_HELPERS} return !!q('clone-progress');`)).toBe(false);
+      expect(await app.evalAsync<boolean>(`${DIALOG_HELPERS} return !!q('clone-progress');`)).toBe(
+        false,
+      );
       expect(fs.readdirSync(shallowTarget).sort()).toEqual(before);
       expect(git(shallowTarget, ['rev-parse', 'HEAD'])).toBe(headBefore);
 
