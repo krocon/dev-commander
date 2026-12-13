@@ -391,3 +391,18 @@ Danach jeweils zurueckgesetzt; `pnpm ipc:check` PASSED (0 dead, 0 missing).
 - Onboarding-Eingaben gehen beim Öffnen des Clone-Dialogs ohne Rückfrage verloren (3.3).
 - TOCTOU im In-place-Fallback unter Windows (3.5, theoretisch).
 - Gits `remove_junk` nach einem Fehlschlag (Eigentümer-Punkt, siehe 8.2 L4): folgt untergeschobenen Links und löscht auch fremde Dateien im vorher leeren Ziel.
+
+## 10. Abschluss durch den Orchestrator: Status "Teilweise"
+
+Drei unabhaengige Abnahmerunden; keine war sauber. Runde 3 fand einen Windows-only-Clippy-Fehler (`unused_mut`, CI rot) und einen Datenverlust (das Cleanup nach `ls-tree HEAD` loeschte fremde Dateien in gleichnamigen Repository-Ordnern). Beides wurde nach Runde 3 in `aaa08be` behoben (dateigenaues Cleanup, cfg-sauberer Test), weil ein CI-Blocker und ein Datenverlust nicht auf `main` bleiben sollen. Die Korrektur hat der Orchestrator selbst kontrolliert (`pnpm check`, Desktop-E2E clone-repository / remote-workspace / git-context-menu, GitHub-CI auf dem Pruef-Branch `ci-check/prompt-033-034`); eine vierte unabhaengige Abnahme gab es nach den Regeln des Auftrags nicht.
+
+Restliste (Grund fuer "Teilweise"):
+
+1. Die Abschlusskorrektur `aaa08be` ist nicht unabhaengig abgenommen.
+2. Oeffnen des Clone-Dialogs schliesst einen offenen Einrichtungsassistenten ohne Rueckfrage; dessen Eingaben (z. B. Keymap-Wahl, API-Key-Entwurf) gehen verloren (Abnahme Runde 3, 3.3).
+3. Theoretisches TOCTOU-Fenster im In-place-Cleanup-Fallback unter Windows, wenn das Umbenennen wegen offener Handles scheitert (3.5).
+4. Eigentuemer-Punkt: Nach einem Git-Fehlschlag (nicht nach einem Abbruch) raeumt Git selbst per `remove_junk` ueber den Pfad auf; das kann einem untergeschobenen Link folgen und loescht in einem vorher leeren Ziel auch fremde Dateien. Alternative: Umbau auf `git init` + `fetch` + `checkout` (Abschnitt 8/9).
+5. Handpruefung Eigentuemer: privates Repository ueber den SSH-Agent; nativer Ordner- und Freigabe-Dialog von Hand (Aussehen, Texte); Schliessen des Hauptfensters waehrend eines Clones am echten Fenster.
+6. Windows-Identitaet des Zielordners nur ueber die Erstellzeit (stabiles `std` bietet keine Datei-ID).
+
+Folge fuer die Reihenfolge: `035` braucht `034` als harte Abhaengigkeit und wird uebersprungen, solange `034` nicht in `prompts/done/` liegt.
