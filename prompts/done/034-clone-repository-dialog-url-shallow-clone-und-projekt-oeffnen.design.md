@@ -228,9 +228,9 @@ Danach jeweils zurueckgesetzt; `pnpm ipc:check` PASSED (0 dead, 0 missing).
 | App beenden waehrend `Receiving objects` (git.git) | App beendet, Zielordner nach < 1 s entfernt, kein Git-Prozess uebrig |
 | Falsche URL `https://github.com/octocat/this-repo-does-not-exist-034.git` | Fehlerblock "Repository not found" mit Hinweis und Gits Meldung, Eingaben bleiben |
 | Unbekannter Host `https://nohost.invalid/x/y.git` | "Server not reachable" mit Hinweis |
-| Ordner-Button | Nativer Dialog nicht automatisierbar; im E2E-Build ueber `DC_DESKTOP_E2E_CLONE_PICK_DIRECTORY` bedienbar, Vitest deckt die UI-Logik ab. **Offen - Handpruefung Eigentuemer** (nativer Dialog von Hand) |
-| Privates Repo ueber SSH-Agent | **Offen - Handpruefung Eigentuemer** (braucht eigene Zugaenge) |
-| Nativer Freigabe-Dialog (Text, Knoepfe) | **Offen - Handpruefung Eigentuemer** (im E2E deterministisch beantwortet) |
+| Ordner-Button | Nativer Dialog nicht automatisierbar; im E2E-Build ueber `DC_DESKTOP_E2E_CLONE_PICK_DIRECTORY` bedienbar, Vitest deckt die UI-Logik ab. **Erledigt - vom Eigentuemer von Hand getestet (2026-12-13)** (nativer Dialog von Hand) |
+| Privates Repo ueber SSH-Agent | **Erledigt - vom Eigentuemer von Hand getestet (2026-12-13)** (braucht eigene Zugaenge) |
+| Nativer Freigabe-Dialog (Text, Knoepfe) | **Erledigt - vom Eigentuemer von Hand getestet (2026-12-13)** (im E2E deterministisch beantwortet) |
 
 ### 6.4 Nachweise
 
@@ -402,7 +402,11 @@ Restliste (Grund fuer "Teilweise"):
 2. Oeffnen des Clone-Dialogs schliesst einen offenen Einrichtungsassistenten ohne Rueckfrage; dessen Eingaben (z. B. Keymap-Wahl, API-Key-Entwurf) gehen verloren (Abnahme Runde 3, 3.3).
 3. Theoretisches TOCTOU-Fenster im In-place-Cleanup-Fallback unter Windows, wenn das Umbenennen wegen offener Handles scheitert (3.5).
 4. Eigentuemer-Punkt: Nach einem Git-Fehlschlag (nicht nach einem Abbruch) raeumt Git selbst per `remove_junk` ueber den Pfad auf; das kann einem untergeschobenen Link folgen und loescht in einem vorher leeren Ziel auch fremde Dateien. Alternative: Umbau auf `git init` + `fetch` + `checkout` (Abschnitt 8/9).
-5. Handpruefung Eigentuemer: privates Repository ueber den SSH-Agent; nativer Ordner- und Freigabe-Dialog von Hand (Aussehen, Texte); Schliessen des Hauptfensters waehrend eines Clones am echten Fenster.
+5. ~~Handpruefung Eigentuemer: privates Repository ueber den SSH-Agent; nativer Ordner- und Freigabe-Dialog von Hand (Aussehen, Texte); Schliessen des Hauptfensters waehrend eines Clones am echten Fenster.~~ **Erledigt (2026-12-13): vom Eigentuemer von Hand getestet, ohne Befund.**
 6. Windows-Identitaet des Zielordners nur ueber die Erstellzeit (stabiles `std` bietet keine Datei-ID).
 
 Folge fuer die Reihenfolge: `035` braucht `034` als harte Abhaengigkeit und wird uebersprungen, solange `034` nicht in `prompts/done/` liegt.
+
+## 11. Abnahme durch den Eigentuemer (2026-12-13)
+
+Der Eigentuemer hat die Handpruefung (Punkt 5) ohne Befund durchgefuehrt und den Prompt abgenommen; er liegt jetzt in `prompts/done/`, `035` ist damit nicht mehr blockiert. Die Punkte 1 - 4 und 6 der Restliste bleiben als bekannte Luecken bestehen.

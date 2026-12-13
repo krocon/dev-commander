@@ -320,6 +320,10 @@ Restliste (Grund fuer "Teilweise"):
 1. Die Abschlusskorrektur `0d08721` (K-1, W-1, G-1) ist nicht unabhaengig abgenommen.
 2. `Create Pull Request...` / `Create Merge Request...` oeffnet die Erstellungsseite des Anbieters im System-Browser statt einer Erstellung im Git-Browser (Abweichung A3; eine Erstellung in der IDE braucht Hosting-Konten aus `035`).
 3. Die ueber das `Git >`-Menue neu erreichbaren Altdialoge `Merge...`, `Reset HEAD...`, `New Tag...`, `Manage Remotes...` (`git-modals.component.ts`) haben fest englische Texte und speichern nicht vorab (kein Verlust: "File Changed on Disk" fragt, per Test belegt).
-4. Handpruefung Eigentuemer: Push/Pull gegen ein echtes GitHub-/GitLab-Repository ueber SSH-Agent bzw. Konto; `Open on GitHub/GitLab` im echten Browser.
+4. ~~Handpruefung Eigentuemer: Push/Pull gegen ein echtes GitHub-/GitLab-Repository ueber SSH-Agent bzw. Konto; `Open on GitHub/GitLab` im echten Browser.~~ **Erledigt (2026-12-13): vom Eigentuemer von Hand getestet, ohne Befund.**
 
 Vorfall waehrend der Umsetzung: Vor Einfuehrung des URL-Recorders (`DC_DESKTOP_E2E_OPENED_URLS_FILE`, nur `debug_assertions` + `desktop-e2e`) hat die Desktop-E2E zweimal echt den System-Browser mit einer nicht existierenden GitHub-URL (`https://github.com/dev-commander-e2e/sample-workspace/blob/<sha>/src/math.ts`) geoeffnet; keine Daten, keine Tokens.
+
+## 9. Abnahme durch den Eigentuemer (2026-12-13)
+
+Der Eigentuemer hat die Handpruefung (Punkt 4) ohne Befund durchgefuehrt und den Prompt abgenommen; er liegt jetzt in `prompts/done/`. Die Punkte 1 - 3 der Restliste bleiben als bekannte Luecken bestehen.
