@@ -2000,7 +2000,7 @@ export interface CompareSource {
    */
   text: string;
   /**
-   * `true` when no (primary) selection existed and the whole document was taken.
+   * `true` when no caret had a selection and the whole document was taken.
    */
   wholeDocument: boolean;
   /**
