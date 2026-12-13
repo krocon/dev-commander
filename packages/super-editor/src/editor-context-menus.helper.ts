@@ -144,7 +144,10 @@ export interface EditorContextMenuCallbacks {
   readonly copySelection: () => void;
   readonly pasteFromClipboard: () => void;
   readonly openClipboardHistory: () => void;
-  readonly compareWithClipboard: () => void;
+  /** `Compare with Clipboard` (Prompt 036); omitted (no host / no text buffer): no entry. */
+  readonly compareWithClipboard?: () => void;
+  /** Localized label of the `Compare with Clipboard` entry. */
+  readonly compareWithClipboardLabel?: string;
   readonly foldAll: () => void;
   readonly unfoldAll: () => void;
   readonly hasSelection?: boolean;
@@ -596,13 +599,17 @@ export function buildEditorContextMenu(cb: EditorContextMenuCallbacks): ContextM
         ]
       : []),
     ...(cb.gitMenu ? [cb.gitMenu] : []),
-    {
-      id: 'ed.compareClip',
-      label: 'Compare with Clipboard',
-      icon: 'git-diff',
-      separatorBefore: true,
-      action: () => cb.compareWithClipboard(),
-    },
+    ...(cb.compareWithClipboard
+      ? [
+          {
+            id: 'ed.compareClip',
+            label: cb.compareWithClipboardLabel ?? 'Compare with Clipboard',
+            icon: 'git-diff',
+            separatorBefore: true,
+            action: () => cb.compareWithClipboard?.(),
+          } satisfies ContextMenuItem,
+        ]
+      : []),
     ...(cb.onNewAgentTaskFromSelection
       ? [
           {

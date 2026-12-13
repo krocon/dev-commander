@@ -7,6 +7,7 @@ import {
   DecorationItem,
   EditOperation,
   EditorBackendApi,
+  EditorCompareSource,
   EditorDerivedEvent,
   EditorPosition,
   EditorViewId,
@@ -317,6 +318,13 @@ export class TauriEditorBackend implements EditorBackendApi {
       bufferId,
       viewId,
     });
+  }
+
+  async getCompareSource(
+    bufferId: string,
+    viewId: EditorViewId = 'primary',
+  ): Promise<EditorCompareSource> {
+    return invokeCommand<EditorCompareSource>('editor_compare_source', { bufferId, viewId });
   }
 
   async cutSelection(

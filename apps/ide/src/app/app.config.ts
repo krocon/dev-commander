@@ -39,7 +39,11 @@ import {
   WORKSPACE_SEARCH_API,
 } from '@dev-commander/ide-workbench/tokens';
 import { SHELL_BACKEND_API } from '@dev-commander/shell-console/token';
-import { EDITOR_INTELLIGENCE_PROVIDER } from '@dev-commander/super-editor/core';
+import {
+  EDITOR_INTELLIGENCE_PROVIDER,
+  EDITOR_SYSTEM_CLIPBOARD,
+} from '@dev-commander/super-editor/core';
+import { TauriClipboardBackend } from '@dev-commander/tauri-adapters/clipboard';
 import { EDITOR_BACKEND_API } from '@dev-commander/super-editor/token';
 import { createEditorBackend } from '@dev-commander/tauri-adapters/editor';
 import { isDesktopRuntime, registerIpcErrorFormatter } from '@dev-commander/tauri-adapters/ipc';
@@ -189,6 +193,8 @@ export const appConfig: ApplicationConfig = {
     },
     { provide: WORKSPACE_BACKEND_API, useFactory: createWorkspaceBackend },
     { provide: EDITOR_BACKEND_API, useFactory: createEditorBackend },
+    // Prompt 036: honest clipboard read (native `clipboard_read_text` on desktop).
+    { provide: EDITOR_SYSTEM_CLIPBOARD, useFactory: () => new TauriClipboardBackend() },
     { provide: EDITOR_INTELLIGENCE_PROVIDER, useClass: LspEditorIntelligenceProvider },
     {
       provide: GIT_BACKEND_API,

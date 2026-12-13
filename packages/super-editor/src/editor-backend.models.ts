@@ -8,6 +8,7 @@ import {
   toCodePoints,
   transformTextCase,
 } from './editor-hit-test';
+import type { EditorCompareSource } from './editor-compare-clipboard.models';
 import { computeFoldRangesClient, FoldRange, StickyLine, StructureSymbol } from './ide-features';
 import {
   ImageAssetData,
@@ -630,6 +631,12 @@ export interface EditorBackendApi {
     viewId?: EditorViewId,
   ): Promise<ViewportFrame>;
   getSelectedText(bufferId: string, viewId?: EditorViewId): Promise<SelectionCopyPayload>;
+  /**
+   * `Compare with Clipboard` (Prompt 036): primary selection (or whole document) with range,
+   * line ending and revision in one atomic call; rejects above the compare limits
+   * (`errors.compare.tooLarge` / `errors.compare.tooManyLines`) without building the text.
+   */
+  getCompareSource(bufferId: string, viewId?: EditorViewId): Promise<EditorCompareSource>;
   cutSelection(
     bufferId: string,
     viewId?: EditorViewId,

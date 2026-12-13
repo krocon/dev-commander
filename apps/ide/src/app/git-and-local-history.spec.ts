@@ -247,7 +247,8 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
       copySelection: noop,
       pasteFromClipboard: noop,
       openClipboardHistory: noop,
-      compareWithClipboard: noop,
+      compareWithClipboard: () => called.push('compareWithClipboard'),
+      compareWithClipboardLabel: 'Compare with Clipboard',
       foldAll: noop,
       unfoldAll: noop,
       hasSelection: false,
@@ -345,6 +346,12 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
       'gitCommand:manageRemotes',
       'gitCommand:clone',
     ]);
+    called.length = 0;
+    // Prompt 036: Compare with Clipboard follows the Git submenu and runs its callback.
+    const ids = editorItemsNoSel.map((i: ContextMenuItem) => i.id);
+    expect(ids.indexOf('ed.compareClip')).toBe(ids.indexOf('ed.git') + 1);
+    editorItemsNoSel.find((i: ContextMenuItem) => i.id === 'ed.compareClip')?.action?.();
+    expect(called).toEqual(['compareWithClipboard']);
     called.length = 0;
 
     const tabMenu = buildTabContextMenu(

@@ -25,6 +25,7 @@ import { ContextMenuComponent, ToastHostComponent } from '@dev-commander/ui-kit'
 import { CommandPaletteComponent } from '@dev-commander/ui-kit/command-palette';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 import { WorkbenchActionModalsComponent } from './workbench-action-modals.component';
+import { WorkbenchClipboardCompareDialogComponent } from './workbench-clipboard-compare-dialog.component';
 import { WorkbenchCloneDialogComponent } from './workbench-clone-dialog.component';
 import { WorkbenchGitCompareDialogsComponent } from './workbench-git-compare-dialogs.component';
 import { WorkbenchGitSyncDialogsComponent } from './workbench-git-sync-dialogs.component';
@@ -54,6 +55,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     ToastHostComponent,
     UpdateReleaseDialogComponent,
     WorkbenchActionModalsComponent,
+    WorkbenchClipboardCompareDialogComponent,
     WorkbenchCloneDialogComponent,
     WorkbenchGitCompareDialogsComponent,
     WorkbenchGitSyncDialogsComponent,
@@ -287,6 +289,12 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     @if (wb.cloneService.request() !== null) {
       @defer (when wb.cloneService.request() !== null) {
         <dc-workbench-clone-dialog />
+      }
+    }
+
+    @if (wb.clipboardCompare.request() !== null) {
+      @defer (when wb.clipboardCompare.request() !== null) {
+        <dc-workbench-clipboard-compare-dialog />
       }
     }
 

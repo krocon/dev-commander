@@ -48,6 +48,7 @@ import {
 import { EditorAccessibilityHelpDialogComponent } from './editor-accessibility-help-dialog.component';
 import { EditorFontMetricsCache } from './editor-font-metrics';
 import { EditorClipboardService } from './editor-clipboard.service';
+import type { CompareWithClipboardOutcome } from './editor-compare-clipboard.models';
 import { EditorColorPickerComponent } from './editor-color-picker.component';
 import type { ActiveColorPickerRequest } from './editor-color-picker.component';
 import {
@@ -243,6 +244,8 @@ export class SuperEditorComponent {
   readonly showErrorLens = model<boolean>(true);
   readonly typewriterScroll = model<boolean>(false);
   readonly dimInactivePane = input<boolean>(false);
+  /** Shows `Compare with Clipboard` in the editor context menu (only hosts that handle it). */
+  readonly compareWithClipboardEnabled = input<boolean>(false);
   readonly minimapEnabled = model<boolean>(true);
   readonly stickyScrollEnabled = model<boolean>(false);
   readonly wordWrap = model<boolean>(false);
@@ -345,11 +348,8 @@ export class SuperEditorComponent {
     readonly selectedText: string;
     readonly language: LanguageId;
   }>();
-  readonly compareWithClipboardRequested = output<{
-    readonly title: string;
-    readonly left: string;
-    readonly right: string;
-  }>();
+  /** Outcome of `Compare with Clipboard` (Prompt 036); see `compareWithClipboardEnabled`. */
+  readonly compareWithClipboardRequested = output<CompareWithClipboardOutcome>();
   readonly newAgentTaskFromSelectionRequested = output<{
     readonly filePath: string;
     readonly line: number;
@@ -914,6 +914,7 @@ export class SuperEditorComponent {
   readonly pasteFromClipboard = this.pointerSvc.pasteFromClipboard.bind(this.pointerSvc);
   readonly pasteFromHistory = this.pointerSvc.pasteFromHistory.bind(this.pointerSvc);
   readonly focusImeInput = this.pointerSvc.focusImeInput.bind(this.pointerSvc);
+  readonly compareWithClipboard = this.menusTabsSvc.compareWithClipboard.bind(this.menusTabsSvc);
   readonly onImeFocus = this.pointerSvc.onImeFocus.bind(this.pointerSvc);
   readonly onImeBlur = this.pointerSvc.onImeBlur.bind(this.pointerSvc);
   readonly onViewportMouseDown = this.pointerSvc.onViewportMouseDown.bind(this.pointerSvc);

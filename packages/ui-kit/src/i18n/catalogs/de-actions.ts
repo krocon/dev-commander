@@ -63,6 +63,7 @@ export const DE_ACTIONS_CATALOG: I18nCatalog = {
   'action.view.toggleBottomPanel': 'Unteres Werkzeugfenster umschalten',
   'action.view.splitRight': 'Editor nach rechts teilen',
   'action.view.splitDown': 'Editor nach unten teilen',
+  'action.editor.compareWithClipboard': 'Mit Zwischenablage vergleichen',
   'action.view.zenMode': 'Zen-Modus umschalten',
   'action.view.presentationMode': 'Präsentationsmodus umschalten',
   'action.view.screencastMode': 'Screencast-Modus umschalten',

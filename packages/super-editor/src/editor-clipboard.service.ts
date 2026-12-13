@@ -1,4 +1,9 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import {
+  EDITOR_SYSTEM_CLIPBOARD,
+  SystemClipboardRead,
+  readNavigatorClipboardText,
+} from './editor-compare-clipboard.models';
 
 export interface ClipboardHistoryEntry {
   readonly id: string;
@@ -15,6 +20,7 @@ let clipSeq = 1;
 @Injectable({ providedIn: 'root' })
 export class EditorClipboardService {
   private readonly entriesState = signal<readonly ClipboardHistoryEntry[]>([]);
+  private readonly systemClipboard = inject(EDITOR_SYSTEM_CLIPBOARD, { optional: true });
 
   readonly history = computed(() => this.entriesState());
   readonly latest = computed(() => this.entriesState()[0] ?? null);
@@ -48,6 +54,19 @@ export class EditorClipboardService {
       text: latest?.text ?? '',
       wholeLine: latest?.wholeLine ?? false,
     };
+  }
+
+  /**
+   * Honest read of the system clipboard for `Compare with Clipboard` (Prompt 036): exactly one
+   * of `text` / `empty` / `unavailable`. Unlike {@link readText} there is no fallback to the
+   * internal ring and nothing is recorded (a comparison must not change the clipboard history).
+   * Uses the host's native reader when provided (IDE: `clipboard_read_text`), else
+   * `navigator.clipboard`. Text above the compare limits rejects with the limit error.
+   */
+  readSystemText(): Promise<SystemClipboardRead> {
+    return this.systemClipboard
+      ? this.systemClipboard.readSystemText()
+      : readNavigatorClipboardText();
   }
 
   record(text: string, wholeLine = false): ClipboardHistoryEntry {

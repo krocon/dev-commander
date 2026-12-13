@@ -71,6 +71,7 @@ import { WorkbenchProjectFilesService } from './services/workbench-project-files
 import { WorkbenchEditorTabsService } from './services/workbench-editor-tabs.service';
 import { WorkbenchEditorActionsService } from './services/workbench-editor-actions.service';
 import { WorkbenchNavigationService } from './services/workbench-navigation.service';
+import { WorkbenchClipboardCompareService } from './services/workbench-clipboard-compare.service';
 import { WorkbenchCloneService } from './services/workbench-clone.service';
 import { WorkbenchGitContextActionsService } from './services/workbench-git-context-actions.service';
 import { WorkbenchGitService } from './services/workbench-git.service';
@@ -133,6 +134,7 @@ export class IdeWorkbenchController {
   readonly git = inject(WorkbenchGitService);
   readonly gitActions = inject(WorkbenchGitContextActionsService);
   readonly cloneService = inject(WorkbenchCloneService);
+  readonly clipboardCompare = inject(WorkbenchClipboardCompareService);
   readonly run = inject(WorkbenchRunDebugService);
   readonly tools = inject(WorkbenchToolsService);
   readonly ai = inject(WorkbenchAiService);
@@ -385,6 +387,7 @@ export class IdeWorkbenchController {
     this.git.attach(this);
     this.gitActions.attach(this);
     this.cloneService.attach(this);
+    this.clipboardCompare.attach(this);
     this.run.attach(this);
     this.tools.attach(this);
     this.ai.attach(this);
@@ -398,6 +401,7 @@ export class IdeWorkbenchController {
     this.git.registerActions(this.actionCatalog);
     this.gitActions.registerActions(this.actionCatalog);
     this.cloneService.registerActions(this.actionCatalog);
+    this.clipboardCompare.registerActions(this.actionCatalog);
     this.run.registerActions(this.actionCatalog);
     this.tools.registerActions(this.actionCatalog);
     this.ai.registerActions(this.actionCatalog);
@@ -428,7 +432,6 @@ export class IdeWorkbenchController {
   readonly resolveExternalFileConflict = bind(this.projFiles, 'resolveExternalFileConflict');
   readonly onEditorBreakpointToggled = bind(this.tabs, 'onEditorBreakpointToggled');
   readonly openCustomDiff = bind(this.git, 'openCustomDiff');
-  readonly onCompareWithClipboard = bind(this.git, 'onCompareWithClipboard');
   readonly onDebugOpenLocation = bind(this.run, 'onDebugOpenLocation');
   readonly onTestOpenLocation = bind(this.run, 'onTestOpenLocation');
   readonly onTestOpenDiff = bind(this.run, 'onTestOpenDiff');

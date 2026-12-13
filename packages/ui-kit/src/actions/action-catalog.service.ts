@@ -498,6 +498,14 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     shortcuts: {},
   },
   {
+    // Prompt 036: like WebStorm in View, no default shortcut (bindable in the keymap).
+    id: 'editor.compareWithClipboard',
+    title: 'Compare with Clipboard',
+    category: 'View',
+    when: 'editor',
+    shortcuts: {},
+  },
+  {
     id: 'view.zenMode',
     title: 'Toggle Zen Mode',
     category: 'View',

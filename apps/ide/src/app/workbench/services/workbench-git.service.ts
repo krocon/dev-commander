@@ -354,19 +354,6 @@ export class WorkbenchGitService {
     this.wb.nav.ensureBottomTool('compare');
   }
 
-  onCompareWithClipboard(req: {
-    readonly title: string;
-    readonly left: string;
-    readonly right: string;
-  }): void {
-    this.openCustomDiff({
-      leftLabel: `${req.title} (Editor)`,
-      rightLabel: 'Clipboard',
-      leftContent: req.left,
-      rightContent: req.right,
-    });
-  }
-
   async compareNodeWithActiveFile(node: ProjectTreeNode): Promise<void> {
     let leftText: string | null = null;
     if (this.wb.backend.isDesktop) {

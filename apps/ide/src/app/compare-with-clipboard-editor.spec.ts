@@ -1,0 +1,469 @@
+import { TestBed } from '@angular/core/testing';
+import { gatherCompareWithClipboard } from '@dev-commander/super-editor/compare-clipboard';
+import {
+  type BufferSummary,
+  CompareLimitError,
+  CompareWithClipboardOutcome,
+  EDITOR_SYSTEM_CLIPBOARD,
+  EditorCompareSource,
+  MAX_COMPARE_LINES,
+  MAX_COMPARE_TEXT_BYTES,
+  SystemClipboardRead,
+  countCompareLines,
+  detectCompareEol,
+  parseCompareLimitError,
+  EDITOR_BACKEND_API,
+  EditorClipboardService,
+  InMemoryEditorBackend,
+  SuperEditorComponent,
+  buildEditorContextMenu,
+  readNavigatorClipboardText,
+} from '@dev-commander/super-editor';
+
+/** Prompt 036: Compare with Clipboard - editor side, honest clipboard read, entry points. */
+
+const SOURCE: EditorCompareSource = {
+  text: 'b\nc',
+  wholeDocument: false,
+  start: { line: 2, column: 1 },
+  end: { line: 3, column: 2 },
+  startLine: 2,
+  lineCount: 2,
+  byteLen: 3,
+  eol: 'lf',
+  revision: 4,
+};
+
+const BUFFER = {
+  id: 'buf-1',
+  title: 'b.ts',
+  path: '/repo/src/b.ts',
+  language: 'typeScript',
+  dirty: false,
+  lineCount: 3,
+  lineEnding: 'lf',
+  encoding: 'utf8',
+  indentStyle: { useTabs: false, size: 2 },
+} as BufferSummary;
+
+const TEXT: SystemClipboardRead = {
+  kind: 'text',
+  text: 'b\nx',
+  byteLen: 3,
+  lineCount: 2,
+  eol: 'lf',
+};
+
+function stubNavigatorClipboard(readText: () => Promise<string>): () => void {
+  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { readText, writeText: () => Promise.resolve() },
+  });
+  return () => {
+    if (original) {
+      Object.defineProperty(navigator, 'clipboard', original);
+    } else {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  };
+}
+
+describe('Compare with Clipboard (Prompt 036)', () => {
+  describe('gatherCompareWithClipboard', () => {
+    it('combines the editor snapshot and the clipboard text into a ready outcome', async () => {
+      const calls: string[] = [];
+      const outcome = await gatherCompareWithClipboard({
+        target: { buffer: BUFFER, viewId: 'primary' },
+        backend: {
+          getCompareSource: async (id, view) => {
+            calls.push(`source:${id}:${view}`);
+            return SOURCE;
+          },
+        },
+        readClipboard: async () => {
+          calls.push('clipboard');
+          return TEXT;
+        },
+      });
+      expect(calls).toEqual(['source:buf-1:primary', 'clipboard']);
+      expect(outcome).toEqual({
+        kind: 'ready',
+        bufferId: 'buf-1',
+        fileName: 'b.ts',
+        filePath: '/repo/src/b.ts',
+        language: 'typeScript',
+        source: SOURCE,
+        clipboard: TEXT,
+      });
+    });
+
+    it('reports a missing text buffer without reading anything', async () => {
+      let read = false;
+      const outcome = await gatherCompareWithClipboard({
+        target: null,
+        backend: { getCompareSource: () => Promise.reject(new Error('unexpected')) },
+        readClipboard: async () => {
+          read = true;
+          return TEXT;
+        },
+      });
+      expect(outcome).toEqual({ kind: 'noTextBuffer' });
+      expect(read).toBe(false);
+    });
+
+    it('maps every problem to a named outcome (no throw, no silent fallback)', async () => {
+      const run = (
+        source: () => Promise<EditorCompareSource>,
+        clipboard: () => Promise<SystemClipboardRead>,
+      ): Promise<CompareWithClipboardOutcome> =>
+        gatherCompareWithClipboard({
+          target: { buffer: BUFFER, viewId: 'secondary' },
+          backend: { getCompareSource: source },
+          readClipboard: clipboard,
+        });
+      const ok = () => Promise.resolve(SOURCE);
+
+      expect(await run(ok, async () => ({ kind: 'empty' }))).toEqual({ kind: 'clipboardEmpty' });
+      expect(await run(ok, async () => ({ kind: 'unavailable', reason: 'occupied' }))).toEqual({
+        kind: 'clipboardUnavailable',
+        reason: 'occupied',
+      });
+      expect(await run(ok, () => Promise.reject(new Error('denied')))).toEqual({
+        kind: 'clipboardUnavailable',
+        reason: 'denied',
+      });
+      // Rust DcError as delivered by invoke (object with messageKey/params).
+      const rustTooLarge = {
+        code: 'invalidInput',
+        message: 'too large',
+        messageKey: 'errors.compare.tooLarge',
+        params: { size: '2000000', limit: String(MAX_COMPARE_TEXT_BYTES), side: 'editor' },
+      };
+      expect(
+        await run(
+          () => Promise.reject(rustTooLarge),
+          async () => TEXT,
+        ),
+      ).toEqual({
+        kind: 'tooLarge',
+        side: 'editor',
+        unit: 'bytes',
+        size: 2_000_000,
+        limit: MAX_COMPARE_TEXT_BYTES,
+      });
+      const clipboardTooMany = JSON.stringify({
+        messageKey: 'errors.compare.tooManyLines',
+        params: { lines: '30000', limit: String(MAX_COMPARE_LINES), side: 'clipboard' },
+      });
+      expect(await run(ok, () => Promise.reject(clipboardTooMany))).toEqual({
+        kind: 'tooLarge',
+        side: 'clipboard',
+        unit: 'lines',
+        size: 30_000,
+        limit: MAX_COMPARE_LINES,
+      });
+      expect(
+        await run(
+          () => Promise.reject(new Error('Unknown buffer x')),
+          async () => TEXT,
+        ),
+      ).toEqual({ kind: 'failed', message: 'Unknown buffer x' });
+    });
+
+    it('does not read the clipboard when the editor side already failed', async () => {
+      let read = false;
+      await gatherCompareWithClipboard({
+        target: { buffer: BUFFER, viewId: 'primary' },
+        backend: { getCompareSource: () => Promise.reject(new Error('boom')) },
+        readClipboard: async () => {
+          read = true;
+          return TEXT;
+        },
+      });
+      expect(read).toBe(false);
+    });
+  });
+
+  describe('EditorClipboardService.readSystemText', () => {
+    afterEach(() => TestBed.resetTestingModule());
+
+    it('never falls back to the internal ring and records nothing', async () => {
+      const restore = stubNavigatorClipboard(() => Promise.resolve(''));
+      try {
+        const svc = TestBed.inject(EditorClipboardService);
+        svc.clear();
+        svc.record('internal ring text');
+        const before = svc.history().length;
+        expect(await svc.readSystemText()).toEqual({ kind: 'empty' });
+        expect(svc.history().length).toBe(before);
+        // The legacy paste path keeps its ring fallback (unchanged behaviour).
+        expect((await svc.readText()).text).toBe('internal ring text');
+      } finally {
+        restore();
+      }
+    });
+
+    it('reports a rejected read as unavailable and text with metrics', async () => {
+      let restore = stubNavigatorClipboard(() => Promise.reject(new Error('NotAllowedError')));
+      try {
+        const svc = TestBed.inject(EditorClipboardService);
+        expect(await svc.readSystemText()).toEqual({
+          kind: 'unavailable',
+          reason: 'NotAllowedError',
+        });
+      } finally {
+        restore();
+      }
+      restore = stubNavigatorClipboard(() => Promise.resolve('ä\r\nb'));
+      try {
+        expect(await readNavigatorClipboardText()).toEqual({
+          kind: 'text',
+          text: 'ä\r\nb',
+          byteLen: 5,
+          lineCount: 2,
+          eol: 'crlf',
+        });
+      } finally {
+        restore();
+      }
+    });
+
+    it('rejects clipboard text above the limit with the shared limit error', async () => {
+      const restore = stubNavigatorClipboard(() =>
+        Promise.resolve('l\n'.repeat(MAX_COMPARE_LINES + 1)),
+      );
+      try {
+        const err = await readNavigatorClipboardText().catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(CompareLimitError);
+        expect(parseCompareLimitError(err)).toEqual({
+          side: 'clipboard',
+          unit: 'lines',
+          size: MAX_COMPARE_LINES + 1,
+          limit: MAX_COMPARE_LINES,
+        });
+      } finally {
+        restore();
+      }
+    });
+
+    it('prefers the host-provided native reader', async () => {
+      TestBed.configureTestingModule({
+        providers: [
+          {
+            provide: EDITOR_SYSTEM_CLIPBOARD,
+            useValue: { readSystemText: async () => TEXT },
+          },
+        ],
+      });
+      const restore = stubNavigatorClipboard(() => Promise.reject(new Error('must not be used')));
+      try {
+        expect(await TestBed.inject(EditorClipboardService).readSystemText()).toEqual(TEXT);
+      } finally {
+        restore();
+      }
+    });
+  });
+
+  describe('line endings and line counts (same rules as Rust)', () => {
+    it('detects every kind and counts lines', () => {
+      expect(detectCompareEol('')).toBe('none');
+      expect(detectCompareEol('a\nb')).toBe('lf');
+      expect(detectCompareEol('a\r\nb')).toBe('crlf');
+      expect(detectCompareEol('a\rb')).toBe('cr');
+      expect(detectCompareEol('a\r\nb\n')).toBe('mixed');
+      expect(countCompareLines('')).toBe(0);
+      expect(countCompareLines('a\n')).toBe(1);
+      expect(countCompareLines('a\r\nb\rc')).toBe(3);
+    });
+  });
+
+  describe('InMemoryEditorBackend.getCompareSource', () => {
+    it('takes the exact primary selection, else the whole document, with the file line ending', async () => {
+      const backend = new InMemoryEditorBackend();
+      const buf = await backend.createBuffer({
+        title: 'b.ts',
+        path: '/repo/b.ts',
+        text: 'one\r\ntwo ä\r\nthree\r\n',
+      });
+      const whole = await backend.getCompareSource(buf.id);
+      expect(whole).toMatchObject({
+        text: 'one\r\ntwo ä\r\nthree\r\n',
+        wholeDocument: true,
+        startLine: 1,
+        lineCount: 3,
+        eol: 'crlf',
+      });
+      expect(whole.byteLen).toBe(new TextEncoder().encode(whole.text).length);
+
+      // Backward selection inside lines 2-3 (head before anchor).
+      await backend.setSelection(buf.id, { line: 3, column: 3 }, { line: 2, column: 2 });
+      const sel = await backend.getCompareSource(buf.id);
+      expect(sel).toMatchObject({
+        text: 'wo ä\r\nth',
+        wholeDocument: false,
+        start: { line: 2, column: 2 },
+        end: { line: 3, column: 3 },
+        startLine: 2,
+        lineCount: 2,
+        eol: 'crlf',
+      });
+    });
+
+    it('rejects a document above the line limit', async () => {
+      const backend = new InMemoryEditorBackend();
+      const buf = await backend.createBuffer({
+        title: 'big.txt',
+        text: 'x\n'.repeat(MAX_COMPARE_LINES + 1),
+      });
+      const err = await backend.getCompareSource(buf.id).catch((e: unknown) => e);
+      expect(parseCompareLimitError(err)).toMatchObject({ side: 'editor', unit: 'lines' });
+    });
+  });
+
+  describe('context menu entry', () => {
+    it('is omitted without a callback (host without a consumer)', () => {
+      const base = {
+        openPeekDefinition: () => undefined,
+        openInlineRename: () => undefined,
+        toggleCodeActions: () => undefined,
+        cutSelection: () => undefined,
+        copySelection: () => undefined,
+        pasteFromClipboard: () => undefined,
+        openClipboardHistory: () => undefined,
+        foldAll: () => undefined,
+        unfoldAll: () => undefined,
+      };
+      expect(buildEditorContextMenu(base).some((item) => item.id === 'ed.compareClip')).toBe(false);
+      const withEntry = buildEditorContextMenu({
+        ...base,
+        compareWithClipboard: () => undefined,
+        compareWithClipboardLabel: 'Mit Zwischenablage vergleichen',
+      });
+      const entry = withEntry.find((item) => item.id === 'ed.compareClip');
+      expect(entry?.label).toBe('Mit Zwischenablage vergleichen');
+      expect(entry?.icon).toBe('git-diff');
+    });
+  });
+
+  describe('SuperEditorComponent', () => {
+    afterEach(() => TestBed.resetTestingModule());
+
+    async function openEditor(enabled: boolean, clipboard: SystemClipboardRead = TEXT) {
+      const backend = new InMemoryEditorBackend();
+      const reads: string[] = [];
+      TestBed.configureTestingModule({
+        imports: [SuperEditorComponent],
+        providers: [
+          { provide: EDITOR_BACKEND_API, useValue: backend },
+          {
+            provide: EDITOR_SYSTEM_CLIPBOARD,
+            useValue: {
+              readSystemText: async () => {
+                reads.push('read');
+                return clipboard;
+              },
+            },
+          },
+        ],
+      });
+      const fixture = TestBed.createComponent(SuperEditorComponent);
+      const editor = fixture.componentInstance;
+      fixture.componentRef.setInput('compareWithClipboardEnabled', enabled);
+      fixture.detectChanges();
+      await editor.ready;
+      await editor.openFileAt('/repo/src/b.ts', 1, 1, 'alpha\nbeta\ngamma\ndelta\n');
+      fixture.detectChanges();
+      const outcomes: CompareWithClipboardOutcome[] = [];
+      editor.compareWithClipboardRequested.subscribe((o) => outcomes.push(o));
+      return { fixture, editor, backend, reads, outcomes };
+    }
+
+    it('hides the entry without the host input and never reads the clipboard for menus', async () => {
+      const { editor, reads } = await openEditor(false);
+      const items = editor.menusTabsSvc.buildEditorContextMenuItems();
+      expect(items.some((item) => item.id === 'ed.compareClip')).toBe(false);
+      expect(reads).toEqual([]);
+    });
+
+    it('compares only the selection (and never fetches the whole buffer text)', async () => {
+      const { fixture, editor, backend, reads, outcomes } = await openEditor(true);
+      const id = editor.activeBufferId() as string;
+      await backend.setSelection(id, { line: 2, column: 2 }, { line: 3, column: 3 });
+      await editor.buffersSvc.refreshPrimaryFrame();
+      fixture.detectChanges();
+      const getText = vi.spyOn(backend, 'getBufferText');
+
+      const entry = editor.menusTabsSvc
+        .buildEditorContextMenuItems()
+        .find((item) => item.id === 'ed.compareClip');
+      expect(reads).toEqual([]);
+      entry?.action?.();
+      await vi.waitFor(() => expect(outcomes.length).toBe(1));
+
+      const outcome = outcomes[0];
+      expect(outcome.kind).toBe('ready');
+      if (outcome.kind === 'ready') {
+        expect(outcome.source.text).toBe('eta\nga');
+        expect(outcome.source.startLine).toBe(2);
+        expect(outcome.fileName).toBe('b.ts');
+        expect(outcome.clipboard).toEqual(TEXT);
+      }
+      expect(reads).toEqual(['read']);
+      expect(getText).not.toHaveBeenCalled();
+    });
+
+    it('compares the whole document without a selection (action entry point)', async () => {
+      const { editor, outcomes } = await openEditor(true);
+      await editor.compareWithClipboard();
+      const outcome = outcomes[0];
+      expect(outcome.kind === 'ready' && outcome.source.wholeDocument).toBe(true);
+      expect(outcome.kind === 'ready' && outcome.source.text).toBe('alpha\nbeta\ngamma\ndelta\n');
+    });
+
+    it('keeps the selection on a right click inside it', async () => {
+      const { fixture, editor, backend } = await openEditor(true);
+      const id = editor.activeBufferId() as string;
+      await backend.setSelection(id, { line: 1, column: 1 }, { line: 2, column: 3 });
+      await editor.buffersSvc.refreshPrimaryFrame();
+      fixture.detectChanges();
+      const viewport = (fixture.nativeElement as HTMLElement).querySelector(
+        '.se-viewport, [data-pane="primary"]',
+      );
+      viewport?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }));
+      viewport?.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const frame = editor.primaryFrame();
+      const caret = frame?.carets[0];
+      expect(caret?.anchor).toEqual({ line: 1, column: 1 });
+      expect(caret?.head).toEqual({ line: 2, column: 3 });
+    });
+
+    it('discards a stale result when the action is triggered again', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const { editor, outcomes, backend } = await openEditor(true);
+      const original = backend.getCompareSource.bind(backend);
+      let first = true;
+      vi.spyOn(backend, 'getCompareSource').mockImplementation(async (id, view) => {
+        if (first) {
+          first = false;
+          await gate;
+        }
+        return original(id, view);
+      });
+      const older = editor.compareWithClipboard();
+      const newer = editor.compareWithClipboard();
+      await newer;
+      release();
+      await older;
+      expect(outcomes.length).toBe(1);
+    });
+
+    it('reports an empty clipboard as a named outcome', async () => {
+      const { editor, outcomes } = await openEditor(true, { kind: 'empty' });
+      await editor.compareWithClipboard();
+      expect(outcomes).toEqual([{ kind: 'clipboardEmpty' }]);
+    });
+  });
+});

@@ -5,6 +5,10 @@ import {
   buildEditorGitSubmenu,
   buildTabContextMenu,
 } from '../editor-context-menus.helper';
+import {
+  type CompareWithClipboardTarget,
+  isComparableTextBuffer,
+} from '../editor-compare-clipboard-target.helper';
 import { EditorTabActionKind } from '../editor-intelligence.models';
 import { tabScopeColorToken } from '../editor-render.helper';
 import { Injectable, inject } from '@angular/core';
@@ -14,6 +18,7 @@ import { SuperEditorHost } from './editor-host.token';
 export class EditorMenusTabsService {
   private se!: SuperEditorHost;
   private readonly i18n = inject(I18nService);
+  private compareSeq = 0;
 
   attach(host: SuperEditorHost): void {
     this.se = host;
@@ -253,6 +258,36 @@ export class EditorMenusTabsService {
     };
   }
 
+  /** Text buffer of `pane` for `Compare with Clipboard`, or `null` (image, SVG preview, none). */
+  compareTarget(pane: EditorViewId): CompareWithClipboardTarget | null {
+    const id = this.se.pointerSvc.bufferIdForPane(pane);
+    const buffer = this.se.buffers().find((b) => b.id === id) ?? null;
+    const svgPreviewOnly = this.se.svgViewMode() === 'preview';
+    return isComparableTextBuffer(buffer, svgPreviewOnly)
+      ? { buffer, viewId: this.se.pointerSvc.viewIdForPane(pane) }
+      : null;
+  }
+
+  /**
+   * `Compare with Clipboard` from every entry point (context menu, action, native menu): the
+   * snapshot of `pane` at this moment, then the honest clipboard read; the outcome goes to the
+   * host. A newer call discards the result of an older one (sequence counter). The helper is
+   * loaded on demand.
+   */
+  async compareWithClipboard(pane: EditorViewId = this.se.activePane()): Promise<void> {
+    const seq = ++this.compareSeq;
+    const target = this.compareTarget(pane);
+    const { gatherCompareWithClipboard } = await import('../editor-compare-clipboard.helper');
+    const outcome = await gatherCompareWithClipboard({
+      target,
+      backend: this.se.backend,
+      readClipboard: () => this.se.clipboard.readSystemText(),
+    });
+    if (seq === this.compareSeq) {
+      this.se.compareWithClipboardRequested.emit(outcome);
+    }
+  }
+
   async syncFromBackendState(): Promise<void> {
     await this.se.intellisenseSvc.refreshBufferList();
     await this.se.buffersSvc.refreshPrimaryFrame();
@@ -358,18 +393,11 @@ export class EditorMenusTabsService {
         ? () => this.emitTabAction('localHistoryPutLabel', activeTab)
         : undefined,
       gitMenu: activeTab ? this.buildGitSubmenu(activeTab, 'editor', selectionRange) : undefined,
-      compareWithClipboard: () => {
-        void Promise.all([
-          this.se.clipboard.readText(),
-          this.se.buffersSvc.getActiveBufferText(),
-        ]).then(([{ text }, left]) => {
-          this.se.compareWithClipboardRequested.emit({
-            title: this.se.render.activeBuffer()?.title ?? 'Active File',
-            left,
-            right: text,
-          });
-        });
-      },
+      compareWithClipboard:
+        this.se.compareWithClipboardEnabled() && this.compareTarget('primary')
+          ? () => void this.compareWithClipboard('primary')
+          : undefined,
+      compareWithClipboardLabel: this.i18n.t('compareClipboard.menu'),
       onNewAgentTaskFromSelection: activeTab
         ? () => {
             void this.se.searchA11ySvc.getSelectedTextOrCurrentLine().then((sel: string) => {

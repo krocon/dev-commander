@@ -725,7 +725,6 @@ describe('WebStorm parity features: Open In, TODO Panel, Create JSDoc, Colored M
         copySelection: noop,
         pasteFromClipboard: noop,
         openClipboardHistory: noop,
-        compareWithClipboard: noop,
         foldAll: noop,
         unfoldAll: noop,
         gitMenu: buildEditorGitSubmenu(
@@ -749,6 +748,8 @@ describe('WebStorm parity features: Open In, TODO Panel, Create JSDoc, Colored M
       expect(edGitAdd?.label).toBe('Add to .gitignore');
       edGitAdd?.action?.();
       expect(editorAddClicked).toBe(true);
+      // Prompt 036: without a Compare with Clipboard consumer the entry is not rendered.
+      expect(edMenu.some((i) => i.id === 'ed.compareClip')).toBe(false);
     });
 
     it('appends directly when .gitignore exists and asks to create .gitignore when missing', async () => {

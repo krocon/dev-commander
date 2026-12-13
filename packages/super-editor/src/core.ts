@@ -3,6 +3,7 @@ export * from './editor-a11y.helper';
 export * from './editor-backend.models';
 export * from './editor-backend.token';
 export * from './editor-clipboard.service';
+export * from './editor-compare-clipboard.models';
 export * from './editor-context-menus.helper';
 export type { EditorImageMetrics } from './editor-image-viewer.component';
 export type {

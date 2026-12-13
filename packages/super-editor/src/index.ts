@@ -21,6 +21,7 @@ export * from './editor-hit-test';
 export * from './editor-render.helper';
 export * from './editor-wrap-layout';
 export * from './editor-clipboard.service';
+export * from './editor-compare-clipboard.models';
 export * from './editor-intelligence.models';
 export { DefaultEditorIntelligenceProvider } from './editor-intelligence.default';
 export * from './editor-minimap.component';

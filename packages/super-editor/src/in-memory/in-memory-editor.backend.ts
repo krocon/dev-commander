@@ -1,4 +1,6 @@
 import { codePointLength } from '../editor-hit-test';
+import type { EditorCompareSource } from '../editor-compare-clipboard.models';
+import { getCompareSourceInMemory } from './in-memory-compare-source.helper';
 import {
   computeFoldRangesClient,
   computeStickyLinesClient,
@@ -482,6 +484,9 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     viewId: EditorViewId = 'primary',
   ): Promise<SelectionCopyPayload> {
     return getSelectedTextInMemory(this, bufferId, viewId);
+  }
+  getCompareSource(bufferId: string, viewId?: EditorViewId): Promise<EditorCompareSource> {
+    return getCompareSourceInMemory(this, bufferId, viewId);
   }
   cutSelection(
     bufferId: string,

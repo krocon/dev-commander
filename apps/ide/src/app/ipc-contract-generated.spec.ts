@@ -1,5 +1,6 @@
 import { DEFAULT_DIFF_OPTIONS } from '@dev-commander/file-compare/backend';
 import { TauriDiffBackend } from '@dev-commander/tauri-adapters/diff';
+import { TauriClipboardBackend } from '@dev-commander/tauri-adapters/clipboard';
 import { TauriEditorBackend } from '@dev-commander/tauri-adapters/editor';
 import { TauriGitBackend } from '@dev-commander/tauri-adapters/git';
 import { RUST_IPC_CONTRACT_FIXTURES } from '@dev-commander/tauri-adapters/ipc-fixtures';
@@ -28,6 +29,8 @@ import {
   type ArchGraphReport,
   type BackupGenerationEntry,
   type BreakpointSpec,
+  type ClipboardText,
+  type CompareSource,
   type BufferSummaryDto,
   type CdpStreamMessage,
   type CodeCloneGroup,
@@ -1844,5 +1847,46 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect((await backend.runSync('/workspace')).messageKey).toBe('settingsSync.status.upToDate');
     expect((await backend.getOnboardingState('/workspace')).osLocale).toBe('de');
     expect((await backend.previewEditorImport('cursor', '/tmp/cursor')).displayName).toBe('Cursor');
+  });
+
+  it('40. Prompt 036: editor_compare_source and clipboard_read_text deserialize real Rust fixtures', async () => {
+    const source = RUST_IPC_CONTRACT_FIXTURES.editor.compare.source satisfies CompareSource;
+    const text = RUST_IPC_CONTRACT_FIXTURES.editor.compare.clipboardText satisfies ClipboardText;
+    const empty = RUST_IPC_CONTRACT_FIXTURES.editor.compare.clipboardEmpty satisfies ClipboardText;
+    const payloads: Record<string, Record<string, unknown> | undefined> = {};
+    let clipboardAnswer: ClipboardText = text;
+    mockTauri((cmd, args) => {
+      payloads[cmd] = args;
+      if (cmd === 'editor_compare_source') return source;
+      if (cmd === 'clipboard_read_text') return clipboardAnswer;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const snapshot = await new TauriEditorBackend().getCompareSource('buf-7', 'secondary');
+    expect(payloads['editor_compare_source']).toEqual({ bufferId: 'buf-7', viewId: 'secondary' });
+    // CRLF buffer, lines 2-3 selected: text keeps the file's line ending.
+    expect(snapshot).toEqual({
+      text: 'two\r\nthree\r\n',
+      wholeDocument: false,
+      start: { line: 2, column: 1 },
+      end: { line: 4, column: 1 },
+      startLine: 2,
+      lineCount: 2,
+      byteLen: 12,
+      eol: 'crlf',
+      revision: 0,
+    });
+
+    const clipboard = new TauriClipboardBackend();
+    expect(await clipboard.readSystemText()).toEqual({
+      kind: 'text',
+      text: 'two\r\n3\r\n',
+      byteLen: 8,
+      lineCount: 2,
+      eol: 'crlf',
+    });
+    expect(Object.keys(payloads['clipboard_read_text'] ?? {})).toEqual([]);
+    clipboardAnswer = empty;
+    expect(await clipboard.readSystemText()).toEqual({ kind: 'empty' });
   });
 });
