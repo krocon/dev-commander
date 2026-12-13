@@ -28,6 +28,7 @@ import {
   WhitespaceMode,
 } from './diff-backend.api';
 import { patchMergeOutputForChunk, tokenizeDiffSyntaxLine } from './diff-syntax.helper';
+import { createBinaryDiffState } from './file-compare-binary.helper';
 import { FileCompareDiffViewComponent } from './file-compare-diff-view.component';
 import { FileCompareFolderViewComponent } from './file-compare-folder-view.component';
 import { FileCompareMergeViewComponent } from './file-compare-merge-view.component';
@@ -46,6 +47,8 @@ import {
   EMPTY_DIFF_RESULT,
   EMPTY_MERGE_RESULT,
   FILE_COMPARE_HOST,
+  FileCompareDiffState,
+  FileComparePaneMeta,
   FOLDER_FILTER_CHIPS,
   FileCompareSaveEvent,
   GUTTER_WIDTH_PX,
@@ -64,7 +67,6 @@ import {
   computeMaxUnifiedLineWidthCh,
   computeVirtualWindow,
   findUnifiedRowIndexForHunk,
-  formatBinaryHexPreview,
   formatDifferenceAnnouncement,
   groupInlineReviewCommentsByLine,
   replaceLineInDocument,
@@ -129,6 +131,7 @@ export class FileCompareComponent {
   readonly aiAvailable = input<boolean>(false);
   readonly aiDisabledHint = input<string>('Configure an AI provider in Settings');
   readonly inlineReviewComments = input<readonly DiffInlineReviewComment[]>([]);
+  readonly paneMeta = input<FileComparePaneMeta | null>(null);
   readonly mergeAiSuggester = input<
     | ((req: {
         readonly filePath: string;
@@ -184,10 +187,7 @@ export class FileCompareComponent {
   readonly rowHeightPx = ROW_HEIGHT_PX;
   readonly gutterWidthPx = GUTTER_WIDTH_PX;
 
-  readonly filterChips = FOLDER_FILTER_CHIPS as readonly {
-    readonly value: DirDiffFilter;
-    readonly label: string;
-  }[];
+  readonly filterChips = FOLDER_FILTER_CHIPS;
 
   readonly options = signal<DiffOptions>({ ...DEFAULT_DIFF_OPTIONS });
   readonly rawEditMode = signal<boolean>(false);
@@ -198,6 +198,7 @@ export class FileCompareComponent {
   );
 
   readonly diffResult = signal<FullDiffResult>(EMPTY_DIFF_RESULT);
+  readonly diffState = signal<FileCompareDiffState>({ status: 'pending' });
   readonly mergeResult = signal<MergeResult>(EMPTY_MERGE_RESULT);
   readonly mergeOutputText = signal<string>('');
   readonly showBasePane = signal<boolean>(false);
@@ -233,19 +234,11 @@ export class FileCompareComponent {
     }
     return count === 1 ? '1 difference' : `${count} differences`;
   });
-  readonly isBinaryDiff = computed(
-    () => this.leftContent().includes('\0') || this.rightContent().includes('\0'),
-  );
-  readonly binarySummaryLabel = computed(() => {
-    const left = this.leftContent();
-    const right = this.rightContent();
-    if (left === right) {
-      return `Binary files are identical (${left.length} B).`;
-    }
-    return `Binary files differ (left: ${left.length} B, right: ${right.length} B). Showing first 128 bytes.`;
-  });
-  readonly leftHexPreview = computed(() => formatBinaryHexPreview(this.leftContent()));
-  readonly rightHexPreview = computed(() => formatBinaryHexPreview(this.rightContent()));
+  private readonly binary = createBinaryDiffState(this.leftContent, this.rightContent);
+  readonly isBinaryDiff = this.binary.isBinaryDiff;
+  readonly binarySummaryLabel = this.binary.binarySummaryLabel;
+  readonly leftHexPreview = this.binary.leftHexPreview;
+  readonly rightHexPreview = this.binary.rightHexPreview;
 
   readonly activeHunkId = computed<number | null>(() => {
     const hunks = this.diffResult().hunks;
@@ -518,10 +511,7 @@ export class FileCompareComponent {
       this.accessibleDiffAnnouncement.set('No differences in current comparison.');
       return;
     }
-    const next = (this.activeHunkIndex() + 1) % count;
-    this.activeHunkIndex.set(next);
-    this.scrollToHunk(next);
-    this.announceCurrentDifference();
+    this.revealDifference((this.activeHunkIndex() + 1) % count);
   }
 
   prevDifference(): void {
@@ -530,9 +520,13 @@ export class FileCompareComponent {
       this.accessibleDiffAnnouncement.set('No differences in current comparison.');
       return;
     }
-    const prev = (this.activeHunkIndex() - 1 + count) % count;
-    this.activeHunkIndex.set(prev);
-    this.scrollToHunk(prev);
+    this.revealDifference((this.activeHunkIndex() - 1 + count) % count);
+  }
+
+  /** Makes difference `index` active, scrolls it into view and announces it. */
+  revealDifference(index: number): void {
+    this.activeHunkIndex.set(index);
+    this.scrollToHunk(index);
     this.announceCurrentDifference();
   }
 
@@ -929,11 +923,17 @@ export class FileCompareComponent {
 
   private async recomputeDiff(left: string, right: string, opts: DiffOptions): Promise<void> {
     const seq = ++this.diffRequestSeq;
-    const result = await this.backend.computeDiff(left, right, opts);
-    if (seq !== this.diffRequestSeq) {
+    this.diffState.set({ status: 'pending' });
+    const result = await this.backend.computeDiff(left, right, opts).catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      if (seq === this.diffRequestSeq) this.diffState.set({ status: 'error', message });
+      return null;
+    });
+    if (seq !== this.diffRequestSeq || result === null) {
       return;
     }
     this.diffResult.set(result);
+    this.diffState.set({ status: 'ready' });
     if (result.hunks.length === 0) {
       this.activeHunkIndex.set(0);
     } else if (this.activeHunkIndex() >= result.hunks.length) {

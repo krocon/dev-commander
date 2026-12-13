@@ -138,6 +138,21 @@
   min-width: 0;
 }
 
+/* Label plus optional info line of an embedded side (Prompt 036). */
+.dc-fc-pane-heading {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dc-fc-pane-info {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--dc-text-muted);
+}
+
 .dc-fc-textarea {
   flex: 1 1 auto;
   min-height: 0;

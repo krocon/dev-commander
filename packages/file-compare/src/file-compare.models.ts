@@ -5,6 +5,7 @@ import {
   DiffLine,
   DiffLineKind,
   DirDiffEntry,
+  DirDiffFilter,
   FullDiffResult,
   MergeResult,
   SideBySideRow,
@@ -15,6 +16,29 @@ import type { FileCompareComponent } from './file-compare.component';
 export type FileCompareHost = FileCompareComponent;
 
 export const FILE_COMPARE_HOST = new InjectionToken<FileCompareHost>('FILE_COMPARE_HOST');
+
+/** Display-only extras of one side (Prompt 036): info line, tooltip, line-number offset. */
+export interface FileComparePaneSideMeta {
+  /** Shown under the side's label (e.g. `12 lines · 340 B · LF`). */
+  readonly info?: string;
+  /** Tooltip of the label (e.g. the full path). */
+  readonly tooltip?: string;
+  /** Path used for the file-type icon (labels are not paths). */
+  readonly iconPath?: string;
+  /** Added to the displayed line numbers only; hunks and edit keys keep raw lines. */
+  readonly lineNumberOffset?: number;
+}
+
+export interface FileComparePaneMeta {
+  readonly left?: FileComparePaneSideMeta;
+  readonly right?: FileComparePaneSideMeta;
+}
+
+/** State of the two-way diff for the current inputs. */
+export type FileCompareDiffState =
+  | { readonly status: 'pending' }
+  | { readonly status: 'ready' }
+  | { readonly status: 'error'; readonly message: string };
 
 export interface FileCompareSaveEvent {
   readonly side: 'left' | 'right' | 'merged';
@@ -650,7 +674,10 @@ export function checkboxStateForResolution(kind: string): {
   return { left: false, right: false };
 }
 
-export const FOLDER_FILTER_CHIPS: readonly { readonly value: string; readonly label: string }[] = [
+export const FOLDER_FILTER_CHIPS: readonly {
+  readonly value: DirDiffFilter;
+  readonly label: string;
+}[] = [
   { value: 'all', label: 'All' },
   { value: 'differencesOnly', label: 'Differences' },
   { value: 'leftOnly', label: 'Left Only' },

@@ -53,11 +53,22 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
             @if (fc.leftReadOnly()) {
               <dc-icon name="lock" [size]="12" tone="muted" />
             }
-            <dc-file-icon [path]="fc.activeLeftLabel()" [size]="14" />
+            <dc-file-icon
+              [path]="fc.paneMeta()?.left?.iconPath ?? fc.activeLeftLabel()"
+              [size]="14"
+            />
             @if (fc.embedded()) {
-              <span class="dc-fc-pane-title" [title]="fc.activeLeftLabel()">{{
-                fc.activeLeftLabel()
-              }}</span>
+              <span class="dc-fc-pane-heading">
+                <span
+                  class="dc-fc-pane-title"
+                  data-testid="fc-left-title"
+                  [title]="fc.paneMeta()?.left?.tooltip ?? fc.activeLeftLabel()"
+                  >{{ fc.activeLeftLabel() }}</span
+                >
+                @if (fc.paneMeta()?.left?.info; as info) {
+                  <span class="dc-fc-pane-info" data-testid="fc-left-info">{{ info }}</span>
+                }
+              </span>
             } @else {
               <input
                 type="text"
@@ -95,11 +106,22 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
             @if (fc.rightReadOnly()) {
               <dc-icon name="lock" [size]="12" tone="muted" />
             }
-            <dc-file-icon [path]="fc.activeRightLabel()" [size]="14" />
+            <dc-file-icon
+              [path]="fc.paneMeta()?.right?.iconPath ?? fc.activeRightLabel()"
+              [size]="14"
+            />
             @if (fc.embedded()) {
-              <span class="dc-fc-pane-title" [title]="fc.activeRightLabel()">{{
-                fc.activeRightLabel()
-              }}</span>
+              <span class="dc-fc-pane-heading">
+                <span
+                  class="dc-fc-pane-title"
+                  data-testid="fc-right-title"
+                  [title]="fc.paneMeta()?.right?.tooltip ?? fc.activeRightLabel()"
+                  >{{ fc.activeRightLabel() }}</span
+                >
+                @if (fc.paneMeta()?.right?.info; as info) {
+                  <span class="dc-fc-pane-info" data-testid="fc-right-info">{{ info }}</span>
+                }
+              </span>
               @if (fc.showApplyButton() && fc.rightDirty() && !fc.rightReadOnly()) {
                 <button
                   type="button"
@@ -181,7 +203,7 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
                       [class.active-hunk]="row.hunkId !== null && row.hunkId === fc.activeHunkId()"
                       [style.height.px]="fc.rowHeightPx"
                     >
-                      <span class="dc-fc-lnum">{{ row.leftLine ?? '' }}</span>
+                      <span class="dc-fc-lnum">{{ leftNum(row.leftLine) }}</span>
                       <div class="dc-fc-code">
                         @if (row.leftLine !== null) {
                           @if (!fc.leftReadOnly() && fc.isEditing('left', row.leftLine)) {
@@ -373,7 +395,7 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
                       [class.active-hunk]="row.hunkId !== null && row.hunkId === fc.activeHunkId()"
                       [style.height.px]="fc.rowHeightPx"
                     >
-                      <span class="dc-fc-lnum">{{ row.rightLine ?? '' }}</span>
+                      <span class="dc-fc-lnum">{{ rightNum(row.rightLine) }}</span>
                       <div class="dc-fc-code">
                         @if (row.rightLine !== null) {
                           @if (!fc.rightReadOnly() && fc.isEditing('right', row.rightLine)) {
@@ -479,11 +501,25 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
         <div class="dc-fc-unified-revs">
           <div class="dc-fc-rev-line">
             <dc-icon name="lock" [size]="11" tone="muted" />
-            <span class="dc-fc-rev-label">{{ fc.activeLeftLabel() }}</span>
+            <span
+              class="dc-fc-rev-label"
+              [title]="fc.paneMeta()?.left?.tooltip ?? fc.activeLeftLabel()"
+              >{{ fc.activeLeftLabel() }}</span
+            >
+            @if (fc.paneMeta()?.left?.info; as info) {
+              <span class="dc-fc-pane-info">{{ info }}</span>
+            }
           </div>
           <div class="dc-fc-rev-line">
             <dc-icon [name]="fc.rightReadOnly() ? 'lock' : 'edit'" [size]="11" tone="muted" />
-            <span class="dc-fc-rev-label">{{ fc.activeRightLabel() }}</span>
+            <span
+              class="dc-fc-rev-label"
+              [title]="fc.paneMeta()?.right?.tooltip ?? fc.activeRightLabel()"
+              >{{ fc.activeRightLabel() }}</span
+            >
+            @if (fc.paneMeta()?.right?.info; as info) {
+              <span class="dc-fc-pane-info">{{ info }}</span>
+            }
           </div>
         </div>
       }
@@ -522,8 +558,8 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
                   [class.kind-removed]="line.kind === 'removed'"
                   [style.height.px]="fc.rowHeightPx"
                 >
-                  <span class="dc-fc-lnum">{{ line.leftLine ?? '' }}</span>
-                  <span class="dc-fc-lnum">{{ line.rightLine ?? '' }}</span>
+                  <span class="dc-fc-lnum">{{ leftNum(line.leftLine) }}</span>
+                  <span class="dc-fc-lnum">{{ rightNum(line.rightLine) }}</span>
                   <span class="dc-fc-prefix">
                     {{ line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' ' }}
                   </span>
@@ -652,6 +688,16 @@ export class FileCompareDiffViewComponent {
       },
       { injector: this.injector },
     );
+  }
+
+  /** Displayed left line number: raw line plus the display-only offset (Prompt 036). */
+  leftNum(line: number | null): string {
+    return line === null ? '' : String(line + (this.fc.paneMeta()?.left?.lineNumberOffset ?? 0));
+  }
+
+  /** Displayed right line number: raw line plus the display-only offset (Prompt 036). */
+  rightNum(line: number | null): string {
+    return line === null ? '' : String(line + (this.fc.paneMeta()?.right?.lineNumberOffset ?? 0));
   }
 
   scrollToPositions(sideTop: number, unifiedTop: number): void {
