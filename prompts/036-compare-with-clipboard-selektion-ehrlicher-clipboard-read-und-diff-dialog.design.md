@@ -345,3 +345,20 @@ Exakt nur, wenn jedes Segment auf der Zeile nach dem Ende des vorigen beginnt **
 ### 10.8 Nebenbefunde (nur Liste)
 
 Bridge-Wrapper `editor_compare_source` ohne eigenen Test (Logik in `EditorSessionStore::compare_source` getestet); uebrige native Menue-Aktionen laufen in allen Fenstern.
+
+## 11. Abnahme Runde 3 und Abschluss durch den Orchestrator: Status "Teilweise"
+
+Die dritte unabhaengige Abnahme (Stand `3e97f00`) bestaetigte am echten Binary Copy-Semantik (Systemzwischenablage nach echtem Cmd+C === Vergleichstext in fuenf Faellen), Zeilennummern, gemischte Zeilenenden inkl. EditorConfig, ehrlichen Clipboard-Read, Dialog und Fokus sowie die zustandsbasierte Echo-Erkennung; CI-Lauf 49083297832 war auf Ubuntu, Windows und macOS (Verify) gruen. Sie fand aber:
+
+- **W1 (wesentlich):** `emit_to` aus `menu.rs` begrenzte die Zustellung nicht. Tauri 2.13 stellt ein `emit_to(label)` jedem Listener mit Ziel `Any` zu (`match_any_or_filter` in `tauri/src/event/listener.rs`); der Menue-Listener nutzte `listen()` mit Standardziel `Any`. Am Binary oeffnete ein an ein anderes Fenster adressierter Menuebefehl den Dialog im Hauptfenster (Regression gegenueber Runde 1, deren Frontend-Filter in `f33deab` entfernt worden war). **Vom Orchestrator nach Runde 3 behoben:** neue Adapter-Funktion `listenDesktopEventForThisWindow` (`packages/tauri-adapters/src/ipc.ts`, `getCurrentWebviewWindow().listen`, Ziel `WebviewWindow <label>`), genutzt fuer `dc://menu-action` in `workbench-project.service.ts`. Broadcasts (`emit`, alle uebrigen Menue-Eintraege) erreichen ein fensterbezogenes Ziel weiterhin. Nachweis: Vitest `desktop-event-window-target.spec.ts` (Registrierung mit Fensterziel; `listenDesktopEvent` bleibt `Any`) und ein neuer Schritt in `e2e/desktop/compare-with-clipboard.spec.ts` (an ein fremdes Fenster und an das eigene Fenster adressiert -> genau ein Dialog; mit dem alten Listener rot: 2 statt 1). Diese Korrektur ist nicht mehr unabhaengig abgenommen.
+- **G1 (gering, offen):** Das Echo-Flag nach der Fokus-Rueckgabe endet mit Taste, Texteingabe oder echter Textarea-Selektion, aber nicht mit einem Mausklick in den Editor. Assistive Technik, die danach ohne keydown einen Caret genau an Anfang oder Ende der Spiegelung setzt, wird bis zur naechsten Taste als Echo behandelt.
+- **G2 (gering):** Doku und Test-Name zu W1 waren irrefuehrend; Doku in `docs/architecture.md` korrigiert.
+
+Restliste (Grund fuer "Teilweise"):
+
+1. Die Korrektur zu W1 ist nicht unabhaengig abgenommen.
+2. G1 (Echo-Flag endet nicht mit einem Mausklick).
+3. Standalone-Super-Editor ohne Eintrag (Abweichung A4/E10; Paketgrenze `check-boundaries.mjs`).
+4. Handpruefung Eigentuemer: echte macOS-Pasteboard-Systemabfrage (Zulassen/Ablehnen/`AlwaysDeny`), echter Mausklick auf den Eintrag, echter Menueklick unter Linux/Windows, Bedienung im abgeloesten Editor-Fenster (dort zusaetzlich: Menue mit fokussiertem abgeloestem Fenster -> genau ein Dialog), Menue bei minimiertem Hauptfenster.
+
+Folge fuer die Reihenfolge: `037` braucht `036` als harte Abhaengigkeit und wird uebersprungen, solange `036` nicht in `prompts/done/` liegt.
