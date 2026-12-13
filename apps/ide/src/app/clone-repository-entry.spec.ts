@@ -168,4 +168,24 @@ describe('Prompt 034 - Clone Repository entry points and completion', () => {
       severity: 'success',
     });
   });
+
+  it('Open after a clone keeps the unsaved-changes guard: dirty buffers ask before the project switches', async () => {
+    const ide = await bootIde();
+    ide.load.mockRestore();
+    const editor = ide.app.wb.editorRef()!;
+    const root = ide.app.wb.activeProjectRoot();
+    const file = ide.explorer.visibleRows().find((r) => !r.node.isDir)?.node.path;
+    expect(file).toBeTruthy();
+    const buf = await editor.openFileAt(file!);
+    await TestBed.inject(EDITOR_BACKEND_API).insertText(buf.id, '// unsaved\n');
+    await editor.selectBuffer(buf.id);
+    await ide.settle();
+    expect(ide.app.wb.computed.hasDirtyBuffers()).toBe(true);
+    ide.app.wb.cloneService.open();
+    await ide.settle();
+    await ide.host()!.onCloned({ path: '/clones/new', action: 'open' });
+    expect(ide.app.wb.unsavedCloseModalOpen()).toBe(true);
+    expect(ide.app.wb.pendingUnsavedActionKind()).toBe('switchProject');
+    expect(ide.app.wb.activeProjectRoot()).toBe(root);
+  });
 });
