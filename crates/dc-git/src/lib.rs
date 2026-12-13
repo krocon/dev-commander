@@ -6,6 +6,7 @@ pub mod clone;
 pub mod clone_run;
 #[cfg(test)]
 mod clone_run_tests;
+pub mod clone_target;
 #[cfg(test)]
 mod clone_tests;
 pub mod gist;
