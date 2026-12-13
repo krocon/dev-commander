@@ -584,4 +584,26 @@ describe('Prompt 034 - CloneRepositoryDialogComponent', () => {
     await settle(fixture);
     expect(el(fixture, 'clone-error').textContent).toContain('cannot be released for cloning');
   });
+
+  it('after loading the defaults the URL gets the focus only if the focus is not in the dialog', async () => {
+    for (const userMoved of [true, false]) {
+      TestBed.resetTestingModule();
+      const backend = fakeBackend();
+      let release: (dir: string) => void = () => undefined;
+      backend.defaultCloneDirectory.mockImplementation(
+        () => new Promise<string>((resolve) => (release = resolve)),
+      );
+      const { fixture } = await open(backend);
+      if (userMoved) {
+        el(fixture, 'clone-cancel').focus();
+      } else {
+        (document.activeElement as HTMLElement | null)?.blur();
+      }
+      release('/home/me/DevCommanderProjects');
+      await settle(fixture);
+      expect(document.activeElement?.getAttribute('data-testid')).toBe(
+        userMoved ? 'clone-cancel' : 'clone-url-input',
+      );
+    }
+  });
 });

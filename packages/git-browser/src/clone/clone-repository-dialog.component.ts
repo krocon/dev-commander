@@ -519,17 +519,15 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
   }
 
   ngOnInit(): void {
-    // `data-autofocus` focuses the URL right after `showModal()`. WebKitGTK runs the dialog's own
-    // focusing steps later and moves the focus to the first tab; once the defaults are loaded the
-    // URL gets the focus again, unless the user already went to another field.
+    // `data-autofocus` focuses the URL right after `showModal()`. If the focus got lost meanwhile
+    // (another top-layer dialog closed), the URL gets it once the defaults are loaded.
     void this.state.init().then(() => {
       const active = document.activeElement as HTMLElement | null;
       const root = this.host.nativeElement as HTMLElement;
-      const typing =
-        active !== null &&
-        root.contains(active) &&
-        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA');
-      if (!typing && this.state.phase() === 'editing') {
+      // Only when the focus is nowhere in the dialog (e.g. on `body`); a button or field the user
+      // already chose keeps it.
+      const outside = active === null || active === document.body || !root.contains(active);
+      if (outside && this.state.phase() === 'editing') {
         this.urlBox()?.focus();
       }
     });

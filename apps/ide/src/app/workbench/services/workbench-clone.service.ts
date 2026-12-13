@@ -25,7 +25,15 @@ export class WorkbenchCloneService {
     catalog.registerHandler('git.clone', () => this.open());
   }
 
+  /**
+   * One modal at a time: the first-run setup wizard opens on its own on the Welcome screen, and
+   * `git.clone` can still arrive from the native menu or a shortcut. The user's explicit choice
+   * wins; the wizard closes (it is not marked completed and comes back on the next start).
+   */
   open(): void {
+    if (this.wb.onboardingOpen()) {
+      this.wb.onboardingOpen.set(false);
+    }
     this.request.set({ hasProject: this.wb.explorerService.openProjects().length > 0 });
   }
 

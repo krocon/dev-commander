@@ -64,7 +64,12 @@ export function registerWorkbenchEffects(wb: WorkbenchHost): void {
     onboardingAutoChecked = true;
     // Auto-open the first-run setup wizard only on a genuine Welcome Screen (no workspace open),
     // never hijacking an explicitly opened CLI/project workspace with a modal top-layer dialog.
-    if (!wb.activeProjectRoot() && !wb.themeService.preferences().onboardingCompleted) {
+    // Never on top of a Clone Repository dialog that is already open (one modal at a time).
+    if (
+      !wb.activeProjectRoot() &&
+      !wb.themeService.preferences().onboardingCompleted &&
+      wb.cloneService.request() === null
+    ) {
       untracked(() => wb.onboardingOpen.set(true));
     }
   });

@@ -44,6 +44,8 @@ export const EN_CLONE_CATALOG: I18nCatalog = {
     'The clone was stopped. {path} changed during the clone (for example replaced by a link) and was left untouched.',
   'clone.leftover.foreign':
     'The clone was stopped. {path} was kept because it contains files that did not come from this clone.',
+  'clone.leftover.changedAfterGitCleanup':
+    'The clone failed. {path} changed during the clone (for example replaced by a link). Git removed its own files there by name before stopping; Dev Commander did not touch it further. Check the folder and where it points.',
   'clone.leftover.failed': 'The clone was stopped, but {path} could not be cleaned up.',
   'clone.cancelled': 'The clone was cancelled. Nothing was left behind.',
   'clone.authorize.declined':
@@ -127,6 +129,8 @@ export const EN_CLONE_CATALOG: I18nCatalog = {
   'errors.clone.destination.parentNotWritable': 'The parent folder is not writable.',
   'errors.clone.destination.hidden':
     'Hidden folders (names starting with a dot) are not allowed as clone targets.',
+  'errors.clone.grant.unavailable':
+    'This folder cannot be released for cloning: it must exist, or only its last level may be missing.',
   'errors.clone.grant.tooBroad':
     'A filesystem or drive root cannot be released for cloning; choose a subfolder.',
   'errors.clone.destination.symlink': 'The destination is a symbolic link.',

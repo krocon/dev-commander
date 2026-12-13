@@ -89,6 +89,7 @@ const LEFTOVER_KEYS: Record<string, string> = {
   changed: 'clone.leftover.changed',
   foreign: 'clone.leftover.foreign',
   failed: 'clone.leftover.failed',
+  changedAfterGitCleanup: 'clone.leftover.changedAfterGitCleanup',
 };
 
 export interface CloneErrorInfo {

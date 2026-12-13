@@ -188,4 +188,15 @@ describe('Prompt 034 - Clone Repository entry points and completion', () => {
     expect(ide.app.wb.pendingUnsavedActionKind()).toBe('switchProject');
     expect(ide.app.wb.activeProjectRoot()).toBe(root);
   });
+
+  it('one modal at a time: Clone closes the first-run wizard instead of stacking on it', async () => {
+    const ide = await bootIde();
+    ide.app.wb.onboardingOpen.set(true);
+    await ide.settle();
+    await ide.app.wb.actionCatalog.execute('git.clone');
+    await ide.settle();
+    expect(ide.app.wb.onboardingOpen()).toBe(false);
+    expect(ide.app.wb.cloneService.request()).not.toBeNull();
+    expect(ide.dialog()).not.toBeNull();
+  });
 });

@@ -46,6 +46,8 @@ export const DE_CLONE_CATALOG: I18nCatalog = {
     'Das Klonen wurde beendet. {path} hat sich währenddessen geändert (z. B. durch einen Link ersetzt) und wurde nicht angefasst.',
   'clone.leftover.foreign':
     'Das Klonen wurde beendet. {path} wurde behalten, weil der Ordner Dateien enthält, die nicht aus diesem Klon stammen.',
+  'clone.leftover.changedAfterGitCleanup':
+    'Das Klonen ist fehlgeschlagen. {path} hat sich währenddessen geändert (z. B. durch einen Link ersetzt). Git hat dort vor dem Beenden seine eigenen Dateien über den Namen entfernt; Dev Commander hat den Ordner nicht weiter angefasst. Prüfen Sie den Ordner und wohin er zeigt.',
   'clone.leftover.failed': 'Das Klonen wurde beendet, aber {path} konnte nicht aufgeräumt werden.',
   'clone.cancelled': 'Das Klonen wurde abgebrochen. Es ist nichts zurückgeblieben.',
   'clone.authorize.declined':
@@ -134,6 +136,8 @@ export const DE_CLONE_CATALOG: I18nCatalog = {
   'errors.clone.destination.parentNotWritable': 'Der übergeordnete Ordner ist schreibgeschützt.',
   'errors.clone.destination.hidden':
     'Versteckte Ordner (Namen mit führendem Punkt) sind als Klonziel nicht erlaubt.',
+  'errors.clone.grant.unavailable':
+    'Dieser Ordner kann nicht für das Klonen freigegeben werden: Er muss existieren, oder es darf nur seine letzte Ebene fehlen.',
   'errors.clone.grant.tooBroad':
     'Ein Dateisystem- oder Laufwerksstamm kann nicht für das Klonen freigegeben werden; wählen Sie einen Unterordner.',
   'errors.clone.destination.symlink': 'Das Ziel ist ein symbolischer Link.',
