@@ -62,6 +62,11 @@ const ENFORCED_TEMPLATES = [
   'packages/git-browser/src/git-stash-dialogs.component.ts',
   'packages/git-browser/src/git-sync-dialog-parts.component.ts',
   'apps/ide/src/app/workbench/workbench-git-sync-dialogs.component.ts',
+  'apps/ide/src/app/workbench/workbench-clone-dialog.component.ts',
+  'packages/git-browser/src/clone/clone-repository-dialog.component.ts',
+  'packages/git-browser/src/clone/clone-url-combobox.component.ts',
+  'packages/ide-workbench/src/settings/pages/settings-clone-directory.component.ts',
+  'packages/ide-workbench/src/security/clone-destination-grants.component.ts',
 ];
 
 function collectFiles(dirPath, exts, out = []) {

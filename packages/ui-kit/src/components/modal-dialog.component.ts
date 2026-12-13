@@ -172,6 +172,11 @@ export class ModalDialogComponent {
   readonly height = input<string | null>(null);
   readonly lightDismiss = input<boolean>(true);
   readonly bodyScrollable = input<boolean>(true);
+  /**
+   * Asked before `Escape`, the close button or a backdrop click closes the dialog; returning
+   * `false` keeps it open (the owner then asks, e.g. while a clone runs).
+   */
+  readonly closeGuard = input<(() => boolean) | null>(null);
   readonly closed = output<void>();
 
   readonly titleId = `dc-modal-title-${++modalIdSeq}`;
@@ -217,6 +222,10 @@ export class ModalDialogComponent {
   }
 
   requestClose(): void {
+    const guard = this.closeGuard();
+    if (guard && !guard()) {
+      return;
+    }
     const dialog = this.dialogRef()?.nativeElement;
     if (dialog?.open) {
       if (typeof dialog.close === 'function') {

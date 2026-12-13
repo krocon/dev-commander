@@ -14,3 +14,7 @@ export * from './git-push-dialog.component';
 export * from './git-pull-dialog.component';
 export * from './git-rebase-dialog.component';
 export * from './git-stash-dialogs.component';
+export * from './clone/clone-repository.models';
+export * from './clone/clone-repository-dialog.state';
+export * from './clone/clone-url-combobox.component';
+export * from './clone/clone-repository-dialog.component';

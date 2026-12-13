@@ -1,5 +1,6 @@
 import { I18nCatalog } from '../i18n.models';
 import { DE_ACTIONS_CATALOG } from './de-actions';
+import { DE_CLONE_CATALOG } from './de-clone';
 import { DE_CORE_CATALOG } from './de-core';
 import { DE_GIT_CATALOG } from './de-git';
 import { DE_SETTINGS_CATALOG } from './de-settings';
@@ -10,5 +11,6 @@ export const DE_CATALOG: I18nCatalog = {
   ...DE_ACTIONS_CATALOG,
   ...DE_WORKBENCH_CATALOG,
   ...DE_GIT_CATALOG,
+  ...DE_CLONE_CATALOG,
   ...DE_SETTINGS_CATALOG,
 };
