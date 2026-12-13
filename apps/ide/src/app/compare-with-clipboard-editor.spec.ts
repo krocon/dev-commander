@@ -31,6 +31,8 @@ const SOURCE: EditorCompareSource = {
   lineCount: 2,
   byteLen: 3,
   eol: 'lf',
+  mixedEolOnLoad: false,
+  lineNumbersExact: true,
   revision: 4,
 };
 
@@ -125,13 +127,17 @@ describe('Compare with Clipboard (Prompt 036)', () => {
       const ok = () => Promise.resolve(SOURCE);
 
       expect(await run(ok, async () => ({ kind: 'empty' }))).toEqual({ kind: 'clipboardEmpty' });
-      expect(await run(ok, async () => ({ kind: 'unavailable', reason: 'occupied' }))).toEqual({
-        kind: 'clipboardUnavailable',
-        reason: 'occupied',
-      });
+      expect(
+        await run(ok, async () => ({ kind: 'unavailable', reason: 'occupied', denied: false })),
+      ).toEqual({ kind: 'clipboardUnavailable', reason: 'occupied', denied: false });
+      // macOS pasteboard privacy refusal is carried through to the host.
+      expect(
+        await run(ok, async () => ({ kind: 'unavailable', reason: 'refused', denied: true })),
+      ).toEqual({ kind: 'clipboardUnavailable', reason: 'refused', denied: true });
       expect(await run(ok, () => Promise.reject(new Error('denied')))).toEqual({
         kind: 'clipboardUnavailable',
         reason: 'denied',
+        denied: false,
       });
       // Rust DcError as delivered by invoke (object with messageKey/params).
       const rustTooLarge = {
@@ -205,12 +211,25 @@ describe('Compare with Clipboard (Prompt 036)', () => {
     });
 
     it('reports a rejected read as unavailable and text with metrics', async () => {
-      let restore = stubNavigatorClipboard(() => Promise.reject(new Error('NotAllowedError')));
+      let restore = stubNavigatorClipboard(() => Promise.reject(new Error('read failed')));
       try {
         const svc = TestBed.inject(EditorClipboardService);
         expect(await svc.readSystemText()).toEqual({
           kind: 'unavailable',
-          reason: 'NotAllowedError',
+          reason: 'read failed',
+          denied: false,
+        });
+      } finally {
+        restore();
+      }
+      restore = stubNavigatorClipboard(() =>
+        Promise.reject(new DOMException('Read permission denied.', 'NotAllowedError')),
+      );
+      try {
+        expect(await readNavigatorClipboardText()).toEqual({
+          kind: 'unavailable',
+          reason: 'Read permission denied.',
+          denied: true,
         });
       } finally {
         restore();
@@ -437,6 +456,43 @@ describe('Compare with Clipboard (Prompt 036)', () => {
       const caret = frame?.carets[0];
       expect(caret?.anchor).toEqual({ line: 1, column: 1 });
       expect(caret?.head).toEqual({ line: 2, column: 3 });
+    });
+
+    it('keeps the selection when the focus returns from a dialog (blur, refocus, select event)', async () => {
+      const { fixture, editor, backend } = await openEditor(true);
+      const id = editor.activeBufferId() as string;
+      await backend.setSelection(id, { line: 2, column: 1 }, { line: 4, column: 1 });
+      await editor.buffersSvc.refreshPrimaryFrame();
+      fixture.detectChanges();
+      const textarea = (fixture.nativeElement as HTMLElement).querySelector(
+        'textarea.se-ime-capture',
+      ) as HTMLTextAreaElement;
+      editor.focusImeInput('primary');
+      fixture.detectChanges();
+      expect(document.activeElement).toBe(textarea);
+      const mirrored = textarea.value;
+      expect(mirrored.length).toBeGreaterThan(0);
+      const setCaret = vi.spyOn(backend, 'setCaret');
+      const setSelection = vi.spyOn(backend, 'setSelection');
+
+      // A modal dialog takes the focus: the mirror textarea is emptied on blur.
+      textarea.blur();
+      textarea.dispatchEvent(new FocusEvent('blur'));
+      expect(textarea.value).toBe('');
+      // WebKitGTK-like: `select` with offset 0 while the mirror is still empty -> ignored.
+      textarea.focus();
+      textarea.setSelectionRange(0, 0);
+      textarea.dispatchEvent(new Event('select'));
+      // Focus returns (focus event): the mirror is refilled from the frame.
+      textarea.dispatchEvent(new FocusEvent('focus'));
+      expect(textarea.value).toBe(mirrored);
+      textarea.dispatchEvent(new Event('select'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(setCaret).not.toHaveBeenCalled();
+      expect(setSelection).not.toHaveBeenCalled();
+      const sel = await backend.getSelectedText(id);
+      expect(sel.text).toBe('beta\ngamma\n');
     });
 
     it('discards a stale result when the action is triggered again', async () => {

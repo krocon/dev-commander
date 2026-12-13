@@ -288,7 +288,10 @@ test.describe('Real Desktop E2E: Compare with Clipboard (Prompt 036)', () => {
       expect(state.right.startsWith('Selection from b.ts (')).toBe(true);
       // Long folders are shortened in the middle; the tooltip carries the full path.
       expect(norm(state.rightTooltip)).toBe(norm(path.join(root, 'src/b.ts')));
-      expect(state.leftInfo).toMatch(/^7 lines · \d+ B · LF$/);
+      // The editor copy writes the platform's line endings into the system clipboard (WebView2:
+      // CRLF, WebKit: LF); the info line must name what really is on the clipboard.
+      const systemEol = tool.read().includes('\r\n') ? 'CRLF' : 'LF';
+      expect(state.leftInfo).toMatch(new RegExp(`^7 lines · \\d+ B · ${systemEol}$`));
       expect(state.rightInfo).toMatch(/^6 lines · \d+ B · LF$/);
 
       // 3. Real line numbers on the right, counter, F7 steps on.
@@ -359,7 +362,9 @@ test.describe('Real Desktop E2E: Compare with Clipboard (Prompt 036)', () => {
       tool.write(`${BLOCK_IN_B.join('\r\n')}`);
       await clickEditorContextMenuEntry(app, 'Compare with Clipboard');
       state = await waitForDialog(app, 'identical');
-      expect(state.status).toBe('Contents are identical');
+      expect(state.status).toBe(
+        'Contents are identical (only the line endings differ: CRLF vs. LF)',
+      );
       expect(state.leftInfo).toContain('CRLF');
       await closeDialog(app);
 

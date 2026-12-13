@@ -4,6 +4,7 @@ import { listenDesktopEvent, listenDragDropEvent } from '../../core/backend/ipc'
 import { Injectable } from '@angular/core';
 import { WorkbenchHost } from './workbench-host.token';
 import { isPathInsideProjectRoot, sameProjectRoot } from './workbench-helpers';
+import { shouldRunNativeMenuAction } from './workbench-clipboard-compare.service';
 
 @Injectable({ providedIn: 'root' })
 export class WorkbenchProjectService {
@@ -144,6 +145,8 @@ export class WorkbenchProjectService {
       }
     });
     const unlistenMenu = await listenDesktopEvent<string>('dc://menu-action', (actionId) => {
+      // Sent to every window: the clipboard compare runs only in the focused one (Prompt 036).
+      if (!shouldRunNativeMenuAction(actionId, document.hasFocus())) return;
       void this.wb.actionCatalog.execute(actionId);
     });
     if (!this.registerCleanup(() => unlistenMenu())) {

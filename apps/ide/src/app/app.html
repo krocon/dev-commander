@@ -245,6 +245,7 @@
               (breakpointToggled)="wb.onEditorBreakpointToggled($event)"
               [compareWithClipboardEnabled]="true"
               (compareWithClipboardRequested)="wb.clipboardCompare.onOutcome($event)"
+              (compareWithClipboardBusy)="wb.clipboardCompare.onBusy($event)"
               (newAgentTaskFromSelectionRequested)="wb.onNewAgentTaskFromEditorSelection($event)"
               (tabActionRequested)="wb.onEditorTabAction($event)"
               (resumeFollow)="wb.onResumeFollow()"

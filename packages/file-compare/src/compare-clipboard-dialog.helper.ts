@@ -9,6 +9,8 @@ export interface CompareClipboardSide {
   readonly byteLen: number;
   readonly lineCount: number;
   readonly eol: CompareClipboardEol;
+  /** The file mixed line endings when it was opened (normalized to `eol` by the editor). */
+  readonly mixedEolOnLoad?: boolean;
 }
 
 /** Input of `CompareClipboardDialogComponent` (Prompt 036); built by the host from the outcome. */
@@ -21,6 +23,8 @@ export interface CompareClipboardDialogData {
   readonly selection: boolean;
   /** 1-based document line of the first compared editor line. */
   readonly startLine: number;
+  /** `false` for several selections on non-adjacent lines: the editor side is numbered from 1. */
+  readonly lineNumbersExact: boolean;
   readonly editor: CompareClipboardSide;
   readonly clipboard: CompareClipboardSide;
 }
@@ -92,10 +96,11 @@ export function sideInfo(
   t: CompareClipboardTranslate,
   formatNumber: (value: number, options?: Intl.NumberFormatOptions) => string,
 ): string {
+  const eol = eolLabel(side.eol, t);
   return t('compareClipboard.info', {
     lines: side.lineCount,
     size: formatCompareSize(side.byteLen, t, formatNumber),
-    eol: eolLabel(side.eol, t),
+    eol: side.mixedEolOnLoad ? t('compareClipboard.eol.mixedOnLoad', { eol }) : eol,
   });
 }
 
@@ -132,7 +137,7 @@ export function buildCompareClipboardView(
         info: sideInfo(data.editor, t, formatNumber),
         tooltip: data.filePath ?? file,
         iconPath: data.filePath ?? file,
-        lineNumberOffset: Math.max(0, data.startLine - 1),
+        lineNumberOffset: data.lineNumbersExact ? Math.max(0, data.startLine - 1) : 0,
       },
     },
   };
@@ -145,6 +150,7 @@ export function compareClipboardStatus(
   activeIndex: number,
   options: DiffOptions | null,
   t: CompareClipboardTranslate,
+  eols?: { readonly left: CompareClipboardEol; readonly right: CompareClipboardEol },
 ): string {
   if (!state || state.status === 'pending') {
     return t('compareClipboard.loading');
@@ -154,7 +160,15 @@ export function compareClipboardStatus(
   }
   if (hunkCount === 0) {
     const ignoring = options !== null && (options.whitespace !== 'exact' || options.ignoreCase);
-    return ignoring ? t('compareClipboard.identicalIgnoring') : t('compareClipboard.identical');
+    if (ignoring) return t('compareClipboard.identicalIgnoring');
+    // `ignoreEol` (default on) hides line-ending-only differences: say so instead of hiding it.
+    if (eols && eols.left !== 'none' && eols.right !== 'none' && eols.left !== eols.right) {
+      return t('compareClipboard.identicalEol', {
+        left: eolLabel(eols.left, t),
+        right: eolLabel(eols.right, t),
+      });
+    }
+    return t('compareClipboard.identical');
   }
   const index = Math.min(Math.max(0, activeIndex), hunkCount - 1) + 1;
   return `${t('compareClipboard.differences', { count: hunkCount })} \u00b7 ${t(

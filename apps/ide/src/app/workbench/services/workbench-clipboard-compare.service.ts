@@ -4,6 +4,14 @@ import type { CompareWithClipboardOutcome } from '@dev-commander/super-editor/co
 import { ActionCatalogService } from '@dev-commander/ui-kit';
 import { WorkbenchHost } from './workbench-host.token';
 
+/** The native menu event reaches every window; only the focused one reads the clipboard. */
+export function shouldRunNativeMenuAction(actionId: string, windowHasFocus: boolean): boolean {
+  return actionId !== 'editor.compareWithClipboard' || windowHasFocus;
+}
+
+/** Delay before the busy hint appears (snapshot + read normally finish well before). */
+export const CLIPBOARD_COMPARE_BUSY_DELAY_MS = 250;
+
 /**
  * Host side of `Compare with Clipboard` (Prompt 036). Every entry point (editor context menu,
  * action `editor.compareWithClipboard` from the palette/keymap, native `View` menu) ends in the
@@ -16,6 +24,8 @@ import { WorkbenchHost } from './workbench-host.token';
 export class WorkbenchClipboardCompareService {
   private wb!: WorkbenchHost;
   readonly request = signal<CompareClipboardDialogData | null>(null);
+  private busyTimer: ReturnType<typeof setTimeout> | null = null;
+  private busyToastId: number | null = null;
 
   attach(host: WorkbenchHost): void {
     this.wb = host;
@@ -35,6 +45,31 @@ export class WorkbenchClipboardCompareService {
     void editor.compareWithClipboard();
   }
 
+  /**
+   * Visible state while snapshot and clipboard read run (2.D.7): after a short delay (e.g. a
+   * macOS privacy prompt) a persistent hint appears and disappears with the outcome.
+   */
+  onBusy(busy: boolean): void {
+    if (this.busyTimer !== null) {
+      clearTimeout(this.busyTimer);
+      this.busyTimer = null;
+    }
+    if (busy) {
+      this.busyTimer = setTimeout(() => {
+        this.busyTimer = null;
+        this.busyToastId = this.wb.toastService.show(this.wb.i18n.t('compareClipboard.busy'), {
+          severity: 'info',
+          durationMs: 0,
+        });
+      }, CLIPBOARD_COMPARE_BUSY_DELAY_MS);
+      return;
+    }
+    if (this.busyToastId !== null) {
+      this.wb.toastService.dismiss(this.busyToastId);
+      this.busyToastId = null;
+    }
+  }
+
   onOutcome(outcome: CompareWithClipboardOutcome): void {
     const t = (key: string, params?: Readonly<Record<string, string | number>>) =>
       this.wb.i18n.t(key, params);
@@ -47,11 +82,13 @@ export class WorkbenchClipboardCompareService {
           filePath: outcome.filePath,
           selection: !outcome.source.wholeDocument,
           startLine: outcome.source.startLine,
+          lineNumbersExact: outcome.source.lineNumbersExact,
           editor: {
             text: outcome.source.text,
             byteLen: outcome.source.byteLen,
             lineCount: outcome.source.lineCount,
             eol: outcome.source.eol,
+            mixedEolOnLoad: outcome.source.mixedEolOnLoad,
           },
           clipboard: {
             text: outcome.clipboard.text,
@@ -65,7 +102,11 @@ export class WorkbenchClipboardCompareService {
         toast(t('compareClipboard.toast.empty'), t('compareClipboard.toast.emptyDetail'));
         return;
       case 'clipboardUnavailable':
-        toast(t('compareClipboard.toast.unavailable'), outcome.reason);
+        if (outcome.denied) {
+          toast(t('compareClipboard.toast.denied'), t('compareClipboard.toast.deniedDetail'));
+        } else {
+          toast(t('compareClipboard.toast.unavailable'), outcome.reason);
+        }
         return;
       case 'noTextBuffer':
         toast(

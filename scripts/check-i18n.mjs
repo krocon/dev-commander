@@ -67,6 +67,9 @@ const ENFORCED_TEMPLATES = [
   'packages/git-browser/src/clone/clone-url-combobox.component.ts',
   'packages/ide-workbench/src/settings/pages/settings-clone-directory.component.ts',
   'packages/ide-workbench/src/security/clone-destination-grants.component.ts',
+  // Prompt 036: Compare with Clipboard dialog and its IDE host.
+  'packages/file-compare/src/compare-clipboard-dialog.component.ts',
+  'apps/ide/src/app/workbench/workbench-clipboard-compare-dialog.component.ts',
 ];
 
 function collectFiles(dirPath, exts, out = []) {

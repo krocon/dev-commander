@@ -14,6 +14,7 @@ export const DE_COMPARE_CATALOG: I18nCatalog = {
   'compareClipboard.eol.cr': 'CR',
   'compareClipboard.eol.mixed': 'gemischte Zeilenenden',
   'compareClipboard.eol.none': 'kein Zeilenumbruch',
+  'compareClipboard.eol.mixedOnLoad': '{eol} (Datei hatte beim Öffnen gemischte Zeilenenden)',
   'compareClipboard.size.bytes': '{value} B',
   'compareClipboard.size.kib': '{value} KB',
   'compareClipboard.size.mib': '{value} MB',
@@ -21,6 +22,8 @@ export const DE_COMPARE_CATALOG: I18nCatalog = {
   'compareClipboard.differences': '{count, plural, one {# Unterschied} other {# Unterschiede}}',
   'compareClipboard.position': 'Unterschied {index} von {count}',
   'compareClipboard.identical': 'Inhalte sind identisch',
+  'compareClipboard.identicalEol':
+    'Inhalte sind identisch (nur die Zeilenenden unterscheiden sich: {left} vs. {right})',
   'compareClipboard.identicalIgnoring':
     'Inhalte sind identisch (Unterschiede in Leerraum oder Groß-/Kleinschreibung ignoriert)',
   'compareClipboard.diffFailed': 'Die Unterschiede konnten nicht berechnet werden: {detail}',
@@ -29,6 +32,10 @@ export const DE_COMPARE_CATALOG: I18nCatalog = {
   'compareClipboard.toast.emptyDetail':
     'Kopieren Sie zuerst einen Text. Bilder und Dateien lassen sich nicht vergleichen.',
   'compareClipboard.toast.unavailable': 'Die Zwischenablage konnte nicht gelesen werden',
+  'compareClipboard.toast.denied': 'Der Zugriff auf die Zwischenablage wurde verweigert',
+  'compareClipboard.toast.deniedDetail':
+    'Das System hat Dev Commander das Lesen der Zwischenablage nicht erlaubt. Unter macOS den Zugriff in den Systemeinstellungen unter Datenschutz & Sicherheit (Einsetzen aus anderen Apps) erlauben und erneut versuchen.',
+  'compareClipboard.busy': 'Zwischenablage wird gelesen …',
   'compareClipboard.toast.noTextBuffer': 'Im Editor ist keine Textdatei geöffnet',
   'compareClipboard.toast.noTextBufferDetail':
     'Öffnen Sie eine Textdatei, um sie mit der Zwischenablage zu vergleichen.',

@@ -43,13 +43,13 @@ export async function gatherCompareWithClipboard(
     const exceeded = parseCompareLimitError(err);
     return exceeded
       ? { kind: 'tooLarge', ...exceeded }
-      : { kind: 'clipboardUnavailable', reason: describeCompareError(err) };
+      : { kind: 'clipboardUnavailable', reason: describeCompareError(err), denied: false };
   }
   if (clipboard.kind === 'empty') {
     return { kind: 'clipboardEmpty' };
   }
   if (clipboard.kind === 'unavailable') {
-    return { kind: 'clipboardUnavailable', reason: clipboard.reason };
+    return { kind: 'clipboardUnavailable', reason: clipboard.reason, denied: clipboard.denied };
   }
   return {
     kind: 'ready',

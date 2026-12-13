@@ -105,6 +105,7 @@ export class CompareClipboardDialogComponent {
       fc?.activeHunkIndex() ?? 0,
       fc?.options() ?? null,
       (key, params) => this.i18n.t(key, params),
+      { left: this.data().clipboard.eol, right: this.data().editor.eol },
     );
   });
 

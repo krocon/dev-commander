@@ -350,6 +350,8 @@ export class SuperEditorComponent {
   }>();
   /** Outcome of `Compare with Clipboard` (Prompt 036); see `compareWithClipboardEnabled`. */
   readonly compareWithClipboardRequested = output<CompareWithClipboardOutcome>();
+  /** `true` while snapshot and clipboard read of `Compare with Clipboard` run. */
+  readonly compareWithClipboardBusy = output<boolean>();
   readonly newAgentTaskFromSelectionRequested = output<{
     readonly filePath: string;
     readonly line: number;

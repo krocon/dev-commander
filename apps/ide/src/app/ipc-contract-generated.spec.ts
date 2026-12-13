@@ -1874,6 +1874,8 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
       lineCount: 2,
       byteLen: 12,
       eol: 'crlf',
+      mixedEolOnLoad: false,
+      lineNumbersExact: true,
       revision: 0,
     });
 

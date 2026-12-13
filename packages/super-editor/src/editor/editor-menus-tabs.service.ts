@@ -5,6 +5,7 @@ import {
   buildEditorGitSubmenu,
   buildTabContextMenu,
 } from '../editor-context-menus.helper';
+import type { CompareWithClipboardOutcome } from '../editor-compare-clipboard.models';
 import {
   type CompareWithClipboardTarget,
   isComparableTextBuffer,
@@ -277,13 +278,21 @@ export class EditorMenusTabsService {
   async compareWithClipboard(pane: EditorViewId = this.se.activePane()): Promise<void> {
     const seq = ++this.compareSeq;
     const target = this.compareTarget(pane);
-    const { gatherCompareWithClipboard } = await import('../editor-compare-clipboard.helper');
-    const outcome = await gatherCompareWithClipboard({
-      target,
-      backend: this.se.backend,
-      readClipboard: () => this.se.clipboard.readSystemText(),
-    });
+    // Busy while snapshot and clipboard read run (a macOS privacy prompt can take a while).
+    this.se.compareWithClipboardBusy.emit(true);
+    let outcome: CompareWithClipboardOutcome;
+    try {
+      const { gatherCompareWithClipboard } = await import('../editor-compare-clipboard.helper');
+      outcome = await gatherCompareWithClipboard({
+        target,
+        backend: this.se.backend,
+        readClipboard: () => this.se.clipboard.readSystemText(),
+      });
+    } catch (err) {
+      outcome = { kind: 'failed', message: err instanceof Error ? err.message : String(err) };
+    }
     if (seq === this.compareSeq) {
+      this.se.compareWithClipboardBusy.emit(false);
       this.se.compareWithClipboardRequested.emit(outcome);
     }
   }

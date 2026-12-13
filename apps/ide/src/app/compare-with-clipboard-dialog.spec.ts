@@ -45,6 +45,7 @@ function data(overrides: Partial<CompareClipboardDialogData> = {}): CompareClipb
     filePath: '/Users/dev/site/public/products/index.html',
     selection: true,
     startLine: 560,
+    lineNumbersExact: true,
     editor: { text: EDITOR, byteLen: EDITOR.length, lineCount: 6, eol: 'lf' },
     clipboard: { text: CLIPBOARD, byteLen: CLIPBOARD.length, lineCount: 5, eol: 'crlf' },
     ...overrides,
@@ -145,7 +146,7 @@ describe('CompareClipboardDialogComponent (Prompt 036)', () => {
     );
   });
 
-  it('shows a distinct identical state (EOL-only difference ignored by default)', async () => {
+  it('shows a distinct identical state and names line-ending-only differences', async () => {
     const same = 'a\nb\n';
     const { root, text } = await open(
       data({
@@ -153,8 +154,37 @@ describe('CompareClipboardDialogComponent (Prompt 036)', () => {
         clipboard: { text: 'a\r\nb\r\n', byteLen: 6, lineCount: 2, eol: 'crlf' },
       }),
     );
-    expect(text('[data-testid="ccd-status"]')).toBe('Contents are identical');
+    expect(text('[data-testid="ccd-status"]')).toBe(
+      'Contents are identical (only the line endings differ: CRLF vs. LF)',
+    );
     expect(root.querySelector('.dc-ccd-status-identical')).not.toBeNull();
+    TestBed.resetTestingModule();
+    const same2 = await open(
+      data({
+        editor: { text: same, byteLen: 4, lineCount: 2, eol: 'lf' },
+        clipboard: { text: same, byteLen: 4, lineCount: 2, eol: 'lf' },
+      }),
+    );
+    expect(same2.text('[data-testid="ccd-status"]')).toBe('Contents are identical');
+  });
+
+  it('numbers from 1 when the selections are not adjacent and names mixed line endings', async () => {
+    const { root, text } = await open(
+      data({
+        lineNumbersExact: false,
+        editor: {
+          text: EDITOR,
+          byteLen: EDITOR.length,
+          lineCount: 6,
+          eol: 'crlf',
+          mixedEolOnLoad: true,
+        },
+      }),
+    );
+    expect(sideLineNumbers(root, 1)[0]).toBe('1');
+    expect(text('[data-testid="fc-right-info"]')).toBe(
+      `6 lines · ${EDITOR.length} B · CRLF (file had mixed line endings when opened)`,
+    );
   });
 
   it('names active whitespace/case options in the identical state', async () => {

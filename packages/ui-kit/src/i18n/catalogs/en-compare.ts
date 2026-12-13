@@ -14,6 +14,7 @@ export const EN_COMPARE_CATALOG: I18nCatalog = {
   'compareClipboard.eol.cr': 'CR',
   'compareClipboard.eol.mixed': 'mixed line endings',
   'compareClipboard.eol.none': 'no line break',
+  'compareClipboard.eol.mixedOnLoad': '{eol} (file had mixed line endings when opened)',
   'compareClipboard.size.bytes': '{value} B',
   'compareClipboard.size.kib': '{value} KB',
   'compareClipboard.size.mib': '{value} MB',
@@ -21,6 +22,8 @@ export const EN_COMPARE_CATALOG: I18nCatalog = {
   'compareClipboard.differences': '{count, plural, one {# difference} other {# differences}}',
   'compareClipboard.position': 'Difference {index} of {count}',
   'compareClipboard.identical': 'Contents are identical',
+  'compareClipboard.identicalEol':
+    'Contents are identical (only the line endings differ: {left} vs. {right})',
   'compareClipboard.identicalIgnoring':
     'Contents are identical (whitespace or case differences ignored)',
   'compareClipboard.diffFailed': 'The differences could not be computed: {detail}',
@@ -29,6 +32,10 @@ export const EN_COMPARE_CATALOG: I18nCatalog = {
   'compareClipboard.toast.emptyDetail':
     'Copy some text first. Images and files cannot be compared.',
   'compareClipboard.toast.unavailable': 'The clipboard could not be read',
+  'compareClipboard.toast.denied': 'Access to the clipboard was denied',
+  'compareClipboard.toast.deniedDetail':
+    'The system did not allow Dev Commander to read the clipboard. On macOS, allow it under System Settings > Privacy & Security > Paste from Other Apps, then try again.',
+  'compareClipboard.busy': 'Reading the clipboard...',
   'compareClipboard.toast.noTextBuffer': 'No text file is open in the editor',
   'compareClipboard.toast.noTextBufferDetail': 'Open a text file to compare it with the clipboard.',
   'compareClipboard.toast.editorTooLarge': 'The editor text is too large to compare',

@@ -254,3 +254,36 @@ Windows (WebView2) und Linux (WebKitGTK): Bewertung ueber Doku (1.1) und den CI-
 
 - Initial-Bundle der IDE: 1.455.224 Bytes (Basis 1.449.200, +6.024; Warnschwelle 1.480.000). Dialog, Host-Komponente und Outcome-Helper sind lazy.
 - Desktop-E2E `compare-with-clipboard.spec.ts`: 5 Laeufe gruen (davon einer mit `GIT_CONFIG_GLOBAL=<win-gitconfig>`), 5,0 - 9,5 s.
+
+## 9. Nachtrag "Abnahme Runde 1"
+
+### 9.1 Linux: Selektion nach dem Schliessen verloren (kritisch 1)
+
+**Ursache (Code-Lektuere, Linux lokal nicht ausfuehrbar):** Der Editor spiegelt einige Zeilen samt Selektion in eine versteckte `<textarea>` (`buildScreenReaderTextareaState`). `onImeBlur` leert diese Textarea, wenn der Dialog den Fokus nimmt. Beim Zuruecksetzen des Fokus (`dc-modal-dialog.restoreFocus`, danach `focusImeInput`) wurde die Textarea **nicht** neu befuellt. Ein `select`-Ereignis der Textarea laeuft in `onImeSelectionChange`, das die DOM-Selektion (jetzt `0/0` in einer leeren Textarea) auf den Editor zurueckabbildet und per `setCaret` die Editor-Selektion kollabiert. WKWebView feuert beim Fokussieren kein `select`, WebKitGTK schon (das erklaert "nur Linux, auch im Retry"). F7 bubbelt zwar bis `document`, dort haengt aber kein Editor-Handler (F7 ist in keiner Keymap belegt) - nicht die Ursache.
+**Aenderung:** `EditorPointerService.onImeFocus` ruft `EditorImeInputService.restoreAfterFocus(pane, frame)`: Textarea aus dem aktuellen Frame neu befuellen und `select`-Ereignisse fuer 300 ms als Engine-Echo ignorieren; zusaetzlich bildet `onImeSelectionChange` nichts ab, solange `textarea.value` nicht dem gespiegelten Zustand entspricht. Damit haengt die Editor-Selektion nicht mehr vom DOM-Fokusverhalten der Engine ab. Test: Vitest "keeps the selection when the focus returns from a dialog (blur, refocus, select event)" (simuliert Blur, `select` mit Offset 0 in der geleerten Textarea, Refokus, weiteres `select`; kein `setCaret`/`setSelection`, Selektion im Backend unveraendert). Die E2E-Assertion bleibt unveraendert scharf.
+
+### 9.2 Windows: CRLF in der Systemzwischenablage (kritisch 2)
+
+WebView2 schreibt beim Editor-Kopieren CRLF in die Windows-Zwischenablage (Windows-Konvention). Das Produkt meldet das ehrlich (`CRLF` in der Infozeile). Der Diff vergleicht mit `ignoreEol` (Standard an) und zeigt fuer eine LF-Datei gegen eine CRLF-Zwischenablage keine Zeile als geaendert. Damit das nicht still passiert, nennt der Status bei sonst gleichem Inhalt jetzt ausdruecklich `Contents are identical (only the line endings differ: CRLF vs. LF)` (DE: `Inhalte sind identisch (nur die Zeilenenden unterscheiden sich: ...)`); wer die Unterschiede sehen will, schaltet die EOL-Option ab (im eingebetteten Modus nicht sichtbar, wie bisher). Die Spec leitet die erwartete EOL der linken Infozeile aus dem tatsaechlichen Systeminhalt ab (per OS-Werkzeug gelesen); alle anderen Assertions bleiben unveraendert, der CRLF-Schritt erwartet den neuen, praeziseren Status.
+
+### 9.3 macOS: verweigerte Freigabe (wesentlich 3)
+
+Nachgelesen in den AppKit-Headern (objc2-app-kit 0.3.2, `NSPasteboardAccessBehavior`): `Default` (noch nie gefragt), `Ask`, `AlwaysAllow`, `AlwaysDeny`; Property `accessBehavior` ab macOS 15.4. Bei Ablehnung liefert `stringForType` `nil`, arboard meldet `ContentNotAvailable` - wie bei einem leeren Pasteboard. Umsetzung (`clipboard_commands.rs`, Modul `pasteboard` hinter `#[cfg(target_os = "macos")]`, Gegenstueck ohne cfg-Lints fuer andere Plattformen): nach `ContentNotAvailable` gilt der Lesezugriff als verweigert, wenn `accessBehavior == AlwaysDeny` (Selektor-Pruefung fuer aeltere macOS) oder das Pasteboard einen Texttyp (`NSPasteboardTypeString`) meldet, der nicht lesbar war. Ergebnis `ClipboardText::Unavailable { denied: true }`, die IDE zeigt "Access to the clipboard was denied" mit Hinweis auf Systemeinstellungen > Datenschutz & Sicherheit (EN/DE). Im Browser/Vitest gilt `NotAllowedError` als `denied`. Tests: `read_maps_text_empty_and_unavailable` (Abbildung `Refused`), Vitest Outcome und Toast. Die Systemabfrage selbst ist ohne Bedienung durch den Eigentuemer nicht am Geraet pruefbar (offen).
+
+### 9.4 Mehrfach-Carets und Blockauswahl (gering 4)
+
+WebStorm-Paritaet "zuletzt gesetzter Caret" haette eine neue, ueberall mitzufuehrende Caret-Identitaet im Kern verlangt (alle Caret-Operationen sortieren und mergen). Begruendete Regel stattdessen: die Editor-Seite ist **das, was Cmd/Ctrl+C kopieren wuerde** - Blockauswahl: alle Blockzeilen inkl. leerer Kurzzeilen; sonst alle nicht leeren Selektionen in Dokumentreihenfolge, mit Zeilenumbruch verbunden; Carets ohne Selektion zaehlen nicht. Damit verwirft ein zusaetzlicher Caret nie eine Selektion, und "Block kopieren, mit demselben Block vergleichen" ist identisch. `lineNumbersExact = false` bei nicht benachbarten Selektionen (Dialog nummeriert dann ab 1). Tests: `an_extra_caret_never_discards_a_selection`, `several_selections_are_joined_like_copy`, `block_selection_compares_what_copy_copies`, `block_selection_with_an_empty_first_row_keeps_the_block`. Der fruehere Test `primary_selection_wins_over_secondary_carets` ist ersetzt (die Anforderung hat sich mit der Abnahme geaendert).
+
+### 9.5 Gemischte Zeilenenden (gering 5)
+
+Das Dokument normalisiert beim Laden weiterhin auf eine Endung (keine Aenderung am Speicherverhalten), merkt sich aber jetzt `mixed_line_endings` (in `Document::from_text` und im Streaming-Loader; geloescht durch `set_line_ending`). `CompareSource.mixedEolOnLoad` fuehrt zur Infozeile `CRLF (file had mixed line endings when opened)`. Tests: `mixed_line_endings_on_load_are_reported`, `streaming_load_detects_mixed_line_endings`, Vitest im Dialog.
+
+### 9.6 Weitere Punkte
+
+- **6 i18n-Gate:** beide Templates in `ENFORCED_TEMPLATES`, Gate gruen (35 Templates).
+- **7 Ladezustand vor dem Dialog:** Output `compareWithClipboardBusy` (true beim Start, false mit dem Ergebnis); die IDE zeigt nach 250 ms einen dauerhaften Hinweis "Reading the clipboard..." und entfernt ihn mit dem Ergebnis (schnelle Lesevorgaenge zeigen nichts). Tests: Host-Spec "shows a busy hint ..." und "the editor reports busy around a slow clipboard read".
+- **8 Natives Menue an alle Fenster:** `shouldRunNativeMenuAction` laesst `editor.compareWithClipboard` nur im fokussierten Fenster laufen (`document.hasFocus()` im Listener von `dc://menu-action`). Der uebrige Menue-Altbestand (alle anderen Aktionen laufen weiterhin in jedem Fenster) ist nur benannt, nicht umgebaut. Test im Host-Spec.
+
+### 9.7 Nebenbefunde der Abnahme (nur Liste)
+
+`dc_diff` im Debug-Build sehr langsam (87 s fuer 20.000 verschiedene Zeilen), andere Diff-Einstiege ohne Grenze; `editor_compare_source` im Standalone ohne Aufrufer; zwei zusaetzliche Tab-Stopps in allen Diff-Ansichten durch `role=region tabindex=0`; natives Menue loest alle uebrigen Aktionen in allen Fenstern aus.

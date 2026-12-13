@@ -14,6 +14,10 @@ import { BUILTIN_ACTIONS } from '@dev-commander/ui-kit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
+import {
+  CLIPBOARD_COMPARE_BUSY_DELAY_MS,
+  shouldRunNativeMenuAction,
+} from './workbench/services/workbench-clipboard-compare.service';
 
 /** Prompt 036: Compare with Clipboard in the real IDE shell (host service, action, dialog). */
 
@@ -186,9 +190,14 @@ describe('Prompt 036 - Compare with Clipboard host', () => {
         'Copy some text first. Images and files cannot be compared.',
       ],
       [
-        { kind: 'clipboardUnavailable', reason: 'occupied by another app' },
+        { kind: 'clipboardUnavailable', reason: 'occupied by another app', denied: false },
         'The clipboard could not be read',
         'occupied by another app',
+      ],
+      [
+        { kind: 'clipboardUnavailable', reason: 'refused', denied: true },
+        'Access to the clipboard was denied',
+        'The system did not allow Dev Commander to read the clipboard. On macOS, allow it under System Settings > Privacy & Security > Paste from Other Apps, then try again.',
       ],
       [
         { kind: 'noTextBuffer' },
@@ -250,5 +259,58 @@ describe('Prompt 036 - Compare with Clipboard host', () => {
     await vi.waitFor(() => expect(ide.toasts).toHaveBeenCalled());
     expect(ide.toasts.mock.calls[0][0]).toBe('The clipboard contains no text');
     expect(ide.dialog()).toBeNull();
+  });
+
+  it('shows a busy hint while a slow clipboard read runs and removes it with the outcome', async () => {
+    const ide = await bootIde();
+    const svc = ide.app.wb.clipboardCompare;
+    const dismiss = vi.spyOn(ide.app.wb.toastService, 'dismiss');
+    svc.onBusy(true);
+    await new Promise((resolve) => setTimeout(resolve, CLIPBOARD_COMPARE_BUSY_DELAY_MS + 50));
+    expect(ide.toasts).toHaveBeenCalledWith('Reading the clipboard...', {
+      severity: 'info',
+      durationMs: 0,
+    });
+    const id = ide.toasts.mock.results[0]?.value as number;
+    svc.onBusy(false);
+    expect(dismiss).toHaveBeenCalledWith(id);
+
+    // A fast read never shows the hint.
+    ide.toasts.mockClear();
+    svc.onBusy(true);
+    svc.onBusy(false);
+    await new Promise((resolve) => setTimeout(resolve, CLIPBOARD_COMPARE_BUSY_DELAY_MS + 50));
+    expect(ide.toasts).not.toHaveBeenCalled();
+  });
+
+  it('the editor reports busy around a slow clipboard read', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const ide = await bootIde();
+    const editor = ide.app.wb.editorRef()!;
+    await editor.openFileAt('/tmp/project/e.ts', 1, 1, 'x\n');
+    await ide.settle();
+    const busy: boolean[] = [];
+    editor.compareWithClipboardBusy.subscribe((b) => busy.push(b));
+    const original = TEXT;
+    clipboard = original;
+    const reader = TestBed.inject(EDITOR_SYSTEM_CLIPBOARD);
+    vi.spyOn(reader, 'readSystemText').mockImplementation(async () => {
+      await gate;
+      return original;
+    });
+    const run = editor.compareWithClipboard();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(busy).toEqual([true]);
+    release();
+    await run;
+    expect(busy).toEqual([true, false]);
+  });
+
+  it('the native menu reaches every window; only the focused one runs the clipboard compare', () => {
+    expect(shouldRunNativeMenuAction('editor.compareWithClipboard', false)).toBe(false);
+    expect(shouldRunNativeMenuAction('editor.compareWithClipboard', true)).toBe(true);
+    // The other native menu entries keep their current behaviour.
+    expect(shouldRunNativeMenuAction('view.toggleTerminal', false)).toBe(true);
   });
 });

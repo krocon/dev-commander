@@ -26,6 +26,10 @@ export interface EditorCompareSource {
   readonly lineCount: number;
   readonly byteLen: number;
   readonly eol: CompareEol;
+  /** The file mixed line endings when it was loaded (the editor normalized them to `eol`). */
+  readonly mixedEolOnLoad: boolean;
+  /** The compared lines are consecutive document lines (numbering from `startLine` is exact). */
+  readonly lineNumbersExact: boolean;
   readonly revision: number;
 }
 
@@ -39,7 +43,12 @@ export type SystemClipboardRead =
       readonly eol: CompareEol;
     }
   | { readonly kind: 'empty' }
-  | { readonly kind: 'unavailable'; readonly reason: string };
+  | {
+      readonly kind: 'unavailable';
+      readonly reason: string;
+      /** The operating system refused the read (macOS pasteboard privacy, browser permission). */
+      readonly denied: boolean;
+    };
 
 /** Native (desktop) reader of the system clipboard, provided by the host. */
 export interface EditorSystemClipboard {
@@ -74,7 +83,7 @@ export type CompareWithClipboardOutcome =
       readonly clipboard: Extract<SystemClipboardRead, { kind: 'text' }>;
     }
   | { readonly kind: 'clipboardEmpty' }
-  | { readonly kind: 'clipboardUnavailable'; readonly reason: string }
+  | { readonly kind: 'clipboardUnavailable'; readonly reason: string; readonly denied: boolean }
   | ({ readonly kind: 'tooLarge' } & CompareLimitExceeded)
   | { readonly kind: 'noTextBuffer' }
   | { readonly kind: 'failed'; readonly message: string };
@@ -206,13 +215,25 @@ export function describeCompareError(err: unknown): string {
 /** `navigator.clipboard.readText()` mapped to the three honest states (web mode, Vitest). */
 export async function readNavigatorClipboardText(): Promise<SystemClipboardRead> {
   if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-    return { kind: 'unavailable', reason: 'The clipboard is not available in this environment.' };
+    return {
+      kind: 'unavailable',
+      reason: 'The clipboard is not available in this environment.',
+      denied: false,
+    };
   }
   let text: string;
   try {
     text = await navigator.clipboard.readText();
   } catch (err) {
-    return { kind: 'unavailable', reason: err instanceof Error ? err.message : String(err) };
+    // `NotAllowedError`: the browser/WebView refused the read (no permission or gesture).
+    // (`DOMException` is not an `Error` subclass in every environment.)
+    const record = (typeof err === 'object' && err !== null ? err : {}) as {
+      readonly name?: unknown;
+      readonly message?: unknown;
+    };
+    const denied = record.name === 'NotAllowedError';
+    const reason = typeof record.message === 'string' ? record.message : String(err);
+    return { kind: 'unavailable', reason, denied };
   }
   if (text.length === 0) {
     return { kind: 'empty' };
