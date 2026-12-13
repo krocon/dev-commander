@@ -107,7 +107,13 @@ pub(crate) enum ClipboardRead {
     NoText,
     /// The clipboard cannot be read; the detail never contains clipboard content.
     Failed(String),
+    /// The operating system refused the read although the clipboard holds text (macOS
+    /// pasteboard privacy: "Paste from Other Apps" denied, or the access alert declined).
+    Refused,
 }
+
+/// Fallback reason text of a refused read (the UI shows its own localized hint).
+pub(crate) const CLIPBOARD_READ_REFUSED: &str = "The operating system denied access to the clipboard (macOS: System Settings > Privacy & Security > Paste from Other Apps).";
 
 /// Maps a platform read to [`ClipboardText`]; text goes through `check_compare_text_limits`
 /// (inside `classify_clipboard_text`) so oversized content is dropped here, in Rust.
@@ -117,7 +123,14 @@ pub(crate) fn read_clipboard_text_with(
     match read() {
         ClipboardRead::Text(text) => classify_clipboard_text(text),
         ClipboardRead::NoText => Ok(ClipboardText::Empty),
-        ClipboardRead::Failed(reason) => Ok(ClipboardText::Unavailable { reason }),
+        ClipboardRead::Failed(reason) => Ok(ClipboardText::Unavailable {
+            reason,
+            denied: false,
+        }),
+        ClipboardRead::Refused => Ok(ClipboardText::Unavailable {
+            reason: CLIPBOARD_READ_REFUSED.to_string(),
+            denied: true,
+        }),
     }
 }
 
@@ -128,8 +141,49 @@ fn read_system_clipboard() -> ClipboardRead {
     };
     match clipboard.get_text() {
         Ok(text) => ClipboardRead::Text(text),
+        Err(arboard::Error::ContentNotAvailable) if pasteboard::text_read_refused() => {
+            ClipboardRead::Refused
+        }
         Err(arboard::Error::ContentNotAvailable) => ClipboardRead::NoText,
         Err(err) => ClipboardRead::Failed(err.to_string()),
+    }
+}
+
+/// Tells a refused read apart from "no text" after `get_text` found nothing.
+///
+/// macOS 15.4+ (`NSPasteboard.accessBehavior`, Apple: "The default behavior for the General
+/// pasteboard is to ask upon programmatic access"): a denied or declined read returns `nil` like
+/// an empty pasteboard. The read counts as refused when the behavior is `alwaysDeny`, or when the
+/// pasteboard still declares a plain-text type that could not be read.
+#[cfg(target_os = "macos")]
+mod pasteboard {
+    use objc2::runtime::NSObjectProtocol;
+    use objc2::sel;
+    use objc2_app_kit::{NSPasteboard, NSPasteboardAccessBehavior, NSPasteboardTypeString};
+
+    pub(super) fn text_read_refused() -> bool {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        // `accessBehavior` exists from macOS 15.4 on; older systems have no privacy gate.
+        if pasteboard.respondsToSelector(sel!(accessBehavior))
+            && pasteboard.accessBehavior() == NSPasteboardAccessBehavior::AlwaysDeny
+        {
+            return true;
+        }
+        let Some(types) = pasteboard.types() else {
+            return false;
+        };
+        // SAFETY: `NSPasteboardTypeString` is an immutable AppKit constant valid for the
+        // lifetime of the process.
+        let string_type = unsafe { NSPasteboardTypeString };
+        types.containsObject(string_type)
+    }
+}
+
+/// No pasteboard privacy gate outside macOS: "no content" really means no text.
+#[cfg(not(target_os = "macos"))]
+mod pasteboard {
+    pub(super) fn text_read_refused() -> bool {
+        false
     }
 }
 
@@ -254,7 +308,15 @@ mod tests {
         assert_eq!(
             read_clipboard_text_with(|| ClipboardRead::Failed("occupied".into())).expect("failed"),
             ClipboardText::Unavailable {
-                reason: "occupied".into()
+                reason: "occupied".into(),
+                denied: false,
+            }
+        );
+        assert_eq!(
+            read_clipboard_text_with(|| ClipboardRead::Refused).expect("refused"),
+            ClipboardText::Unavailable {
+                reason: CLIPBOARD_READ_REFUSED.into(),
+                denied: true,
             }
         );
     }

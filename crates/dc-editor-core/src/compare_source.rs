@@ -1,8 +1,9 @@
 //! Inputs of `Compare with Clipboard` (Prompt 036): an atomic snapshot of the editor side and the
 //! classification of clipboard text, both bounded before any text crosses IPC.
 //!
-//! Editor side: the primary selection of a view when it is not empty, otherwise the whole
-//! document, taken under the buffer lock together with its range, line ending and revision.
+//! Editor side: the selection(s) of a view (joined like Cmd/Ctrl+C copies them, block selection
+//! included), otherwise the whole document, taken under the buffer lock together with range,
+//! line ending and revision.
 //! The rope is LF-normalized; the snapshot re-applies the document's own line ending so the
 //! compared text is the text as it is stored on disk.
 //!
@@ -82,6 +83,11 @@ pub struct CompareSource {
     /// UTF-8 length of `text`.
     pub byte_len: u64,
     pub eol: CompareEol,
+    /// The file mixed line endings when it was loaded; the editor normalized them to `eol`.
+    pub mixed_eol_on_load: bool,
+    /// `true` when the compared lines are consecutive document lines, so the dialog can number
+    /// them from `start_line` (false for several selections on non-adjacent lines).
+    pub line_numbers_exact: bool,
     /// `Document::revision()` at snapshot time (base for applying changes later, Prompt 037).
     pub revision: u64,
 }
@@ -102,8 +108,9 @@ pub enum ClipboardText {
     },
     /// The clipboard holds no text (empty, an image, files, ...).
     Empty,
-    /// The clipboard could not be read; `reason` never contains clipboard content.
-    Unavailable { reason: String },
+    /// The clipboard could not be read; `reason` never contains clipboard content. `denied` is
+    /// set when the operating system refused the read (macOS pasteboard privacy).
+    Unavailable { reason: String, denied: bool },
 }
 
 /// Rejects a side above [`MAX_COMPARE_TEXT_BYTES`] or [`MAX_COMPARE_LINES`] with a localized
@@ -233,39 +240,81 @@ fn range_metrics(document: &Document, start: usize, end: usize) -> RangeMetrics 
 }
 
 impl EditorSession {
+    /// Char ranges the editor side consists of (Prompt 036, Abnahme Runde 1):
+    ///
+    /// - block (column) selection: every block row, exactly as Cmd/Ctrl+C copies it (short rows
+    ///   give empty segments);
+    /// - otherwise every non-empty selection in document order (one selection: exactly that one;
+    ///   carets without a selection do not count, so an extra caret never discards a selection);
+    /// - no selection at all: `None` (the whole document is compared).
+    fn compare_segments(&self) -> Option<Vec<(usize, usize)>> {
+        let document = &self.document;
+        let ranges = self.carets.iter().map(|caret| caret.char_range(document));
+        if self.block_selection.is_some() {
+            let all: Vec<_> = ranges.collect();
+            return all.iter().any(|(s, e)| s < e).then_some(all);
+        }
+        let selected: Vec<_> = ranges.filter(|(s, e)| s < e).collect();
+        (!selected.is_empty()).then_some(selected)
+    }
+
     /// Snapshot of the editor side of `Compare with Clipboard` for the current view (call it
     /// inside [`EditorSession::with_view`] for the secondary pane).
     ///
-    /// The primary selection counts (`primary_caret()`); when it is empty the whole document is
-    /// taken, even if a secondary caret has a selection. Limits are checked on rope metrics
-    /// before the text is materialized.
+    /// Segments (see `compare_segments`) are joined with line breaks like Cmd/Ctrl+C joins
+    /// them; without any selection the whole document is taken. Limits are checked on rope
+    /// metrics before the text is materialized.
     pub fn compare_source(&self) -> DcResult<CompareSource> {
         let document = &self.document;
-        let primary = self.primary_caret();
-        let (start, end, whole_document) = if primary.is_empty() {
-            (0, document.len_chars(), true)
-        } else {
-            let (from, to) = primary.char_range(document);
-            (from, to, false)
+        let segments = self.compare_segments();
+        let whole_document = segments.is_none();
+        let segments = segments.unwrap_or_else(|| vec![(0, document.len_chars())]);
+        let mut raw_bytes = 0u64;
+        let mut breaks = 0u64;
+        for (index, (start, end)) in segments.iter().enumerate() {
+            let metrics = range_metrics(document, *start, *end);
+            raw_bytes += metrics.raw_bytes;
+            breaks += metrics.newlines + u64::from(index > 0);
+        }
+        let ends_with_break = match segments.last() {
+            Some((start, end)) if end > start => {
+                range_metrics(document, *start, *end).ends_with_newline
+            }
+            Some(_) => segments.len() > 1,
+            None => false,
         };
-        let metrics = range_metrics(document, start, end);
         let line_ending = document.line_ending();
         let extra_per_break = line_ending.as_str().len() as u64 - 1;
-        let byte_len = metrics.raw_bytes + metrics.newlines * extra_per_break;
-        let line_count = if end == start {
+        // Separators between segments are one `\n` each before the line ending is applied.
+        let byte_len = raw_bytes + (segments.len() as u64 - 1) + breaks * extra_per_break;
+        let empty = byte_len == 0;
+        let line_count = if empty {
             0
         } else {
-            metrics.newlines + 1 - u64::from(metrics.ends_with_newline)
+            breaks + 1 - u64::from(ends_with_break)
         };
         check_compare_text_limits(CompareSide::Editor, byte_len, line_count)?;
 
-        let raw = document.rope().slice(start..end).to_string();
+        let rope = document.rope();
+        let raw = segments
+            .iter()
+            .map(|(start, end)| rope.slice(*start..*end).to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
         let text = match line_ending {
             LineEnding::Lf => raw,
             other => raw.replace('\n', other.as_str()),
         };
-        let start_pos = document.char_to_pos(start);
-        let eol = if metrics.newlines == 0 {
+        let first = segments.first().map_or(0, |(start, _)| *start);
+        let last = segments.last().map_or(0, |(_, end)| *end);
+        let start_pos = document.char_to_pos(first);
+        let line_numbers_exact = segments.len() == 1
+            || segments.windows(2).all(|pair| {
+                let (_, prev_end) = pair[0];
+                let (next_start, _) = pair[1];
+                document.char_to_pos(next_start).line == document.char_to_pos(prev_end).line + 1
+            });
+        let eol = if breaks == 0 {
             CompareEol::None
         } else {
             CompareEol::from(line_ending)
@@ -274,11 +323,13 @@ impl EditorSession {
             text,
             whole_document,
             start: start_pos,
-            end: document.char_to_pos(end),
+            end: document.char_to_pos(last),
             start_line: u32::try_from(start_pos.line).unwrap_or(u32::MAX),
             line_count: u32::try_from(line_count).unwrap_or(u32::MAX),
             byte_len,
             eol,
+            mixed_eol_on_load: breaks > 0 && document.had_mixed_line_endings(),
+            line_numbers_exact,
             revision: document.revision(),
         })
     }
@@ -376,21 +427,117 @@ mod tests {
     }
 
     #[test]
-    fn primary_selection_wins_over_secondary_carets() {
-        let mut s = EditorSession::from_text("aaa\nbbb\nccc\n");
-        // Primary (first) caret empty, secondary caret selects: the whole document counts.
-        s.set_selection(pos(2, 1), pos(2, 4));
+    fn an_extra_caret_never_discards_a_selection() {
+        // Abnahme Runde 1: selection in line 5, then a caret added in line 1 (sorted first).
+        let mut s = EditorSession::from_text("l1\nl2\nl3\nl4\nline five\nl6\n");
+        s.set_selection(pos(5, 1), pos(5, 5));
         s.add_caret(pos(1, 1));
-        let src = s.compare_source().expect("snapshot");
-        assert!(src.whole_document, "empty primary caret -> whole document");
-
-        // Primary caret selects, a secondary caret exists: only the primary selection counts.
-        let mut s = EditorSession::from_text("aaa\nbbb\nccc\n");
-        s.set_selection(pos(1, 1), pos(1, 3));
-        s.add_caret(pos(3, 2));
+        assert_eq!(s.carets().len(), 2);
         let src = s.compare_source().expect("snapshot");
         assert!(!src.whole_document);
-        assert_eq!(src.text, "aa");
+        assert_eq!(src.text, "line");
+        assert_eq!(src.start_line, 5);
+        assert!(src.line_numbers_exact);
+
+        // Only collapsed carets: the whole document.
+        let mut s = EditorSession::from_text("aaa\nbbb\n");
+        s.set_selection(pos(1, 2), pos(1, 2));
+        s.add_caret(pos(2, 2));
+        assert!(s.compare_source().expect("snapshot").whole_document);
+    }
+
+    #[test]
+    fn several_selections_are_joined_like_copy() {
+        let mut s = EditorSession::from_text("alpha\nbeta\ngamma\ndelta\n");
+        s.set_selection(pos(1, 1), pos(1, 3));
+        s.add_caret(pos(3, 1));
+        // Turn the second caret into a selection through the multi-caret API.
+        s.carets[1].head = pos(3, 4);
+        s.normalize_carets();
+        let src = s.compare_source().expect("snapshot");
+        let (copied, whole_line) = s.copy_selection_or_lines();
+        assert!(!whole_line);
+        assert_eq!(src.text, copied.join("\n"));
+        assert_eq!(src.text, "al\ngam");
+        assert_eq!(src.line_count, 2);
+        assert_eq!(src.start_line, 1);
+        assert!(!src.line_numbers_exact, "lines 1 and 3 are not adjacent");
+    }
+
+    #[test]
+    fn block_selection_compares_what_copy_copies() {
+        let mut s = EditorSession::from_text("xabcx\nxdefx\nxghix\nrest\n");
+        s.set_block_selection(pos(1, 2), pos(3, 5));
+        let src = s.compare_source().expect("snapshot");
+        let (copied, _) = s.copy_selection_or_lines();
+        assert_eq!(src.text, copied.join("\n"));
+        assert_eq!(src.text, "abc\ndef\nghi");
+        assert_eq!(src.start_line, 1);
+        assert_eq!(src.line_count, 3);
+        assert!(src.line_numbers_exact);
+        assert_eq!(src.byte_len, src.text.len() as u64);
+    }
+
+    #[test]
+    fn block_selection_with_an_empty_first_row_keeps_the_block() {
+        let mut s = EditorSession::from_text("x\nxdefx\nxghix\n");
+        s.set_block_selection(pos(1, 3), pos(3, 5));
+        let src = s.compare_source().expect("snapshot");
+        assert!(
+            !src.whole_document,
+            "a marked block is never the whole document"
+        );
+        let (copied, _) = s.copy_selection_or_lines();
+        assert_eq!(src.text, copied.join("\n"));
+        assert_eq!(src.text, "\nef\nhi");
+        assert_eq!(src.line_count, 3);
+
+        // CRLF document: separators get the file's line ending as well.
+        let mut s = EditorSession::from_text("xabcx\r\nxdefx\r\n");
+        s.set_block_selection(pos(1, 2), pos(2, 5));
+        let src = s.compare_source().expect("snapshot");
+        assert_eq!(src.text, "abc\r\ndef");
+        assert_eq!(src.byte_len, 8);
+        assert_eq!(src.eol, CompareEol::Crlf);
+    }
+
+    #[test]
+    fn mixed_line_endings_on_load_are_reported() {
+        let s = EditorSession::from_text("one\r\ntwo\nthree\r\nfour\n");
+        let src = s.compare_source().expect("snapshot");
+        assert_eq!(src.eol, CompareEol::Crlf);
+        assert!(src.mixed_eol_on_load);
+        let uniform = EditorSession::from_text("one\r\ntwo\r\n");
+        assert!(
+            !uniform
+                .compare_source()
+                .expect("snapshot")
+                .mixed_eol_on_load
+        );
+        // A selection without a line break has no line ending to report.
+        let mut s = EditorSession::from_text("one\r\ntwo\n");
+        s.set_selection(pos(1, 1), pos(1, 3));
+        assert!(!s.compare_source().expect("snapshot").mixed_eol_on_load);
+        // Choosing a line ending explicitly clears the flag.
+        let mut s = EditorSession::from_text("one\r\ntwo\n");
+        s.set_line_ending(LineEnding::Lf);
+        assert!(!s.compare_source().expect("snapshot").mixed_eol_on_load);
+    }
+
+    #[test]
+    fn streaming_load_detects_mixed_line_endings() {
+        let dir = std::env::temp_dir().join(format!("dc-036-mixed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mixed = dir.join("mixed.txt");
+        std::fs::write(&mixed, "one\r\ntwo\nthree\r\n").expect("write");
+        let uniform = dir.join("uniform.txt");
+        std::fs::write(&uniform, "one\r\ntwo\r\n").expect("write");
+        let mixed_doc = Document::open_file(&mixed, None).expect("open");
+        let uniform_doc = Document::open_file(&uniform, None).expect("open");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(mixed_doc.had_mixed_line_endings());
+        assert_eq!(mixed_doc.line_ending(), LineEnding::Crlf);
+        assert!(!uniform_doc.had_mixed_line_endings());
     }
 
     #[test]
@@ -593,11 +740,12 @@ mod tests {
     fn serializes_with_camel_case_and_kind_tag() {
         let json = serde_json::to_value(ClipboardText::Unavailable {
             reason: "busy".into(),
+            denied: true,
         })
         .expect("json");
         assert_eq!(
             json,
-            serde_json::json!({ "kind": "unavailable", "reason": "busy" })
+            serde_json::json!({ "kind": "unavailable", "reason": "busy", "denied": true })
         );
         let json = serde_json::to_value(ClipboardText::Text {
             text: "a".into(),

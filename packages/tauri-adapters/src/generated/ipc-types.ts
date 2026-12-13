@@ -1684,7 +1684,7 @@ export interface CliAgentProfile {
 export type ClipboardText =
   | { kind: 'text'; text: string; byteLen: number; lineCount: number; eol: CompareEol }
   | { kind: 'empty' }
-  | { kind: 'unavailable'; reason: string };
+  | { kind: 'unavailable'; reason: string; denied: boolean };
 
 export type CloneDestinationState =
   | 'free'
@@ -2024,6 +2024,15 @@ export interface CompareSource {
    */
   byteLen: number;
   eol: CompareEol;
+  /**
+   * The file mixed line endings when it was loaded; the editor normalized them to `eol`.
+   */
+  mixedEolOnLoad: boolean;
+  /**
+   * `true` when the compared lines are consecutive document lines, so the dialog can number
+   * them from `start_line` (false for several selections on non-adjacent lines).
+   */
+  lineNumbersExact: boolean;
   /**
    * `Document::revision()` at snapshot time (base for applying changes later, Prompt 037).
    */

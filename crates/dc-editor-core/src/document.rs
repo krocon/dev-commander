@@ -626,11 +626,16 @@ pub struct Document {
     pub(crate) pending_changes: Vec<DocumentMutationEvent>,
     recent_edits: VecDeque<RecentEditEntry>,
     pub(crate) cached_sampled_max_line_chars: usize,
+    /// The text had more than one kind of line ending when it was loaded (it is normalized to
+    /// `line_ending`); shown honestly by `Compare with Clipboard` (Prompt 036).
+    mixed_line_endings: bool,
 }
 
 impl Document {
     pub fn from_text(text: &str) -> Self {
         let line_ending = detect_line_ending(text);
+        let mixed_line_endings = crate::compare_source::detect_compare_eol(text)
+            == crate::compare_source::CompareEol::Mixed;
         let normalized = normalize_line_endings(text);
         let rope = Rope::from_str(&normalized);
         let cached_sampled_max_line_chars = Self::compute_sampled_max_line_chars(&rope);
@@ -647,6 +652,7 @@ impl Document {
             pending_changes: Vec::new(),
             recent_edits: VecDeque::with_capacity(MAX_RECENT_EDIT_HISTORY),
             cached_sampled_max_line_chars,
+            mixed_line_endings,
         }
     }
 
@@ -680,6 +686,7 @@ impl Document {
         self.rope = reopened.rope;
         self.encoding = reopened.encoding;
         self.line_ending = reopened.line_ending;
+        self.mixed_line_endings = reopened.mixed_line_endings;
         self.cached_sampled_max_line_chars = reopened.cached_sampled_max_line_chars;
         self.revision = self.revision.saturating_add(1);
         self.state_id = 0;
@@ -751,6 +758,8 @@ impl Document {
 
         let mut builder = RopeBuilder::new();
         let mut detected_eol: Option<LineEnding> = None;
+        // Kinds seen while normalizing: bit 0 = CRLF, bit 1 = CR, bit 2 = LF.
+        let mut seen_eol_kinds = 0u8;
         let mut pending_cr = false;
 
         let mut push_normalized_chunk = |decoded_chunk: &str, is_last: bool| {
@@ -761,8 +770,10 @@ impl Document {
                 if chars.peek() == Some(&'\n') {
                     let _ = chars.next();
                     detected_eol.get_or_insert(LineEnding::Crlf);
+                    seen_eol_kinds |= 1;
                 } else {
                     detected_eol.get_or_insert(LineEnding::Cr);
+                    seen_eol_kinds |= 2;
                 }
                 normalized.push('\n');
                 pending_cr = false;
@@ -774,15 +785,18 @@ impl Document {
                         Some(&'\n') => {
                             let _ = chars.next();
                             detected_eol.get_or_insert(LineEnding::Crlf);
+                            seen_eol_kinds |= 1;
                             normalized.push('\n');
                         }
                         Some(_) => {
                             detected_eol.get_or_insert(LineEnding::Cr);
+                            seen_eol_kinds |= 2;
                             normalized.push('\n');
                         }
                         None => {
                             if is_last {
                                 detected_eol.get_or_insert(LineEnding::Cr);
+                                seen_eol_kinds |= 2;
                                 normalized.push('\n');
                             } else {
                                 pending_cr = true;
@@ -790,6 +804,9 @@ impl Document {
                         }
                     }
                 } else {
+                    if ch == '\n' {
+                        seen_eol_kinds |= 4;
+                    }
                     normalized.push(ch);
                 }
             }
@@ -857,6 +874,7 @@ impl Document {
 
         if pending_cr {
             detected_eol.get_or_insert(LineEnding::Cr);
+            seen_eol_kinds |= 2;
             builder.append("\n");
         }
 
@@ -875,6 +893,7 @@ impl Document {
             pending_changes: Vec::new(),
             recent_edits: VecDeque::with_capacity(MAX_RECENT_EDIT_HISTORY),
             cached_sampled_max_line_chars,
+            mixed_line_endings: seen_eol_kinds.count_ones() > 1,
         })
     }
 
@@ -942,7 +961,14 @@ impl Document {
         self.line_ending
     }
 
+    /// `true` when the loaded text mixed line endings (normalized to [`Self::line_ending`]);
+    /// cleared once the user picks a line ending explicitly.
+    pub fn had_mixed_line_endings(&self) -> bool {
+        self.mixed_line_endings
+    }
+
     pub fn set_line_ending(&mut self, line_ending: LineEnding) {
+        self.mixed_line_endings = false;
         if self.line_ending != line_ending {
             self.line_ending = line_ending;
             self.state_id = self.mint_state_id();

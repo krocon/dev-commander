@@ -654,6 +654,8 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
         lineCount: 2,
         byteLen: 12,
         eol: 'crlf',
+        mixedEolOnLoad: false,
+        lineNumbersExact: true,
         revision: 0,
       },
       clipboardText: {

@@ -67,6 +67,9 @@ url.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebViewConfiguration"] }
+# Prompt 036: tell a refused pasteboard read (privacy, macOS 15.4+) apart from "no text".
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
 
 [dev-dependencies]
 serde_json.workspace = true
