@@ -310,3 +310,16 @@ Die dritte Abnahme (HEAD `9fbc67f`) war nicht sauber; 033 wird als "Teilweise" g
 ### 7.3 G-1 Rebase mit Autostash-Konflikt
 
 `GitRepo::rebase` liefert bei abgeschlossenem Rebase und konfliktbehaftetem Zurueckholen des Autostash einen Fehler mit `git.rebase.autostashConflict` ("Rebased, but your local changes conflicted when they were put back. They are kept in the stash ...") statt `has_conflicts`; der Rebase-Dialog zeigt diese Meldung statt "The rebase stopped with conflicts". Tests: `a_rebase_whose_autostash_conflicts_is_reported_as_such_and_not_as_a_stopped_rebase`, Vitest "reports a completed rebase whose autostash conflicted honestly".
+
+## 8. Abschluss durch den Orchestrator: Status "Teilweise"
+
+Drei unabhaengige Abnahmerunden; keine war sauber. Runde 3 fand einen Datenverlust beim Abort (K-1), eine Regression beim Pull ohne Strategiewahl (W-1) und eine falsche Meldung im Rebase-Dialog (G-1). Diese drei Punkte wurden nach Runde 3 in `0d08721` behoben, weil ein bekannter Datenverlust und eine Regression nicht auf `main` bleiben sollen. Die Korrektur hat der Orchestrator selbst kontrolliert (Diff gelesen; `pnpm check` Exit 0 mit 699 Vitest-Tests; Desktop-E2E `git-context-menu`, `git-compare-revisions`, `git-compare-subfolder-project`, `git-compare-ambiguous-refs` 5/5 normal und `git-context-menu` + `git-compare-revisions` 3/3 mit simulierter Git-for-Windows-Konfiguration). Eine vierte unabhaengige Abnahme gab es nach den Regeln des Auftrags nicht.
+
+Restliste (Grund fuer "Teilweise"):
+
+1. Die Abschlusskorrektur `0d08721` (K-1, W-1, G-1) ist nicht unabhaengig abgenommen.
+2. `Create Pull Request...` / `Create Merge Request...` oeffnet die Erstellungsseite des Anbieters im System-Browser statt einer Erstellung im Git-Browser (Abweichung A3; eine Erstellung in der IDE braucht Hosting-Konten aus `035`).
+3. Die ueber das `Git >`-Menue neu erreichbaren Altdialoge `Merge...`, `Reset HEAD...`, `New Tag...`, `Manage Remotes...` (`git-modals.component.ts`) haben fest englische Texte und speichern nicht vorab (kein Verlust: "File Changed on Disk" fragt, per Test belegt).
+4. Handpruefung Eigentuemer: Push/Pull gegen ein echtes GitHub-/GitLab-Repository ueber SSH-Agent bzw. Konto; `Open on GitHub/GitLab` im echten Browser.
+
+Vorfall waehrend der Umsetzung: Vor Einfuehrung des URL-Recorders (`DC_DESKTOP_E2E_OPENED_URLS_FILE`, nur `debug_assertions` + `desktop-e2e`) hat die Desktop-E2E zweimal echt den System-Browser mit einer nicht existierenden GitHub-URL (`https://github.com/dev-commander-e2e/sample-workspace/blob/<sha>/src/math.ts`) geoeffnet; keine Daten, keine Tokens.
