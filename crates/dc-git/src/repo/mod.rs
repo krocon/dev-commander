@@ -174,9 +174,51 @@ impl GitRepo {
     }
 
     /// Returns current HEAD metadata and working-tree/index file status.
+    ///
+    /// Runs without optional locks (`GIT_OPTIONAL_LOCKS=0`): `git status` would otherwise take
+    /// `index.lock` for an opportunistic index refresh, and the status refreshes of the IDE run
+    /// in the background, right next to Stash, Pull or Rebase (Checklist E19).
     pub fn status(&self) -> DcResult<GitStatusSummary> {
-        let bytes = self.run_git_bytes(&["status", "--porcelain=v2", "--branch", "-uall", "-z"])?;
-        Ok(parse_porcelain_v2_status(&bytes))
+        let out = self.run_git_raw_opts(
+            &["status", "--porcelain=v2", "--branch", "-uall", "-z"],
+            true,
+        )?;
+        if !out.success {
+            return Err(git_failure(&out, "status", &self.root));
+        }
+        Ok(parse_porcelain_v2_status(&out.stdout))
+    }
+
+    /// Read-only query without optional locks (see [`Self::status`]).
+    fn run_git_readonly(&self, args: &[&str]) -> DcResult<String> {
+        let out = self.run_git_raw_opts(args, true)?;
+        if !out.success {
+            return Err(git_failure(
+                &out,
+                args.first().copied().unwrap_or_default(),
+                &self.root,
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Runs a writing operation and repeats it, a bounded number of times, while another Git
+    /// process holds `index.lock`. Git refuses such an operation before it changes anything, so
+    /// a repeat is safe; a lock that stays (a crashed Git) still ends in Git's own error.
+    pub(super) fn retry_on_index_lock<T>(
+        &self,
+        mut operation: impl FnMut() -> DcResult<T>,
+    ) -> DcResult<T> {
+        let mut attempt = 0;
+        loop {
+            match operation() {
+                Err(err) if attempt < INDEX_LOCK_RETRIES && is_index_lock_busy(&err) => {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(INDEX_LOCK_RETRY_MS));
+                }
+                other => return other,
+            }
+        }
     }
 
     /// Resolves the actual `.git` directory (supporting both standard repos and linked worktrees).
@@ -288,8 +330,15 @@ impl GitRepo {
     }
 
     fn run_git_raw(&self, args: &[&str]) -> DcResult<GitOutput> {
+        self.run_git_raw_opts(args, false)
+    }
+
+    fn run_git_raw_opts(&self, args: &[&str], no_optional_locks: bool) -> DcResult<GitOutput> {
         let mut cmd = Command::new("git");
         apply_hardened_git_args(&mut cmd, args);
+        if no_optional_locks {
+            cmd.env("GIT_OPTIONAL_LOCKS", "0");
+        }
         let output = cmd
             .current_dir(&self.root)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -303,6 +352,26 @@ impl GitRepo {
             stderr: output.stderr,
         })
     }
+}
+
+/// How often and how long a writing operation waits for a foreign `index.lock` (1 s in total).
+const INDEX_LOCK_RETRIES: u32 = 10;
+const INDEX_LOCK_RETRY_MS: u64 = 100;
+
+/// Git's refusal because another Git process holds the index lock.
+fn is_index_lock_busy(err: &DcError) -> bool {
+    err.message.contains("index.lock")
+        && (err.message.contains("File exists") || err.message.contains("Another git process"))
+}
+
+fn git_failure(out: &GitOutput, sub: &str, root: &Path) -> DcError {
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let message = if stderr.is_empty() {
+        format!("git {sub} failed")
+    } else {
+        stderr
+    };
+    DcError::with_path(DcErrorCode::Internal, message, root)
 }
 
 struct GitOutput {

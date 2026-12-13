@@ -76,6 +76,28 @@ fn split_segments(path: &str, url: &str) -> DcResult<Vec<String>> {
     Ok(segments)
 }
 
+/// A host that only exists on this machine or in a private network: `localhost`,
+/// `*.localhost`, `*.local`, loopback (`127.0.0.0/8`, `::1`) and the private IPv4 ranges
+/// `10/8`, `172.16/12`, `192.168/16`. Links to such hosts may stay `http://`.
+pub fn is_local_host(host_port: &str) -> bool {
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    }
+    .to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return true;
+    }
+    if host == "::1" {
+        return true;
+    }
+    match host.parse::<std::net::Ipv4Addr>() {
+        Ok(ip) => ip.is_loopback() || ip.is_private(),
+        Err(_) => false,
+    }
+}
+
 /// Drops `user[:password]@` from an authority.
 fn strip_userinfo(authority: &str) -> &str {
     authority
@@ -96,7 +118,15 @@ pub fn parse_remote_url(url: &str) -> DcResult<ParsedRemote> {
         let scheme_lower = scheme.to_ascii_lowercase();
         let (web_scheme, keep_port) = match scheme_lower.as_str() {
             "https" => ("https", true),
-            "http" => ("http", true),
+            // Plain HTTP only for a local self-hosted instance; any other host gets `https`.
+            "http" => {
+                let authority = rest.split('/').next().unwrap_or_default();
+                if is_local_host(strip_userinfo(authority)) {
+                    ("http", true)
+                } else {
+                    ("https", true)
+                }
+            }
             "ssh" | "git+ssh" | "ssh+git" => ("https", false),
             _ => {
                 return Err(invalid(format!(
@@ -340,6 +370,20 @@ mod tests {
             build_web_url(&remote, GL, &folder).unwrap(),
             "https://gitlab.com/org/sub/group/repo/-/tree/main/src/lib"
         );
+        // Plain HTTP stays only for local self-hosted instances.
+        for (url, scheme) in [
+            ("http://gitlab.example.com/team/repo.git", "https"),
+            ("http://localhost:8929/team/repo.git", "http"),
+            ("http://gitlab.localhost/team/repo.git", "http"),
+            ("http://127.0.0.1:8080/team/repo.git", "http"),
+            ("http://192.168.1.20/team/repo.git", "http"),
+            ("http://10.0.0.5/team/repo.git", "http"),
+            ("http://172.20.0.2/team/repo.git", "http"),
+            ("http://172.32.0.2/team/repo.git", "https"),
+            ("http://8.8.8.8/team/repo.git", "https"),
+        ] {
+            assert_eq!(parse_remote_url(url).unwrap().scheme, scheme, "{url}");
+        }
         let self_hosted = parse_remote_url("http://gitlab.local:8080/team/repo.git").unwrap();
         assert_eq!(self_hosted.scheme, "http");
         assert_eq!(provider_for_host(&self_hosted.host), Some(GL));

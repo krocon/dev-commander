@@ -444,3 +444,228 @@ fn web_links_need_a_hosted_remote_and_a_commit() {
         .expect_err("no hosted remote");
     assert_eq!(err.code, DcErrorCode::InvalidInput);
 }
+
+// ---------------------------------------------------------------------------
+// Abnahme Runde 1: explicit pull strategy, honest stash results, index.lock robustness
+// ---------------------------------------------------------------------------
+
+/// `work` and a second clone `other` share `origin`; both committed different files, so `work`
+/// and `origin/main` diverge.
+fn diverged(config: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf, GitRepo) {
+    let (tmp, work, repo) = repo_with_bare_origin();
+    git_in(&work, &["push", "-q", "-u", "origin", "main"]);
+    let other = tmp.path().join("other");
+    let bare = tmp.path().join("origin.git");
+    git_in(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            "-b",
+            "main",
+            "-c",
+            "core.autocrlf=false",
+            bare.to_str().expect("utf8"),
+            other.to_str().expect("utf8"),
+        ],
+    );
+    for (key, value) in [
+        ("user.name", "Other"),
+        ("user.email", "other@example.com"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git_in(&other, &["config", key, value]);
+    }
+    commit(&other, "theirs.txt", "theirs\n", "remote work");
+    git_in(&other, &["push", "-q", "origin", "HEAD:main"]);
+    commit(&work, "ours.txt", "ours\n", "local work");
+    for (key, value) in config {
+        git_in(&work, &["config", key, value]);
+    }
+    (tmp, work, repo)
+}
+
+fn subjects_of(dir: &Path) -> Vec<String> {
+    git_in(dir, &["log", "--format=%s", "-3"])
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn pull_with_merge_reconciles_divergent_branches_whatever_the_user_config_says() {
+    for config in [
+        &[][..],
+        &[("pull.rebase", "true")][..],
+        &[("pull.ff", "only")][..],
+        &[("pull.rebase", "true"), ("pull.ff", "only")][..],
+    ] {
+        let (_tmp, work, repo) = diverged(config);
+        repo.pull(Some("origin"), Some("main"), false)
+            .unwrap_or_else(|e| panic!("merge pull with {config:?}: {e}"));
+        // A merge commit with both sides as parents: no rebase, no refusal.
+        let parents = git_in(&work, &["log", "-1", "--format=%P"]);
+        assert_eq!(parents.split_whitespace().count(), 2, "{config:?}");
+        assert!(work.join("theirs.txt").exists() && work.join("ours.txt").exists());
+    }
+}
+
+#[test]
+fn pull_with_rebase_rebases_divergent_branches_whatever_the_user_config_says() {
+    for config in [
+        &[][..],
+        &[("pull.rebase", "false")][..],
+        &[("pull.ff", "only")][..],
+    ] {
+        let (_tmp, work, repo) = diverged(config);
+        repo.pull(Some("origin"), Some("main"), true)
+            .unwrap_or_else(|e| panic!("rebase pull with {config:?}: {e}"));
+        let parents = git_in(&work, &["log", "-1", "--format=%P"]);
+        assert_eq!(parents.split_whitespace().count(), 1, "{config:?}");
+        assert_eq!(
+            subjects_of(&work)[..2],
+            ["local work", "remote work"],
+            "{config:?}"
+        );
+    }
+}
+
+#[test]
+fn pull_with_merge_reports_a_conflict_and_leaves_the_conflict_in_the_working_tree() {
+    let (tmp, work, repo) = repo_with_bare_origin();
+    git_in(&work, &["push", "-q", "-u", "origin", "main"]);
+    let other = tmp.path().join("other");
+    git_in(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            "-b",
+            "main",
+            "-c",
+            "core.autocrlf=false",
+            tmp.path().join("origin.git").to_str().expect("utf8"),
+            other.to_str().expect("utf8"),
+        ],
+    );
+    git_in(&other, &["config", "user.name", "Other"]);
+    git_in(&other, &["config", "user.email", "other@example.com"]);
+    git_in(&other, &["config", "commit.gpgsign", "false"]);
+    commit(&other, "README.md", "theirs\n", "remote edit");
+    git_in(&other, &["push", "-q", "origin", "HEAD:main"]);
+    commit(&work, "README.md", "ours\n", "local edit");
+
+    let err = repo
+        .pull(Some("origin"), Some("main"), false)
+        .expect_err("conflicting merge");
+    assert!(err.message.contains("CONFLICT"), "{}", err.message);
+    assert!(repo.status().expect("status").has_conflicts);
+}
+
+#[test]
+fn stash_push_without_changes_or_commits_is_reported_instead_of_succeeding() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let dir = tmp.path();
+    let repo = new_repo(dir);
+    write(dir, "a.txt", "a\n");
+    let unborn = repo
+        .stash_push_with_options(None, true, false)
+        .expect_err("no initial commit");
+    assert_eq!(
+        unborn.message_key.as_deref(),
+        Some("git.stash.noInitialCommit")
+    );
+
+    git_in(dir, &["add", "-A"]);
+    git_in(dir, &["commit", "-q", "-m", "initial"]);
+    let nothing = repo
+        .stash_push_with_options(Some("x"), false, false)
+        .expect_err("nothing to stash");
+    assert_eq!(nothing.code, DcErrorCode::InvalidInput);
+    assert_eq!(
+        nothing.message_key.as_deref(),
+        Some("git.stash.nothingToStash")
+    );
+    assert!(repo.stash_list().expect("list").is_empty());
+
+    // With an existing entry the comparison still sees that nothing new was stashed.
+    write(dir, "a.txt", "changed\n");
+    repo.stash_push(None, false).expect("stash");
+    assert!(repo.stash_push(None, false).is_err());
+    assert_eq!(repo.stash_list().expect("list").len(), 1);
+}
+
+#[test]
+fn push_preview_says_when_there_is_no_commit_to_push() {
+    let (_tmp, _work, repo) = repo_with_bare_origin();
+    assert!(
+        repo.push_preview(None, None, 5)
+            .expect("preview")
+            .has_commits
+    );
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let unborn = new_repo(tmp.path());
+    git_in(tmp.path(), &["remote", "add", "origin", "/srv/git/x.git"]);
+    let preview = unborn.push_preview(None, None, 5).expect("unborn preview");
+    assert!(!preview.has_commits);
+    assert_eq!(preview.branch.as_deref(), Some("main"));
+}
+
+/// Simulates a background `git status` holding `index.lock` while a writing operation starts.
+fn hold_index_lock(dir: &Path, for_ms: u64) -> std::thread::JoinHandle<()> {
+    let lock = dir.join(".git").join("index.lock");
+    std::fs::write(&lock, "").expect("create lock");
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(for_ms));
+        std::fs::remove_file(lock).expect("remove lock");
+    })
+}
+
+#[test]
+fn writing_operations_wait_for_a_short_lived_index_lock() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let dir = tmp.path();
+    let repo = new_repo(dir);
+    commit(dir, "a.txt", "a\n", "initial");
+
+    write(dir, "a.txt", "stash me\n");
+    let holder = hold_index_lock(dir, 300);
+    repo.stash_push(None, false)
+        .expect("stash after the lock is gone");
+    holder.join().expect("join");
+
+    let holder = hold_index_lock(dir, 300);
+    repo.stash_pop(0).expect("pop after the lock is gone");
+    holder.join().expect("join");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).expect("read"),
+        "stash me\n"
+    );
+
+    // A lock that stays is Git's error, not an endless wait.
+    std::fs::write(dir.join(".git/index.lock"), "").expect("lock");
+    let started = std::time::Instant::now();
+    let err = repo.stash_push(None, false).expect_err("lock stays");
+    assert!(err.message.contains("index.lock"), "{}", err.message);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn background_queries_work_without_taking_the_index_lock() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let dir = tmp.path();
+    let repo = new_repo(dir);
+    commit(dir, "a.txt", "a\n", "initial");
+    // Make the index stat data stale, so a locking `git status` would want to refresh it.
+    write(dir, "a.txt", "a\n");
+    std::fs::write(dir.join(".git/index.lock"), "held by a writer").expect("lock");
+    let status = repo
+        .status()
+        .expect("status while another Git holds the lock");
+    assert!(status.files.is_empty());
+    assert!(repo.context_summary().expect("summary").is_git_repo);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".git/index.lock")).expect("lock untouched"),
+        "held by a writer"
+    );
+}

@@ -315,6 +315,9 @@ pub struct PushPreview {
     #[ts(optional = nullable)]
     pub branch: Option<String>,
     pub detached: bool,
+    /// `HEAD` points at a commit (false in a repository without commits: nothing to push).
+    #[serde(default = "default_true")]
+    pub has_commits: bool,
     /// Remote the push goes to; `None` when the repository has no remote.
     #[ts(optional = nullable)]
     pub remote: Option<String>,
@@ -365,4 +368,8 @@ pub struct RemoteWebLink {
     /// Branch of the checked out branch's upstream on that remote, if any.
     #[ts(optional = nullable)]
     pub upstream_branch: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }

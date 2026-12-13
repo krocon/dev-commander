@@ -123,6 +123,7 @@ impl GitRepo {
         let mut preview = PushPreview {
             branch: local,
             detached,
+            has_commits: has_head,
             remote: target_remote.clone(),
             remote_branch: target_branch.clone(),
             has_upstream: upstream.is_some(),
@@ -213,7 +214,8 @@ impl GitRepo {
                     .ok()
                     .and_then(|parsed| provider_for_host(&parsed.host))
             });
-        let status = self.run_git(&["status", "--porcelain=v1", "-unormal"])?;
+        // No optional locks: this query runs in the background next to writing operations.
+        let status = self.run_git_readonly(&["status", "--porcelain=v1", "-unormal"])?;
         Ok(GitRepoContextSummary {
             is_git_repo: true,
             branch,

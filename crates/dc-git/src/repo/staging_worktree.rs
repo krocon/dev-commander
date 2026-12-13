@@ -39,7 +39,8 @@ impl GitRepo {
     /// Applies stash entry `stash@{index}` without removing it from the stash stack.
     pub fn stash_apply(&self, index: usize) -> DcResult<()> {
         let spec = format!("stash@{{{index}}}");
-        self.run_git(&["stash", "apply", &spec])?;
+        // Combined output: Git reports conflicts (`CONFLICT ...`) on stdout.
+        self.retry_on_index_lock(|| self.run_git_combined(&["stash", "apply", &spec]))?;
         Ok(())
     }
 
@@ -362,6 +363,17 @@ impl GitRepo {
         include_untracked: bool,
         keep_index: bool,
     ) -> DcResult<()> {
+        let has_head = self
+            .run_git_raw(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?
+            .success;
+        if !has_head {
+            return Err(DcError::with_path(
+                DcErrorCode::InvalidInput,
+                "The repository has no commit yet, so there is nothing to stash against",
+                &self.root,
+            )
+            .with_i18n("git.stash.noInitialCommit", Default::default()));
+        }
         let mut args = vec!["stash", "push"];
         if include_untracked {
             args.push("-u");
@@ -373,8 +385,27 @@ impl GitRepo {
             args.push("-m");
             args.push(msg);
         }
-        self.run_git(&args)?;
+        // `git stash push` without changes prints "No local changes to save" and exits 0:
+        // whether a stash entry was created is read from `refs/stash` before and after.
+        let before = self.stash_top()?;
+        self.retry_on_index_lock(|| self.run_git(&args))?;
+        if self.stash_top()? == before {
+            return Err(DcError::with_path(
+                DcErrorCode::InvalidInput,
+                "No local changes to stash",
+                &self.root,
+            )
+            .with_i18n("git.stash.nothingToStash", Default::default()));
+        }
         Ok(())
+    }
+
+    /// Object id of `refs/stash`, or `None` without stash entries.
+    fn stash_top(&self) -> DcResult<Option<String>> {
+        let out = self.run_git_raw(&["rev-parse", "--verify", "--quiet", "refs/stash"])?;
+        Ok(out
+            .success
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
     }
 
     /// Patch of `stash@{index}` including the untracked files of a `-u` stash, for the preview
@@ -435,7 +466,7 @@ impl GitRepo {
     /// Pops stash entry `stash@{index}` back into the working tree.
     pub fn stash_pop(&self, index: usize) -> DcResult<()> {
         let spec = format!("stash@{{{index}}}");
-        self.run_git(&["stash", "pop", &spec])?;
+        self.retry_on_index_lock(|| self.run_git_combined(&["stash", "pop", &spec]))?;
         Ok(())
     }
 

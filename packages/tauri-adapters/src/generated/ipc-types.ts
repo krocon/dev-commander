@@ -5643,6 +5643,10 @@ export interface PushPreview {
   branch?: string | null;
   detached: boolean;
   /**
+   * `HEAD` points at a commit (false in a repository without commits: nothing to push).
+   */
+  hasCommits: boolean;
+  /**
    * Remote the push goes to; `None` when the repository has no remote.
    */
   remote?: string | null;

@@ -114,6 +114,7 @@ export function fakePushPreview(
   return {
     branch: head?.name ?? null,
     detached: !head,
+    hasCommits: commits.length > 0,
     remote,
     remoteBranch,
     hasUpstream: exists,

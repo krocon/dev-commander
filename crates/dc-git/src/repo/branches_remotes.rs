@@ -144,7 +144,12 @@ impl GitRepo {
         self.run_git_combined(&args)
     }
 
-    /// Pulls commits from a remote using merge or rebase (`--rebase`).
+    /// Pulls commits from a remote using merge or rebase.
+    ///
+    /// The strategy is always explicit: `--rebase`, or `--no-rebase --ff --no-edit` for a merge
+    /// (fast-forward when possible, otherwise a merge commit). Without it Git 2.27+ refuses
+    /// divergent branches, and a user's `pull.rebase` / `pull.ff=only` would silently turn the
+    /// choice of the dialog around (Checklist E17).
     pub fn pull(
         &self,
         remote: Option<&str>,
@@ -154,6 +159,8 @@ impl GitRepo {
         let mut args = vec!["pull"];
         if rebase {
             args.push("--rebase");
+        } else {
+            args.extend(["--no-rebase", "--ff", "--no-edit"]);
         }
         if let Some(r) = remote.map(str::trim).filter(|s| !s.is_empty()) {
             validate_ref_arg(r)?;
@@ -163,7 +170,7 @@ impl GitRepo {
                 args.push(b);
             }
         }
-        self.run_git_combined(&args)
+        self.retry_on_index_lock(|| self.run_git_combined(&args))
     }
 
     /// Fetches remote references (`--all` when `remote` is `None`, optionally `--prune`).
@@ -279,7 +286,7 @@ impl GitRepo {
     pub fn rebase(&self, upstream: &str) -> DcResult<MergeBranchResult> {
         let trimmed = upstream.trim();
         validate_ref_arg(trimmed)?;
-        self.run_conflict_aware_op(&["rebase", trimmed])
+        self.retry_on_index_lock(|| self.run_conflict_aware_op(&["rebase", trimmed]))
     }
 
     /// Applies commit `commit` onto HEAD (`git cherry-pick`), reporting conflicts cleanly.

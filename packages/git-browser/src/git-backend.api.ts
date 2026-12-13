@@ -359,6 +359,8 @@ export interface GitPushPreview {
   /** Checked out local branch; null for a detached or unborn HEAD. */
   readonly branch?: string | null;
   readonly detached: boolean;
+  /** HEAD points at a commit; false in a repository without commits (nothing to push). */
+  readonly hasCommits: boolean;
   /** Remote the push goes to; null when the repository has no remote. */
   readonly remote?: string | null;
   /** Branch on the remote the push updates. */
