@@ -170,6 +170,8 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
           <div
             #leftPane
             class="dc-fc-pane"
+            role="region"
+            tabindex="0"
             aria-label="Left diff pane"
             (scroll)="onPaneScroll('left', $event)"
           >
@@ -299,7 +301,12 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
           </div>
 
           <!-- Center SVG Bezier Connector Gutter & One-Click Hunk Apply (Windowed) -->
-          <div #gutterPane class="dc-fc-center-gutter" aria-label="Diff hunk connectors">
+          <div
+            #gutterPane
+            class="dc-fc-center-gutter"
+            role="group"
+            aria-label="Diff hunk connectors"
+          >
             <div class="dc-fc-gutter-canvas" [style.height.px]="fc.totalContentHeightPx()">
               <svg
                 class="dc-fc-bezier-svg"
@@ -362,6 +369,8 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
           <div
             #rightPane
             class="dc-fc-pane"
+            role="region"
+            tabindex="0"
             aria-label="Right diff pane"
             (scroll)="onPaneScroll('right', $event)"
           >

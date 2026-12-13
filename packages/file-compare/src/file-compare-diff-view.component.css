@@ -284,6 +284,33 @@
   color: inherit;
 }
 
+/*
+ * Syntax colours on changed rows (Prompt 036, WCAG AA): the tinted diff backgrounds lower the
+ * contrast of the syntax palette just below 4.5:1, so tokens move a quarter towards the editor
+ * text colour (darker on light themes, lighter on dark themes).
+ */
+.dc-fc-row:is(.kind-added, .kind-removed, .kind-modified) .fc-syn-keyword {
+  color: color-mix(in srgb, var(--syn-keyword) 72%, var(--ed-text));
+}
+.dc-fc-row:is(.kind-added, .kind-removed, .kind-modified) .fc-syn-string {
+  color: color-mix(in srgb, var(--syn-string) 72%, var(--ed-text));
+}
+.dc-fc-row:is(.kind-added, .kind-removed, .kind-modified) .fc-syn-comment {
+  color: color-mix(in srgb, var(--syn-comment) 72%, var(--ed-text));
+}
+.dc-fc-row:is(.kind-added, .kind-removed, .kind-modified) .fc-syn-number {
+  color: color-mix(in srgb, var(--syn-number) 72%, var(--ed-text));
+}
+.dc-fc-row:is(.kind-added, .kind-removed, .kind-modified) .fc-syn-type {
+  color: color-mix(in srgb, var(--syn-type) 72%, var(--ed-text));
+}
+
+/* Scrollable panes are keyboard-focusable regions (axe scrollable-region-focusable). */
+.dc-fc-pane:focus-visible {
+  outline: 2px solid var(--dc-accent);
+  outline-offset: -2px;
+}
+
 .dc-fc-readonly-line {
   display: block;
   width: 100%;
