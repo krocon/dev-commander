@@ -1,5 +1,5 @@
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 pub const MENU_ACTION_EVENT: &str = "dc://menu-action";
 
@@ -649,7 +649,27 @@ pub fn build_native_menu_for_locale<R: Runtime>(
     root.build()
 }
 
+/// Native menu actions that must run in exactly one window: `Compare with Clipboard` reads the
+/// system clipboard, so a detached editor window and the main window must not both run it.
+const FOCUSED_WINDOW_ONLY_ACTIONS: [&str; 1] = ["editor.compareWithClipboard"];
+
+/// Window that receives a focused-window-only action: the focused webview window, otherwise the
+/// main window (a menu click on macOS can arrive while no window reports focus).
+fn focused_window_label(focused: Option<String>) -> String {
+    focused.unwrap_or_else(|| crate::webview_windows::MAIN_WINDOW_LABEL.to_string())
+}
+
 pub fn emit_menu_action<R: Runtime>(app: &AppHandle<R>, action_id: &str) {
+    if FOCUSED_WINDOW_ONLY_ACTIONS.contains(&action_id) {
+        let focused = app
+            .webview_windows()
+            .into_iter()
+            .find(|(_, window)| window.is_focused().unwrap_or(false))
+            .map(|(label, _)| label);
+        let _ = app.emit_to(focused_window_label(focused), MENU_ACTION_EVENT, action_id);
+        return;
+    }
+    // The other entries keep their existing behaviour (sent to every window).
     let _ = app.emit(MENU_ACTION_EVENT, action_id);
 }
 
@@ -802,5 +822,19 @@ mod tests {
             "Mit Zwischenablage vergleichen"
         );
         assert_eq!(entry.accelerator, None);
+    }
+
+    /// Prompt 036 (Abnahme Runde 2): the clipboard compare goes to one window only.
+    #[test]
+    fn clipboard_compare_menu_action_targets_one_window() {
+        assert!(FOCUSED_WINDOW_ONLY_ACTIONS.contains(&"editor.compareWithClipboard"));
+        assert_eq!(
+            focused_window_label(Some("editor-tab-7".into())),
+            "editor-tab-7"
+        );
+        assert_eq!(
+            focused_window_label(None),
+            crate::webview_windows::MAIN_WINDOW_LABEL
+        );
     }
 }

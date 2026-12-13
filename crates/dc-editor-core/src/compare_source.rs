@@ -1,8 +1,8 @@
 //! Inputs of `Compare with Clipboard` (Prompt 036): an atomic snapshot of the editor side and the
 //! classification of clipboard text, both bounded before any text crosses IPC.
 //!
-//! Editor side: the selection(s) of a view (joined like Cmd/Ctrl+C copies them, block selection
-//! included), otherwise the whole document, taken under the buffer lock together with range,
+//! Editor side: exactly what Cmd/Ctrl+C copies from the selection(s) of a view (every caret's
+//! segment joined with line breaks, block selection included), otherwise the whole document, taken under the buffer lock together with range,
 //! line ending and revision.
 //! The rope is LF-normalized; the snapshot re-applies the document's own line ending so the
 //! compared text is the text as it is stored on disk.
@@ -14,6 +14,8 @@
 use std::collections::BTreeMap;
 
 use crate::document::{Document, EditorPosition, LineEnding};
+#[cfg(test)]
+use crate::session::Caret;
 use crate::session::{EditorSession, EditorSessionStore};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
@@ -70,7 +72,7 @@ impl CompareSide {
 pub struct CompareSource {
     /// Selected text (or whole document) with the document's line ending.
     pub text: String,
-    /// `true` when no (primary) selection existed and the whole document was taken.
+    /// `true` when no caret had a selection and the whole document was taken.
     pub whole_document: bool,
     /// Start of the compared range (1-based, columns in Unicode scalar values).
     pub start: EditorPosition,
@@ -240,29 +242,26 @@ fn range_metrics(document: &Document, start: usize, end: usize) -> RangeMetrics 
 }
 
 impl EditorSession {
-    /// Char ranges the editor side consists of (Prompt 036, Abnahme Runde 1):
-    ///
-    /// - block (column) selection: every block row, exactly as Cmd/Ctrl+C copies it (short rows
-    ///   give empty segments);
-    /// - otherwise every non-empty selection in document order (one selection: exactly that one;
-    ///   carets without a selection do not count, so an extra caret never discards a selection);
-    /// - no selection at all: `None` (the whole document is compared).
+    /// Char ranges the editor side consists of: exactly what Cmd/Ctrl+C copies
+    /// (`copy_selection_or_lines`) - as soon as one caret has a selection, every caret
+    /// contributes its (possibly empty) segment in document order, block rows included; `None`
+    /// without any selection (then the whole document is compared, where Cmd/Ctrl+C would copy
+    /// whole lines). Prompt 036, Abnahme Runde 2.
     fn compare_segments(&self) -> Option<Vec<(usize, usize)>> {
         let document = &self.document;
-        let ranges = self.carets.iter().map(|caret| caret.char_range(document));
-        if self.block_selection.is_some() {
-            let all: Vec<_> = ranges.collect();
-            return all.iter().any(|(s, e)| s < e).then_some(all);
-        }
-        let selected: Vec<_> = ranges.filter(|(s, e)| s < e).collect();
-        (!selected.is_empty()).then_some(selected)
+        let ranges: Vec<_> = self
+            .carets
+            .iter()
+            .map(|caret| caret.char_range(document))
+            .collect();
+        ranges.iter().any(|(s, e)| s < e).then_some(ranges)
     }
 
     /// Snapshot of the editor side of `Compare with Clipboard` for the current view (call it
     /// inside [`EditorSession::with_view`] for the secondary pane).
     ///
-    /// Segments (see `compare_segments`) are joined with line breaks like Cmd/Ctrl+C joins
-    /// them; without any selection the whole document is taken. Limits are checked on rope
+    /// Segments (see `compare_segments`) are joined with line breaks exactly like Cmd/Ctrl+C
+    /// joins them; without any selection the whole document is taken. Limits are checked on rope
     /// metrics before the text is materialized.
     pub fn compare_source(&self) -> DcResult<CompareSource> {
         let document = &self.document;
@@ -308,12 +307,17 @@ impl EditorSession {
         let first = segments.first().map_or(0, |(start, _)| *start);
         let last = segments.last().map_or(0, |(_, end)| *end);
         let start_pos = document.char_to_pos(first);
-        let line_numbers_exact = segments.len() == 1
-            || segments.windows(2).all(|pair| {
-                let (_, prev_end) = pair[0];
-                let (next_start, _) = pair[1];
-                document.char_to_pos(next_start).line == document.char_to_pos(prev_end).line + 1
-            });
+        // The joined text numbers lines consecutively; that matches the document only when each
+        // segment starts on the line after the previous one ended and the previous one does not
+        // end with its own line break (the separator would then add a blank line).
+        let line_numbers_exact = segments.windows(2).all(|pair| {
+            let (prev_start, prev_end) = pair[0];
+            let (next_start, _) = pair[1];
+            let prev_ends_with_break = prev_end > prev_start
+                && range_metrics(document, prev_start, prev_end).ends_with_newline;
+            !prev_ends_with_break
+                && document.char_to_pos(next_start).line == document.char_to_pos(prev_end).line + 1
+        });
         let eol = if breaks == 0 {
             CompareEol::None
         } else {
@@ -427,23 +431,73 @@ mod tests {
     }
 
     #[test]
-    fn an_extra_caret_never_discards_a_selection() {
-        // Abnahme Runde 1: selection in line 5, then a caret added in line 1 (sorted first).
+    fn a_caret_without_selection_contributes_like_copy() {
+        // Abnahme Runde 2: selection in line 5 plus a caret in line 2 - Cmd+C copies "\nline".
         let mut s = EditorSession::from_text("l1\nl2\nl3\nl4\nline five\nl6\n");
         s.set_selection(pos(5, 1), pos(5, 5));
-        s.add_caret(pos(1, 1));
-        assert_eq!(s.carets().len(), 2);
+        s.add_caret(pos(2, 1));
+        let (copied, whole_line) = s.copy_selection_or_lines();
+        assert!(!whole_line);
         let src = s.compare_source().expect("snapshot");
-        assert!(!src.whole_document);
-        assert_eq!(src.text, "line");
-        assert_eq!(src.start_line, 5);
-        assert!(src.line_numbers_exact);
+        assert!(!src.whole_document, "a selection is never discarded");
+        assert_eq!(src.text, copied.join("\n"));
+        assert_eq!(src.text, "\nline");
+        assert_eq!(src.start_line, 2);
+        assert!(!src.line_numbers_exact, "lines 2 and 5 are not adjacent");
 
         // Only collapsed carets: the whole document.
         let mut s = EditorSession::from_text("aaa\nbbb\n");
         s.set_selection(pos(1, 2), pos(1, 2));
         s.add_caret(pos(2, 2));
         assert!(s.compare_source().expect("snapshot").whole_document);
+    }
+
+    #[test]
+    fn selection_ending_with_a_line_break_is_not_numbered_as_exact() {
+        // Abnahme Runde 2: "ab\ncd\n" twice, separated by "XX"; the separator would show a
+        // blank line where the document has "XX".
+        let mut s = EditorSession::from_text("ab\ncd\nXX\nab\ncd\n");
+        s.set_selection(pos(1, 1), pos(3, 1));
+        s.carets.push(Caret {
+            anchor: pos(4, 1),
+            head: pos(6, 1),
+            virtual_col: None,
+        });
+        s.normalize_carets();
+        let src = s.compare_source().expect("snapshot");
+        assert_eq!(src.text, "ab\ncd\n\nab\ncd\n");
+        assert!(!src.line_numbers_exact);
+        // Adjacent segments without a trailing break stay exact (block rows).
+        let mut s = EditorSession::from_text("xab\nxcd\n");
+        s.set_block_selection(pos(1, 2), pos(2, 4));
+        assert!(s.compare_source().expect("snapshot").line_numbers_exact);
+    }
+
+    #[test]
+    fn editorconfig_on_open_keeps_the_mixed_flag_user_choice_and_save_clear_it() {
+        let mut s = EditorSession::from_text("one\r\ntwo\nthree\r\n");
+        let props = dc_core::EditorConfigProps {
+            end_of_line: Some("lf".into()),
+            ..Default::default()
+        };
+        s.apply_editorconfig(&props);
+        let src = s.compare_source().expect("snapshot");
+        assert_eq!(src.eol, CompareEol::Lf);
+        assert!(
+            src.mixed_eol_on_load,
+            "EditorConfig applied on open keeps the open state"
+        );
+        s.set_line_ending(LineEnding::Crlf);
+        assert!(!s.compare_source().expect("snapshot").mixed_eol_on_load);
+
+        let dir = std::env::temp_dir().join(format!("dc-036-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("mixed.txt");
+        let mut doc = Document::from_text("a\r\nb\n");
+        assert!(doc.had_mixed_line_endings());
+        doc.atomic_save(Some(&path)).expect("save");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!doc.had_mixed_line_endings(), "the saved file is uniform");
     }
 
     #[test]

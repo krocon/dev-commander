@@ -914,6 +914,8 @@ impl Document {
 
         self.path = Some(save_path);
         self.saved_state_id = self.state_id;
+        // The file on disk now uses one line ending throughout.
+        self.mixed_line_endings = false;
         self.undo.break_group();
         Ok(())
     }
@@ -922,6 +924,8 @@ impl Document {
     /// `expected_revision` (used after an unlocked snapshot save so concurrent edits remain dirty).
     pub fn mark_saved_at_revision(&mut self, saved_path: PathBuf, expected_revision: u64) -> bool {
         self.path = Some(saved_path);
+        // The snapshot was written with one line ending throughout.
+        self.mixed_line_endings = false;
         if self.revision == expected_revision {
             self.saved_state_id = self.state_id;
             self.undo.break_group();
@@ -961,14 +965,19 @@ impl Document {
         self.line_ending
     }
 
-    /// `true` when the loaded text mixed line endings (normalized to [`Self::line_ending`]);
-    /// cleared once the user picks a line ending explicitly.
+    /// `true` when the loaded text mixed line endings (normalized to [`Self::line_ending`]).
+    /// Describes the file as opened: an EditorConfig `end_of_line` applied on open keeps it;
+    /// only an explicit user choice ([`Self::clear_mixed_line_endings`]) or saving clears it.
     pub fn had_mixed_line_endings(&self) -> bool {
         self.mixed_line_endings
     }
 
-    pub fn set_line_ending(&mut self, line_ending: LineEnding) {
+    /// The user chose a line ending for the whole file (status bar / File Properties).
+    pub fn clear_mixed_line_endings(&mut self) {
         self.mixed_line_endings = false;
+    }
+
+    pub fn set_line_ending(&mut self, line_ending: LineEnding) {
         if self.line_ending != line_ending {
             self.line_ending = line_ending;
             self.state_id = self.mint_state_id();

@@ -7,8 +7,9 @@ use dc_editor_core::CompareSource;
 use std::sync::Arc;
 use tauri::State;
 
-/// Primary selection (or whole document) of `buffer_id` in `view_id` with range, line ending and
-/// revision; fails with `errors.compare.tooLarge` / `errors.compare.tooManyLines` above the limits.
+/// Selection text of `buffer_id` in `view_id` exactly as Cmd/Ctrl+C copies it (or the whole
+/// document without a selection) with range, line ending and revision; fails with
+/// `errors.compare.tooLarge` / `errors.compare.tooManyLines` above the limits.
 #[tauri::command]
 pub async fn editor_compare_source(
     state: State<'_, StandaloneBridgeState>,

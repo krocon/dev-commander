@@ -730,7 +730,10 @@ impl EditorSession {
         self.document.line_ending()
     }
 
+    /// Explicit user choice of the line ending (IPC `editor_set_line_ending`); unlike the
+    /// EditorConfig application on open it also ends the "mixed on load" state.
     pub fn set_line_ending(&mut self, line_ending: LineEnding) {
+        self.document.clear_mixed_line_endings();
         self.document.set_line_ending(line_ending);
     }
 
