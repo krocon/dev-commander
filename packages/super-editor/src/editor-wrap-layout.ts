@@ -348,3 +348,96 @@ export function computePositionPixelOffset(
     topPx: 0,
   };
 }
+
+/** Height of the inline CodeLens row rendered above a line (`.se-codelens-row`). */
+export const CODE_LENS_ROW_PX = 18;
+
+/** Height reserved for an inline Hunk Peek rendered below its anchor line. */
+export const INLINE_HUNK_PEEK_PX = 86;
+
+/** Height reserved for an inline Peek zone rendered below its anchor line. */
+export const INLINE_PEEK_ZONE_PX = 196;
+
+/** Vertical padding of `.se-viewport` (4px top + 4px bottom). */
+export const VIEWPORT_VERTICAL_PADDING_PX = 8;
+
+/** The full pixel height a rendered line occupies (wrap rows plus inline rows such as CodeLens). */
+export interface RenderedLineHeight {
+  readonly lineNumber: number;
+  readonly heightPx: number;
+}
+
+/**
+ * Looks up line heights: lines inside the rendered range use their measured height (a line missing
+ * there is hidden by a fold and takes no space); lines outside it count as one text row.
+ */
+function lineHeightLookup(
+  lineHeightPx: number,
+  rendered: readonly RenderedLineHeight[],
+): (lineNumber: number) => number {
+  const known = new Map<number, number>();
+  let lo = Number.POSITIVE_INFINITY;
+  let hi = Number.NEGATIVE_INFINITY;
+  for (const r of rendered) {
+    known.set(r.lineNumber, r.heightPx);
+    lo = Math.min(lo, r.lineNumber);
+    hi = Math.max(hi, r.lineNumber);
+  }
+  return (lineNumber) =>
+    lineNumber >= lo && lineNumber <= hi ? (known.get(lineNumber) ?? 0) : lineHeightPx;
+}
+
+/**
+ * Returns the first line to scroll to so that `bottomLine` is the last fully visible line of a
+ * viewport with `viewportContentPx` of usable height. With `bottomLine` = the document's last line
+ * this is the scroll limit. `rendered` (the lines of the current frame) refines the estimate with
+ * wrap rows, CodeLens rows, inline peeks and folds; other lines count as one row each. `bottomLine`
+ * itself is always included, even when it does not fit.
+ */
+export function computeFirstLineForBottom(
+  bottomLine: number,
+  viewportContentPx: number,
+  lineHeightPx: number,
+  rendered: readonly RenderedLineHeight[] = [],
+): number {
+  const lh = Math.max(1, lineHeightPx);
+  const heightOf = lineHeightLookup(lh, rendered);
+  const bottom = Math.max(1, Math.trunc(bottomLine));
+  let used = 0;
+  let first = bottom;
+  for (let line = bottom; line >= 1; line -= 1) {
+    const h = heightOf(line);
+    if (h <= 0) continue;
+    if (used > 0 && used + h > viewportContentPx) break;
+    used += h;
+    first = line;
+  }
+  return first;
+}
+
+/**
+ * Returns the last line that is fully visible when the viewport starts at `firstLine`; heights
+ * as for `computeFirstLineForBottom`. `firstLine` itself always counts as visible.
+ */
+export function computeLastFullyVisibleLine(
+  firstLine: number,
+  totalLines: number,
+  viewportContentPx: number,
+  lineHeightPx: number,
+  rendered: readonly RenderedLineHeight[] = [],
+): number {
+  const lh = Math.max(1, lineHeightPx);
+  const heightOf = lineHeightLookup(lh, rendered);
+  const start = Math.max(1, Math.trunc(firstLine));
+  const total = Math.max(start, Math.trunc(totalLines));
+  let used = 0;
+  let last = start;
+  for (let line = start; line <= total; line += 1) {
+    const h = heightOf(line);
+    if (h <= 0) continue;
+    if (used > 0 && used + h > viewportContentPx) break;
+    used += h;
+    last = line;
+  }
+  return last;
+}

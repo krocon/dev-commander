@@ -36,11 +36,18 @@ export class EditorViewportSyncService {
       if (pane === 'secondary') this.se.secondaryFirstLine.set(lineNumber);
       else this.se.primaryFirstLine.set(lineNumber);
       changed = true;
-    } else if (lineNumber >= first + visible) {
-      const targetFirst = Math.max(1, lineNumber - visible + 2);
-      if (pane === 'secondary') this.se.secondaryFirstLine.set(targetFirst);
-      else this.se.primaryFirstLine.set(targetFirst);
-      changed = true;
+    } else if (pane === 'secondary') {
+      if (lineNumber >= first + visible) {
+        this.se.secondaryFirstLine.set(Math.max(1, lineNumber - visible + 2));
+        changed = true;
+      }
+    } else if (lineNumber > this.se.render.primaryLastFullyVisibleLine()) {
+      // Count what actually fits (CodeLens rows etc.), not the fetched overscan rows.
+      const targetFirst = this.se.render.primaryFirstLineForBottom(lineNumber);
+      if (targetFirst !== first) {
+        this.se.primaryFirstLine.set(targetFirst);
+        changed = true;
+      }
     }
 
     // Horizontal ensureCaretVisible when word wrap is off

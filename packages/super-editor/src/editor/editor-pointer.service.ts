@@ -493,11 +493,7 @@ export class EditorPointerService {
         return;
       }
       if (stepY !== 0) {
-        const frame = this.frameForPane(pane);
-        const maxFirst = Math.max(
-          1,
-          (frame?.totalLines ?? 1) - this.se.render.effectiveVisibleRows() + 1,
-        );
+        const maxFirst = this.maxFirstLineForPane(pane);
         const curLine =
           pane === 'secondary' ? this.se.secondaryFirstLine() : this.se.primaryFirstLine();
         const nextLine = Math.max(1, Math.min(maxFirst, curLine + stepY));
@@ -647,13 +643,22 @@ export class EditorPointerService {
     }
   }
 
+  /**
+   * Highest first line a pane may scroll to. The primary pane counts the rows that actually fit
+   * (CodeLens rows, wrap rows and inline peeks included), so its last line can be shown in full.
+   */
+  maxFirstLineForPane(pane: EditorViewId): number {
+    if (pane !== 'secondary') return this.se.render.primaryMaxFirstLine();
+    const total = this.se.secondaryFrame()?.totalLines ?? 1;
+    return Math.max(1, total - this.se.render.effectiveVisibleRows() + 1);
+  }
+
   scrollFromVBar(event: PointerEvent, pane: EditorViewId): void {
     const el = event.currentTarget as HTMLElement;
     const rect = el.getBoundingClientRect();
     if (rect.height <= 0) return;
     const ratio = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
-    const total = this.frameForPane(pane)?.totalLines ?? 1;
-    const maxFirst = Math.max(1, total - this.se.render.effectiveVisibleRows() + 1);
+    const maxFirst = this.maxFirstLineForPane(pane);
     const target = Math.max(1, Math.min(maxFirst, Math.round(ratio * (maxFirst - 1)) + 1));
     if (pane === 'secondary') {
       if (target !== this.se.secondaryFirstLine()) {
@@ -757,8 +762,7 @@ export class EditorPointerService {
     if (lineStep === 0) return;
     const frame = pane === 'primary' ? this.se.primaryFrame() : this.se.secondaryFrame();
     if (!frame) return;
-    const total = frame.totalVisibleLines ?? frame.totalLines;
-    const maxFirst = Math.max(1, total - this.se.render.effectiveVisibleRows() + 1);
+    const maxFirst = this.maxFirstLineForPane(pane);
     const cur = pane === 'primary' ? this.se.primaryFirstLine() : this.se.secondaryFirstLine();
     const nextFirst = Math.max(1, Math.min(maxFirst, cur + lineStep));
     if (nextFirst === cur) return;

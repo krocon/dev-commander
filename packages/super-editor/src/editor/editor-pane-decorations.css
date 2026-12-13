@@ -1,4 +1,9 @@
 .se-codelens-row {
+  /* Fixed height: scroll limits and caret offsets reserve exactly CODE_LENS_ROW_PX (18px). */
+  box-sizing: border-box;
+  height: 18px;
+  line-height: 17px;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: 10px;

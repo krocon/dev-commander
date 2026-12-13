@@ -550,7 +550,7 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
             [language]="se.primaryFrame()?.language ?? 'plainText'"
             [totalLines]="se.primaryFrame()?.totalLines ?? 1"
             [firstLine]="se.primaryFirstLine()"
-            [visibleRows]="se.effectiveVisibleRows()"
+            [visibleRows]="se.render.primaryFitRows()"
             [stripes]="se.overviewStripes()"
             (scrollToLine)="se.scrollPrimaryToLine($event)"
           />
