@@ -368,6 +368,33 @@ test.describe('Real Desktop E2E: Compare with Clipboard (Prompt 036)', () => {
       expect(state.leftInfo).toContain('CRLF');
       await closeDialog(app);
 
+      // Native menu delivery: menu.rs sends `editor.compareWithClipboard` with `emit_to` to the
+      // focused window only. Addressed to another window it must not run here (absence check
+      // with a bounded wait); addressed to this window it runs.
+      const emitMenuActionTo = (label: string) =>
+        app!.evalAsync(
+          `
+            const I = window.__TAURI_INTERNALS__;
+            const target = args.label === '@self' ? I.metadata.currentWebview.label : args.label;
+            await I.invoke('plugin:event|emit_to', {
+              target: { kind: 'AnyLabel', label: target },
+              event: 'dc://menu-action',
+              payload: 'editor.compareWithClipboard',
+            });
+          `,
+          { label },
+        );
+      await emitMenuActionTo('editor-tab-not-this-window');
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      expect(
+        await app.evalAsync<boolean>(
+          `return !!document.querySelector('[data-testid="compare-clipboard-dialog"]');`,
+        ),
+      ).toBe(false);
+      await emitMenuActionTo('@self');
+      state = await waitForDialog(app, 'identical');
+      await closeDialog(app);
+
       // Above the limit: a toast with size and limit, no dialog.
       tool.write('x'.repeat(1024 * 1024 + 10));
       await clickEditorContextMenuEntry(app, 'Compare with Clipboard');

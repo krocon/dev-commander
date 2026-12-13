@@ -1,6 +1,10 @@
 import { rankDefaultRootFiles } from '@dev-commander/ide-workbench/tokens';
 import { ActionCatalogService, ContextMenuItem } from '@dev-commander/ui-kit';
-import { listenDesktopEvent, listenDragDropEvent } from '../../core/backend/ipc';
+import {
+  listenDesktopEvent,
+  listenDesktopEventForThisWindow,
+  listenDragDropEvent,
+} from '../../core/backend/ipc';
 import { Injectable } from '@angular/core';
 import { WorkbenchHost } from './workbench-host.token';
 import { isPathInsideProjectRoot, sameProjectRoot } from './workbench-helpers';
@@ -143,9 +147,15 @@ export class WorkbenchProjectService {
         this.wb.runtime.gitStatusRefreshTimer = null;
       }
     });
-    const unlistenMenu = await listenDesktopEvent<string>('dc://menu-action', (actionId) => {
-      void this.wb.actionCatalog.execute(actionId);
-    });
+    // Window-targeted: `Compare with Clipboard` is sent with `emit_to` to the focused window only
+    // (menu.rs); a listener targeting `Any` would receive it in every window. Broadcast menu
+    // actions still reach every window.
+    const unlistenMenu = await listenDesktopEventForThisWindow<string>(
+      'dc://menu-action',
+      (actionId) => {
+        void this.wb.actionCatalog.execute(actionId);
+      },
+    );
     if (!this.registerCleanup(() => unlistenMenu())) {
       return;
     }

@@ -80,6 +80,24 @@ export async function listenDesktopEvent<T>(
   return listen<T>(eventName, (event) => handler(event.payload));
 }
 
+/**
+ * Listens to `eventName` for this webview window only. Tauri delivers a broadcast (`emit`) to
+ * every listener, but an `emit_to(label)` only to listeners targeting that window, and always to
+ * listeners targeting `Any` (`match_any_or_filter` in tauri `event/listener.rs`). `listen()`
+ * defaults to `Any`, so a window-addressed event would reach every window; this listener does not.
+ */
+export async function listenDesktopEventForThisWindow<T>(
+  eventName: string,
+  handler: (payload: T) => void,
+): Promise<() => void> {
+  if (!isDesktopRuntime()) {
+    return () => undefined;
+  }
+  // Loaded on demand, like the webview module below: it pulls the Tauri window API in.
+  const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+  return getCurrentWebviewWindow().listen<T>(eventName, (event) => handler(event.payload));
+}
+
 export async function listenDragDropEvent(
   handler: (payload: DesktopDragDropPayload) => void,
 ): Promise<() => void> {
