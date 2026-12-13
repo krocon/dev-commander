@@ -129,31 +129,47 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Top-level names Git checked out in `dir` (from the clone's own index); empty before checkout.
+/// Top-level names of the tree being checked out in `dir`, from the clone's own `.git`: the
+/// names in `HEAD`'s tree (Git sets `HEAD` before the checkout starts) plus the index, if one was
+/// written. During the checkout Git only holds `index.lock`, so the tree is the reliable source;
+/// before `HEAD` exists nothing was checked out yet.
 fn checked_out_top_level_names(dir: &Path) -> Vec<String> {
     let git_dir = dir.join(".git");
-    if !git_dir.join("index").is_file() {
+    if !matches!(probe_path(&git_dir), PathProbe::Dir(_)) {
         return Vec::new();
     }
     let git_dir_arg = format!("--git-dir={}", git_dir.to_string_lossy());
-    let output = Command::new("git")
-        .arg(&git_dir_arg)
-        .args(build_hardened_git_args(&["ls-files", "-z"]))
-        .current_dir(dir)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    let Ok(output) = output else {
-        return Vec::new();
+    let run = |args: &[&str]| -> Vec<u8> {
+        Command::new("git")
+            .arg(&git_dir_arg)
+            .args(build_hardened_git_args(args))
+            .current_dir(dir)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| {
+                if o.status.success() {
+                    o.stdout
+                } else {
+                    Vec::new()
+                }
+            })
+            .unwrap_or_default()
     };
+    let mut listing = run(&["ls-tree", "--name-only", "-z", "HEAD"]);
+    if git_dir.join("index").is_file() {
+        listing.push(0);
+        listing.extend(run(&["ls-files", "-z"]));
+    }
     let mut names: Vec<String> = Vec::new();
-    for path in output.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+    for path in listing.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         let text = String::from_utf8_lossy(path);
         if let Some(first) = text.split('/').next()
             && !first.is_empty()
             && first != "."
             && first != ".."
+            && first != ".git"
             && !names.iter().any(|n| n == first)
         {
             names.push(first.to_string());
@@ -204,52 +220,71 @@ impl CloneCleanup {
             (PathProbe::Dir(now), Some(claimed)) if now == claimed => claimed,
             _ => return changed(),
         };
-        let parent = dest.parent()?;
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let private = parent.join(format!(".dc-clone-cleanup-{}-{nanos}", std::process::id()));
-        let mut renamed = false;
-        with_retries(|| {
-            std::fs::rename(dest, &private).map(|()| {
-                renamed = true;
-            })
+        // Preferred: move the folder to a private name next to it and check it again, so a swap
+        // between the check and the deletion cannot redirect it. When that is impossible (parent
+        // not writable, a scanner holding a handle on Windows) the cleanup works in place and
+        // checks the identity again before every single deletion.
+        let private = dest.parent().map(|parent| {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            parent.join(format!(".dc-clone-cleanup-{}-{nanos}", std::process::id()))
         });
-        if !renamed {
-            return Some(Leftover::new(dest.clone(), LeftoverReason::Failed));
-        }
-        if probe_path(&private) != PathProbe::Dir(id) {
-            // Swapped between the check and the rename: put it back, delete nothing.
-            let _ = std::fs::rename(&private, dest);
-            return changed();
-        }
-        for name in checked_out_top_level_names(&private) {
-            let entry = private.join(&name);
+        let work = match private {
+            Some(private) if std::fs::rename(dest, &private).is_ok() => {
+                if probe_path(&private) != PathProbe::Dir(id) {
+                    let _ = std::fs::rename(&private, dest);
+                    return changed();
+                }
+                private
+            }
+            _ => dest.clone(),
+        };
+        let in_place = &work == dest;
+        let still_ours = || probe_path(&work) == PathProbe::Dir(id);
+        let mut entries: Vec<PathBuf> = checked_out_top_level_names(&work)
+            .into_iter()
+            .map(|name| work.join(name))
+            .collect();
+        entries.push(work.join(".git"));
+        for entry in entries {
+            if !still_ours() {
+                return changed();
+            }
             with_retries(|| match remove_entry(&entry) {
                 Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
                 other => other,
             });
         }
-        let git_dir = private.join(".git");
-        with_retries(|| match remove_entry(&git_dir) {
-            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-            other => other,
-        });
-        let empty = std::fs::read_dir(&private).is_ok_and(|mut e| e.next().is_none());
+        let empty = std::fs::read_dir(&work).is_ok_and(|mut e| e.next().is_none());
         if empty && self.created_destination {
-            let _ = std::fs::remove_dir(&private);
-            return None;
+            if still_ours() {
+                let _ = std::fs::remove_dir(&work);
+            }
+            return if matches!(probe_path(&work), PathProbe::Missing) {
+                None
+            } else {
+                Some(Leftover::new(dest.clone(), LeftoverReason::Failed))
+            };
         }
-        let restored = matches!(probe_path(dest), PathProbe::Missing)
-            && std::fs::rename(&private, dest).is_ok();
-        let kept = if restored { dest.clone() } else { private };
+        let restored = in_place
+            || (matches!(probe_path(dest), PathProbe::Missing)
+                && std::fs::rename(&work, dest).is_ok());
+        let kept = if restored { dest.clone() } else { work };
         if empty {
             None
+        } else if work_has_clone_data(&kept) {
+            Some(Leftover::new(kept, LeftoverReason::Failed))
         } else {
             Some(Leftover::new(kept, LeftoverReason::Foreign))
         }
     }
+}
+
+/// `.git` survived the deletion (locked files): the folder still holds data of this clone.
+fn work_has_clone_data(dir: &Path) -> bool {
+    !matches!(probe_path(&dir.join(".git")), PathProbe::Missing)
 }
 
 impl Drop for CloneCleanup {
@@ -265,8 +300,12 @@ pub(crate) enum LeftoverReason {
     Changed,
     /// It holds files that did not come from this clone: kept with them.
     Foreign,
-    /// It could not be moved aside for the cleanup.
+    /// It could not be cleaned up completely.
     Failed,
+    /// Git failed and ran its own cleanup by path before ours; the destination had changed
+    /// (e.g. replaced by a link), so Git may have removed files wherever it pointed. Ours did not
+    /// touch it. Never reported as "left untouched".
+    ChangedAfterGitCleanup,
 }
 
 /// A folder the cleanup left behind instead of deleting it.
@@ -288,6 +327,10 @@ impl Leftover {
                 "was kept: it contains files that did not come from this clone"
             }
             LeftoverReason::Failed => "could not be cleaned up",
+            LeftoverReason::ChangedAfterGitCleanup => {
+                "changed during the clone; Git removed its own files there by name before stopping, \
+                 Dev Commander did not touch it further"
+            }
         };
         format!("{} {why}", self.path.display())
     }
@@ -301,6 +344,7 @@ fn with_leftover(mut err: DcError, leftover: Option<Leftover>) -> DcError {
             LeftoverReason::Changed => "changed",
             LeftoverReason::Foreign => "foreign",
             LeftoverReason::Failed => "failed",
+            LeftoverReason::ChangedAfterGitCleanup => "changedAfterGitCleanup",
         };
         err.params.insert(
             "leftover".to_string(),
@@ -605,7 +649,14 @@ impl GitRepo {
                 cleanup.run_parent_only();
                 None
             } else {
-                cleanup.run()
+                // Git already ran its own cleanup (by path) when it failed: a swapped destination
+                // is then not "untouched".
+                cleanup.run().map(|left| match left.reason {
+                    LeftoverReason::Changed => {
+                        Leftover::new(left.path, LeftoverReason::ChangedAfterGitCleanup)
+                    }
+                    _ => left,
+                })
             };
             let detail = if tail.is_empty() {
                 format!("git clone exited with {status}")

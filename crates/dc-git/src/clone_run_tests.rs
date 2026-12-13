@@ -554,3 +554,209 @@ fn two_clones_into_the_same_missing_parent_both_succeed() {
         assert!(parent.join("b").join(".git").exists());
     }
 }
+
+/// Clones fully, then puts the destination back into the state Git leaves mid-checkout: files
+/// on disk, `HEAD` set, no `index` yet (only `index.lock`).
+fn mid_checkout_state(root: &Path, bare: &Path, name: &str, pre_existing: bool) -> PathBuf {
+    let dest = root.join(name);
+    if pre_existing {
+        std::fs::create_dir_all(&dest).expect("empty dest");
+    }
+    run_clone(&options(&file_url(bare), &dest, None))
+        .0
+        .expect("clone");
+    std::fs::remove_file(dest.join(".git").join("index")).expect("drop index");
+    std::fs::write(dest.join(".git").join("index.lock"), b"").expect("lock");
+    dest
+}
+
+fn cleanup_for(dest: &Path, created: bool) -> crate::clone_run::CloneCleanup {
+    let crate::clone_run::PathProbe::Dir(id) = crate::clone_run::probe_path(dest) else {
+        panic!("dir");
+    };
+    crate::clone_run::CloneCleanup {
+        destination: dest.to_path_buf(),
+        created_destination: created,
+        identity: Some(id),
+        created_parent: None,
+        armed: true,
+    }
+}
+
+#[test]
+fn cleanup_mid_checkout_removes_the_checked_out_files_without_an_index() {
+    let tmp = TempDir::new().expect("tmp");
+    let root = canon(tmp.path());
+    let bare = bare_remote(&root, "remote", 3);
+
+    let fresh = mid_checkout_state(&root, &bare, "fresh", false);
+    assert!(fresh.join("file2.txt").exists());
+    assert!(cleanup_for(&fresh, true).run().is_none());
+    assert!(
+        !fresh.exists(),
+        "a folder this clone created is gone completely"
+    );
+
+    let empty_before = mid_checkout_state(&root, &bare, "empty-before", true);
+    assert!(cleanup_for(&empty_before, false).run().is_none());
+    assert!(empty_before.is_dir(), "a folder that existed stays");
+    assert_eq!(std::fs::read_dir(&empty_before).expect("read").count(), 0);
+
+    let shared = mid_checkout_state(&root, &bare, "shared", true);
+    std::fs::write(shared.join("foreign.txt"), "not from git").expect("foreign");
+    let left = cleanup_for(&shared, false)
+        .run()
+        .expect("foreign file reported");
+    assert_eq!(left.reason, crate::clone_run::LeftoverReason::Foreign);
+    let names: Vec<String> = std::fs::read_dir(&shared)
+        .expect("read")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["foreign.txt".to_string()]);
+}
+
+/// Bare repository with `count` small files in one commit, written with `git fast-import`.
+fn bare_remote_with_many_files(root: &Path, count: usize) -> PathBuf {
+    let bare = root.join("many.git");
+    std::fs::create_dir_all(&bare).expect("bare");
+    git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+    let mut stream = String::new();
+    for i in 0..count {
+        let body = format!("file {i}\n");
+        stream.push_str(&format!(
+            "blob\nmark :{}\ndata {}\n{body}\n",
+            i + 1,
+            body.len()
+        ));
+    }
+    stream.push_str(
+        "commit refs/heads/main\ncommitter E2E <e2e@example.com> 1700000000 +0000\ndata 5\nmany\n",
+    );
+    for i in 0..count {
+        stream.push_str(&format!("M 100644 :{} d{}/f{i}.txt\n", i + 1, i % 50));
+    }
+    stream.push('\n');
+    let mut child = Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(&bare)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("fast-import");
+    use std::io::Write as _;
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stream.as_bytes())
+        .expect("write");
+    assert!(child.wait().expect("wait").success());
+    bare
+}
+
+#[test]
+fn cancelling_in_the_middle_of_the_checkout_leaves_no_half_folder() {
+    let tmp = TempDir::new().expect("tmp");
+    let root = canon(tmp.path());
+    let bare = bare_remote_with_many_files(&root, 20_000);
+    let url = file_url(&bare);
+    for pre_existing in [false, true] {
+        let dest = root.join(format!("big-{pre_existing}"));
+        if pre_existing {
+            std::fs::create_dir_all(&dest).expect("empty dest");
+        }
+        let registry = CloneRegistry::new();
+        let registration = registry.register("mid-checkout").expect("register");
+        let opts = options(&url, &dest, None);
+        let (result, hit) = std::thread::scope(|scope| {
+            let worker =
+                scope.spawn(|| GitRepo::clone_with_options(&opts, registration.flag(), |_| {}));
+            // Cancel as soon as Git is checking out: `index.lock` exists and files are on disk.
+            let mut hit = false;
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !worker.is_finished() && Instant::now() < deadline {
+                let locked = dest.join(".git").join("index.lock").exists();
+                if locked && dest.join("d0").exists() {
+                    hit = true;
+                    registry.cancel("mid-checkout");
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            (worker.join().expect("join"), hit)
+        });
+        assert!(hit, "the cancel must land in the middle of the checkout");
+        let err = result.expect_err("cancelled");
+        assert_eq!(err.code, dc_core::DcErrorCode::Cancelled);
+        assert!(!err.params.contains_key("leftover"), "{err:?}");
+        if pre_existing {
+            assert!(dest.is_dir());
+            assert_eq!(std::fs::read_dir(&dest).expect("read").count(), 0);
+        } else {
+            assert!(!dest.exists(), "no half folder");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cleanup_works_in_place_when_the_parent_is_not_writable() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().expect("tmp");
+    let root = canon(tmp.path());
+    let parent = root.join("locked-parent");
+    std::fs::create_dir_all(&parent).expect("parent");
+    let dest = parent.join("repo");
+    std::fs::create_dir_all(&dest).expect("empty dest");
+    let (err, _, _) = cancel_while_running_after(&dest, || {
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    });
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).expect("restore");
+    assert_eq!(err.code, dc_core::DcErrorCode::Cancelled);
+    assert!(!err.params.contains_key("leftover"), "{err:?}");
+    assert!(dest.is_dir());
+    assert_eq!(std::fs::read_dir(&dest).expect("read").count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failure_after_a_swapped_destination_never_claims_it_was_left_untouched() {
+    use std::net::{Shutdown, TcpStream};
+    let tmp = TempDir::new().expect("tmp");
+    let root = canon(tmp.path());
+    let victim = root.join("victim");
+    std::fs::create_dir_all(&victim).expect("victim");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let held: Arc<Mutex<Vec<TcpStream>>> = Arc::new(Mutex::new(Vec::new()));
+    let held_in_thread = Arc::clone(&held);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            held_in_thread.lock().expect("lock").push(stream);
+        }
+    });
+    let dest = root.join("dest");
+    let moved = root.join("moved");
+    let opts = options(&format!("http://127.0.0.1:{port}/fail.git"), &dest, None);
+    let never = AtomicBool::new(false);
+    let err = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| GitRepo::clone_with_options(&opts, &never, |_| {}));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while held.lock().expect("lock").is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::rename(&dest, &moved).expect("move away");
+        std::os::unix::fs::symlink(&victim, &dest).expect("swap in symlink");
+        // The server drops the connection: Git fails (and runs its own cleanup by path).
+        for stream in held.lock().expect("lock").iter() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        worker.join().expect("join").expect_err("fails")
+    });
+    assert_ne!(err.code, dc_core::DcErrorCode::Cancelled);
+    assert_eq!(
+        err.params.get("leftoverReason").map(String::as_str),
+        Some("changedAfterGitCleanup"),
+        "{err:?}"
+    );
+    assert!(!err.message.contains("left untouched"), "{}", err.message);
+}
