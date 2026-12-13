@@ -369,6 +369,20 @@ const TRUST_MANAGEMENT_COMMANDS = new Set([
  */
 const CLONE_DESTINATION_COMMANDS = new Set(['git_clone_start']);
 
+/**
+ * System clipboard commands (`apps/ide/src-tauri/src/clipboard_commands.rs`). Deliberately NOT
+ * dangerous / not Workspace-Trust gated: the clipboard is not workspace content, nothing is
+ * executed and no file is touched, and copying a link must also work in Restricted Mode.
+ * Writing overwrites the user's clipboard and reading may expose secrets, so instead each
+ * command MUST call its size guard in Rust (value below) before the clipboard or the WebView
+ * sees the text, every `clipboard_*` command must be listed here, and no capability or
+ * permission set may grant the `clipboard-manager:*` plugin commands to a WebView (the plugin
+ * is only used from Rust). Prompt 036 adds `clipboard_read_text` here.
+ */
+const SYSTEM_CLIPBOARD_COMMANDS = new Map([
+  ['clipboard_write_text', /\bcheck_clipboard_write_text\s*\(/],
+]);
+
 function stripRustComments(src) {
   return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 }
@@ -768,6 +782,52 @@ function main() {
           `${def.file}: git_clone_authorize_parent must enforce native OS confirmation via confirm_clone_parent_natively`,
         );
       }
+    }
+  }
+
+  for (const [clipboardCmd, guard] of SYSTEM_CLIPBOARD_COMMANDS) {
+    const defs = defsByCommand.get(clipboardCmd) ?? [];
+    if (defs.length === 0) {
+      trustViolations.push(
+        `SYSTEM_CLIPBOARD_COMMANDS entry "${clipboardCmd}" has no matching #[tauri::command] definition`,
+      );
+    }
+    if (DANGEROUS_COMMANDS.has(clipboardCmd)) {
+      trustViolations.push(`${clipboardCmd}: listed both as dangerous and as clipboard command`);
+    }
+    for (const def of defs) {
+      if (!guard.test(def.body)) {
+        trustViolations.push(
+          `${def.file}: clipboard command "${def.name}" is missing its size guard (${guard.source})`,
+        );
+      }
+    }
+  }
+  for (const def of allCommandDefs) {
+    if (def.name.startsWith('clipboard_') && !SYSTEM_CLIPBOARD_COMMANDS.has(def.name)) {
+      trustViolations.push(
+        `${def.file}: clipboard command "${def.name}" is not classified in SYSTEM_CLIPBOARD_COMMANDS`,
+      );
+    }
+  }
+  const aclFiles = fs
+    .readdirSync(path.join(REPO_ROOT, 'apps'), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .flatMap((entry) =>
+      ['capabilities', 'permissions'].flatMap((sub) => {
+        const dir = path.join(REPO_ROOT, 'apps', entry.name, 'src-tauri', sub);
+        if (!fs.existsSync(dir)) return [];
+        return fs
+          .readdirSync(dir)
+          .filter((name) => name.endsWith('.json') || name.endsWith('.toml'))
+          .map((name) => path.join(dir, name));
+      }),
+    );
+  for (const file of aclFiles) {
+    if (fs.readFileSync(file, 'utf8').includes('clipboard-manager:')) {
+      trustViolations.push(
+        `${path.relative(REPO_ROOT, file).replace(/\\/g, '/')}: grants clipboard-manager plugin commands to a WebView; use the size-checked clipboard_* commands`,
+      );
     }
   }
 

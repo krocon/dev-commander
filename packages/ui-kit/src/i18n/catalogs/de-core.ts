@@ -112,4 +112,8 @@ export const DE_CORE_CATALOG: I18nCatalog = {
   'errors.code.Cancelled': 'Vorgang abgebrochen',
   'errors.code.Internal': 'Interner Fehler',
   'errors.unsupported': 'Nicht unterstützte Aktion',
+  'errors.clipboard.empty': 'Es gibt keinen Text zum Kopieren.',
+  'errors.clipboard.tooLarge':
+    'Der Text ist zu groß für die Zwischenablage ({size} Bytes, Grenze {limit} Bytes).',
+  'errors.clipboard.writeFailed': 'Die Zwischenablage konnte nicht beschrieben werden: {detail}',
 };

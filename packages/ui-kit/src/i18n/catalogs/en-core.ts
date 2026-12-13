@@ -110,4 +110,8 @@ export const EN_CORE_CATALOG: I18nCatalog = {
   'errors.code.Cancelled': 'Operation cancelled',
   'errors.code.Internal': 'Internal error',
   'errors.unsupported': 'Unsupported operation',
+  'errors.clipboard.empty': 'There is no text to copy.',
+  'errors.clipboard.tooLarge':
+    'The text is too large for the clipboard ({size} bytes, limit {limit} bytes).',
+  'errors.clipboard.writeFailed': 'The system clipboard could not be written: {detail}',
 };

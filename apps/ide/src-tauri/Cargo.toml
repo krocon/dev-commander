@@ -57,6 +57,7 @@ serde.workspace = true
 serde_json.workspace = true
 ts-rs.workspace = true
 tauri.workspace = true
+tauri-plugin-clipboard-manager.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-updater.workspace = true
 tokio.workspace = true

@@ -348,6 +348,7 @@ permissions = [
   "allow-git-push-preview",
   "allow-git-repo-context-summary",
   "allow-git-build-remote-web-url",
+  "allow-clipboard-write-text",
   "allow-git-stash-show-patch",
   "allow-git-abort-operation",
   "allow-git-apply-patch",

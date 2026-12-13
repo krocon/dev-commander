@@ -8,6 +8,7 @@ mod acp_commands;
 mod ai_agent_tool_host;
 mod ai_commands;
 mod backend_connection;
+mod clipboard_commands;
 mod collab_bridge;
 mod collab_commands;
 mod collab_hooks;
@@ -83,6 +84,7 @@ pub fn run() {
     release_commands::install_crash_panic_hook();
 
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::BackendState::default())
@@ -485,6 +487,7 @@ pub fn run() {
             git_sync_commands::git_push_preview,
             git_sync_commands::git_repo_context_summary,
             git_sync_commands::git_build_remote_web_url,
+            clipboard_commands::clipboard_write_text,
             git_sync_commands::git_stash_show_patch,
             git_sync_commands::git_abort_operation,
             git_commands::git_apply_patch,

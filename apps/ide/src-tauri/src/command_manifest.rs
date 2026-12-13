@@ -346,6 +346,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "git_push_preview",
     "git_repo_context_summary",
     "git_build_remote_web_url",
+    "clipboard_write_text",
     "git_stash_show_patch",
     "git_abort_operation",
     "git_apply_patch",

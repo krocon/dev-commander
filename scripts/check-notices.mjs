@@ -39,6 +39,8 @@ const requiredAttributions = [
   'zip',
   'agent-client-protocol',
   'tauri-plugin-updater',
+  'tauri-plugin-clipboard-manager',
+  'arboard',
   'minisign-verify',
 ];
 
