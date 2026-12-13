@@ -348,3 +348,5 @@ Danach jeweils zurueckgesetzt; `pnpm ipc:check` PASSED (0 dead, 0 missing).
 
 - `git-context-menu.spec.ts:283` (Ubuntu, einmal fehlgeschlagen, im Retry grün): Rollback nach Unstash; die Datei war nach 15 s noch nicht zurückgesetzt. Ein eindeutiger, kleiner Timing-Wettlauf ist im Code nicht erkennbar (die Spec wartet auf den aktivierten Bestätigungsknopf); nicht geändert, Nebenbefund.
 - Windows-Identität nur über die Erstellzeit; die Versteckt-Regel deckt `~/Library` und `AppData` nicht ab (die Home-Warnung fängt die Freigabe von `~` ab, nicht aber Unterordner).
+- `crates/dc-git/src/clone.rs` überschritt mit den Änderungen das 1.000-Zeilen-Gate. Zielordner-Logik (Auflösung, Guard-Entscheidung, Freigabe, Warnungen, Default, Validierung) liegt jetzt in `clone_target.rs` und wird aus `clone.rs` re-exportiert.
+- Initial-Bundle nach Runde 2: `1.449.200` Bytes (`main` `1.357.387` + `styles` `91.813`), 0 Budget-Warnungen.
