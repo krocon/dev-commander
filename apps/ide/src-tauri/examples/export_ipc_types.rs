@@ -125,6 +125,7 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_git::PushPreview>();
     c.register::<dc_git::GitRepoContextSummary>();
     c.register::<dc_git::RemoteWebLink>();
+    c.register::<dc_git::GitOperationKind>();
     c.register::<dc_git::CommitGraphRow>();
     c.register::<dc_git::BranchRef>();
     c.register::<dc_git::WorktreeInfo>();

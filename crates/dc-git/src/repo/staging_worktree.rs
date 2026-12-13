@@ -40,7 +40,7 @@ impl GitRepo {
     pub fn stash_apply(&self, index: usize) -> DcResult<()> {
         let spec = format!("stash@{{{index}}}");
         // Combined output: Git reports conflicts (`CONFLICT ...`) on stdout.
-        self.retry_on_index_lock(|| self.run_git_combined(&["stash", "apply", &spec]))?;
+        self.run_git_combined(&["stash", "apply", &spec])?;
         Ok(())
     }
 
@@ -387,8 +387,23 @@ impl GitRepo {
         }
         // `git stash push` without changes prints "No local changes to save" and exits 0:
         // whether a stash entry was created is read from `refs/stash` before and after.
+        // Never repeated: `git stash push` writes `refs/stash` first and resets the working tree
+        // afterwards, so a repeat after a late failure would create a second entry (E23).
         let before = self.stash_top()?;
-        self.retry_on_index_lock(|| self.run_git(&args))?;
+        if let Err(err) = self.run_git(&args) {
+            if self.stash_top()? != before {
+                return Err(DcError::with_path(
+                    DcErrorCode::Internal,
+                    format!(
+                        "The changes were saved as stash@{{0}}, but Git could not reset the working \
+                         tree afterwards, so they are still there as well: {}",
+                        err.message
+                    ),
+                    &self.root,
+                ));
+            }
+            return Err(err);
+        }
         if self.stash_top()? == before {
             return Err(DcError::with_path(
                 DcErrorCode::InvalidInput,
@@ -466,7 +481,7 @@ impl GitRepo {
     /// Pops stash entry `stash@{index}` back into the working tree.
     pub fn stash_pop(&self, index: usize) -> DcResult<()> {
         let spec = format!("stash@{{{index}}}");
-        self.retry_on_index_lock(|| self.run_git_combined(&["stash", "pop", &spec]))?;
+        self.run_git_combined(&["stash", "pop", &spec])?;
         Ok(())
     }
 

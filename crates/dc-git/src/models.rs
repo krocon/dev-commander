@@ -349,6 +349,21 @@ pub struct GitRepoContextSummary {
     #[ts(optional = nullable)]
     pub hosting_provider: Option<crate::pr::PullRequestProvider>,
     pub has_local_changes: bool,
+    /// A merge, rebase, cherry-pick, revert or bisect that stopped and waits for the user.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub operation_in_progress: Option<GitOperationKind>,
+}
+
+/// An unfinished multi-step Git operation (see [`crate::GitRepo::operation_in_progress`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum GitOperationKind {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+    Bisect,
 }
 
 /// Browser link into GitHub or GitLab, see [`crate::GitRepo::build_remote_web_url`].

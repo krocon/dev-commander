@@ -105,7 +105,7 @@ pub async fn git_pull(
             serde_json::json!({
                 "remote": remote,
                 "branch": branch,
-                "rebase": rebase.unwrap_or(false),
+                "rebase": rebase,
             }),
         )
         .await;
@@ -113,11 +113,7 @@ pub async fn git_pull(
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
         require_trusted_workspace(&root)?;
-        GitRepo::new(root).pull(
-            remote.as_deref(),
-            branch.as_deref(),
-            rebase.unwrap_or(false),
-        )
+        GitRepo::new(root).pull_choice(remote.as_deref(), branch.as_deref(), rebase)
     })
     .await
     .map_err(join_err)?

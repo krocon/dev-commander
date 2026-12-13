@@ -25,10 +25,10 @@ pub use gist::{
 pub use graph::{GRAPH_COLOR_PALETTE_SIZE, assign_commit_lanes, build_commit_graph_rows};
 pub use models::{
     BlameLine, BranchKind, BranchRef, BranchTreeNode, ChangedFileEntry, CommitDetail, CommitEntry,
-    CommitFilter, CommitGraphRow, FileAtRevisionResult, FileStatusKind, GitRepoContextSummary,
-    GitStatusSummary, GraphEdge, GutterDiffHunk, GutterDiffHunkKind, MergeBranchResult,
-    PrMergeStrategy, PushPreview, RemoteInfo, RemoteWebLink, ResetMode, RollbackResult, StashEntry,
-    WorkingTreeFile, WorktreeInfo,
+    CommitFilter, CommitGraphRow, FileAtRevisionResult, FileStatusKind, GitOperationKind,
+    GitRepoContextSummary, GitStatusSummary, GraphEdge, GutterDiffHunk, GutterDiffHunkKind,
+    MergeBranchResult, PrMergeStrategy, PushPreview, RemoteInfo, RemoteWebLink, ResetMode,
+    RollbackResult, StashEntry, WorkingTreeFile, WorktreeInfo,
 };
 pub use pr::{
     CiCheckStatus, CreatePullRequestRequest, CreatePullRequestResult, PullRequestComment,

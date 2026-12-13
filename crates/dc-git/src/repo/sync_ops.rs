@@ -4,7 +4,7 @@ use super::*;
 use crate::hosting_links::{
     WebLinkTarget, build_web_url, parse_remote_url, provider_for_host, repository_web_url,
 };
-use crate::models::{GitRepoContextSummary, PushPreview, RemoteWebLink};
+use crate::models::{GitOperationKind, GitRepoContextSummary, PushPreview, RemoteWebLink};
 
 /// Upstream of the checked out branch as configured in `branch.<name>.remote` / `.merge`.
 struct Upstream {
@@ -224,7 +224,46 @@ impl GitRepo {
             remote_count: remotes.len(),
             hosting_provider,
             has_local_changes: status.lines().any(|l| !l.trim().is_empty()),
+            operation_in_progress: self.operation_in_progress()?,
         })
+    }
+
+    /// The multi-step operation Git stopped in, read from the marker files in the Git
+    /// directory. Also covers stops without conflict entries (a failed commit signature, a
+    /// foreign `index.lock`), which `git status` alone does not show (Checklist E24).
+    pub fn operation_in_progress(&self) -> DcResult<Option<GitOperationKind>> {
+        let git_dir = self.git_dir()?;
+        let has = |name: &str| git_dir.join(name).exists();
+        Ok(if has("rebase-merge") || has("rebase-apply") {
+            Some(GitOperationKind::Rebase)
+        } else if has("MERGE_HEAD") {
+            Some(GitOperationKind::Merge)
+        } else if has("CHERRY_PICK_HEAD") {
+            Some(GitOperationKind::CherryPick)
+        } else if has("REVERT_HEAD") {
+            Some(GitOperationKind::Revert)
+        } else if has("BISECT_LOG") {
+            Some(GitOperationKind::Bisect)
+        } else {
+            None
+        })
+    }
+
+    /// Aborts the operation Git stopped in (`--abort`, `bisect reset`) and returns which one it
+    /// was; `None` when nothing was in progress.
+    pub fn abort_operation(&self) -> DcResult<Option<GitOperationKind>> {
+        let Some(kind) = self.operation_in_progress()? else {
+            return Ok(None);
+        };
+        let args: &[&str] = match kind {
+            GitOperationKind::Rebase => &["rebase", "--abort"],
+            GitOperationKind::Merge => &["merge", "--abort"],
+            GitOperationKind::CherryPick => &["cherry-pick", "--abort"],
+            GitOperationKind::Revert => &["revert", "--abort"],
+            GitOperationKind::Bisect => &["bisect", "reset"],
+        };
+        self.run_git_combined(args)?;
+        Ok(Some(kind))
     }
 
     /// Browser link to the repository root, a folder or a file on GitHub/GitLab.

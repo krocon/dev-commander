@@ -149,14 +149,19 @@ impl GitRepo {
     /// The strategy is always explicit: `--rebase`, or `--no-rebase --ff --no-edit` for a merge
     /// (fast-forward when possible, otherwise a merge commit). Without it Git 2.27+ refuses
     /// divergent branches, and a user's `pull.rebase` / `pull.ff=only` would silently turn the
-    /// choice of the dialog around (Checklist E17).
+    /// choice of the dialog around (Checklist E17). `--autostash` keeps local changes (also the
+    /// editor buffers saved right before) out of the way and puts them back afterwards; when
+    /// putting them back conflicts, the result says so and the changes stay in the stash.
+    ///
+    /// Never repeated after a failure: a pull may have fetched, merged or started rebasing
+    /// before it stopped (Checklist E23).
     pub fn pull(
         &self,
         remote: Option<&str>,
         branch: Option<&str>,
         rebase: bool,
     ) -> DcResult<String> {
-        let mut args = vec!["pull"];
+        let mut args = vec!["pull", "--autostash"];
         if rebase {
             args.push("--rebase");
         } else {
@@ -170,7 +175,44 @@ impl GitRepo {
                 args.push(b);
             }
         }
-        self.retry_on_index_lock(|| self.run_git_combined(&args))
+        let output = self.run_git_combined(&args)?;
+        if autostash_conflicted(&output) {
+            return Err(autostash_error(output, &self.root));
+        }
+        Ok(output)
+    }
+
+    /// `Some(rebase)`: the caller's explicit choice; `None`: [`Self::pull_with_user_strategy`].
+    pub fn pull_choice(
+        &self,
+        remote: Option<&str>,
+        branch: Option<&str>,
+        rebase: Option<bool>,
+    ) -> DcResult<String> {
+        match rebase {
+            Some(rebase) => self.pull(remote, branch, rebase),
+            None => self.pull_with_user_strategy(remote, branch),
+        }
+    }
+
+    /// Pull without an explicit choice (Git browser toolbar, remote sessions): follows the
+    /// user's `pull.rebase` (`true`, `merges`, `interactive` = rebase), otherwise a merge, which
+    /// was Git's own default before it started to refuse divergent branches.
+    pub fn pull_with_user_strategy(
+        &self,
+        remote: Option<&str>,
+        branch: Option<&str>,
+    ) -> DcResult<String> {
+        let out = self.run_git_raw(&["config", "--get", "pull.rebase"])?;
+        let value = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .to_ascii_lowercase();
+        let rebase = out.success
+            && matches!(
+                value.as_str(),
+                "true" | "merges" | "interactive" | "i" | "m"
+            );
+        self.pull(remote, branch, rebase)
     }
 
     /// Fetches remote references (`--all` when `remote` is `None`, optionally `--prune`).
@@ -286,7 +328,19 @@ impl GitRepo {
     pub fn rebase(&self, upstream: &str) -> DcResult<MergeBranchResult> {
         let trimmed = upstream.trim();
         validate_ref_arg(trimmed)?;
-        self.retry_on_index_lock(|| self.run_conflict_aware_op(&["rebase", trimmed]))
+        // `--autostash`: the editor buffers saved before the rebase must not block it.
+        let mut result = self.run_conflict_aware_op(&["rebase", "--autostash", trimmed])?;
+        if result.merged && autostash_conflicted(&result.output) {
+            result.has_conflicts = true;
+            result.conflicting_files = self
+                .status()?
+                .files
+                .into_iter()
+                .filter(|f| f.status == FileStatusKind::Conflicted)
+                .map(|f| f.path)
+                .collect();
+        }
+        Ok(result)
     }
 
     /// Applies commit `commit` onto HEAD (`git cherry-pick`), reporting conflicts cleanly.
@@ -484,4 +538,14 @@ impl GitRepo {
             )
         })
     }
+}
+
+/// Git's report that `--autostash` could not put the local changes back cleanly.
+fn autostash_conflicted(output: &str) -> bool {
+    output.contains("Applying autostash resulted in conflicts")
+}
+
+fn autostash_error(output: String, root: &Path) -> DcError {
+    DcError::with_path(DcErrorCode::InvalidInput, output, root)
+        .with_i18n("git.pull.autostashConflict", Default::default())
 }

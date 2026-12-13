@@ -337,6 +337,7 @@ export const IDE_IPC_COMMANDS = [
   'git_repo_context_summary',
   'git_build_remote_web_url',
   'git_stash_show_patch',
+  'git_abort_operation',
   'git_apply_patch',
   'git_stash_apply',
   'git_stash_drop',
@@ -3339,6 +3340,8 @@ export interface GitMergeSuggestionResult {
   model: string;
 }
 
+export type GitOperationKind = 'merge' | 'rebase' | 'cherryPick' | 'revert' | 'bisect';
+
 export interface GitPrDescriptionResult {
   title: string;
   description: string;
@@ -3363,6 +3366,10 @@ export interface GitRepoContextSummary {
    */
   hostingProvider?: PullRequestProvider | null;
   hasLocalChanges: boolean;
+  /**
+   * A merge, rebase, cherry-pick, revert or bisect that stopped and waits for the user.
+   */
+  operationInProgress?: GitOperationKind | null;
 }
 
 export interface GitStatusSummary {

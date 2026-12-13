@@ -77,6 +77,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "git_push_preview",
     "git_repo_context_summary",
     "git_build_remote_web_url",
+    "git_abort_operation",
     "git_apply_patch",
     "git_rename_branch",
     "git_diff_file_unified",

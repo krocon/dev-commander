@@ -4,11 +4,12 @@
 
 use crate::commands::{BackendState, git_stash_push};
 use crate::git_sync_commands::{
-    git_build_remote_web_url, git_push_preview, git_repo_context_summary, git_stash_show_patch,
+    git_abort_operation, git_build_remote_web_url, git_push_preview, git_repo_context_summary,
+    git_stash_show_patch,
 };
 use crate::trust::TestTrustDirGuard;
 use dc_core::{DcErrorCode, trust_folder};
-use dc_git::PullRequestProvider;
+use dc_git::{GitOperationKind, PullRequestProvider};
 use std::path::Path;
 use std::process::Command;
 use tempfile::TempDir;
@@ -85,6 +86,10 @@ async fn sync_commands_fail_closed_in_restricted_mode() {
         .await
         .expect_err("git_stash_show_patch must fail in Restricted Mode");
     assert_eq!(patch.code, DcErrorCode::PermissionDenied);
+    let abort = git_abort_operation(ws.clone())
+        .await
+        .expect_err("git_abort_operation must fail in Restricted Mode");
+    assert_eq!(abort.code, DcErrorCode::PermissionDenied);
     let stash = git_stash_push(ws, None, None, Some(true))
         .await
         .expect_err("git_stash_push must fail in Restricted Mode");
@@ -151,4 +156,18 @@ async fn sync_commands_answer_for_a_trusted_repository() {
         link.url,
         format!("https://github.com/octo/hello/blob/{head}/a.txt#L1-L2")
     );
+
+    // A merge stopped without conflict entries is reported and aborted through IPC.
+    run_git(&work, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(work.join("side.txt"), "side\n").expect("write");
+    run_git(&work, &["add", "-A"]);
+    run_git(&work, &["commit", "-q", "-m", "side"]);
+    run_git(&work, &["checkout", "-q", "main"]);
+    run_git(&work, &["merge", "--no-ff", "--no-commit", "side"]);
+    let summary = git_repo_context_summary(ws.clone()).await.expect("summary");
+    assert_eq!(summary.operation_in_progress, Some(GitOperationKind::Merge));
+    let aborted = git_abort_operation(ws.clone()).await.expect("abort");
+    assert_eq!(aborted, Some(GitOperationKind::Merge));
+    let summary = git_repo_context_summary(ws).await.expect("summary");
+    assert_eq!(summary.operation_in_progress, None);
 }

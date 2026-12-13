@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use dc_core::{DcError, DcErrorCode, DcResult};
-use dc_git::{GitRepo, GitRepoContextSummary, PushPreview, RemoteWebLink};
+use dc_git::{GitOperationKind, GitRepo, GitRepoContextSummary, PushPreview, RemoteWebLink};
 
 use crate::require_trusted_workspace;
 
@@ -101,6 +101,18 @@ pub async fn git_build_remote_web_url(
             end_line,
             prefer_commit_sha.unwrap_or(false),
         )
+    })
+    .await
+    .map_err(join_err)?
+}
+
+/// Aborts the merge, rebase, cherry-pick, revert or bisect Git stopped in.
+#[tauri::command]
+pub async fn git_abort_operation(repo_path: String) -> DcResult<Option<GitOperationKind>> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        GitRepo::new(root).abort_operation()
     })
     .await
     .map_err(join_err)?

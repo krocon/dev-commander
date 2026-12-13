@@ -404,13 +404,11 @@ async fn handle_git_pull(state: &Arc<RemoteServerState>, params: Value) -> DcRes
         .get("branch")
         .and_then(Value::as_str)
         .map(String::from);
-    let rebase = params
-        .get("rebase")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // Absent or null: no explicit choice, the user's `pull.rebase` decides.
+    let rebase = params.get("rebase").and_then(Value::as_bool);
     let root = state.workspace_root();
     let out = tokio::task::spawn_blocking(move || {
-        GitRepo::new(root).pull(remote.as_deref(), branch.as_deref(), rebase)
+        GitRepo::new(root).pull_choice(remote.as_deref(), branch.as_deref(), rebase)
     })
     .await
     .map_err(join_err)??;

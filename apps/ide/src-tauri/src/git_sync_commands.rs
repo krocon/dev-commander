@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use dc_core::{DcError, DcErrorCode, DcResult};
-use dc_git::{GitRepo, GitRepoContextSummary, PushPreview, RemoteWebLink};
+use dc_git::{GitOperationKind, GitRepo, GitRepoContextSummary, PushPreview, RemoteWebLink};
 
 use crate::trust::require_trusted_workspace;
 
@@ -111,6 +111,27 @@ pub async fn git_stash_show_patch(repo_path: String, index: usize) -> DcResult<S
         let root = PathBuf::from(repo_path);
         require_trusted_workspace(&root)?;
         GitRepo::new(root).stash_show_patch(index)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+/// Aborts the merge, rebase, cherry-pick, revert or bisect Git stopped in.
+#[tauri::command]
+pub async fn git_abort_operation(repo_path: String) -> DcResult<Option<GitOperationKind>> {
+    if let Some(conn) = crate::backend_connection::current_remote_connection() {
+        crate::remote_routing::require_trusted_remote_conn(&conn).await?;
+        return crate::remote_routing::remote_call_conn(
+            &conn,
+            "git.abort_operation",
+            serde_json::json!({}),
+        )
+        .await;
+    }
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        GitRepo::new(root).abort_operation()
     })
     .await
     .map_err(join_err)?

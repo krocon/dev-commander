@@ -144,6 +144,7 @@ fn main() {
             dc_tauri_bridge::git_sync::git_push_preview,
             dc_tauri_bridge::git_sync::git_repo_context_summary,
             dc_tauri_bridge::git_sync::git_build_remote_web_url,
+            dc_tauri_bridge::git_sync::git_abort_operation,
             dc_tauri_bridge::git::git_apply_patch,
             dc_tauri_bridge::git::git_rename_branch,
             dc_tauri_bridge::git::git_diff_file_unified,

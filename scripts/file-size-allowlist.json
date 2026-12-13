@@ -12,7 +12,7 @@
     "apps/ide/src-tauri/src/trust.rs": 1782,
     "apps/ide/src/app/core/backend/lsp-intelligence.provider.ts": 1081,
     "apps/tauri-bridge/src/editor.rs": 1864,
-    "apps/tauri-bridge/src/git.rs": 1387,
+    "apps/tauri-bridge/src/git.rs": 1383,
     "crates/dc-acp/src/client.rs": 1794,
     "crates/dc-ai/src/agent_loop.rs": 3233,
     "crates/dc-ai/src/agent_tools.rs": 1541,

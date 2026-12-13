@@ -202,25 +202,6 @@ impl GitRepo {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// Runs a writing operation and repeats it, a bounded number of times, while another Git
-    /// process holds `index.lock`. Git refuses such an operation before it changes anything, so
-    /// a repeat is safe; a lock that stays (a crashed Git) still ends in Git's own error.
-    pub(super) fn retry_on_index_lock<T>(
-        &self,
-        mut operation: impl FnMut() -> DcResult<T>,
-    ) -> DcResult<T> {
-        let mut attempt = 0;
-        loop {
-            match operation() {
-                Err(err) if attempt < INDEX_LOCK_RETRIES && is_index_lock_busy(&err) => {
-                    attempt += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(INDEX_LOCK_RETRY_MS));
-                }
-                other => return other,
-            }
-        }
-    }
-
     /// Resolves the actual `.git` directory (supporting both standard repos and linked worktrees).
     pub fn git_dir(&self) -> DcResult<PathBuf> {
         let out = self.run_git(&["rev-parse", "--git-dir"])?;
@@ -352,16 +333,6 @@ impl GitRepo {
             stderr: output.stderr,
         })
     }
-}
-
-/// How often and how long a writing operation waits for a foreign `index.lock` (1 s in total).
-const INDEX_LOCK_RETRIES: u32 = 10;
-const INDEX_LOCK_RETRY_MS: u64 = 100;
-
-/// Git's refusal because another Git process holds the index lock.
-fn is_index_lock_busy(err: &DcError) -> bool {
-    err.message.contains("index.lock")
-        && (err.message.contains("File exists") || err.message.contains("Another git process"))
 }
 
 fn git_failure(out: &GitOutput, sub: &str, root: &Path) -> DcError {

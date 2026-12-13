@@ -1075,6 +1075,7 @@ async fn e2e_untrusted_workspace_blocks_write_exec_git_lsp_test_agent_acp() {
         ),
         ("git.push_preview", json!({})),
         ("git.repo_context_summary", json!({})),
+        ("git.abort_operation", json!({})),
         (
             "git.build_remote_web_url",
             json!({ "relPath": "readonly.txt", "isDir": false }),

@@ -1,7 +1,7 @@
 //! Prompt 033: push preview, stash options and patch preview, repository facts and web links.
 
 use super::*;
-use crate::models::PushPreview;
+use crate::models::{GitOperationKind, PushPreview};
 use crate::pr::PullRequestProvider;
 
 fn git_in(dir: &Path, args: &[&str]) -> String {
@@ -611,61 +611,272 @@ fn push_preview_says_when_there_is_no_commit_to_push() {
     assert_eq!(preview.branch.as_deref(), Some("main"));
 }
 
-/// Simulates a background `git status` holding `index.lock` while a writing operation starts.
-fn hold_index_lock(dir: &Path, for_ms: u64) -> std::thread::JoinHandle<()> {
+/// Holds `.git/index.lock` for 4 ms every ~20 ms, like a background `git diff` or `git status`
+/// of another tool, until `stop` is set: the lock appears in the MIDDLE of an operation.
+fn flap_index_lock(
+    dir: &Path,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<()> {
     let lock = dir.join(".git").join("index.lock");
-    std::fs::write(&lock, "").expect("create lock");
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(for_ms));
-        std::fs::remove_file(lock).expect("remove lock");
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            if std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock)
+                .is_ok()
+            {
+                std::thread::sleep(std::time::Duration::from_millis(4));
+                let _ = std::fs::remove_file(&lock);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
     })
 }
 
 #[test]
-fn writing_operations_wait_for_a_short_lived_index_lock() {
+fn stash_push_disturbed_mid_operation_never_creates_a_second_entry() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let dir = tmp.path();
     let repo = new_repo(dir);
-    commit(dir, "a.txt", "a\n", "initial");
-
-    write(dir, "a.txt", "stash me\n");
-    let holder = hold_index_lock(dir, 300);
-    repo.stash_push(None, false)
-        .expect("stash after the lock is gone");
-    holder.join().expect("join");
-
-    let holder = hold_index_lock(dir, 300);
-    repo.stash_pop(0).expect("pop after the lock is gone");
-    holder.join().expect("join");
+    for i in 0..30 {
+        commit(dir, &format!("f{i}.txt"), "base\n", &format!("c{i}"));
+    }
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flapper = flap_index_lock(dir, stop.clone());
+    let mut failures = 0;
+    for round in 0..25 {
+        for i in 0..30 {
+            write(dir, &format!("f{i}.txt"), &format!("round {round}\n"));
+        }
+        let before = repo.stash_list().expect("list").len();
+        let result = repo.stash_push(Some(&format!("round {round}")), false);
+        let after = repo.stash_list().expect("list").len();
+        assert!(
+            after <= before + 1,
+            "round {round}: {before} -> {after} entries"
+        );
+        if let Err(err) = result {
+            failures += 1;
+            if after == before + 1 {
+                assert!(
+                    err.message.contains("saved as stash@{0}"),
+                    "{}",
+                    err.message
+                );
+            }
+        }
+        // Clean up for the next round whatever happened.
+        let _ = std::fs::remove_file(dir.join(".git/index.lock"));
+        let _ = Command::new("git")
+            .args(["checkout", "-q", "--", "."])
+            .current_dir(dir)
+            .status();
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    flapper.join().expect("join");
+    eprintln!("stash push under a flapping index.lock: {failures} of 25 rounds failed");
+    // Every entry is unique: no stash message appears twice.
+    let messages: Vec<String> = repo
+        .stash_list()
+        .expect("list")
+        .into_iter()
+        .map(|e| e.message)
+        .collect();
+    let unique: std::collections::BTreeSet<&String> = messages.iter().collect();
     assert_eq!(
-        std::fs::read_to_string(dir.join("a.txt")).expect("read"),
-        "stash me\n"
+        unique.len(),
+        messages.len(),
+        "duplicates in {messages:?} ({failures} failures)"
     );
-
-    // A lock that stays is Git's error, not an endless wait.
-    std::fs::write(dir.join(".git/index.lock"), "").expect("lock");
-    let started = std::time::Instant::now();
-    let err = repo.stash_push(None, false).expect_err("lock stays");
-    assert!(err.message.contains("index.lock"), "{}", err.message);
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 
 #[test]
-fn background_queries_work_without_taking_the_index_lock() {
+fn a_rebase_stopped_mid_way_is_reported_and_can_be_aborted() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let dir = tmp.path();
+    let repo = new_repo(dir);
+    commit(dir, "base.txt", "base\n", "base");
+    git_in(dir, &["checkout", "-q", "-b", "upstream"]);
+    commit(dir, "up.txt", "up\n", "upstream work");
+    git_in(dir, &["checkout", "-q", "main"]);
+    for i in 0..40 {
+        commit(dir, &format!("m{i}.txt"), "m\n", &format!("main {i}"));
+    }
+    let head = git_in(dir, &["rev-parse", "HEAD"]);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flapper = flap_index_lock(dir, stop.clone());
+    let result = repo.rebase("refs/heads/upstream");
+    eprintln!("rebase under a flapping index.lock: {result:?}");
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    flapper.join().expect("join");
+    let _ = std::fs::remove_file(dir.join(".git/index.lock"));
+    match result {
+        Ok(r) if r.merged => assert_eq!(repo.operation_in_progress().expect("state"), None),
+        other => {
+            // Stopped part way: Git's own reason, and the state is visible instead of hidden.
+            let state = repo.operation_in_progress().expect("state");
+            if let Err(err) = &other {
+                assert!(
+                    !err.message.contains("already a rebase-merge"),
+                    "{}",
+                    err.message
+                );
+            }
+            if state.is_some() {
+                assert_eq!(state, Some(GitOperationKind::Rebase));
+                assert_eq!(
+                    repo.abort_operation().expect("abort"),
+                    Some(GitOperationKind::Rebase)
+                );
+                assert_eq!(git_in(dir, &["rev-parse", "HEAD"]), head);
+            }
+        }
+    }
+    assert_eq!(repo.operation_in_progress().expect("state"), None);
+}
+
+#[test]
+fn a_merge_or_rebase_stopped_by_a_failing_signature_is_detected_and_aborted() {
+    // `commit.gpgsign=true` with the hardened `gpg.program=false`: Git stops without any
+    // conflict entry, leaving MERGE_HEAD or rebase-merge behind.
+    for rebase in [false, true] {
+        let (_tmp, work, repo) = diverged(&[("commit.gpgsign", "true")]);
+        let local = git_in(&work, &["rev-parse", "HEAD"]);
+        let err = repo
+            .pull(Some("origin"), Some("main"), rebase)
+            .expect_err("signing fails");
+        assert!(!err.message.is_empty());
+        let status = repo.status().expect("status");
+        assert!(
+            !status.has_conflicts,
+            "no conflict entries (rebase={rebase})"
+        );
+        let expected = if rebase {
+            GitOperationKind::Rebase
+        } else {
+            GitOperationKind::Merge
+        };
+        assert_eq!(repo.operation_in_progress().expect("state"), Some(expected));
+        assert_eq!(
+            repo.context_summary()
+                .expect("summary")
+                .operation_in_progress,
+            Some(expected)
+        );
+        assert_eq!(repo.abort_operation().expect("abort"), Some(expected));
+        assert_eq!(repo.operation_in_progress().expect("state"), None);
+        assert_eq!(
+            git_in(&work, &["rev-parse", "HEAD"]),
+            local,
+            "rebase={rebase}"
+        );
+    }
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let clean = new_repo(tmp.path());
+    commit(tmp.path(), "a.txt", "a\n", "only");
+    assert_eq!(clean.abort_operation().expect("nothing to abort"), None);
+}
+
+#[test]
+fn pull_and_rebase_keep_local_changes_with_autostash() {
+    // Unsaved editor buffers are saved before the operation, so the working tree is dirty.
+    for rebase in [true, false] {
+        let (_tmp, work, repo) = diverged(&[]);
+        write(&work, "README.md", "local edit, not committed\n");
+        repo.pull(Some("origin"), Some("main"), rebase)
+            .unwrap_or_else(|e| panic!("pull rebase={rebase} with a dirty tree: {e}"));
+        assert!(work.join("theirs.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(work.join("README.md")).expect("read"),
+            "local edit, not committed\n"
+        );
+        assert!(repo.stash_list().expect("list").is_empty());
+    }
+    let (_tmp, work, repo) = diverged(&[]);
+    git_in(&work, &["fetch", "-q", "origin"]);
+    write(&work, "README.md", "dirty during rebase\n");
+    let result = repo
+        .rebase("refs/remotes/origin/main")
+        .expect("rebase with a dirty tree");
+    assert!(result.merged && !result.has_conflicts, "{}", result.output);
+    assert_eq!(
+        std::fs::read_to_string(work.join("README.md")).expect("read"),
+        "dirty during rebase\n"
+    );
+}
+
+#[test]
+fn a_conflicting_autostash_is_reported_and_the_changes_stay_in_the_stash() {
+    let (tmp, work, repo) = diverged(&[]);
+    // The remote changes README.md as well.
+    let other = tmp.path().join("other");
+    commit(&other, "README.md", "remote readme\n", "remote readme");
+    git_in(&other, &["push", "-q", "origin", "HEAD:main"]);
+    write(&work, "README.md", "local readme\n");
+    let err = repo
+        .pull(Some("origin"), Some("main"), true)
+        .expect_err("autostash conflict");
+    assert_eq!(
+        err.message_key.as_deref(),
+        Some("git.pull.autostashConflict")
+    );
+    assert_eq!(
+        repo.stash_list().expect("list").len(),
+        1,
+        "changes kept in the stash"
+    );
+}
+
+#[test]
+fn pull_without_a_choice_follows_the_user_pull_rebase_setting() {
+    let (_tmp, work, repo) = diverged(&[("pull.rebase", "true")]);
+    repo.pull_with_user_strategy(Some("origin"), Some("main"))
+        .expect("rebase pull");
+    assert_eq!(
+        git_in(&work, &["log", "-1", "--format=%P"])
+            .split_whitespace()
+            .count(),
+        1
+    );
+    let (_tmp, work, repo) = diverged(&[]);
+    repo.pull_with_user_strategy(Some("origin"), Some("main"))
+        .expect("merge pull");
+    assert_eq!(
+        git_in(&work, &["log", "-1", "--format=%P"])
+            .split_whitespace()
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn background_status_does_not_write_the_index_while_plain_git_status_would() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let dir = tmp.path();
     let repo = new_repo(dir);
     commit(dir, "a.txt", "a\n", "initial");
-    // Make the index stat data stale, so a locking `git status` would want to refresh it.
-    write(dir, "a.txt", "a\n");
-    std::fs::write(dir.join(".git/index.lock"), "held by a writer").expect("lock");
-    let status = repo
-        .status()
-        .expect("status while another Git holds the lock");
+    let index = dir.join(".git/index");
+    let make_stat_dirty = || {
+        // Same content, newer mtime: the index entry is stat-dirty and Git would refresh it.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        write(dir, "a.txt", "a\n");
+    };
+    make_stat_dirty();
+    let before = std::fs::read(&index).expect("index");
+    let status = repo.status().expect("status");
     assert!(status.files.is_empty());
-    assert!(repo.context_summary().expect("summary").is_git_repo);
+    repo.context_summary().expect("summary");
     assert_eq!(
-        std::fs::read_to_string(dir.join(".git/index.lock")).expect("lock untouched"),
-        "held by a writer"
+        std::fs::read(&index).expect("index"),
+        before,
+        "status left the index alone"
+    );
+    // Control: a plain `git status` does rewrite the index here, so the check above means something.
+    git_in(dir, &["status", "--porcelain"]);
+    assert_ne!(
+        std::fs::read(&index).expect("index"),
+        before,
+        "plain status refreshes the index"
     );
 }

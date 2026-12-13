@@ -22,6 +22,7 @@ import {
   GitPrDescriptionResult,
   GitPullRequestDetail,
   GitPullRequestSummary,
+  GitOperationKind,
   GitPushPreview,
   GitRebasePlanItem,
   GitRemoteWebLink,
@@ -181,7 +182,8 @@ export class TauriGitBackend implements GitBackendApi {
       repoPath,
       remote: options?.remote ?? null,
       branch: options?.branch ?? null,
-      rebase: options?.rebase ?? false,
+      // Omitted: no explicit choice, the user's `pull.rebase` decides (Git browser toolbar).
+      rebase: options?.rebase ?? null,
     });
   }
 
@@ -302,6 +304,10 @@ export class TauriGitBackend implements GitBackendApi {
       branch: options?.branch ?? null,
       limit: options?.limit ?? null,
     });
+  }
+
+  async abortOperation(repoPath: string): Promise<GitOperationKind | null> {
+    return invokeCommand<GitOperationKind | null>('git_abort_operation', { repoPath });
   }
 
   async repoContextSummary(repoPath: string): Promise<GitRepoContextSummary> {

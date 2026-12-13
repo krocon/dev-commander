@@ -474,6 +474,7 @@ pub fn run() {
             git_sync_commands::git_repo_context_summary,
             git_sync_commands::git_build_remote_web_url,
             git_sync_commands::git_stash_show_patch,
+            git_sync_commands::git_abort_operation,
             git_commands::git_apply_patch,
             git_commands::git_stash_apply,
             git_commands::git_stash_drop,

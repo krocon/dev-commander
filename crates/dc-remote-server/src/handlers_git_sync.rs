@@ -41,6 +41,7 @@ pub async fn dispatch_git_sync(
         "git.push_preview" => Ok(Some(handle_push_preview(state, params).await?)),
         "git.repo_context_summary" => Ok(Some(handle_context_summary(state).await?)),
         "git.build_remote_web_url" => Ok(Some(handle_web_url(state, params).await?)),
+        "git.abort_operation" => Ok(Some(handle_abort(state).await?)),
         _ => Ok(None),
     }
 }
@@ -94,4 +95,13 @@ async fn handle_web_url(state: &Arc<RemoteServerState>, params: Value) -> DcResu
     .await
     .map_err(join_err)??;
     to_value(link)
+}
+
+async fn handle_abort(state: &Arc<RemoteServerState>) -> DcResult<Value> {
+    state.require_trusted("git.abort_operation")?;
+    let root = state.workspace_root();
+    let kind = tokio::task::spawn_blocking(move || GitRepo::new(root).abort_operation())
+        .await
+        .map_err(join_err)??;
+    to_value(kind)
 }
