@@ -1501,6 +1501,7 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
         pushPreview: vi.fn().mockRejectedValue(new Error('not used by this test')),
         repoContextSummary: vi.fn().mockRejectedValue(new Error('not used by this test')),
         buildRemoteWebUrl: vi.fn().mockRejectedValue(new Error('not used by this test')),
+        abortOperation: vi.fn().mockResolvedValue(null),
         listRemotes: vi.fn().mockResolvedValue([]),
         suggestCommitMessage: vi.fn().mockResolvedValue('chore: update'),
         loadChangelists: vi.fn().mockRejectedValue(new Error('Shelf storage read failed')),
