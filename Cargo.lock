@@ -1226,6 +1226,7 @@ name = "dc-git"
 version = "1.2.0"
 dependencies = [
  "dc-core",
+ "libc",
  "regex",
  "serde",
  "serde_json",

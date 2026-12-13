@@ -458,6 +458,10 @@ const MACHINE_SPECIFIC_EXEC_KEYS: &[&str] = &[
     "binarypath",
 ];
 
+/// Local folders of this machine (Prompt 034: base folder of `Clone Repository`); a synced
+/// profile must not point another machine at them.
+const MACHINE_SPECIFIC_PATH_KEYS: &[&str] = &["defaultclonedirectory"];
+
 const PRIVACY_OPTIN_KEYS: &[&str] = &[
     "cloudcompletionconsent",
     "cloudonboardingdismissed",
@@ -490,6 +494,7 @@ fn strip_unsafe_ide_settings_fields(val: &mut Value, path_prefix: &str) {
             || norm.ends_with("socketpath")
             || norm.ends_with("interpreterpath")
             || PRIVACY_OPTIN_KEYS.contains(&norm.as_str())
+            || MACHINE_SPECIFIC_PATH_KEYS.contains(&norm.as_str())
         {
             obj.remove(&key);
             continue;
@@ -669,6 +674,20 @@ mod tests {
             );
         }
         assert!(assert_no_secrets_in_serialized_json(&serialized).is_ok());
+    }
+
+    #[test]
+    fn sync_drops_the_machine_specific_clone_directory_and_keeps_other_vcs_settings() {
+        let mut doc = serde_json::json!({
+            "versionControl": { "defaultCloneDirectory": "/home/me/src", "signCommits": true }
+        });
+        let mut audit = SyncSecretStripReport::default();
+        sanitize_ide_settings_doc(&mut doc, &mut audit);
+        assert!(doc["versionControl"].get("defaultCloneDirectory").is_none());
+        assert_eq!(
+            doc["versionControl"]["signCommits"],
+            serde_json::json!(true)
+        );
     }
 
     #[test]

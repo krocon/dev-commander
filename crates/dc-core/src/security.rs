@@ -221,7 +221,7 @@ pub fn is_workspace_capability_allowed(
 
 const MAX_TRUST_SYMLINK_HOPS: u8 = 32;
 
-fn normalize_trust_path(path: &Path) -> DcResult<String> {
+pub(crate) fn normalize_trust_path(path: &Path) -> DcResult<String> {
     if let Some(raw) = path.to_str()
         && crate::remote_trust::is_remote_trust_uri(raw)
     {

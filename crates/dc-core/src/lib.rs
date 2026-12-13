@@ -1,6 +1,7 @@
 pub mod app_info;
 pub mod bookmarks;
 pub mod cli;
+pub mod clone_authorization;
 pub mod crash_reports;
 pub mod diagnostics;
 pub mod editor_tabs;
@@ -39,6 +40,11 @@ pub use bookmarks::{BOOKMARKS_FILE_NAME, BookmarkEntry, BookmarkStore};
 pub use cli::{
     CliExtSubcommand, CliFileTarget, CliLaunchAction, ParsedCliInvocation, parse_cli_args,
     parse_cli_args_strict, parse_file_location,
+};
+pub use clone_authorization::{
+    CLONE_DESTINATIONS_FILE_NAME, CloneDestinationGrants, CloneSessionGrants,
+    authorize_clone_parent, is_clone_parent_authorized, list_clone_parents,
+    load_clone_destination_grants, normalize_clone_grant_path, revoke_clone_parent,
 };
 pub use crash_reports::{
     CRASH_EXPORTS_DIR_NAME, CRASH_REPORTS_DIR_NAME, CrashReportExportResult, CrashReportPreview,

@@ -2,6 +2,12 @@
 //! deterministic $O(N)$ Metro branch-graph layout.
 
 pub mod advanced;
+pub mod clone;
+pub mod clone_run;
+#[cfg(test)]
+mod clone_run_tests;
+#[cfg(test)]
+mod clone_tests;
 pub mod gist;
 pub mod graph;
 pub mod hosting_links;
@@ -17,6 +23,20 @@ pub use advanced::{
     parse_unified_diff_hunks, read_shelved_patch, revert_hunk_patch, save_changelist_state,
     shelve_changes, stage_hunk_patch, suggest_conventional_scopes, unshelve_patch,
     unstage_hunk_patch, validate_rebase_plan,
+};
+pub use clone::{
+    CloneDestinationProblem, CloneDestinationState, CloneFailureKind, CloneOptions,
+    CloneProgressEvent, CloneProgressPhase, CloneTargetValidation, CloneUrlInfo, CloneUrlWarning,
+    DEFAULT_CLONE_DIRECTORY_NAME, MAX_CLONE_DEPTH, ResolvedCloneTarget, classify_clone_failure,
+    configured_clone_directory, default_clone_directory, derive_repo_directory_name,
+    directory_name_problem, expand_home, inspect_clone_destination, parse_clone_progress_line,
+    redact_clone_line, resolve_clone_destination, resolve_clone_parent_for_grant, user_home_dir,
+    validate_clone_depth, validate_clone_target, validate_clone_url,
+};
+pub use clone_run::{
+    CLONE_URL_HISTORY_FILE_NAME, CloneRegistration, CloneRegistry, MAX_CLONE_URL_HISTORY,
+    clear_clone_url_history, load_clone_url_history, record_clone_url,
+    resolve_clone_target_or_error,
 };
 pub use gist::{
     CreateGistRequest, CreateGistResult, GistCommandSpec, GistProvider, GistVisibility,
@@ -412,8 +432,14 @@ mod tests {
         let clone_parent = TempDir::new().expect("clone parent");
         let clone_dest = clone_parent.path().join("cloned-repo");
         let mut progress_lines = Vec::new();
-        let cloned = GitRepo::clone_repo(&remote_url, &clone_dest, |line| {
-            progress_lines.push(line.to_string());
+        let options = CloneOptions {
+            url: remote_url.clone(),
+            destination: clone_dest.to_string_lossy().into_owned(),
+            depth: None,
+        };
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let cloned = GitRepo::clone_with_options(&options, &never, |event| {
+            progress_lines.push(event.message);
         })
         .expect("clone bare remote");
         configure_test_repo(cloned.root());
