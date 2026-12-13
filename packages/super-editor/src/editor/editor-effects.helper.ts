@@ -296,6 +296,33 @@ export function registerSuperEditorEffects(se: SuperEditorHost): void {
     obs.observe(svp);
     onCleanup(() => obs.disconnect());
   });
+  // A changed viewport height (bottom panel collapsed, window resized) needs a frame with the new
+  // row count right away, not only on the next scroll or edit. The first run only records.
+  let lastPrimaryHeight: number | null = null;
+  effect(() => {
+    const height = se.viewportHeightPx();
+    se.render.effectiveVisibleRows();
+    if (lastPrimaryHeight === null) {
+      lastPrimaryHeight = height;
+      return;
+    }
+    lastPrimaryHeight = height;
+    untracked(() => {
+      if (se.activeBufferId()) void se.scrollRange.syncAfterResize('primary');
+    });
+  });
+  let lastSecondaryHeight: number | null = null;
+  effect(() => {
+    const height = se.secondaryViewportHeightPx();
+    if (lastSecondaryHeight === null || height === lastSecondaryHeight) {
+      lastSecondaryHeight = height;
+      return;
+    }
+    lastSecondaryHeight = height;
+    untracked(() => {
+      if (se.splitEnabled()) void se.scrollRange.syncAfterResize('secondary');
+    });
+  });
   effect(() => {
     // Switching effective Word Wrap resets horizontal offset to 0 and refreshes frame with full line slices.
     const wrapped = se.render.effectiveWordWrap();

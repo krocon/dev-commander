@@ -20,8 +20,49 @@ import { SuperEditorHost } from './editor-host.token';
 export class EditorScrollRangeService {
   private se!: SuperEditorHost;
 
+  private readonly resizeSync: Record<EditorViewId, { running: boolean; again: boolean }> = {
+    primary: { running: false, again: false },
+    secondary: { running: false, again: false },
+  };
+
   attach(host: SuperEditorHost): void {
     this.se = host;
+  }
+
+  /**
+   * After the viewport of `pane` changed its height (bottom panel collapsed, window resized):
+   * fetch a frame with the new row count and, if the pane was scrolled past its new limit, pull
+   * the end of the file down. Calls during a running sync coalesce into one more pass.
+   */
+  async syncAfterResize(pane: EditorViewId): Promise<void> {
+    const state = this.resizeSync[pane];
+    if (state.running) {
+      state.again = true;
+      return;
+    }
+    state.running = true;
+    try {
+      do {
+        state.again = false;
+        await this.refreshPane(pane);
+        const max = this.maxFirstLine(pane);
+        const first =
+          pane === 'secondary' ? this.se.secondaryFirstLine() : this.se.primaryFirstLine();
+        if (first > max) {
+          if (pane === 'secondary') this.se.secondaryFirstLine.set(max);
+          else this.se.primaryFirstLine.set(max);
+          await this.refreshPane(pane);
+        }
+      } while (state.again);
+    } finally {
+      state.running = false;
+    }
+  }
+
+  private refreshPane(pane: EditorViewId): Promise<void> {
+    return pane === 'secondary'
+      ? this.se.viewportSyncSvc.refreshSecondaryFrame()
+      : this.se.buffersSvc.refreshPrimaryFrame();
   }
 
   /** Usable text height of the primary viewport (without its vertical padding). */

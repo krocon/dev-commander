@@ -99,14 +99,28 @@ describe('Editor can scroll to the last line of a file', () => {
     await settle();
     // jsdom has no layout: apply what the ResizeObserver measures for a short editor
     // (bottom panel open) -- 20.5 text rows, fetched with the usual +2 overscan rows.
-    const lh = comp.lineHeightPx();
-    const height = Math.round(20.5 * lh + VIEWPORT_VERTICAL_PADDING_PX);
-    comp.viewportHeightPx.set(height);
-    comp.measuredRows.set(Math.max(12, Math.ceil(height / lh) + 2));
-    await comp.scrollPrimaryToLine(1);
+    await resizePrimary(fixture, comp, 20.5);
+    await comp.buffersSvc.refreshPrimaryFrame();
     fixture.detectChanges();
     await settle();
     return { fixture, comp };
+  }
+
+  /** Applies what the ResizeObserver measures for a primary viewport of `rows` text rows. */
+  async function resizePrimary(
+    fixture: ComponentFixture<SuperEditorComponent>,
+    comp: SuperEditorComponent,
+    rows: number,
+  ): Promise<void> {
+    const lh = comp.lineHeightPx();
+    const height = Math.round(rows * lh + VIEWPORT_VERTICAL_PADDING_PX);
+    comp.viewportHeightPx.set(height);
+    comp.measuredRows.set(Math.max(12, Math.ceil(height / lh) + 2));
+    fixture.detectChanges();
+    await settle();
+    fixture.detectChanges();
+    await settle();
+    fixture.detectChanges();
   }
 
   /** Pixel height from the first rendered line through the last line of the file. */
@@ -170,6 +184,30 @@ describe('Editor can scroll to the last line of a file', () => {
     await settle();
     fixture.detectChanges();
     expectLastLineFullyVisible(comp);
+  });
+
+  it('fills the grown editor when the bottom panel is collapsed', async () => {
+    const { fixture, comp } = await mountShortEditor();
+    expect(comp.primaryLines().length).toBeLessThan(30);
+    await resizePrimary(fixture, comp, 40.5);
+    // All 40 rows that now fit are rendered, without scrolling or typing first.
+    expect(comp.primaryLines().length).toBeGreaterThanOrEqual(40);
+    expect(comp.primaryFirstLine()).toBe(1);
+  });
+
+  it('pulls the end of the file down when the editor grows while scrolled to the end', async () => {
+    const { fixture, comp } = await mountShortEditor();
+    for (let i = 0; i < 60; i += 1) {
+      comp.onViewportWheel(new WheelEvent('wheel', { deltaY: 120 }), 'primary');
+      await settle();
+      fixture.detectChanges();
+    }
+    expectLastLineFullyVisible(comp);
+    await resizePrimary(fixture, comp, 40.5);
+    // No blank space below the last line: the first line moves up as far as the new height allows.
+    expectLastLineFullyVisible(comp);
+    const contentPx = comp.viewportHeightPx() - VIEWPORT_VERTICAL_PADDING_PX;
+    expect(renderedHeightToEnd(comp) + comp.lineHeightPx()).toBeGreaterThan(contentPx);
   });
 
   describe('split pane (secondary)', () => {
