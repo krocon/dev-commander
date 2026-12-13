@@ -26,10 +26,6 @@ import {
   CODE_LENS_ROW_PX,
   INLINE_HUNK_PEEK_PX,
   INLINE_PEEK_ZONE_PX,
-  RenderedLineHeight,
-  VIEWPORT_VERTICAL_PADDING_PX,
-  computeFirstLineForBottom,
-  computeLastFullyVisibleLine,
   computePositionPixelOffset,
 } from '../editor-wrap-layout';
 import {
@@ -270,67 +266,11 @@ export class EditorRenderStateService {
 
   /**
    * Rows fetched per frame: what fits plus overscan (see `measuredRows`). Not the scroll limit:
-   * use `primaryMaxFirstLine` / `primaryFitRows`, which count only what is actually visible.
+   * use `EditorScrollRangeService`, which counts only what is actually visible.
    */
   readonly effectiveVisibleRows = computed(() =>
     Math.max(8, this.se.measuredRows() ?? this.se.visibleRows()),
   );
-
-  /** Usable text height of the primary viewport (without its vertical padding). */
-  readonly primaryViewportContentPx = computed(() =>
-    Math.max(this.lineHeightPx(), this.se.viewportHeightPx() - VIEWPORT_VERTICAL_PADDING_PX),
-  );
-
-  /** Whole text rows that fit into the primary viewport. */
-  readonly primaryFitRows = computed(() =>
-    Math.max(1, Math.floor(this.primaryViewportContentPx() / this.lineHeightPx())),
-  );
-
-  /** Pixel height of every rendered primary line: wrap rows, CodeLens row and inline peeks. */
-  readonly primaryRenderedLineHeights = computed<readonly RenderedLineHeight[]>(() => {
-    const lh = this.lineHeightPx();
-    const hunkLine = this.se.activeHunkPeek()?.startLine ?? null;
-    const peekLine = this.se.peekLocations().length > 0 ? this.se.peekAnchorLine() : null;
-    return this.primaryLines().map((l) => ({
-      lineNumber: l.lineNumber,
-      heightPx:
-        Math.max(1, l.wrapRows.length) * lh +
-        (l.codeLenses.length > 0 ? CODE_LENS_ROW_PX : 0) +
-        (hunkLine === l.lineNumber ? INLINE_HUNK_PEEK_PX : 0) +
-        (peekLine === l.lineNumber ? INLINE_PEEK_ZONE_PX : 0),
-    }));
-  });
-
-  /** Scroll limit of the primary pane: the first line that still shows the last line in full. */
-  readonly primaryMaxFirstLine = computed(() =>
-    computeFirstLineForBottom(
-      this.se.primaryFrame()?.totalLines ?? 1,
-      this.primaryViewportContentPx(),
-      this.lineHeightPx(),
-      this.primaryRenderedLineHeights(),
-    ),
-  );
-
-  /** First line to scroll to so that `line` becomes the last fully visible primary line. */
-  primaryFirstLineForBottom(line: number): number {
-    return computeFirstLineForBottom(
-      line,
-      this.primaryViewportContentPx(),
-      this.lineHeightPx(),
-      this.primaryRenderedLineHeights(),
-    );
-  }
-
-  /** Last fully visible primary line for the current scroll position. */
-  primaryLastFullyVisibleLine(): number {
-    return computeLastFullyVisibleLine(
-      this.se.primaryFirstLine(),
-      this.se.primaryFrame()?.totalLines ?? 1,
-      this.primaryViewportContentPx(),
-      this.lineHeightPx(),
-      this.primaryRenderedLineHeights(),
-    );
-  }
 
   readonly activeBuffer = computed(
     () => this.se.buffers().find((b) => b.id === this.se.activeBufferId()) ?? null,
@@ -838,7 +778,7 @@ export class EditorRenderStateService {
   readonly vScrollHeightPct = computed(() => {
     const frame = this.se.primaryFrame();
     const total = Math.max(1, frame?.totalVisibleLines ?? frame?.totalLines ?? 1);
-    return Math.min(100, Math.max(8, (this.primaryFitRows() / total) * 100));
+    return Math.min(100, Math.max(8, (this.se.scrollRange.primaryFitRows() / total) * 100));
   });
 
   readonly secondaryVScrollTopPct = computed(() => {
@@ -852,7 +792,7 @@ export class EditorRenderStateService {
 
   readonly secondaryVScrollHeightPct = computed(() => {
     const total = Math.max(1, this.se.secondaryFrame()?.totalLines ?? 1);
-    return Math.min(100, Math.max(8, (this.effectiveVisibleRows() / total) * 100));
+    return Math.min(100, Math.max(8, (this.se.scrollRange.secondaryFitRows() / total) * 100));
   });
 
   readonly primaryMaxFirstCol = computed(() => {

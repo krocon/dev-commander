@@ -36,16 +36,12 @@ export class EditorViewportSyncService {
       if (pane === 'secondary') this.se.secondaryFirstLine.set(lineNumber);
       else this.se.primaryFirstLine.set(lineNumber);
       changed = true;
-    } else if (pane === 'secondary') {
-      if (lineNumber >= first + visible) {
-        this.se.secondaryFirstLine.set(Math.max(1, lineNumber - visible + 2));
-        changed = true;
-      }
-    } else if (lineNumber > this.se.render.primaryLastFullyVisibleLine()) {
+    } else if (lineNumber > this.se.scrollRange.lastFullyVisibleLine(pane)) {
       // Count what actually fits (CodeLens rows etc.), not the fetched overscan rows.
-      const targetFirst = this.se.render.primaryFirstLineForBottom(lineNumber);
+      const targetFirst = this.se.scrollRange.firstLineForBottom(lineNumber, pane);
       if (targetFirst !== first) {
-        this.se.primaryFirstLine.set(targetFirst);
+        if (pane === 'secondary') this.se.secondaryFirstLine.set(targetFirst);
+        else this.se.primaryFirstLine.set(targetFirst);
         changed = true;
       }
     }
@@ -535,7 +531,7 @@ export class EditorViewportSyncService {
     const frame = await this.se.backend.getViewportFrame(
       id,
       this.se.secondaryFirstLine(),
-      this.se.render.effectiveVisibleRows(),
+      Math.max(this.se.render.effectiveVisibleRows(), this.se.scrollRange.secondaryFitRows() + 2),
       this.se.render.effectiveWordWrap() ? 0 : this.se.secondaryFirstCol(),
       this.se.render.effectiveWordWrap()
         ? 4096

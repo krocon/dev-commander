@@ -110,6 +110,7 @@ import {
 } from './editor/editor-host.token';
 import { EditorPrimaryPaneComponent } from './editor/editor-primary-pane.component';
 import { EditorRenderStateService } from './editor/editor-render-state.service';
+import { EditorScrollRangeService } from './editor/editor-scroll-range.service';
 import { EditorSecondaryPaneComponent } from './editor/editor-secondary-pane.component';
 import { EditorStatusStripComponent } from './editor/editor-status-strip.component';
 import { EditorTabBarComponent } from './editor/editor-tab-bar.component';
@@ -153,6 +154,7 @@ export type { MarkdownPreviewMode };
   ],
   providers: [
     EditorRenderStateService,
+    EditorScrollRangeService,
     EditorBuffersService,
     EditorSearchA11yService,
     EditorAiInlineService,
@@ -190,6 +192,7 @@ export type { MarkdownPreviewMode };
 })
 export class SuperEditorComponent {
   readonly render = inject(EditorRenderStateService);
+  readonly scrollRange = inject(EditorScrollRangeService);
   readonly buffersSvc = inject(EditorBuffersService);
   readonly searchA11ySvc = inject(EditorSearchA11yService);
   readonly aiInlineSvc = inject(EditorAiInlineService);
@@ -383,6 +386,7 @@ export class SuperEditorComponent {
   readonly viewportWidthPx = signal<number>(800);
   readonly viewportHeightPx = signal<number>(500);
   readonly secondaryViewportWidthPx = signal<number>(500);
+  readonly secondaryViewportHeightPx = signal<number>(500);
   readonly measuredMonoFont = signal<string>('JetBrains Mono, Menlo, monospace');
   readonly gutterWidthPx = signal<number>(74);
   readonly primaryBracketSpans = signal<readonly BracketColorSpan[]>([]);
@@ -688,6 +692,7 @@ export class SuperEditorComponent {
 
   constructor() {
     this.render.attach(this);
+    this.scrollRange.attach(this);
     this.buffersSvc.attach(this);
     this.searchA11ySvc.attach(this);
     this.aiInlineSvc.attach(this);

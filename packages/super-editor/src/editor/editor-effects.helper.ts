@@ -289,6 +289,9 @@ export function registerSuperEditorEffects(se: SuperEditorHost): void {
     const obs = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width ?? 0;
       if (width > 80) se.secondaryViewportWidthPx.set(Math.round(width));
+      // Border-box height, like the primary viewport: the scroll limit subtracts the padding.
+      const height = svp.getBoundingClientRect().height;
+      if (height > 60) se.secondaryViewportHeightPx.set(Math.round(height));
     });
     obs.observe(svp);
     onCleanup(() => obs.disconnect());

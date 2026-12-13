@@ -171,4 +171,67 @@ describe('Editor can scroll to the last line of a file', () => {
     fixture.detectChanges();
     expectLastLineFullyVisible(comp);
   });
+
+  describe('split pane (secondary)', () => {
+    /** Split view with a secondary pane shorter than the primary one (12.5 text rows). */
+    async function mountSplit(): Promise<{
+      fixture: ComponentFixture<SuperEditorComponent>;
+      comp: SuperEditorComponent;
+    }> {
+      const mounted = await mountShortEditor();
+      const { fixture, comp } = mounted;
+      await comp.toggleSplitView();
+      fixture.detectChanges();
+      await settle();
+      const height = Math.round(12.5 * comp.lineHeightPx() + VIEWPORT_VERTICAL_PADDING_PX);
+      comp.secondaryViewportHeightPx.set(height);
+      fixture.detectChanges();
+      return mounted;
+    }
+
+    function expectSecondaryLastLineFullyVisible(comp: SuperEditorComponent): void {
+      const lh = comp.lineHeightPx();
+      const lines = comp.secondaryLines();
+      expect(lines.at(-1)?.lineNumber).toBe(114);
+      const first = comp.secondaryFirstLine();
+      const shown = lines
+        .filter((l) => l.lineNumber >= first)
+        .reduce((sum, l) => sum + Math.max(1, l.wrapRows.length) * lh, 0);
+      const contentPx = comp.secondaryViewportHeightPx() - VIEWPORT_VERTICAL_PADDING_PX;
+      expect(shown).toBeLessThanOrEqual(contentPx);
+      // ... and no further: one more line above would no longer fit.
+      expect(shown + lh).toBeGreaterThan(contentPx);
+    }
+
+    it('mouse wheel reaches the end of the secondary pane', async () => {
+      const { fixture, comp } = await mountSplit();
+      for (let i = 0; i < 60; i += 1) {
+        comp.onViewportWheel(new WheelEvent('wheel', { deltaY: 120 }), 'secondary');
+        await settle();
+        fixture.detectChanges();
+      }
+      expectSecondaryLastLineFullyVisible(comp);
+    });
+
+    it('dragging the secondary scrollbar to the bottom reaches the end', async () => {
+      const { fixture, comp } = await mountSplit();
+      // `scrollFromVBar` only reads the bar's rect: a 300px tall track, pointer at its bottom.
+      const target = document.createElement('div');
+      vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 10, 300));
+      const drag = new MouseEvent('pointerdown', { clientY: 300 }) as unknown as PointerEvent;
+      Object.defineProperty(drag, 'currentTarget', { value: target });
+      comp.pointerSvc.scrollFromVBar(drag, 'secondary');
+      await settle();
+      fixture.detectChanges();
+      expectSecondaryLastLineFullyVisible(comp);
+    });
+
+    it('caret follow shows the last line in full in the secondary pane', async () => {
+      const { fixture, comp } = await mountSplit();
+      await comp.viewportSyncSvc.ensureCaretVisible(114, 1, 'secondary');
+      await settle();
+      fixture.detectChanges();
+      expectSecondaryLastLineFullyVisible(comp);
+    });
+  });
 });
