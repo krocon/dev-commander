@@ -245,3 +245,58 @@ Danach jeweils zurueckgesetzt; `pnpm ipc:check` PASSED (0 dead, 0 missing).
 - `git_clone_validate_target` meldet `parentNotWritable` unter Windows nur ueber das Read-only-Attribut (ACLs werden nicht ausgewertet); der echte Fehler kommt dann beim Start.
 - In der Standalone-Git-Browser-App gibt es kein Security Center; persistierte Freigaben sind dort nicht widerrufbar (sie liegen im selben Config-Verzeichnis wie die der IDE und erscheinen dort).
 - Initial-Bundle nach `034`: `1.448.693` Bytes (`main` `1.356.880` + `styles` `91.813`), `+1.397` Bytes, 0 Budget-Warnungen (`pnpm check`).
+
+---
+
+## 7. Nachtrag: Abnahme Runde 1 (Stand e82f5b1) und CI-Prüflauf 49060588838
+
+### 7.1 Wesentlich
+
+- **L1 Identitätssicheres Cleanup** (`crates/dc-git/src/clone_run.rs`, `CloneCleanup`, `probe_path`, `remove_entry`):
+  - Beim Beanspruchen merkt sich Rust die Identität des Zielordners. Unix: Gerät und Inode. Windows: Erstellzeit, dazu keine Reparse Points; das stabile `std` hat dort keine Datei-ID.
+  - Beim Aufräumen wird `symlink_metadata` geprüft. Ist das Ziel inzwischen ein Link, eine Junction, eine Datei oder ein anderer Ordner, wird **nichts** gelöscht und der Ordner als `leftover` (Grund `changed`) gemeldet.
+  - Stimmt die Identität, wird der Ordner zuerst unter einen privaten Namen daneben umbenannt (`.dc-clone-cleanup-<pid>-<nanos>`) und noch einmal geprüft. Ein Tausch zwischen Prüfung und Löschen kann die Löschung so nicht umlenken; bei Abweichung wird zurückbenannt.
+  - Gelöscht wird ohne Link-Verfolgung: Dateien und Links werden entfernt, echte Ordner per `remove_dir_all`, das Links im Inneren nicht folgt.
+- **Gits eigenes Junk-Cleanup:** Bei SIGTERM bzw. beim Programmende nach einem Fehler entfernt `git clone` Arbeitsbaum und Git-Verzeichnis selbst, und zwar über den Pfad (`remove_junk`). Der Abbruch beendet Git deshalb jetzt sofort mit **SIGKILL** auf die Prozessgruppe (Windows: `taskkill /T /F` wie bisher). Gits Handler läuft dann nicht, es greift allein das identitätssichere Cleanup.
+- **Restrisiko nach Fehlschlag (nicht nach Abbruch):** Nach einem Fehlschlag (Netz, Auth) räumt Git weiterhin selbst über den Pfad auf, bevor unser Cleanup prüft. Ein Angreifer bräuchte dafür Schreibrechte im Elternordner während des Clones, also denselben Nutzer. Das ist Gits Verhalten und hier nicht abschaltbar (kein Schalter für `remove_junk`); dokumentiert.
+- **Tests:**
+  - `cancel_never_follows_a_symlink_swapped_in_for_the_destination` (Unix; neu angelegtes und vorher leeres Ziel, Tausch gegen einen Symlink auf `victim/` während des laufenden Clones, `victim/precious.txt` bleibt, `leftoverReason = changed`).
+  - Unter Windows wirken dieselben Prüfungen über das Reparse-Point-Attribut. Ein Junction-Test ist nicht eingebaut, weil `std` keine Junctions anlegen kann; begründet statt Fremdcrate.
+
+### 7.2 Gering
+
+- **L2 Fremde Dateien:**
+  - Regel: Gelöscht werden nur `.git` und die obersten Einträge, die Git laut Index des Klons ausgecheckt hat (`git --git-dir=<…>/.git ls-files -z`, gehärtet). Alles andere bleibt, und mit ihm der Ordner.
+  - Den Ordner selbst entfernt das Cleanup nur, wenn dieser Aufruf ihn angelegt hat und er danach leer ist. Ein vorher leerer Ordner bleibt bestehen.
+  - Was bleibt, meldet der Dialog: `clone.leftover.foreign` / `.changed` / `.failed`.
+  - Lehnt Git ein Ziel mit "already exists and is not an empty directory" ab (Inhalt nach unserer Prüfung erschienen), räumt das Cleanup gar nicht auf.
+  - Tests: `cancel_keeps_files_someone_else_wrote_into_the_destination`, `cleanup_removes_only_git_data_and_checked_out_entries`.
+- **L3 Einheitliche Validierung** (`validate_clone_target`): Für nicht freigegebene Eltern gibt es nur lexikalische Auskünfte (relativ, `..`, ungültiger oder versteckter Name). Sonst immer `unchecked` mit `parentToAuthorize` = Elternordner wie eingegeben, unaufgelöst. Existenz, Datei-statt-Ordner und Symlink-Ziele werden nur innerhalb freigegebener Ordner gemeldet; den realen Pfad zeigt der native Dialog. Test: `validation_of_unreleased_folders_is_uniform_and_unresolved`.
+- **L4 Standalone-App:**
+  - Neues Vitest-Ziel für `apps/git-browser-app` (`angular.json` `test`, `tsconfig.spec.json`, `src/test-setup.ts`), eingehängt in `pnpm test` und damit in `pnpm check`.
+  - Test `src/app/app.spec.ts`: Button öffnet den Dialog, ein Clone über das In-Memory-Backend lädt danach das Repository in den Git-Browser und das Pfadfeld.
+  - Ein Spec in `apps/ide` hätte die App importieren müssen; das verbietet `boundaries:check` zu Recht.
+  - Der Bridge-Test läuft im Gate: `cargo test --workspace` baut `dc-tauri-bridge` durch Feature-Vereinigung mit `git`, im `pnpm check`-Log ist `git_clone::tests::clone_start_requires_a_released_parent...` ok.
+- **L5 Fokus:** Beim Start geht der Fokus auf `Cancel Clone`, nach Erfolg mit Projekt auf `Open`, nach Abbruch oder Fehler auf das URL-Feld. Test: "moves the focus to Cancel Clone while cloning and to Open or the form afterwards".
+- **L6 Paralleler Elternordner:** `create_dir(parent)` mit `AlreadyExists` und echtem Ordner wird akzeptiert. Der Ordner gilt dann nicht als von diesem Aufruf angelegt, entfernt wird er nur, wenn er von diesem Aufruf stammt und leer ist. Test: `two_clones_into_the_same_missing_parent_both_succeed` (5 Runden).
+- **L7 Hauptfenster schließen:** Wird das Hauptfenster zerstört (`WindowEvent::Destroyed`, Label `main`), werden alle laufenden Clones abgebrochen (`on_window_destroyed` → `CloneRegistry::cancel_all`, jeder Clone räumt selbst auf); abgelöste Editor-Fenster brechen nichts ab. Test: `closing_the_main_window_cancels_running_clones_detached_windows_do_not`.
+- **Reichweite einer Freigabe** (Annahme ohne Rückfrage, Entscheidung des Orchestrators für die sicherere Variante):
+  - (a) Versteckte Pfadsegmente unterhalb des freigegebenen Ordners werden abgelehnt (`is_clone_parent_authorized`). Ein ausdrücklich freigegebener versteckter Ordner gilt als eigene Wurzel.
+  - Der Zielname selbst darf nie mit `.` beginnen (`errors.clone.destination.hidden`), restriktiv, weil `~/.config/<tool>`, `~/.ssh` u. a. gerade über den letzten Namen erreicht würden. `derive_repo_directory_name` entfernt führende Punkte (`.github.git` → `github`).
+  - (b) Dateisystem-, Laufwerks- und UNC-Stamm werden nie freigegeben (`errors.clone.grant.tooBroad`, auch nicht über den Ordner-Dialog). Das Home-Verzeichnis und versteckte Ordner werden nur mit `MessageDialogKind::Warning` und klarem Warntext freigegeben (`clone_grant_warning`).
+  - Das Default-Verzeichnis schlägt nie das Home-Verzeichnis vor: Liegt das aktive Projekt direkt in `~`, gilt `~/DevCommanderProjects`.
+  - (c) Tests: `hidden_folders_below_a_released_folder_and_root_grants_are_refused` (dc-core), IDE-Test in `session_grant_persisted_grant_and_trusted_workspace_each_allow_a_clone` (`~/.config/git` und `.hidden-clone` abgelehnt), `hidden_destination_names_are_refused_and_never_derived`.
+- **Nebenbefund Query-Strings:** `CloneUrlInfo.query` wird in jeder Zeile an die UI geschwärzt; `display_url` (History, Fertig-Meldung) enthält weder Query noch Fragment. Test: `query_strings_never_reach_the_history_progress_or_errors`.
+
+### 7.3 CI-Prüflauf 49060588838
+
+- **Windows, Rust `cancelling_a_running_clone_stops_git_and_its_helper_and_cleans_up`:**
+  - Ursache: Der Test brach nach einer festen Wartezeit (400 ms nach dem Anlegen des Ziels) ab. Auf dem Windows-Runner war `git-remote-http` da noch gar nicht verbunden. Es gab also keine Verbindung, die hätte schließen können.
+  - Beleg: Der Produktabbruch beendet den Helfer unter Windows. Der Windows-Desktop-E2E-Job desselben Laufs war grün, und sein Schritt prüft `closedConnections === connections` nach `Cancel Clone`.
+  - Korrektur: Der Test wartet jetzt, bis der Server eine Verbindung angenommen hat (bis 30 s), prüft das ausdrücklich und bricht erst dann ab. Die Assertion bleibt unverändert.
+- **Ubuntu, Desktop-E2E Zeile 169 (Fokus im URL-Feld):**
+  - Lokal nicht ausführbar. Wahrscheinlichste Ursache: Unter WebKitGTK (xvfb, tauri-driver) setzen die eigenen Fokusschritte von `<dialog>.showModal()` den Fokus nach dem `queueMicrotask`-Autofokus auf das erste fokussierbare Element (den Sidebar-Tab).
+  - Gegenmaßnahmen: Der Dialog fokussiert das URL-Feld zusätzlich, sobald die Defaults geladen sind (ein IPC-Roundtrip, wie der Revision-Picker, dessen Fokusprüfung unter Linux grün ist), aber nur, solange der Nutzer kein anderes Feld gewählt hat.
+  - Die Spec wartet auf `dialog[open]` (wirklich angezeigt statt nur gerendert) und auf den Fokus. Schlägt das fehl, meldet sie, wo der Fokus liegt und ob der Dialog offen ist.
+  - Die Wartezeit für den Fokus beträgt 10 s statt 5 s, weil der Fokus jetzt an einem IPC-Ergebnis hängt und nicht an einem Timer.
+  - Die E2E-Hooks `DC_DESKTOP_E2E_CLONE_*` sind reine Umgebungsvariablen und plattformneutral; Pfade werden normalisiert.
