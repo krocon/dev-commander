@@ -318,7 +318,16 @@ export const IDE_IPC_COMMANDS = [
   'git_push',
   'git_pull',
   'git_fetch',
-  'git_clone',
+  'git_clone_start',
+  'git_clone_cancel',
+  'git_clone_validate_target',
+  'git_clone_default_directory',
+  'git_clone_pick_directory',
+  'git_clone_authorize_parent',
+  'git_clone_list_parents',
+  'git_clone_revoke_parent',
+  'git_clone_url_history',
+  'git_clone_clear_url_history',
   'git_reset',
   'git_rebase',
   'git_cherry_pick',
@@ -1668,6 +1677,73 @@ export interface CliAgentProfile {
   defaultArgs: string[];
   available: boolean;
 }
+
+export type CloneDestinationState =
+  | 'free'
+  | 'existsEmpty'
+  | 'existsNotEmpty'
+  | 'parentMissing'
+  | 'parentNotWritable'
+  | 'invalid'
+  | 'unchecked';
+
+export type CloneFailureKind =
+  | 'authenticationFailed'
+  | 'hostKeyVerificationFailed'
+  | 'repositoryNotFound'
+  | 'networkUnreachable'
+  | 'destinationNotEmpty'
+  | 'invalidUrl'
+  | 'gitNotInstalled'
+  | 'cancelled'
+  | 'other';
+
+export interface CloneOptions {
+  url: string;
+  /**
+   * New or empty folder for the clone; `~` is resolved in Rust.
+   */
+  destination: string;
+  /**
+   * `Some(n)` with `n >= 1`: shallow clone (`--depth n`).
+   */
+  depth?: number | null;
+}
+
+export interface CloneProgressEvent {
+  phase: CloneProgressPhase;
+  percent?: number | null;
+  message: string;
+}
+
+export type CloneProgressPhase =
+  'connecting' | 'counting' | 'compressing' | 'receiving' | 'resolving' | 'checkingOut' | 'done';
+
+export interface CloneTargetValidation {
+  urlValid: boolean;
+  /**
+   * i18n key why the URL is invalid.
+   */
+  urlError?: string | null;
+  urlWarnings: CloneUrlWarning[];
+  /**
+   * Target folder (`~` resolved; derived from the base folder in automatic mode).
+   */
+  destination?: string | null;
+  destinationState: CloneDestinationState;
+  /**
+   * i18n key why the target is invalid.
+   */
+  destinationError?: string | null;
+  parentAuthorized: boolean;
+  /**
+   * Folder the native confirmation would release (canonical parent of the target).
+   */
+  parentToAuthorize?: string | null;
+  suggestedDirectoryName?: string | null;
+}
+
+export type CloneUrlWarning = 'unencrypted' | 'credentialsInUrl';
 
 export interface CodeChunkRecord {
   chunkId: string;

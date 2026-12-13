@@ -12,6 +12,9 @@ pub mod editor_structure;
 pub mod editor_text_context;
 #[cfg(feature = "git")]
 pub mod git;
+/// Clone Repository: clone engine commands with clone destination grants (Prompt 034).
+#[cfg(feature = "git")]
+pub mod git_clone;
 /// Multi-path Git staging and rollback commands.
 #[cfg(feature = "git")]
 pub mod git_paths;

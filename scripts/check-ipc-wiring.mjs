@@ -297,7 +297,7 @@ const DANGEROUS_COMMANDS = new Set([
   'git_push',
   'git_pull',
   'git_fetch',
-  'git_clone',
+  'git_clone_start',
   'git_reset',
   'git_rebase',
   'git_cherry_pick',
@@ -356,7 +356,18 @@ const TRUST_MANAGEMENT_COMMANDS = new Set([
   'security_revoke_trust',
   'security_check_path_trusted',
   'security_trust_prompt_state',
+  'git_clone_authorize_parent',
+  'git_clone_revoke_parent',
+  'git_clone_list_parents',
 ]);
+
+/**
+ * Commands whose trust check is the clone destination grant (Prompt 034), not Workspace Trust:
+ * the target does not exist yet, so its parent folder must be released for cloning. Each such
+ * command MUST call `require_authorized_clone_destination(`; the standard guard alone is not
+ * accepted (it would treat the new folder as a workspace).
+ */
+const CLONE_DESTINATION_COMMANDS = new Set(['git_clone_start']);
 
 function stripRustComments(src) {
   return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
@@ -708,6 +719,14 @@ function main() {
       continue;
     }
     for (const def of defs) {
+      if (CLONE_DESTINATION_COMMANDS.has(dangerousCmd)) {
+        if (!/\brequire_authorized_clone_destination\s*\(/.test(def.body)) {
+          trustViolations.push(
+            `${def.file}: clone command "${def.name}" is missing the require_authorized_clone_destination guard`,
+          );
+        }
+        continue;
+      }
       const hasStandardGuard = /\brequire_trusted_workspace(?:_or_active)?\s*\(/.test(def.body);
       const hasWelcomeGuard =
         WELCOME_SAFE_ONBOARDING_COMMANDS.has(dangerousCmd) &&
@@ -739,6 +758,14 @@ function main() {
       ) {
         trustViolations.push(
           `${def.file}: security_trust_folder must enforce native OS confirmation via confirm_trust_folder_natively`,
+        );
+      }
+      if (
+        trustCmd === 'git_clone_authorize_parent' &&
+        !/\bconfirm_clone_parent_natively\s*\(/.test(def.body)
+      ) {
+        trustViolations.push(
+          `${def.file}: git_clone_authorize_parent must enforce native OS confirmation via confirm_clone_parent_natively`,
         );
       }
     }
@@ -842,6 +869,10 @@ function main() {
         'allow-marketplace-run-wasm-sandbox',
         'allow-delete-fs-entry',
         'allow-git-push',
+        'allow-git-clone-start',
+        'allow-git-clone-authorize-parent',
+        'allow-git-clone-pick-directory',
+        'allow-git-clone-revoke-parent',
         'allow-start-static-web-server',
         'allow-devtools-start-preview-server',
         'allow-save-appearance-settings',

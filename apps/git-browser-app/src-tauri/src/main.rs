@@ -125,7 +125,16 @@ fn main() {
             dc_tauri_bridge::git::git_push,
             dc_tauri_bridge::git::git_pull,
             dc_tauri_bridge::git::git_fetch,
-            dc_tauri_bridge::git::git_clone,
+            dc_tauri_bridge::git_clone::git_clone_start,
+            dc_tauri_bridge::git_clone::git_clone_cancel,
+            dc_tauri_bridge::git_clone::git_clone_validate_target,
+            dc_tauri_bridge::git_clone::git_clone_default_directory,
+            dc_tauri_bridge::git_clone::git_clone_pick_directory,
+            dc_tauri_bridge::git_clone::git_clone_authorize_parent,
+            dc_tauri_bridge::git_clone::git_clone_list_parents,
+            dc_tauri_bridge::git_clone::git_clone_revoke_parent,
+            dc_tauri_bridge::git_clone::git_clone_url_history,
+            dc_tauri_bridge::git_clone::git_clone_clear_url_history,
             dc_tauri_bridge::git::git_reset,
             dc_tauri_bridge::git::git_rebase,
             dc_tauri_bridge::git::git_cherry_pick,
@@ -174,6 +183,13 @@ fn main() {
             dc_tauri_bridge::git::ai_git_suggest_merge_resolution,
             dc_tauri_bridge::git::ai_git_review_branch_diff,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
+        .map(|app| {
+            app.run(|_, event| {
+                if let tauri::RunEvent::Exit = event {
+                    dc_tauri_bridge::git_clone::cancel_all_clones_on_exit();
+                }
+            })
+        })
         .unwrap_or_else(|err| eprintln!("error while running Git-Browser: {err}"));
 }

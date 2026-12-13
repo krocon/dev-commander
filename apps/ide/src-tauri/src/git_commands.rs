@@ -22,7 +22,6 @@ use dc_git::{
     unstage_hunk_patch,
 };
 use serde::{Deserialize, Serialize};
-use tauri::ipc::Channel;
 
 use crate::commands::{BackendState, app_config_dir};
 use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
@@ -141,24 +140,6 @@ pub async fn git_fetch(
         let root = PathBuf::from(repo_path);
         require_trusted_workspace(&root)?;
         GitRepo::new(root).fetch(remote.as_deref(), prune.unwrap_or(true))
-    })
-    .await
-    .map_err(join_err)?
-}
-
-#[tauri::command]
-pub async fn git_clone(
-    url: String,
-    destination: String,
-    on_progress: Channel<String>,
-) -> DcResult<String> {
-    tokio::task::spawn_blocking(move || {
-        let dest = PathBuf::from(&destination);
-        require_trusted_workspace(&dest)?;
-        let repo = GitRepo::clone_repo(&url, &dest, |line| {
-            let _ = on_progress.send(line.to_string());
-        })?;
-        Ok(repo.root().to_string_lossy().into_owned())
     })
     .await
     .map_err(join_err)?

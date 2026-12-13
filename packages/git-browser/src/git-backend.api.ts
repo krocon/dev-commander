@@ -1,3 +1,6 @@
+import type { GitCloneApi } from './clone/git-clone.api';
+
+export type * from './clone/git-clone.api';
 export type BranchKind = 'local' | 'remote' | 'tag';
 
 export interface BranchRef {
@@ -416,7 +419,7 @@ export interface GitRemoteWebLink {
   readonly upstreamBranch?: string | null;
 }
 
-export interface GitBackendApi {
+export interface GitBackendApi extends GitCloneApi {
   readonly isDesktopLive?: boolean;
   getStatus(repoPath: string): Promise<GitStatusSummary>;
   logCommits(repoPath: string, filter: CommitFilter): Promise<readonly CommitGraphRow[]>;
@@ -462,11 +465,6 @@ export interface GitBackendApi {
     options?: { readonly remote?: string; readonly branch?: string; readonly rebase?: boolean },
   ): Promise<string>;
   fetch?(repoPath: string, remote?: string, prune?: boolean): Promise<string>;
-  cloneRepo?(
-    url: string,
-    destination: string,
-    onProgress?: (line: string) => void,
-  ): Promise<string>;
   reset?(repoPath: string, target: string, mode: ResetMode): Promise<string>;
   rebase?(repoPath: string, upstream: string): Promise<MergeBranchResult>;
   cherryPick?(repoPath: string, commit: string): Promise<MergeBranchResult>;

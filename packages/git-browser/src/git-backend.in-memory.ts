@@ -46,6 +46,7 @@ import type {
   GitRemoteWebUrlRequest,
   GitRepoContextSummary,
 } from './git-backend.api';
+import { InMemoryGitCloneBackend } from './git-backend.in-memory-clone';
 
 import { computeGraphRows } from './git-graph.helper';
 import { rollbackInMemoryPaths } from './git-backend.in-memory-paths';
@@ -81,7 +82,7 @@ import {
  * Complete browser-mode and unit-test fallback implementing every `GitBackendApi` operation
  * with realistic commit graphs, branches, working tree files, worktrees, stashes, and blame data.
  */
-export class InMemoryGitBackend implements GitBackendApi {
+export class InMemoryGitBackend extends InMemoryGitCloneBackend implements GitBackendApi {
   private commits: StoredCommitRecord[] = buildInitialCommits();
   private branches: BranchRef[] = buildInitialBranches(this.commits);
   private workingFiles: StoredWorkingFile[] = buildInitialWorkingFiles();

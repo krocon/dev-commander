@@ -31,6 +31,8 @@ const ENV_CONFIG_DIR: &str = "DC_DESKTOP_E2E_CONFIG_DIR";
 const ENV_TRUSTED_ROOT: &str = "DC_DESKTOP_E2E_TRUSTED_ROOT";
 const ENV_WORKSPACE_ROOT: &str = "DC_DESKTOP_E2E_WORKSPACE_ROOT";
 const ENV_OPENED_URLS_FILE: &str = "DC_DESKTOP_E2E_OPENED_URLS_FILE";
+const ENV_CLONE_AUTHORIZE: &str = "DC_DESKTOP_E2E_CLONE_AUTHORIZE";
+const ENV_CLONE_PICK_DIRECTORY: &str = "DC_DESKTOP_E2E_CLONE_PICK_DIRECTORY";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,6 +129,25 @@ pub fn record_external_url(url: &str) -> bool {
         eprintln!("desktop-e2e: failed to record opened URL: {err}");
     }
     true
+}
+
+/// Answer for the native "Allow cloning into this folder" confirmation, taken from
+/// `DC_DESKTOP_E2E_CLONE_AUTHORIZE` (`accept` / `deny`). `None` shows the real dialog. A desktop
+/// spec cannot operate a native dialog, so it decides the answer deterministically.
+pub(crate) fn clone_authorize_answer() -> Option<bool> {
+    match std::env::var(ENV_CLONE_AUTHORIZE).ok()?.trim() {
+        "accept" => Some(true),
+        "deny" => Some(false),
+        _ => None,
+    }
+}
+
+/// Folder the native clone-folder dialog "picks", from `DC_DESKTOP_E2E_CLONE_PICK_DIRECTORY`.
+pub(crate) fn clone_pick_directory_answer() -> Option<String> {
+    std::env::var(ENV_CLONE_PICK_DIRECTORY)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// Workspace the desktop driver wants opened, taken from `DC_DESKTOP_E2E_WORKSPACE_ROOT`.

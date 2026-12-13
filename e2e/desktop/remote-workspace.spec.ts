@@ -4,7 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
-import { REPO_ROOT, TempFixtureWorkspace, createTempFixtureWorkspace, removeDirBestEffort } from './fixture-workspace';
+import {
+  REPO_ROOT,
+  TempFixtureWorkspace,
+  createTempFixtureWorkspace,
+  removeDirBestEffort,
+} from './fixture-workspace';
 
 function resolveDcServerBinary(): string {
   const binName = process.platform === 'win32' ? 'dc-server.exe' : 'dc-server';
@@ -378,9 +383,12 @@ test.describe('Prompt 026: Real Remote Workspaces (dc-server, Trust, UI, Lossles
           });
           let localDangerousErr = '';
           try {
-            await invoke('git_clone', {
-              url: 'https://example.invalid/repo.git',
-              destination: args.untrustedLocal + '/clone-target',
+            await invoke('git_clone_start', {
+              options: {
+                url: 'https://example.invalid/repo.git',
+                destination: args.untrustedLocal + '/clone-target',
+              },
+              cloneId: 'remote-trust-check',
               onProgress: '__CHANNEL__:' + window.__TAURI_INTERNALS__.transformCallback(() => {}),
             });
           } catch (err) {

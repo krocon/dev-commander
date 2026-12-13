@@ -39,9 +39,10 @@ import {
   WorkingTreeFile,
   WorktreeInfo,
 } from '@dev-commander/git-browser/backend';
-import { createIpcChannel, invokeCommand, isDesktopRuntime } from './ipc';
+import { TauriGitCloneBackend } from './git-clone';
+import { invokeCommand, isDesktopRuntime } from './ipc';
 
-export class TauriGitBackend implements GitBackendApi {
+export class TauriGitBackend extends TauriGitCloneBackend implements GitBackendApi {
   readonly isDesktopLive = true;
 
   async getStatus(repoPath: string): Promise<GitStatusSummary> {
@@ -193,15 +194,6 @@ export class TauriGitBackend implements GitBackendApi {
       remote: remote ?? null,
       prune,
     });
-  }
-
-  async cloneRepo(
-    url: string,
-    destination: string,
-    onProgress?: (line: string) => void,
-  ): Promise<string> {
-    const channel = createIpcChannel<string>((line) => onProgress?.(line));
-    return invokeCommand<string>('git_clone', { url, destination, onProgress: channel });
   }
 
   async reset(repoPath: string, target: string, mode: ResetMode): Promise<string> {

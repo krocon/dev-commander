@@ -27,6 +27,9 @@ mod extension_contributions_sync;
 mod extension_host_commands;
 #[cfg(test)]
 mod extension_trust_tests;
+mod git_clone_commands;
+#[cfg(test)]
+mod git_clone_trust_tests;
 mod git_commands;
 #[cfg(test)]
 mod git_revision_trust_tests;
@@ -455,7 +458,16 @@ pub fn run() {
             git_commands::git_push,
             git_commands::git_pull,
             git_commands::git_fetch,
-            git_commands::git_clone,
+            git_clone_commands::git_clone_start,
+            git_clone_commands::git_clone_cancel,
+            git_clone_commands::git_clone_validate_target,
+            git_clone_commands::git_clone_default_directory,
+            git_clone_commands::git_clone_pick_directory,
+            git_clone_commands::git_clone_authorize_parent,
+            git_clone_commands::git_clone_list_parents,
+            git_clone_commands::git_clone_revoke_parent,
+            git_clone_commands::git_clone_url_history,
+            git_clone_commands::git_clone_clear_url_history,
             git_commands::git_reset,
             git_commands::git_rebase,
             git_commands::git_cherry_pick,
@@ -826,6 +838,7 @@ pub fn run() {
                 state.acp_manager.stop_all_sync();
                 state.ai_registry.mcp_manager.stop_all_sync();
                 state.ide_mcp_server.stop_sync();
+                git_clone_commands::cancel_all_clones_on_exit();
             }
         });
 }
