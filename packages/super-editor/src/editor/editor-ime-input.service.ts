@@ -21,9 +21,6 @@ import { SuperEditorHost } from './editor-host.token';
  */
 export type KeyEcho = 'lineBreak' | 'tab' | 'any';
 
-/** How long `select` events after a refocus are treated as engine echoes. */
-const SELECT_ECHO_WINDOW_MS = 300;
-
 @Injectable()
 export class EditorImeInputService {
   private se!: SuperEditorHost;
@@ -55,6 +52,7 @@ export class EditorImeInputService {
   /** Called for every keydown before it is handled: input from here on belongs to this key. */
   onKeydownStart(event: KeyboardEvent): void {
     this.keyEcho = null;
+    this.focusEchoPending = false;
     // Safari sends the keydown that confirmed a composition (keyCode 229) after `compositionend`.
     if (event.keyCode !== 229 && !event.isComposing) {
       this.compositionEcho = '';
@@ -106,24 +104,33 @@ export class EditorImeInputService {
     }
   }
 
-  /** `select` events right after the focus came back are engine echoes, not user selections. */
-  private selectEchoUntilMs = 0;
-
   /**
-   * Refills the mirror textarea after it regained the focus and ignores the `select` echoes some
-   * engines (WebKitGTK) fire while focusing; otherwise the editor selection would collapse when
-   * the focus returns from a dialog (Prompt 036, Abnahme Runde 1).
+   * Set when the focus came back and the mirror was refilled; cleared by the next keystroke,
+   * text input or genuine selection. While set, a `select` that only puts a collapsed caret at
+   * the start or the end of the mirror is the engine's own focus echo (WebKitGTK restores the
+   * selection of the blurred, emptied textarea), never a user selection. State, not time: an
+   * echo arriving after a stall is still recognized, and a real selection right after the focus
+   * is still applied (Prompt 036, Abnahme Runde 2).
    */
+  private focusEchoPending = false;
+
+  /** Refills the mirror textarea after it regained the focus (see `focusEchoPending`). */
   restoreAfterFocus(pane: EditorViewId, frame: ViewportFrame | null): void {
-    this.selectEchoUntilMs = Date.now() + SELECT_ECHO_WINDOW_MS;
+    this.focusEchoPending = true;
     if (frame) {
       this.syncTextareaFromFrame(pane, frame);
     }
   }
 
+  /** `true` for the focus echo described at `focusEchoPending`. */
+  private isFocusEcho(el: HTMLTextAreaElement): boolean {
+    if (!this.focusEchoPending) return false;
+    const collapsed = el.selectionStart === el.selectionEnd;
+    return collapsed && (el.selectionStart === 0 || el.selectionStart === el.value.length);
+  }
+
   onImeSelectionChange(pane: EditorViewId = 'primary'): void {
     if (this.se.isSyncingTextarea || this.se.isComposing()) return;
-    if (Date.now() < this.selectEchoUntilMs) return;
     const el =
       pane === 'secondary'
         ? this.se.secondaryImeInput()?.nativeElement
@@ -142,6 +149,13 @@ export class EditorImeInputService {
     if (el.value !== state.value) {
       return;
     }
+    if (this.isFocusEcho(el)) {
+      // Put the DOM selection back to the mirrored editor selection instead of applying it.
+      const frame = this.se.pointerSvc.frameForPane(pane);
+      if (frame) this.syncTextareaFromFrame(pane, frame);
+      return;
+    }
+    this.focusEchoPending = false;
     const id = this.se.pointerSvc.bufferIdForPane(pane);
     if (!id) return;
     const mapped = textareaSelectionToEditorRange(state, el.selectionStart, el.selectionEnd);
@@ -240,6 +254,7 @@ export class EditorImeInputService {
   }
 
   onImeInput(event: Event, pane: EditorViewId = 'primary'): void {
+    this.focusEchoPending = false;
     const inputEv = event as InputEvent;
     if (this.se.isSyncingTextarea || this.se.isComposing() || inputEv.isComposing) return;
     const el = event.target as HTMLTextAreaElement;

@@ -329,6 +329,35 @@ describe('Compare with Clipboard (Prompt 036)', () => {
       });
     });
 
+    it('uses the same copy semantics as Rust for several carets', async () => {
+      const backend = new InMemoryEditorBackend();
+      const buf = await backend.createBuffer({
+        title: 'm.ts',
+        text: 'ab\ncd\nXX\nab\ncd\nline six\n',
+      });
+      // Selection in line 6 plus a caret without selection in line 2 (as Cmd+C copies it).
+      await backend.setSelection(buf.id, { line: 6, column: 1 }, { line: 6, column: 5 });
+      await backend.addCaret(buf.id, { line: 2, column: 1 });
+      const copied = await backend.getSelectedText(buf.id);
+      const src = await backend.getCompareSource(buf.id);
+      expect(src.text).toBe(copied.text);
+      expect(src.text).toBe('\nline');
+      expect(src.wholeDocument).toBe(false);
+      expect(src.startLine).toBe(2);
+      expect(src.lineNumbersExact).toBe(false);
+    });
+
+    it('marks a selection ending with a line break as not exactly numbered', async () => {
+      const backend = new InMemoryEditorBackend();
+      const buf = await backend.createBuffer({ title: 'n.ts', text: 'ab\ncd\nXX\nab\ncd\n' });
+      await backend.setSelection(buf.id, { line: 1, column: 1 }, { line: 3, column: 1 });
+      expect((await backend.getCompareSource(buf.id)).lineNumbersExact).toBe(true);
+      await backend.addCaret(buf.id, { line: 4, column: 1 });
+      const src = await backend.getCompareSource(buf.id);
+      expect(src.text).toBe('ab\ncd\n\n');
+      expect(src.lineNumbersExact).toBe(false);
+    });
+
     it('rejects a document above the line limit', async () => {
       const backend = new InMemoryEditorBackend();
       const buf = await backend.createBuffer({
@@ -493,6 +522,48 @@ describe('Compare with Clipboard (Prompt 036)', () => {
       expect(setSelection).not.toHaveBeenCalled();
       const sel = await backend.getSelectedText(id);
       expect(sel.text).toBe('beta\ngamma\n');
+    });
+
+    async function focusedTextareaWithSelection() {
+      const ctx = await openEditor(true);
+      const id = ctx.editor.activeBufferId() as string;
+      await ctx.backend.setSelection(id, { line: 2, column: 1 }, { line: 4, column: 1 });
+      await ctx.editor.buffersSvc.refreshPrimaryFrame();
+      ctx.fixture.detectChanges();
+      const textarea = (ctx.fixture.nativeElement as HTMLElement).querySelector(
+        'textarea.se-ime-capture',
+      ) as HTMLTextAreaElement;
+      ctx.editor.focusImeInput('primary');
+      textarea.blur();
+      textarea.dispatchEvent(new FocusEvent('blur'));
+      textarea.focus();
+      textarea.dispatchEvent(new FocusEvent('focus'));
+      return { ...ctx, id, textarea };
+    }
+
+    it('applies a genuine textarea selection right after the focus (screen reader path)', async () => {
+      const { backend, id, textarea } = await focusedTextareaWithSelection();
+      const setSelection = vi.spyOn(backend, 'setSelection');
+      // Select "lph" of line 1 inside the mirror (line 1 is part of the mirrored window).
+      const lineStart = textarea.value.indexOf('alpha');
+      expect(lineStart).toBeGreaterThanOrEqual(0);
+      textarea.setSelectionRange(lineStart + 1, lineStart + 4);
+      textarea.dispatchEvent(new Event('select'));
+      await vi.waitFor(() => expect(setSelection).toHaveBeenCalledTimes(1));
+      expect((await backend.getSelectedText(id)).text).toBe('lph');
+    });
+
+    it('ignores a late focus echo (no time window) and keeps the DOM in sync', async () => {
+      const { backend, id, textarea } = await focusedTextareaWithSelection();
+      const mirrored = { start: textarea.selectionStart, end: textarea.selectionEnd };
+      const setCaret = vi.spyOn(backend, 'setCaret');
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      textarea.dispatchEvent(new Event('select'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(setCaret).not.toHaveBeenCalled();
+      expect({ start: textarea.selectionStart, end: textarea.selectionEnd }).toEqual(mirrored);
+      expect((await backend.getSelectedText(id)).text).toBe('beta\ngamma\n');
     });
 
     it('discards a stale result when the action is triggered again', async () => {
