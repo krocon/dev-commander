@@ -136,7 +136,6 @@ export class WorkbenchGitService {
         void git.openManageRemotesDialog();
       }),
     );
-    catalog.registerHandler('git.clone', () => this.openWelcomeClone());
     catalog.registerHandler('git.vcsOperationsPopup', () => {
       this.openVcsOperationsPopup();
     });
@@ -406,13 +405,6 @@ export class WorkbenchGitService {
       rightContent,
       leftPath: node.path,
       rightPath: this.wb.computed.activeFileDisplayPath(),
-    });
-  }
-
-  openWelcomeClone(): void {
-    this.wb.nav.ensureBottomTool('terminal');
-    this.wb.toastService.show('Run `git clone <url>` in the Terminal to clone a repository', {
-      severity: 'info',
     });
   }
 

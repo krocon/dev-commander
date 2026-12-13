@@ -730,6 +730,12 @@ export class WorkbenchProjectService {
         action: () => void this.openProjectFolder(false),
       },
       {
+        id: 'project.cloneRepository',
+        label: this.wb.i18n.t('project.cloneRepository'),
+        icon: 'git-branch',
+        action: () => void this.wb.actionCatalog.execute('git.clone'),
+      },
+      {
         id: 'project.attachFolder',
         label: 'Attach Folder to Workspace...',
         action: () => void this.openProjectFolder(true),

@@ -1,7 +1,11 @@
 import { Component, DestroyRef, effect, inject, signal } from '@angular/core';
-import { GitBrowserComponent } from '@dev-commander/git-browser';
+import {
+  CloneCompletion,
+  CloneRepositoryDialogComponent,
+  GitBrowserComponent,
+} from '@dev-commander/git-browser';
 import { StandaloneDesktopBridge } from '@dev-commander/tauri-adapters/standalone';
-import { ThemeService } from '@dev-commander/ui-kit';
+import { I18nService, ThemeService } from '@dev-commander/ui-kit';
 
 interface GitBrowserCliContext {
   readonly repoPath: string;
@@ -9,7 +13,7 @@ interface GitBrowserCliContext {
 
 @Component({
   selector: 'dc-root',
-  imports: [GitBrowserComponent],
+  imports: [CloneRepositoryDialogComponent, GitBrowserComponent],
   template: `
     <div class="standalone-shell">
       <header class="standalone-topbar" role="banner">
@@ -29,6 +33,14 @@ interface GitBrowserCliContext {
           </label>
           <button type="button" class="ctrl-btn" (click)="applyRepoPath()">Open</button>
           <button type="button" class="ctrl-btn" (click)="browseRepository()">Browse...</button>
+          <button
+            type="button"
+            class="ctrl-btn"
+            data-testid="git-browser-clone-btn"
+            (click)="cloneOpen.set(true)"
+          >
+            {{ i18n.t('welcome.cloneRepo') }}
+          </button>
         </div>
 
         <div class="standalone-controls">
@@ -63,6 +75,16 @@ interface GitBrowserCliContext {
           <dc-git-browser [repoPath]="repoPath()" />
         }
       </main>
+      @if (cloneOpen()) {
+        @defer (when cloneOpen()) {
+          <dc-clone-repository-dialog
+            [open]="true"
+            [hasOpenProject]="false"
+            (cloned)="onCloned($event)"
+            (closed)="cloneOpen.set(false)"
+          />
+        }
+      }
     </div>
   `,
   styles: `
@@ -204,6 +226,8 @@ interface GitBrowserCliContext {
 })
 export class App {
   readonly themeService = inject(ThemeService);
+  readonly i18n = inject(I18nService);
+  readonly cloneOpen = signal(false);
   private readonly destroyRef = inject(DestroyRef);
   private readonly bridge = new StandaloneDesktopBridge();
 
@@ -226,6 +250,13 @@ export class App {
     if (target?.value) {
       this.themeService.setIdeTheme(target.value, { linkEditor: true });
     }
+  }
+
+  /** The cloned repository replaces the shown one (the standalone app has no workspace). */
+  onCloned(event: CloneCompletion): void {
+    this.cloneOpen.set(false);
+    this.repoDraft.set(event.path);
+    this.repoPath.set(event.path);
   }
 
   onRepoDraftInput(event: Event): void {

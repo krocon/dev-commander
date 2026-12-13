@@ -67,7 +67,12 @@
                       <dc-icon name="folder-open" [size]="14" />
                       <span>{{ wb.i18n.t('welcome.openFolder') }}</span>
                     </button>
-                    <button type="button" class="icon-btn" (click)="wb.openWelcomeClone()">
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      data-testid="dc-welcome-clone-btn"
+                      (click)="wb.actionCatalog.execute('git.clone')"
+                    >
                       <dc-icon name="git-branch" [size]="14" tone="accent" />
                       <span>{{ wb.i18n.t('welcome.cloneRepo') }}</span>
                     </button>
