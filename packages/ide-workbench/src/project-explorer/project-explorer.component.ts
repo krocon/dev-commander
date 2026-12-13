@@ -752,8 +752,10 @@ export class ProjectExplorerComponent implements OnInit {
 
   constructor() {
     effect(() => {
-      const prompt = this.inlinePrompt();
-      if (prompt) {
+      // Only when a prompt opens (or another one replaces it): every keystroke updates the
+      // prompt's value, and selecting the text again then would let the next letter replace it.
+      if (this.inlinePromptKey()) {
+        const prompt = untracked(() => this.inlinePrompt())!;
         this.hadOpenInlinePrompt = true;
         queueMicrotask(() => {
           const inputEl = this.promptInputRef()?.nativeElement;
@@ -827,6 +829,12 @@ export class ProjectExplorerComponent implements OnInit {
   private readonly scrollTopPx = signal<number>(0);
   private readonly measuredViewportHeight = signal<number>(0);
   readonly inlinePrompt = signal<InlinePromptState | null>(null);
+
+  /** Identifies the open prompt; unlike `inlinePrompt` it does not change while typing. */
+  private readonly inlinePromptKey = computed(() => {
+    const p = this.inlinePrompt();
+    return p ? [p.mode, p.projectId, p.targetPath, p.title].join('\u0000') : null;
+  });
 
   readonly activeProject = this.explorer.activeProject;
   readonly visibleRows = this.explorer.visibleRows;
