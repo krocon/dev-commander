@@ -18,6 +18,7 @@ import {
   openGitSubmenu,
   pickGitEntry,
   readGitSubmenu,
+  typeInEditor,
   waitForGitEntry,
   waitForRowStatus,
 } from './git-menu-driver';
@@ -371,39 +372,87 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
       // ===== 3b. Pull... with Merge reconciles divergent branches ===========================
       // A second clone pushes a commit; locally another commit: `main` and `origin/main`
       // diverge. Merge must work without any pull.* config (Git refuses an implicit strategy).
-      const otherDir = path.join(bareDir, '..', `${path.basename(bareDir)}-other`);
-      execFileSync(
-        'git',
-        ['clone', '-q', '-b', 'main', '-c', 'core.autocrlf=false', bareDir, otherDir],
-        {
-          env: { ...process.env, LC_ALL: 'C' },
-        },
-      );
-      const gitOther = (args: string[]): string =>
-        execFileSync('git', args, {
-          cwd: otherDir,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            LC_ALL: 'C',
-            GIT_AUTHOR_NAME: 'Other',
-            GIT_AUTHOR_EMAIL: 'other@example.com',
-            GIT_COMMITTER_NAME: 'Other',
-            GIT_COMMITTER_EMAIL: 'other@example.com',
-          },
-        }).trim();
-      try {
-        fs.writeFileSync(path.join(otherDir, 'REMOTE.md'), 'from the other clone\n');
-        gitOther(['add', 'REMOTE.md']);
-        gitOther(['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'remote: other clone']);
-        gitOther(['push', '-q', 'origin', 'HEAD:main']);
-      } finally {
-        removeDirBestEffort(otherDir);
-      }
+      /** Pushes one commit with `file` from a second, short-lived clone of the bare remote. */
+      const pushFromOtherClone = (file: string, message: string): void => {
+        const otherDir = path.join(bareDir, '..', `${path.basename(bareDir)}-other`);
+        const env = {
+          ...process.env,
+          LC_ALL: 'C',
+          GIT_AUTHOR_NAME: 'Other',
+          GIT_AUTHOR_EMAIL: 'other@example.com',
+          GIT_COMMITTER_NAME: 'Other',
+          GIT_COMMITTER_EMAIL: 'other@example.com',
+        };
+        const other = (args: string[], cwd = otherDir): string =>
+          execFileSync('git', args, { cwd, encoding: 'utf8', env }).trim();
+        other(
+          ['clone', '-q', '-b', 'main', '-c', 'core.autocrlf=false', bareDir, otherDir],
+          path.dirname(otherDir),
+        );
+        try {
+          fs.writeFileSync(path.join(otherDir, file), `${message}\n`);
+          other(['add', file]);
+          other(['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message]);
+          other(['push', '-q', 'origin', 'HEAD:main']);
+        } finally {
+          removeDirBestEffort(otherDir);
+        }
+      };
+      pushFromOtherClone('REMOTE.md', 'remote: other clone');
       fixture.writeFile('LOCAL.md', 'local only\n');
       fixture.git(['add', 'LOCAL.md']);
       fixture.git(['commit', '-q', '-m', 'local: diverging commit']);
+      const localHead = fixture.git(['rev-parse', 'HEAD']);
       await waitForGitEntry(app, sitePath, 'Pull...', true);
+
+      // First with a user config that makes the merge commit fail (commit.gpgsign=true, the
+      // hardened Git has no GPG): Git stops with MERGE_HEAD and no conflict entry. The dialog
+      // must say so and offer Abort (Checklist E24).
+      fixture.git(['config', 'commit.gpgsign', 'true']);
+      await pickGitEntry(app, sitePath, 'Pull...');
+      await app.waitFor(
+        `
+          const ok = document.querySelector('dc-git-pull-dialog [data-testid="git-pull-confirm"]');
+          const merge = document.querySelector('dc-git-pull-dialog [data-testid="git-pull-merge"]');
+          if (!ok || ok.disabled || !merge || !merge.checked) return false;
+          ok.click();
+          return true;
+        `,
+        {},
+        20_000,
+      );
+      const stoppedNote = await app.waitFor<string>(
+        `return document.querySelector('dc-git-pull-dialog [data-testid="git-operation-note"]')?.textContent || false;`,
+        {},
+        20_000,
+      );
+      expect(stoppedNote).toContain('A merge is in progress');
+      expect(fs.existsSync(path.join(fixture.rootDir, '.git', 'MERGE_HEAD'))).toBe(true);
+      expect(
+        await app.evalAsync<boolean>(
+          `return document.querySelector('dc-git-pull-dialog [data-testid="git-pull-confirm"]').disabled;`,
+        ),
+      ).toBe(true);
+      await app.evalAsync(
+        `document.querySelector('dc-git-pull-dialog [data-testid="git-operation-abort"]').click();`,
+      );
+      await expect
+        .poll(() => fs.existsSync(path.join(fixture.rootDir, '.git', 'MERGE_HEAD')), {
+          timeout: 15_000,
+        })
+        .toBe(false);
+      expect(fixture.git(['rev-parse', 'HEAD'])).toBe(localHead);
+      expect(fixture.git(['status', '--porcelain'])).toBe('');
+      await app.waitFor(
+        `return !document.querySelector('dc-git-pull-dialog [data-testid="git-operation-note"]') && (document.querySelector('dc-git-pull-dialog')?.textContent || '').includes('The operation was aborted');`,
+        {},
+        10_000,
+      );
+      await app.evalAsync(
+        `document.querySelector('dc-git-pull-dialog [data-testid="git-pull-cancel"]').click();`,
+      );
+      fixture.git(['config', 'commit.gpgsign', 'false']);
+
       await pickGitEntry(app, sitePath, 'Pull...');
       await app.waitFor(
         `
@@ -444,6 +493,62 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
         await app.evalAsync<boolean>(`return !!document.querySelector('dc-git-stash-dialog');`),
       ).toBe(false);
       expect(fixture.git(['stash', 'list'])).toBe('');
+
+      // ===== 3d. Update Project with an unsaved editor change keeps it (pull --rebase) ======
+      // Before Prompt 033 this worked; the change is saved first and set aside by --autostash.
+      pushFromOtherClone('REMOTE2.md', 'remote: second update');
+      await app.waitFor(
+        `
+          ${MENU_HELPERS}
+          if (findRow(args.appPath)) return true;
+          const src = findRow(args.srcPath);
+          if (src && src.getAttribute('aria-expanded') !== 'true') src.click();
+          return false;
+        `,
+        { srcPath, appPath: path.join(fixture.rootDir, 'src', 'app.ts') },
+        15_000,
+        250,
+      );
+      await app.evalAsync(
+        `
+          ${MENU_HELPERS}
+          const row = findRow(args.appPath);
+          row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+          row.click();
+        `,
+        { appPath: path.join(fixture.rootDir, 'src', 'app.ts') },
+      );
+      await app.waitFor(`${READ_BUFFERS} return !!bufferByPath('src/app.ts');`, {}, 15_000);
+      const UNSAVED_033 = '// unsaved-before-update-033\n';
+      await typeInEditor(app, UNSAVED_033);
+      await app.waitFor(
+        `${READ_BUFFERS} const b = bufferByPath('src/app.ts'); return !!b && b.dirty;`,
+        {},
+        15_000,
+      );
+      await app.evalAsync(
+        `await window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'dc://menu-action', payload: 'git.updateProject' });`,
+      );
+      await expect
+        .poll(() => fs.existsSync(path.join(fixture.rootDir, 'REMOTE2.md')), { timeout: 20_000 })
+        .toBe(true);
+      await app.waitFor(
+        `return (document.querySelector('dc-toast-host')?.textContent || '').includes('Project updated');`,
+        {},
+        15_000,
+      );
+      // The change is in the file (saved before the update, put back after it) and the editor.
+      expect(fixture.readFile('src/app.ts')).toContain('unsaved-before-update-033');
+      expect(fixture.git(['status', '--porcelain'])).toContain('src/app.ts');
+      expect(fixture.git(['stash', 'list'])).toBe('');
+      expect(fixture.git(['log', '-1', '--format=%s', 'HEAD'])).not.toBe('');
+      const appBuffer = await app.waitFor<{ dirty: boolean; text: string }>(
+        `${READ_BUFFERS} const b = bufferByPath('src/app.ts'); return b && b.text.includes('unsaved-before-update-033') ? b : false;`,
+        {},
+        15_000,
+      );
+      expect(appBuffer.dirty).toBe(false);
+      headSha = fixture.git(['rev-parse', 'HEAD']);
 
       // ===== 4. Change a file: Show Diff, Show Current Revision, Compare with Revision... ===
       await app.waitFor(

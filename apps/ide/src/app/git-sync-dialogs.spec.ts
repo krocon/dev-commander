@@ -66,6 +66,14 @@ function workingCopy(log: string[], unsaved: readonly string[] = ['src/a.ts']): 
     afterWorkingTreeChange: vi.fn(async () => {
       log.push('sync');
     }),
+    async exclusive<T>(_repo: string, operation: () => Promise<T>): Promise<T> {
+      log.push('lock');
+      try {
+        return await operation();
+      } finally {
+        log.push('unlock');
+      }
+    },
   };
 }
 
@@ -329,16 +337,33 @@ describe('Prompt 033 - GitPullDialogComponent', () => {
       rebase: true,
     });
     // Unsaved edits are saved before Git runs, open editors reload afterwards.
-    expect(log).toEqual(['save', 'pull', 'sync']);
+    expect(log).toEqual(['lock', 'save', 'pull', 'unlock', 'sync']);
     expect(pulled).toEqual([{ kind: 'pull', output: 'Fast-forward', target: 'upstream/main' }]);
   });
 
-  it('shows the conflict state, still reloads the editors and offers Abort for a rebase', async () => {
+  it('shows the stopped rebase, still reloads the editors and aborts it', async () => {
     const log: string[] = [];
-    const backend = backendWith(async () => {
-      log.push('pull');
-      throw new Error('CONFLICT (content): Merge conflict in src/a.ts');
-    }, true);
+    let stopped: 'rebase' | null = null;
+    const backend = {
+      ...backendWith(async () => {
+        log.push('pull');
+        stopped = 'rebase';
+        throw new Error('CONFLICT (content): Merge conflict in src/a.ts');
+      }, true),
+      repoContextSummary: vi.fn(async () => ({
+        isGitRepo: true,
+        stashCount: 0,
+        remoteCount: 2,
+        hasLocalChanges: true,
+        operationInProgress: stopped,
+      })),
+      abortOperation: vi.fn(async () => {
+        log.push('abort');
+        const was = stopped;
+        stopped = null;
+        return was;
+      }),
+    };
     const { fixture, pulled, resolveCount } = await open(backend, workingCopy(log));
     const rebase = el(fixture, 'git-pull-rebase') as HTMLInputElement;
     rebase.checked = true;
@@ -346,18 +371,54 @@ describe('Prompt 033 - GitPullDialogComponent', () => {
     el(fixture, 'git-pull-confirm').click();
     await settle(fixture);
 
-    expect(log).toEqual(['save', 'pull', 'sync']);
+    expect(log).toEqual(['lock', 'save', 'pull', 'unlock', 'sync']);
     expect(pulled).toEqual([]);
-    expect(el(fixture, 'git-sync-conflict').textContent).toContain('stopped with conflicts');
-    expect(el(fixture, 'git-sync-conflict').textContent).toContain('Merge conflict in src/a.ts');
+    const note = el(fixture, 'git-operation-note');
+    expect(note.textContent).toContain('A rebase is in progress');
+    expect(note.textContent).toContain('Merge conflict in src/a.ts');
     expect((el(fixture, 'git-pull-confirm') as HTMLButtonElement).disabled).toBe(true);
-    el(fixture, 'git-sync-resolve').click();
+    el(fixture, 'git-operation-resolve').click();
     expect(resolveCount()).toBe(1);
-    el(fixture, 'git-sync-abort').click();
+    el(fixture, 'git-operation-abort').click();
     await settle(fixture);
-    expect(backend.abortRebase).toHaveBeenCalledWith('/repo');
-    expect(maybe(fixture, 'git-sync-conflict')).toBeNull();
-    expect(log).toEqual(['save', 'pull', 'sync', 'save', 'sync']);
+    expect(backend.abortOperation).toHaveBeenCalledWith('/repo');
+    expect(maybe(fixture, 'git-operation-note')).toBeNull();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'The operation was aborted',
+    );
+    expect(log).toEqual([
+      'lock',
+      'save',
+      'pull',
+      'unlock',
+      'sync',
+      'lock',
+      'save',
+      'abort',
+      'unlock',
+      'sync',
+    ]);
+  });
+
+  it('shows a merge Git stopped in without conflict entries and keeps Pull disabled', async () => {
+    // e.g. `commit.gpgsign=true` without a usable GPG: MERGE_HEAD stays, no conflicted files.
+    const backend = {
+      ...backendWith(async () => 'never'),
+      repoContextSummary: vi.fn(async () => ({
+        isGitRepo: true,
+        stashCount: 0,
+        remoteCount: 2,
+        hasLocalChanges: false,
+        operationInProgress: 'merge' as const,
+      })),
+      abortOperation: vi.fn(async () => 'merge' as const),
+    };
+    const { fixture } = await open(backend, workingCopy([]));
+    expect(el(fixture, 'git-operation-note').textContent).toContain('A merge is in progress');
+    expect((el(fixture, 'git-pull-confirm') as HTMLButtonElement).disabled).toBe(true);
+    el(fixture, 'git-pull-confirm').click();
+    await settle(fixture);
+    expect(backend.pull).not.toHaveBeenCalled();
   });
 
   it('does not start Git when saving the unsaved files fails', async () => {
@@ -368,6 +429,7 @@ describe('Prompt 033 - GitPullDialogComponent', () => {
         throw new Error('Could not save a.ts: disk full. Git was not started.');
       }),
       afterWorkingTreeChange: vi.fn(async () => undefined),
+      exclusive: <T>(_repo: string, operation: () => Promise<T>): Promise<T> => operation(),
     };
     const { fixture } = await open(backend, host);
     el(fixture, 'git-pull-confirm').click();
@@ -448,14 +510,14 @@ describe('Prompt 033 - GitRebaseDialogComponent', () => {
     filter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await settle(fixture);
     expect(backend.rebase).toHaveBeenCalledWith('/repo', 'refs/remotes/upstream/main');
-    expect(log).toEqual(['save', 'rebase', 'sync']);
+    expect(log).toEqual(['lock', 'save', 'rebase', 'unlock', 'sync']);
     expect(rebased).toEqual([
       { kind: 'rebase', output: 'Successfully rebased', target: 'upstream/main' },
     ]);
   });
 
-  it('reports a conflict with Resolve and Abort Rebase and links the interactive rebase', async () => {
-    const { fixture, backend, interactive } = await open(async () => ({
+  it('reports a conflict with Resolve and links the interactive rebase', async () => {
+    const { fixture, interactive } = await open(async () => ({
       merged: false,
       hasConflicts: true,
       conflictingFiles: ['src/a.ts'],
@@ -464,12 +526,40 @@ describe('Prompt 033 - GitRebaseDialogComponent', () => {
     el(fixture, 'git-rebase-confirm').click();
     await settle(fixture);
     expect(el(fixture, 'git-sync-conflict').textContent).toContain('rebase stopped with conflicts');
-    el(fixture, 'git-sync-abort').click();
-    await settle(fixture);
-    expect(backend.abortRebase).toHaveBeenCalled();
-    expect((fixture.nativeElement as HTMLElement).textContent).toContain('The rebase was aborted');
+    expect((el(fixture, 'git-rebase-confirm') as HTMLButtonElement).disabled).toBe(true);
     el(fixture, 'git-rebase-interactive').click();
     expect(interactive()).toBe(1);
+  });
+
+  it('shows a rebase stopped part way without conflict entries and aborts it', async () => {
+    let stopped: 'rebase' | null = null;
+    const { fixture, backend } = await open(async () => {
+      stopped = 'rebase';
+      throw new Error("error: Unable to create '.git/index.lock': File exists.");
+    });
+    Object.assign(backend, {
+      repoContextSummary: vi.fn(async () => ({
+        isGitRepo: true,
+        stashCount: 0,
+        remoteCount: 0,
+        hasLocalChanges: false,
+        operationInProgress: stopped,
+      })),
+      abortOperation: vi.fn(async () => {
+        stopped = null;
+        return 'rebase';
+      }),
+    });
+    el(fixture, 'git-rebase-confirm').click();
+    await settle(fixture);
+    const note = el(fixture, 'git-operation-note');
+    expect(note.textContent).toContain('A rebase is in progress');
+    expect(note.textContent).toContain('index.lock');
+    expect((el(fixture, 'git-rebase-confirm') as HTMLButtonElement).disabled).toBe(true);
+    el(fixture, 'git-operation-abort').click();
+    await settle(fixture);
+    expect(maybe(fixture, 'git-operation-note')).toBeNull();
+    expect((el(fixture, 'git-rebase-confirm') as HTMLButtonElement).disabled).toBe(false);
   });
 });
 
@@ -578,6 +668,24 @@ describe('Prompt 033 - focus trap and unborn HEAD of the sync dialogs', () => {
         rebase: vi.fn(),
       }),
     );
+  });
+
+  it('blocks Push while Git is stopped in a rebase', async () => {
+    const push = vi.fn();
+    const fixture = await mount(GitPushDialogComponent, {
+      listRemotes: vi.fn(async () => REMOTES),
+      pushPreview: vi.fn(async () => PREVIEW),
+      repoContextSummary: vi.fn(async () => ({
+        isGitRepo: true,
+        stashCount: 0,
+        remoteCount: 1,
+        hasLocalChanges: false,
+        operationInProgress: 'rebase' as const,
+      })),
+      push,
+    });
+    expect(el(fixture, 'git-operation-note').textContent).toContain('A rebase is in progress');
+    expect((el(fixture, 'git-push-confirm') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('explains that a repository without commits has nothing to push', async () => {

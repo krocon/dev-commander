@@ -55,6 +55,7 @@ async function bootIde() {
       remoteCount: 1,
       hostingProvider: 'gitHub',
       hasLocalChanges: true,
+      operationInProgress: null,
     } as GitRepoContextSummary,
     upstreamBranch: 'main' as string | null,
     conflicts: false,
@@ -300,7 +301,16 @@ describe('Prompt 033 - IDE Git sync, stash and hosting actions', () => {
     });
     await ide.settle();
     expect(ide.app.wb.activeEditorBuffer()?.path ?? null).toBeNull();
-    for (const id of ['git.openOnHosting', 'git.copyHostingLink', 'git.rollback']) {
+    for (const id of [
+      'git.openOnHosting',
+      'git.copyHostingLink',
+      'git.rollback',
+      'git.add',
+      'git.showDiff',
+      'git.compareWithRevision',
+      'git.compareWithBranchOrTag',
+      'git.showCurrentRevision',
+    ]) {
       ide.toasts.mockClear();
       await ide.app.wb.actionCatalog.execute(id);
       await ide.settle();
@@ -308,6 +318,123 @@ describe('Prompt 033 - IDE Git sync, stash and hosting actions', () => {
     }
     expect(ide.git.buildRemoteWebUrl).not.toHaveBeenCalled();
     expect(ide.app.wb.gitActions.rollbackRequest()).toBeNull();
+    expect(ide.app.wb.gitActions.compareRequest()).toBeNull();
+  });
+
+  it('holds background Git queries back while a writing operation runs', async () => {
+    const ide = await bootIde();
+    const git = ide.app.wb.git;
+    let release: () => void = () => undefined;
+    const statusCalls = () => ide.git.getStatus.mock.calls.length;
+    // A background status query is still running when the writer starts: the writer waits.
+    let finishStatus: () => void = () => undefined;
+    ide.git.getStatus.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishStatus = () => resolve(statusOf([MODIFIED_README]));
+        }),
+    );
+    const running = git.refreshGitStatusesOnly(ide.root);
+    const order: string[] = [];
+    const write = git.runGitExclusive(ide.root, async () => {
+      order.push('write start');
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      order.push('write end');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual([]);
+    finishStatus();
+    await running;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual(['write start']);
+    expect(git.isGitWriteActive(ide.root)).toBe(true);
+
+    // While it runs, status, facts and gutter refreshes start no Git process.
+    const before = statusCalls();
+    ide.git.repoContextSummary.mockClear();
+    ide.git.gutterDiffHunks.mockClear();
+    await git.refreshGitStatusesOnly(ide.root);
+    await git.refreshRepoFacts(ide.root);
+    await git.refreshActiveEditorVcsOverlays(`${ide.root}/README.md`, false);
+    expect(statusCalls()).toBe(before);
+    expect(ide.git.repoContextSummary).not.toHaveBeenCalled();
+    expect(ide.git.gutterDiffHunks).not.toHaveBeenCalled();
+
+    release();
+    await write;
+    await ide.settle();
+    expect(order).toEqual(['write start', 'write end']);
+    expect(git.isGitWriteActive(ide.root)).toBe(false);
+    // The held-back refresh runs afterwards.
+    expect(statusCalls()).toBeGreaterThan(before);
+  });
+
+  it('shows the stopped operation instead of starting Merge, Reset HEAD or Update Project', async () => {
+    const ide = await bootIde();
+    ide.state.summary = { ...ide.state.summary, operationInProgress: 'rebase' };
+    for (const command of ['merge', 'resetHead']) {
+      await ide.gitCommand(command);
+      expect(ide.app.wb.gitActions.syncRequest()).toEqual({
+        kind: 'operation',
+        repoPath: ide.root,
+        operation: 'rebase',
+      });
+      ide.app.wb.gitActions.syncRequest.set(null);
+    }
+    expect(ide.executed).not.toHaveBeenCalledWith('git.merge');
+    expect(ide.executed).not.toHaveBeenCalledWith('git.resetHead');
+    await ide.app.wb.actionCatalog.execute('git.updateProject');
+    await ide.settle();
+    expect(ide.git.pull).not.toHaveBeenCalled();
+    expect(ide.app.wb.gitActions.syncRequest()?.kind).toBe('operation');
+  });
+
+  it('runs Update Project with unsaved buffers: saved first, pulled with rebase, editors reloaded', async () => {
+    const ide = await bootIde();
+    const editor = ide.app.wb.editorRef();
+    const readme = `${ide.root}/README.md`;
+    await editor?.openFileAt(readme, 1, 1, 'on disk\n');
+    await editor?.replaceActiveBufferContent('unsaved before the update\n');
+    await ide.settle();
+    const order: string[] = [];
+    const save = vi.spyOn(editor!, 'saveBufferById').mockImplementation(async (id) => {
+      order.push('save');
+      return editor!.buffers().find((b) => b.id === id) ?? null;
+    });
+    ide.git.pull.mockImplementation(async () => {
+      order.push('pull');
+      return 'Successfully rebased and updated refs/heads/main.';
+    });
+    const sync = vi
+      .spyOn(ide.app.wb.projFiles, 'syncOpenFilesWithDisk')
+      .mockImplementation(async () => {
+        order.push('sync');
+      });
+    await ide.app.wb.actionCatalog.execute('git.updateProject');
+    await ide.settle();
+    expect(save).toHaveBeenCalled();
+    expect(ide.git.pull).toHaveBeenCalledWith(ide.root, { rebase: true });
+    expect(order.slice(0, 3)).toEqual(['save', 'pull', 'sync']);
+    expect(sync).toHaveBeenCalled();
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Project updated (pull --rebase)');
+
+    // A rebase that stops part way is shown with Abort, not only as a failure toast.
+    ide.git.pull.mockRejectedValueOnce(new Error('error: could not apply 1234567... local'));
+    let calls = 0;
+    ide.git.repoContextSummary.mockImplementation(async () => ({
+      ...ide.state.summary,
+      operationInProgress: calls++ === 0 ? null : 'rebase',
+    }));
+    await ide.app.wb.actionCatalog.execute('git.updateProject');
+    await ide.settle();
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Update Project stopped with conflicts');
+    expect(ide.app.wb.gitActions.syncRequest()).toEqual({
+      kind: 'operation',
+      repoPath: ide.root,
+      operation: 'rebase',
+    });
   });
 
   it('never loses unsaved edits behind the delegated Merge, Reset HEAD and Checkout flows', async () => {

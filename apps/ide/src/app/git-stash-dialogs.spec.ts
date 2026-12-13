@@ -38,6 +38,14 @@ function host(log: string[], unsaved: readonly string[] = ['src/a.ts']): GitWork
     afterWorkingTreeChange: vi.fn(async () => {
       log.push('sync');
     }),
+    async exclusive<T>(_repo: string, operation: () => Promise<T>): Promise<T> {
+      log.push('lock');
+      try {
+        return await operation();
+      } finally {
+        log.push('unlock');
+      }
+    },
   };
 }
 
@@ -91,7 +99,7 @@ describe('Prompt 033 - GitStashDialogComponent', () => {
     el(fixture, 'git-stash-confirm').click();
     await settle(fixture);
     expect(backend.stashPush).toHaveBeenCalledWith('/repo', 'wip: login form', true, true);
-    expect(log).toEqual(['save', 'stash', 'sync']);
+    expect(log).toEqual(['lock', 'save', 'stash', 'unlock', 'sync']);
     expect(stashed).toEqual([{ kind: 'stash', output: '', target: 'wip: login form' }]);
   });
 
@@ -185,7 +193,7 @@ describe('Prompt 033 - GitUnstashDialogComponent', () => {
     const pop = await open();
     el(pop.fixture, 'git-unstash-pop').click();
     await settle(pop.fixture);
-    expect(pop.log).toEqual(['save', 'pop 0', 'sync']);
+    expect(pop.log).toEqual(['lock', 'save', 'pop 0', 'unlock', 'sync']);
     expect(pop.unstashed).toEqual([{ kind: 'pop', output: '', target: 'stash@{0}' }]);
     TestBed.resetTestingModule();
 
@@ -194,7 +202,7 @@ describe('Prompt 033 - GitUnstashDialogComponent', () => {
     await settle(apply.fixture);
     el(apply.fixture, 'git-unstash-apply').click();
     await settle(apply.fixture);
-    expect(apply.log).toEqual(['save', 'apply 1', 'sync']);
+    expect(apply.log).toEqual(['lock', 'save', 'apply 1', 'unlock', 'sync']);
     expect(apply.unstashed).toEqual([{ kind: 'apply', output: '', target: 'stash@{1}' }]);
   });
 
@@ -227,7 +235,7 @@ describe('Prompt 033 - GitUnstashDialogComponent', () => {
     });
     el(fixture, 'git-unstash-pop').click();
     await settle(fixture);
-    expect(log).toEqual(['save', 'pop 0', 'sync']);
+    expect(log).toEqual(['lock', 'save', 'pop 0', 'unlock', 'sync']);
     expect(unstashed).toEqual([]);
     const note = el(fixture, 'git-sync-conflict');
     expect(note.textContent).toContain('The stash entry was kept.');
@@ -301,5 +309,51 @@ describe('Prompt 033 - focus trap of the stash dialogs', () => {
     unstash.componentRef.setInput('open', true);
     await settle(unstash);
     trap(unstash);
+  });
+});
+
+describe('Prompt 033 - stash dialogs while Git is stopped in another operation', () => {
+  it('disables Stash, Apply and Pop and offers Abort', async () => {
+    const summary = vi.fn(async () => ({
+      isGitRepo: true,
+      stashCount: 1,
+      remoteCount: 0,
+      hasLocalChanges: true,
+      operationInProgress: 'rebase' as const,
+    }));
+    TestBed.configureTestingModule({
+      imports: [GitStashDialogComponent],
+      providers: [
+        { provide: GIT_BACKEND_API, useValue: { stashPush: vi.fn(), repoContextSummary: summary } },
+      ],
+    });
+    const stash = TestBed.createComponent(GitStashDialogComponent);
+    stash.componentRef.setInput('repoPath', '/repo');
+    stash.componentRef.setInput('open', true);
+    await settle(stash);
+    expect(el(stash, 'git-operation-note').textContent).toContain('A rebase is in progress');
+    expect((el(stash, 'git-stash-confirm') as HTMLButtonElement).disabled).toBe(true);
+    TestBed.resetTestingModule();
+
+    TestBed.configureTestingModule({
+      imports: [GitUnstashDialogComponent],
+      providers: [
+        {
+          provide: GIT_BACKEND_API,
+          useValue: {
+            stashList: vi.fn(async () => [entry(0, 'wip')]),
+            stashShowPatch: vi.fn(async () => 'diff'),
+            repoContextSummary: summary,
+          },
+        },
+      ],
+    });
+    const unstash = TestBed.createComponent(GitUnstashDialogComponent);
+    unstash.componentRef.setInput('repoPath', '/repo');
+    unstash.componentRef.setInput('open', true);
+    await settle(unstash);
+    expect(el(unstash, 'git-operation-note')).toBeTruthy();
+    expect((el(unstash, 'git-unstash-pop') as HTMLButtonElement).disabled).toBe(true);
+    expect((el(unstash, 'git-unstash-apply') as HTMLButtonElement).disabled).toBe(true);
   });
 });
