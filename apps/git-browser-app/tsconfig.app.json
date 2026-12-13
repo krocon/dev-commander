@@ -20,6 +20,7 @@
     "../../packages/ui-kit/src/**/*.spec.ts",
     "../../packages/super-editor/src/**/*.spec.ts",
     "../../packages/file-compare/src/**/*.spec.ts",
-    "../../packages/git-browser/src/**/*.spec.ts"
+    "../../packages/git-browser/src/**/*.spec.ts",
+    "src/test-setup.ts"
   ]
 }

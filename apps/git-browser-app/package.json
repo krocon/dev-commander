@@ -12,7 +12,8 @@
     "lint": "ng lint",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build:mac": "tauri build --bundles app,dmg"
+    "tauri:build:mac": "tauri build --bundles app,dmg",
+    "test": "ng test --watch=false"
   },
   "dependencies": {
     "@angular/common": "^22.3.0",

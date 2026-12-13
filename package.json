@@ -28,7 +28,7 @@
     "release:scripts:test": "node --test scripts/release-scripts.test.mjs",
     "bench:rust": "cargo test --release -- --ignored measure_ --nocapture",
     "perf:gate": "cargo test -p dc-editor-core --test perf_budget_gate --test engine_conformance",
-    "test": "pnpm --filter @dev-commander/ide test",
+    "test": "pnpm --filter @dev-commander/ide test && pnpm --filter @dev-commander/git-browser-app test",
     "test:e2e": "playwright test --project=web",
     "test:e2e:desktop": "node scripts/run-desktop-e2e.mjs",
     "test:watch": "pnpm --filter @dev-commander/ide test:watch",
