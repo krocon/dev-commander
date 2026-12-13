@@ -23,6 +23,7 @@ import {
   KeymapConfig,
   WorkspaceLayout,
 } from '@dev-commander/ui-kit';
+import { TauriClipboardBackend } from '@dev-commander/tauri-adapters/clipboard';
 import { invokeCommand, isDesktopRuntime } from './ipc';
 
 export type { AppInfo, ShellProfile, StaticServerInfo };
@@ -237,6 +238,13 @@ export class IdeBackendApi {
       return;
     }
     await invokeCommand<void>('open_external_url', { url: trimmed });
+  }
+
+  private readonly clipboard = new TauriClipboardBackend();
+
+  /** System clipboard: native write in the desktop app, `navigator.clipboard` in web mode. */
+  writeClipboardText(text: string): Promise<void> {
+    return this.clipboard.writeText(text);
   }
 
   async suggestTerminalCommand(

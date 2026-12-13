@@ -17,6 +17,7 @@ Shared, strictly typed Tauri 2 IPC adapters and Rust-generated DTO bindings cons
 - `src/diff.ts` (`TauriDiffBackend`) - File-Compare & 3-way merge IPC adapter (`dc-diff`)
 - `src/git.ts` (`TauriGitBackend`) - Git-Browser IPC adapter (`dc-git`)
 - `src/shell.ts` (`TauriShellBackend`) - PTY Shell streaming IPC adapter (`dc-shell`)
+- `src/clipboard.ts` (`TauriClipboardBackend`) - Native system clipboard (`clipboard_*` commands, IDE only) with `navigator.clipboard` fallback in web mode
 - `src/appearance.ts` - Desktop appearance/theme persistence adapter
 - `src/standalone.ts` (`StandaloneDesktopBridge`) - Shared native file/dialog/window bridge for standalone apps
 

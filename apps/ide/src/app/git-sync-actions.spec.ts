@@ -19,6 +19,7 @@ import {
 import { ActionCatalogService, I18nService } from '@dev-commander/ui-kit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
+import { ClipboardUnavailableError } from '@dev-commander/tauri-adapters/clipboard';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
 import { runWithoutSaving } from '@dev-commander/git-browser';
 import { pullRequestUrl } from './workbench/services/workbench-git-sync-actions.ops';
@@ -483,22 +484,31 @@ describe('Prompt 033 - IDE Git sync, stash and hosting actions', () => {
     );
   });
 
-  it('copies the permalink and never reports a copy that failed', async () => {
+  it('copies the permalink through the clipboard adapter and never reports a failed copy', async () => {
     const ide = await bootIde();
-    const writeText = vi.fn(async () => undefined);
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const writeClipboard = vi
+      .spyOn(ide.app.wb.backend, 'writeClipboardText')
+      .mockResolvedValue(undefined);
     await ide.gitCommand('copyHostingLink', 'apps');
     const url = `https://github.com/octo/hello/tree/${HEAD}/apps`;
-    expect(writeText).toHaveBeenCalledWith(url);
+    expect(writeClipboard).toHaveBeenCalledTimes(1);
+    expect(writeClipboard).toHaveBeenCalledWith(url);
     expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Link copied to the clipboard');
-    expect(ide.toasts.mock.calls.at(-1)?.[1]?.detail).toBe(url);
+    expect(ide.toasts.mock.calls.at(-1)?.[1]).toMatchObject({ detail: url, severity: 'success' });
 
-    writeText.mockRejectedValueOnce(new Error('Document is not focused.'));
+    // A real failure of the native write (e.g. the clipboard is held by another process).
+    writeClipboard.mockRejectedValueOnce(new Error('clipboard occupied'));
+    await ide.gitCommand('copyHostingLink', 'apps');
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Could not copy the link (clipboard occupied)');
+    expect(ide.toasts.mock.calls.at(-1)?.[1]).toMatchObject({ detail: url, severity: 'error' });
+
+    // No clipboard at all (web mode without `navigator.clipboard`): localized reason.
+    writeClipboard.mockRejectedValueOnce(new ClipboardUnavailableError());
     await ide.gitCommand('copyHostingLink', 'apps');
     expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe(
-      'Could not copy the link (Document is not focused.)',
+      'Could not copy the link (The clipboard is not available)',
     );
-    expect(ide.toasts.mock.calls.at(-1)?.[1]).toMatchObject({ detail: url, severity: 'error' });
+    expect(writeClipboard).toHaveBeenCalledTimes(3);
   });
 
   it('opens the pull request page of the upstream branch or asks to push first', async () => {

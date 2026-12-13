@@ -1,5 +1,6 @@
 import type { GitRemoteWebLink } from '@dev-commander/git-browser/backend';
 import { errorText, runOnWorkingCopy } from '@dev-commander/git-browser';
+import { ClipboardUnavailableError } from '@dev-commander/tauri-adapters/clipboard';
 import type { GitSyncCompletedEvent } from '@dev-commander/git-browser';
 import { sameFsPath } from '@dev-commander/ide-workbench/tokens';
 import { GitContextMenuSyncCommand, I18nService } from '@dev-commander/ui-kit';
@@ -279,10 +280,7 @@ export class GitSyncActionOps {
       return this.linkFailed(err);
     }
     try {
-      if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
-        throw new Error(this.i18n.t('git.toast.clipboardUnavailable'));
-      }
-      await navigator.clipboard.writeText(link.url);
+      await this.wb.backend.writeClipboardText(link.url);
       this.wb.toastService.show(this.i18n.t('git.toast.linkCopied'), {
         detail: link.url,
         severity: 'success',
@@ -290,7 +288,11 @@ export class GitSyncActionOps {
       this.wb.lastRunMessage.set(`Copied ${link.url}`);
     } catch (err: unknown) {
       // Never a silent success: the link is shown so it can still be copied by hand.
-      this.wb.toastService.show(this.i18n.t('git.toast.copyFailed', { reason: errorText(err) }), {
+      const reason =
+        err instanceof ClipboardUnavailableError
+          ? this.i18n.t('git.toast.clipboardUnavailable')
+          : errorText(err);
+      this.wb.toastService.show(this.i18n.t('git.toast.copyFailed', { reason }), {
         detail: link.url,
         severity: 'error',
       });
