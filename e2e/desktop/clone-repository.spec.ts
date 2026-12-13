@@ -204,7 +204,28 @@ test.describe('Prompt 034 - Clone Repository (real desktop build)', () => {
       expect(app.workspaceRoot).toBe('');
       expect(norm(app.configDir)).toContain('dc-e2e-cfg-');
 
+      // ===== 0. First start without a workspace: the setup wizard opens on its own. The native
+      // menu `Git > Clone...` (a shortcut works the same) closes it instead of stacking a second
+      // modal on top: one modal at a time.
+      await app.waitFor(
+        `return !!document.querySelector('dialog[open][data-testid="dc-onboarding-dialog"]');`,
+        {},
+        15_000,
+      );
+      await openFromNativeMenu(app);
+      const modals = await app.evalAsync<string[]>(
+        `return Array.from(document.querySelectorAll('dialog[open]')).map((d) => d.getAttribute('data-testid') || d.className);`,
+      );
+      expect(modals).toEqual(['dc-modal']);
+      await app.evalAsync(`${DIALOG_HELPERS} q('clone-cancel').click();`);
+      await app.waitFor(
+        `return document.querySelectorAll('dialog[open]').length === 0;`,
+        {},
+        10_000,
+      );
+
       // ===== 1. Welcome screen -> Clone Repository... -> focus in the URL field ============
+      // Nothing covers the Welcome screen now, so the button is what a user can click.
       await app.evalAsync(
         `const b = document.querySelector('[data-testid="dc-welcome-clone-btn"]'); if (!b) throw new Error('no welcome button'); b.focus(); b.click();`,
       );
