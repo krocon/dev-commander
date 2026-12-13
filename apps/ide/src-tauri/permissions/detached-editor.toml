@@ -48,6 +48,8 @@ permissions = [
   "allow-editor-get-frame",
   "allow-editor-get-text",
   "allow-editor-get-text-context",
+  "allow-editor-compare-source",
+  "allow-clipboard-read-text",
   "allow-editor-apply-edit",
   "allow-editor-apply-multi-edit",
   "allow-editor-undo",

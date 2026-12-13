@@ -89,6 +89,7 @@ export const IDE_IPC_COMMANDS = [
   'editor_get_enclosing_block',
   'editor_get_recent_edits',
   'editor_get_text_context',
+  'editor_compare_source',
   'editor_subscribe_derived',
   'editor_unsubscribe_derived',
   'editor_vim_set_enabled',
@@ -346,6 +347,7 @@ export const IDE_IPC_COMMANDS = [
   'git_repo_context_summary',
   'git_build_remote_web_url',
   'clipboard_write_text',
+  'clipboard_read_text',
   'git_stash_show_patch',
   'git_abort_operation',
   'git_apply_patch',
@@ -1679,6 +1681,11 @@ export interface CliAgentProfile {
   available: boolean;
 }
 
+export type ClipboardText =
+  | { kind: 'text'; text: string; byteLen: number; lineCount: number; eol: CompareEol }
+  | { kind: 'empty' }
+  | { kind: 'unavailable'; reason: string };
+
 export type CloneDestinationState =
   | 'free'
   | 'existsEmpty'
@@ -1983,6 +1990,44 @@ export interface CommitGraphRow {
   colorIndex: number;
   edges: GraphEdge[];
   activeLanes: number[];
+}
+
+export type CompareEol = 'lf' | 'crlf' | 'cr' | 'mixed' | 'none';
+
+export interface CompareSource {
+  /**
+   * Selected text (or whole document) with the document's line ending.
+   */
+  text: string;
+  /**
+   * `true` when no (primary) selection existed and the whole document was taken.
+   */
+  wholeDocument: boolean;
+  /**
+   * Start of the compared range (1-based, columns in Unicode scalar values).
+   */
+  start: EditorPosition;
+  /**
+   * End of the compared range (exclusive, same units as `start`).
+   */
+  end: EditorPosition;
+  /**
+   * 1-based document line of the first compared line.
+   */
+  startLine: number;
+  /**
+   * Number of lines of `text` (a trailing line break opens no extra line; empty text: 0).
+   */
+  lineCount: number;
+  /**
+   * UTF-8 length of `text`.
+   */
+  byteLen: number;
+  eol: CompareEol;
+  /**
+   * `Document::revision()` at snapshot time (base for applying changes later, Prompt 037).
+   */
+  revision: number;
 }
 
 export type CompletionItemKind =

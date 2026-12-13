@@ -8,6 +8,7 @@
 pub mod ast;
 pub mod brackets;
 pub mod collab_hooks;
+pub mod compare_source;
 pub mod deco;
 pub mod document;
 pub mod expected_type;
@@ -50,6 +51,11 @@ pub use brackets::{
     compute_viewport_brackets_and_match, find_matching_bracket,
 };
 pub use collab_hooks::CollabRopePatch;
+pub use compare_source::{
+    ClipboardText, CompareEol, CompareSide, CompareSource, MAX_COMPARE_LINES,
+    MAX_COMPARE_TEXT_BYTES, check_compare_text_limits, classify_clipboard_text,
+    count_compare_lines, detect_compare_eol,
+};
 pub use deco::{
     Bias, Decoration, DecorationKind, DecorationOnEdit, DecorationStore, EditMap, FrameDecoration,
 };

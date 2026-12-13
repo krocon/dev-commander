@@ -377,10 +377,13 @@ const CLONE_DESTINATION_COMMANDS = new Set(['git_clone_start']);
  * command MUST call its size guard in Rust (value below) before the clipboard or the WebView
  * sees the text, every `clipboard_*` command must be listed here, and no capability or
  * permission set may grant the `clipboard-manager:*` plugin commands to a WebView (the plugin
- * is only used from Rust). Prompt 036 adds `clipboard_read_text` here.
+ * is only used from Rust). `clipboard_read_text` (Prompt 036) checks the compare limits in Rust
+ * before the text reaches the WebView.
  */
 const SYSTEM_CLIPBOARD_COMMANDS = new Map([
   ['clipboard_write_text', /\bcheck_clipboard_write_text\s*\(/],
+  // Prompt 036: read_clipboard_text_with -> classify_clipboard_text -> check_compare_text_limits.
+  ['clipboard_read_text', /\bread_clipboard_text_with\s*\(/],
 ]);
 
 function stripRustComments(src) {

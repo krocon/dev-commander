@@ -1549,6 +1549,7 @@ dependencies = [
 name = "dev-commander-ide"
 version = "1.2.0"
 dependencies = [
+ "arboard",
  "dc-acp",
  "dc-ai",
  "dc-arch",

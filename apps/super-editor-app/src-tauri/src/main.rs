@@ -146,6 +146,7 @@ fn main() {
             dc_tauri_bridge::editor::editor_get_enclosing_block,
             dc_tauri_bridge::editor::editor_get_recent_edits,
             dc_tauri_bridge::editor_text_context::editor_get_text_context,
+            dc_tauri_bridge::editor_compare::editor_compare_source,
             dc_tauri_bridge::editor::editor_subscribe_derived,
             dc_tauri_bridge::editor::editor_unsubscribe_derived,
             dc_tauri_bridge::editor::editor_vim_set_enabled,

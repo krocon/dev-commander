@@ -109,8 +109,7 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_core::CrashReportExportResult>();
     c.register::<dc_core::CrashReportSubmitResult>();
 
-    // 2. Super-Editor
-    ipc_export_editor::register_types(&mut c);
+    ipc_export_editor::register_types(&mut c); // 2. Super-Editor
 
     // 3. File-Compare / Diff
     c.register::<dc_diff::FullDiffResult>();
@@ -2282,6 +2281,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "derivedEvent": ser(&derived_event)?,
             "textContextLimits": ser(&text_context_limits)?,
             "textContext": ser(&text_context)?,
+            "compare": ipc_export_editor::compare_fixtures()?,
             "stickyLines": ser(&sticky_lines)?,
             "tagDepths": ser(&tag_depths)?,
             "vimKeyResponse": ser(&dc_editor_core::VimKeyResponse {
@@ -2664,7 +2664,7 @@ fn run() -> Result<(), String> {
                BreakpointSpec,\n\
                BufferSummaryDto,\n\
                EditorDerivedEvent,\n\
-               SpellIssue, StickyLine, TagLineDepths, TextContextLimits, TextContextSlice,\n\
+               SpellIssue, StickyLine, TagLineDepths, TextContextLimits, TextContextSlice, CompareSource, ClipboardText,\n\
                ViewportFrame,\n\
                VimKeyResponse,\n\
                CdpStreamMessage,\n\
@@ -2790,7 +2790,7 @@ fn run() -> Result<(), String> {
                  safeDeleteReport: SafeDeleteReport;\n\
                  createGistResult: CreateGistResult;\n\
                }};\n\
-               editor: {{ bufferSummary: BufferSummaryDto; viewportFrame: ViewportFrame; derivedEvent: EditorDerivedEvent; textContextLimits: TextContextLimits; textContext: TextContextSlice; stickyLines: StickyLine[]; tagDepths: TagLineDepths; vimKeyResponse: VimKeyResponse; spellIssue: SpellIssue }};\n\
+               editor: {{ bufferSummary: BufferSummaryDto; viewportFrame: ViewportFrame; derivedEvent: EditorDerivedEvent; textContextLimits: TextContextLimits; textContext: TextContextSlice; compare: {{ source: CompareSource; clipboardText: ClipboardText; clipboardEmpty: ClipboardText }}; stickyLines: StickyLine[]; tagDepths: TagLineDepths; vimKeyResponse: VimKeyResponse; spellIssue: SpellIssue }};\n\
                diff: {{ fullDiffResult: FullDiffResult; mergeResult: MergeResult }};\n\
                git: {{ status: GitStatusSummary }};\n\
                shell: {{ profile: ShellProfile; sessionInfo: ShellSessionInfo }};\n\

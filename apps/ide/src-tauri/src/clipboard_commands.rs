@@ -12,12 +12,20 @@
 //! every command checks its size limit in Rust before the clipboard is touched, and only the
 //! local main IDE window may call it (`permissions/main-ide.toml`).
 //!
-//! Prompt 036 adds the read path (`clipboard_read_text`) next to the write path in this file.
+//! Read path (`clipboard_read_text`, Prompt 036): `navigator.clipboard.readText()` blocks the
+//! WKWebView behind a native "Paste" callout (protocol in the 036 design notes), so `Compare with
+//! Clipboard` reads natively. `arboard` is used directly (not through the plugin) because the
+//! plugin turns every error into a string and "no text on the clipboard"
+//! (`arboard::Error::ContentNotAvailable`) must stay distinguishable from "cannot read". The text
+//! is size- and line-checked here (`check_compare_text_limits`) before it reaches the WebView, is
+//! never logged, and the command is only granted to windows that host the editor (main IDE and
+//! detached editor windows); preview iframes have no IPC at all.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use dc_core::{DcError, DcErrorCode, DcResult};
+use dc_editor_core::{ClipboardText, classify_clipboard_text};
 use tauri::AppHandle;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
@@ -92,6 +100,49 @@ pub async fn clipboard_write_text(app: AppHandle, text: String) -> DcResult<()> 
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("worker task failed: {err}")))?
 }
 
+/// Outcome of the platform read, before classification (kept apart so tests need no clipboard).
+pub(crate) enum ClipboardRead {
+    Text(String),
+    /// The clipboard is empty or holds no text (image, files, ...).
+    NoText,
+    /// The clipboard cannot be read; the detail never contains clipboard content.
+    Failed(String),
+}
+
+/// Maps a platform read to [`ClipboardText`]; text goes through `check_compare_text_limits`
+/// (inside `classify_clipboard_text`) so oversized content is dropped here, in Rust.
+pub(crate) fn read_clipboard_text_with(
+    read: impl FnOnce() -> ClipboardRead,
+) -> DcResult<ClipboardText> {
+    match read() {
+        ClipboardRead::Text(text) => classify_clipboard_text(text),
+        ClipboardRead::NoText => Ok(ClipboardText::Empty),
+        ClipboardRead::Failed(reason) => Ok(ClipboardText::Unavailable { reason }),
+    }
+}
+
+fn read_system_clipboard() -> ClipboardRead {
+    let mut clipboard = match arboard::Clipboard::new() {
+        Ok(clipboard) => clipboard,
+        Err(err) => return ClipboardRead::Failed(err.to_string()),
+    };
+    match clipboard.get_text() {
+        Ok(text) => ClipboardRead::Text(text),
+        Err(arboard::Error::ContentNotAvailable) => ClipboardRead::NoText,
+        Err(err) => ClipboardRead::Failed(err.to_string()),
+    }
+}
+
+/// Reads plain text from the system clipboard for `Compare with Clipboard` (the only caller; no
+/// polling). Text above the compare limits fails with `errors.compare.tooLarge` /
+/// `errors.compare.tooManyLines` and is never sent to the WebView.
+#[tauri::command]
+pub async fn clipboard_read_text() -> DcResult<ClipboardText> {
+    tokio::task::spawn_blocking(|| read_clipboard_text_with(read_system_clipboard))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("worker task failed: {err}")))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,16 +215,70 @@ mod tests {
     }
 
     #[test]
-    fn command_is_registered_for_the_main_window_only() {
+    fn write_command_is_registered_for_the_main_window_only() {
         assert!(crate::command_manifest::APP_COMMANDS.contains(&"clipboard_write_text"));
         assert!(MAIN_IDE_PERMISSIONS.contains("\"allow-clipboard-write-text\""));
-        // Detached editor windows have no clipboard IPC (least privilege).
-        assert!(!DETACHED_EDITOR_PERMISSIONS.contains("clipboard"));
+        // Detached editor windows never write the clipboard (least privilege).
+        assert!(!DETACHED_EDITOR_PERMISSIONS.contains("clipboard-write"));
+    }
+
+    /// Prompt 036 (E9): reading is granted to every window that hosts the editor - the main IDE
+    /// window and detached editor windows - because `Compare with Clipboard` works in both.
+    #[test]
+    fn read_command_is_registered_for_editor_windows() {
+        assert!(crate::command_manifest::APP_COMMANDS.contains(&"clipboard_read_text"));
+        assert!(MAIN_IDE_PERMISSIONS.contains("\"allow-clipboard-read-text\""));
+        assert!(DETACHED_EDITOR_PERMISSIONS.contains("\"allow-clipboard-read-text\""));
+    }
+
+    #[test]
+    fn read_maps_text_empty_and_unavailable() {
+        let text = read_clipboard_text_with(|| ClipboardRead::Text("a\r\nb".into())).expect("text");
+        assert_eq!(
+            text,
+            ClipboardText::Text {
+                text: "a\r\nb".into(),
+                byte_len: 4,
+                line_count: 2,
+                eol: dc_editor_core::CompareEol::Crlf,
+            }
+        );
+        assert_eq!(
+            read_clipboard_text_with(|| ClipboardRead::Text(String::new())).expect("empty"),
+            ClipboardText::Empty
+        );
+        assert_eq!(
+            read_clipboard_text_with(|| ClipboardRead::NoText).expect("no text"),
+            ClipboardText::Empty
+        );
+        assert_eq!(
+            read_clipboard_text_with(|| ClipboardRead::Failed("occupied".into())).expect("failed"),
+            ClipboardText::Unavailable {
+                reason: "occupied".into()
+            }
+        );
+    }
+
+    #[test]
+    fn read_rejects_oversized_text_in_rust() {
+        let big = "x".repeat(dc_editor_core::MAX_COMPARE_TEXT_BYTES as usize + 1);
+        let err = read_clipboard_text_with(|| ClipboardRead::Text(big)).expect_err("too large");
+        assert_eq!(message_key(&err), Some("errors.compare.tooLarge"));
+        assert_eq!(
+            err.params.get("side").map(String::as_str),
+            Some("clipboard")
+        );
+        // The error carries sizes only, never clipboard content.
+        assert!(!err.message.contains("xxxx"));
+
+        let many = "l\n".repeat(dc_editor_core::MAX_COMPARE_LINES as usize + 1);
+        let err = read_clipboard_text_with(|| ClipboardRead::Text(many)).expect_err("lines");
+        assert_eq!(message_key(&err), Some("errors.compare.tooManyLines"));
     }
 
     #[test]
     fn no_webview_gets_the_plugin_commands() {
-        // Reading the clipboard is reserved for a dedicated, size-checked command (Prompt 036).
+        // Reading goes through the dedicated, size-checked `clipboard_read_text` (Prompt 036).
         for capability in CAPABILITIES {
             assert!(
                 !capability.contains("clipboard-manager"),

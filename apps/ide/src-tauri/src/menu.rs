@@ -235,6 +235,12 @@ const APP_MENUS: &[MenuSpec] = &[
                 Some("CmdOrCtrl+\\"),
             ),
             item("view.splitDown", "Split Down", "Nach unten teilen", None),
+            item(
+                "editor.compareWithClipboard",
+                "Compare with Clipboard",
+                "Mit Zwischenablage vergleichen",
+                None,
+            ),
         ],
     },
     MenuSpec {
@@ -696,7 +702,7 @@ mod tests {
             }
         }
 
-        assert_eq!(total_items, 79);
+        assert_eq!(total_items, 80);
         assert!(translated_titles >= 11, "expected German top-level menus");
         assert!(
             translated_items >= 60,
@@ -774,5 +780,27 @@ mod tests {
                 .expect("entry");
             assert_eq!(entry.accelerator, None, "{id}");
         }
+    }
+
+    /// Prompt 036: `Compare with Clipboard` sits in `View` like in WebStorm, without accelerator
+    /// (the keymap stays free to bind it).
+    #[test]
+    fn native_view_menu_offers_compare_with_clipboard_in_en_and_de() {
+        let view = APP_MENUS
+            .iter()
+            .find(|spec| spec.title(MenuLocale::En) == "View")
+            .expect("View menu");
+        assert_eq!(view.title(MenuLocale::De), "Ansicht");
+        let entry = view
+            .items
+            .iter()
+            .find(|entry| entry.action_id == "editor.compareWithClipboard")
+            .expect("View menu lacks Compare with Clipboard");
+        assert_eq!(entry.label(MenuLocale::En), "Compare with Clipboard");
+        assert_eq!(
+            entry.label(MenuLocale::De),
+            "Mit Zwischenablage vergleichen"
+        );
+        assert_eq!(entry.accelerator, None);
     }
 }

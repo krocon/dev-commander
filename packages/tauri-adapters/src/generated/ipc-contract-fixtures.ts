@@ -36,6 +36,8 @@ import type {
   TagLineDepths,
   TextContextLimits,
   TextContextSlice,
+  CompareSource,
+  ClipboardText,
   ViewportFrame,
   VimKeyResponse,
   CdpStreamMessage,
@@ -189,6 +191,7 @@ export interface RustIpcContractFixtures {
     derivedEvent: EditorDerivedEvent;
     textContextLimits: TextContextLimits;
     textContext: TextContextSlice;
+    compare: { source: CompareSource; clipboardText: ClipboardText; clipboardEmpty: ClipboardText };
     stickyLines: StickyLine[];
     tagDepths: TagLineDepths;
     vimKeyResponse: VimKeyResponse;
@@ -634,6 +637,35 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       prefix: 'export function add(a: number, b: number) {\n  ',
       suffix: 'return a + b;\n}\n',
       head: 'export function add(a: number, b: number) {',
+    },
+    compare: {
+      source: {
+        text: 'two\r\nthree\r\n',
+        wholeDocument: false,
+        start: {
+          line: 2,
+          column: 1,
+        },
+        end: {
+          line: 4,
+          column: 1,
+        },
+        startLine: 2,
+        lineCount: 2,
+        byteLen: 12,
+        eol: 'crlf',
+        revision: 0,
+      },
+      clipboardText: {
+        kind: 'text',
+        text: 'two\r\n3\r\n',
+        byteLen: 8,
+        lineCount: 2,
+        eol: 'crlf',
+      },
+      clipboardEmpty: {
+        kind: 'empty',
+      },
     },
     stickyLines: [
       {

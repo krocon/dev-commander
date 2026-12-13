@@ -1,15 +1,16 @@
 //! Super-Editor part of the IPC contract export (`export_ipc_types`): the editor type
-//! registrations and the fixtures for the bounded `editor_get_text_context` excerpt and the
+//! registrations and the fixtures for the bounded `editor_get_text_context` excerpt, the
+//! `Compare with Clipboard` inputs (Prompt 036) and the
 //! viewport-structure answers (sticky scope headers, HTML/XML tag depths).
 
 use super::TypeCollector;
 use dc_editor_core::{
-    AstNodeKind, BracketColorSpan, Document, EditorDerivedEvent, EditorPosition, EditorSession,
-    EditorSessionStore, EnclosingBlockRange, FoldKind, FoldRange, LargeFileProfile, LargeFileTier,
-    MatchingBracketPair, RecentEditEntry, SearchMatch, SpellIssue, SsrMatch, StickyLine,
-    TagLineDepths, TextContextLimits, TextContextSlice, TextSafetyFinding, TextSafetyIssueKind,
-    ViewportFrame, VimHostAction, VimKeyInput, VimKeyResponse, VimMode, VimStatusDto,
-    buffer_sticky_lines, buffer_tag_depths,
+    AstNodeKind, BracketColorSpan, ClipboardText, CompareEol, CompareSource, Document,
+    EditorDerivedEvent, EditorPosition, EditorSession, EditorSessionStore, EnclosingBlockRange,
+    FoldKind, FoldRange, LargeFileProfile, LargeFileTier, MatchingBracketPair, RecentEditEntry,
+    SearchMatch, SpellIssue, SsrMatch, StickyLine, TagLineDepths, TextContextLimits,
+    TextContextSlice, TextSafetyFinding, TextSafetyIssueKind, ViewportFrame, VimHostAction,
+    VimKeyInput, VimKeyResponse, VimMode, VimStatusDto, buffer_sticky_lines, buffer_tag_depths,
 };
 use dev_commander_ide_lib::ipc_dtos::BufferSummaryDto;
 
@@ -19,6 +20,9 @@ pub(super) fn register_types(c: &mut TypeCollector) {
     c.register::<RecentEditEntry>();
     c.register::<TextContextLimits>();
     c.register::<TextContextSlice>();
+    c.register::<CompareEol>();
+    c.register::<CompareSource>();
+    c.register::<ClipboardText>();
     c.register::<AstNodeKind>();
     c.register::<StickyLine>();
     c.register::<TagLineDepths>();
@@ -54,6 +58,27 @@ pub(super) fn text_context_fixtures(
     };
     let position = EditorPosition { line: 2, column: 3 };
     (limits, session.text_context(Some(position), limits))
+}
+
+/// `editor_compare_source` / `clipboard_read_text` answers Rust really produces (Prompt 036): a
+/// selection of a CRLF buffer and CRLF clipboard text, plus the empty clipboard.
+pub(super) fn compare_fixtures() -> Result<serde_json::Value, String> {
+    let mut session = EditorSession::from_text("one\r\ntwo\r\nthree\r\n");
+    session.set_selection(
+        EditorPosition { line: 2, column: 1 },
+        EditorPosition { line: 4, column: 1 },
+    );
+    let source = session
+        .compare_source()
+        .map_err(|err| format!("compare fixture: {err:?}"))?;
+    let clipboard = dc_editor_core::classify_clipboard_text("two\r\n3\r\n".to_string())
+        .map_err(|err| format!("clipboard fixture: {err:?}"))?;
+    serde_json::to_value(serde_json::json!({
+        "source": source,
+        "clipboardText": clipboard,
+        "clipboardEmpty": ClipboardText::Empty,
+    }))
+    .map_err(|err| format!("failed to serialize compare fixture: {err}"))
 }
 
 /// Sticky scope headers and tag depths Rust really produces for two small open buffers: the

@@ -23,6 +23,7 @@ mod devtools_profiler_commands;
 #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
 mod e2e_harness;
 mod editor_commands;
+mod editor_compare_commands;
 mod editor_structure_commands;
 mod extension_contributions_sync;
 mod extension_host_commands;
@@ -234,6 +235,7 @@ pub fn run() {
             editor_commands::editor_get_enclosing_block,
             editor_commands::editor_get_recent_edits,
             editor_commands::editor_get_text_context,
+            editor_compare_commands::editor_compare_source,
             editor_commands::editor_subscribe_derived,
             editor_commands::editor_unsubscribe_derived,
             editor_commands::editor_vim_set_enabled,
@@ -491,6 +493,7 @@ pub fn run() {
             git_sync_commands::git_repo_context_summary,
             git_sync_commands::git_build_remote_web_url,
             clipboard_commands::clipboard_write_text,
+            clipboard_commands::clipboard_read_text,
             git_sync_commands::git_stash_show_patch,
             git_sync_commands::git_abort_operation,
             git_commands::git_apply_patch,
