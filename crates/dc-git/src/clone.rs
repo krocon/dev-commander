@@ -176,6 +176,9 @@ pub struct CloneUrlInfo {
     pub display_url: String,
     /// Credentials or user name embedded in the URL (redacted wherever text reaches the UI).
     pub userinfo: Option<String>,
+    /// Query string and fragment of an http(s)/ssh/git URL (may carry tokens such as
+    /// `?private_token=`): never shown, logged or stored in the history.
+    pub query: Option<String>,
     pub warnings: Vec<CloneUrlWarning>,
 }
 
@@ -278,6 +281,7 @@ pub fn validate_clone_url(url: &str) -> DcResult<CloneUrlInfo> {
                 url: url.to_string(),
                 display_url: url.to_string(),
                 userinfo: None,
+                query: None,
                 warnings,
             });
         }
@@ -299,9 +303,14 @@ pub fn validate_clone_url(url: &str) -> DcResult<CloneUrlInfo> {
         // HTTP(S) userinfo is always a credential (user:password or a token); for SSH only a
         // password part is one, a plain user name (`git@`) is not.
         let credential = userinfo.filter(|u| !u.is_empty() && (is_http || u.contains(':')));
+        let query = url
+            .find(['?', '#'])
+            .map(|at| url[at + 1..].to_string())
+            .filter(|q| !q.is_empty());
+        let without_query = url.find(['?', '#']).map_or(url, |at| &url[..at]);
         let display_url = match credential {
-            Some(user) => url.replacen(&format!("{user}@"), "", 1),
-            None => url.to_string(),
+            Some(user) => without_query.replacen(&format!("{user}@"), "", 1),
+            None => without_query.to_string(),
         };
         if credential.is_some() {
             warnings.push(CloneUrlWarning::CredentialsInUrl);
@@ -310,6 +319,7 @@ pub fn validate_clone_url(url: &str) -> DcResult<CloneUrlInfo> {
             url: url.to_string(),
             display_url,
             userinfo: credential.map(str::to_string),
+            query,
             warnings,
         });
     }
@@ -324,6 +334,7 @@ pub fn validate_clone_url(url: &str) -> DcResult<CloneUrlInfo> {
             url: url.to_string(),
             display_url: url.to_string(),
             userinfo: None,
+            query: None,
             warnings,
         });
     }
@@ -340,6 +351,7 @@ pub fn validate_clone_url(url: &str) -> DcResult<CloneUrlInfo> {
             url: url.to_string(),
             display_url,
             userinfo: credential.map(str::to_string),
+            query: None,
             warnings,
         });
     }
@@ -407,6 +419,10 @@ pub fn directory_name_problem(name: &str) -> Option<&'static str> {
     if name.starts_with('-') {
         return Some("errors.clone.destination.option");
     }
+    // Hidden folders (`.config`, `.ssh`, ...) can hold configuration that runs code.
+    if name.starts_with('.') {
+        return Some("errors.clone.destination.hidden");
+    }
     if is_windows_reserved_name(name) {
         return Some("errors.clone.destination.reserved");
     }
@@ -469,7 +485,7 @@ pub fn derive_repo_directory_name(url: &str) -> Option<String> {
     while cleaned.ends_with('.') || cleaned.ends_with(' ') {
         cleaned.pop();
     }
-    let mut cleaned = cleaned.trim_start().to_string();
+    let mut cleaned = cleaned.trim_start().trim_start_matches('.').to_string();
     if cleaned.starts_with('-') {
         cleaned.replace_range(0..1, "_");
     }
@@ -621,6 +637,9 @@ pub fn resolve_clone_parent_for_grant(raw: &str, home: Option<&Path>) -> DcResul
     };
     let expanded = expand_clone_path(raw, home).map_err(invalid)?;
     if let Some(dir) = canonical_dir(&expanded) {
+        if dc_core::is_too_broad_for_clone_grant(&dir) {
+            return Err(invalid("errors.clone.grant.tooBroad"));
+        }
         return Ok(dir);
     }
     if expanded.exists() {
@@ -784,6 +803,11 @@ pub fn redact_clone_line(line: &str, info: Option<&CloneUrlInfo>) -> String {
             out = out.replace(password, "[REDACTED]");
         }
     }
+    if let Some(query) = info.and_then(|i| i.query.as_deref())
+        && !query.is_empty()
+    {
+        out = out.replace(query, "[REDACTED]");
+    }
     dc_core::redact_secrets_in_text(&out)
 }
 
@@ -797,6 +821,35 @@ pub fn configured_clone_directory(config_dir: &Path) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// Warning for the native release dialog when `folder` is unusually broad or sensitive: the
+/// home folder (every project folder below it would accept clones) or a hidden folder.
+pub fn clone_grant_warning(folder: &Path, home: Option<&Path>) -> Option<&'static str> {
+    if home.is_some_and(|h| same_folder(folder, h)) {
+        return Some(
+            "WARNING: This is your home folder. Every folder below it (hidden folders excepted) \
+             would accept clones. Prefer a dedicated folder such as ~/DevCommanderProjects.",
+        );
+    }
+    if folder
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+    {
+        return Some(
+            "WARNING: This is a hidden folder. Hidden folders usually hold configuration of other \
+             programs; a repository there can change how they behave or run code.",
+        );
+    }
+    None
+}
+
+/// Whether two paths name the same folder (canonical when both exist, else lexical).
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    match (dc_core::canonicalize(a), dc_core::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// Default base folder: configured folder, else the parent of the active local project, else
@@ -815,6 +868,8 @@ pub fn default_clone_directory(
         .filter(|p| !p.to_string_lossy().starts_with("remote://") && p.is_absolute())
         .and_then(Path::parent)
         .filter(|p| p.parent().is_some())
+        // A project directly in the home folder would suggest releasing the whole home folder.
+        .filter(|p| !home.is_some_and(|h| same_folder(p, h)))
     {
         return Some(parent.to_path_buf());
     }
@@ -871,30 +926,55 @@ pub fn validate_clone_target(
             return result;
         }
     };
+    // Lexical checks first: they disclose nothing about the filesystem.
+    let expanded = match expand_clone_path(&raw_destination, home) {
+        Ok(expanded) => expanded,
+        Err(key) => {
+            result.destination =
+                expand_home(&raw_destination, home).map(|p| p.to_string_lossy().into_owned());
+            result.destination_state = CloneDestinationState::Invalid;
+            result.destination_error = Some(key.to_string());
+            return result;
+        }
+    };
+    result.destination = Some(expanded.to_string_lossy().into_owned());
+    let name_problem = match expanded.file_name().and_then(|n| n.to_str()) {
+        Some(name) => directory_name_problem(name),
+        None => Some("errors.clone.destination.root"),
+    };
+    if let Some(key) = name_problem {
+        result.destination_state = CloneDestinationState::Invalid;
+        result.destination_error = Some(key.to_string());
+        return result;
+    }
+    // As typed, unresolved: for a folder that is not released the answer is the same whether
+    // it exists, is a file or a symbolic link (the native confirmation shows the real path).
+    result.parent_to_authorize = expanded.parent().map(|p| p.to_string_lossy().into_owned());
+    // Everything below needs the filesystem and is disclosed only inside a released folder.
+    let anchor_authorized = || {
+        expanded
+            .ancestors()
+            .skip(1)
+            .find(|a| a.is_dir())
+            .and_then(canonical_dir)
+            .is_some_and(|a| is_authorized(&a))
+    };
     match resolve_clone_destination(&raw_destination, home) {
         Ok(target) => {
-            result.destination = Some(target.expanded.to_string_lossy().into_owned());
-            result.parent_to_authorize = Some(target.parent.to_string_lossy().into_owned());
             if is_authorized(&target.parent) {
                 result.parent_authorized = true;
                 result.destination_state = inspect_clone_destination(&target);
             }
         }
         Err(CloneDestinationProblem::Invalid(key)) => {
-            result.destination =
-                expand_home(&raw_destination, home).map(|p| p.to_string_lossy().into_owned());
-            result.destination_state = CloneDestinationState::Invalid;
-            result.destination_error = Some(key.to_string());
+            if anchor_authorized() {
+                result.parent_authorized = true;
+                result.destination_state = CloneDestinationState::Invalid;
+                result.destination_error = Some(key.to_string());
+            }
         }
         Err(CloneDestinationProblem::ParentMissing) => {
-            let expanded = expand_home(&raw_destination, home);
-            result.destination = expanded.as_ref().map(|p| p.to_string_lossy().into_owned());
-            // Disclose a missing parent only inside a released folder.
-            let anchor = expanded
-                .as_deref()
-                .and_then(|p| p.ancestors().skip(1).find(|a| a.is_dir()))
-                .and_then(canonical_dir);
-            if anchor.is_some_and(|a| is_authorized(&a)) {
+            if anchor_authorized() {
                 result.parent_authorized = true;
                 result.destination_state = CloneDestinationState::ParentMissing;
             }

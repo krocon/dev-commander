@@ -153,6 +153,25 @@ async fn session_grant_persisted_grant_and_trusted_workspace_each_allow_a_clone(
             .collect::<Vec<_>>()
     );
 
+    // A hidden folder below a released folder is never a clone target (`~/.config/git`).
+    std::fs::create_dir_all(persisted.join(".config")).expect("hidden");
+    let err = start(
+        &bare,
+        &persisted.join(".config").join("git"),
+        "hidden-parent",
+    )
+    .await
+    .expect_err("hidden parent");
+    assert_eq!(err.code, DcErrorCode::PermissionDenied);
+    let err = start(&bare, &persisted.join(".hidden-clone"), "hidden-name")
+        .await
+        .expect_err("hidden name");
+    assert_eq!(
+        err.message_key.as_deref(),
+        Some("errors.clone.destination.hidden")
+    );
+    assert!(!persisted.join(".config").join("git").exists());
+
     // (a) Trusted local workspace.
     let trusted = root.join("trusted");
     std::fs::create_dir_all(&trusted).expect("trusted");
@@ -241,4 +260,24 @@ async fn cancel_of_an_unknown_clone_is_false_and_default_directory_follows_setti
             "/srv/clones"
         );
     }
+}
+
+#[test]
+fn closing_the_main_window_cancels_running_clones_detached_windows_do_not() {
+    use crate::git_clone_commands::cancel_clones_for_destroyed_window as destroyed;
+    // A private registry: the app-wide one is shared with clones of parallel tests.
+    let registry = dc_git::CloneRegistry::new();
+    let registration = registry.register("main-window-close").expect("register");
+    assert_eq!(destroyed(&registry, "detached-editor-1"), 0);
+    assert!(
+        !registration
+            .flag()
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
+    assert_eq!(destroyed(&registry, "main"), 1);
+    assert!(
+        registration
+            .flag()
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
 }

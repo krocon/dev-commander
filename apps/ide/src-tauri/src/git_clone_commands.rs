@@ -183,18 +183,27 @@ pub(crate) async fn confirm_clone_parent_natively(app: &AppHandle, folder: &Path
         let _ = app;
         return if accept { Ok(()) } else { Err(cancelled()) };
     }
-    let message = format!(
+    let warning = dc_git::clone_grant_warning(folder, dc_git::user_home_dir().as_deref());
+    let body = format!(
         "Allow Dev Commander to clone repositories into this folder?\n\n{}\n\n\
          Clones are only written into new or empty subfolders. A cloned project is not trusted \
          automatically: opening it asks whether you trust its authors.",
         canonical_display_path(folder)
     );
+    let message = match warning {
+        Some(warning) => format!("{warning}\n\n{body}"),
+        None => body,
+    };
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut builder = app
         .dialog()
         .message(message)
         .title("Allow Cloning Into This Folder - Dev Commander")
-        .kind(MessageDialogKind::Info)
+        .kind(if warning.is_some() {
+            MessageDialogKind::Warning
+        } else {
+            MessageDialogKind::Info
+        })
         .buttons(MessageDialogButtons::OkCancelCustom(
             "Allow Cloning Here".to_string(),
             "Cancel".to_string(),
@@ -262,6 +271,20 @@ pub async fn git_clone_clear_url_history() -> DcResult<()> {
     tokio::task::spawn_blocking(|| dc_git::clear_clone_url_history(&trust_store_dir()))
         .await
         .map_err(join_err)?
+}
+
+/// The main window was closed while other windows (detached editors) keep the app alive: the
+/// clones started from it must not keep running unseen. Returns how many were cancelled.
+pub(crate) fn on_window_destroyed(label: &str) -> usize {
+    cancel_clones_for_destroyed_window(&CLONE_REGISTRY, label)
+}
+
+pub(crate) fn cancel_clones_for_destroyed_window(registry: &CloneRegistry, label: &str) -> usize {
+    if label == crate::webview_windows::MAIN_WINDOW_LABEL {
+        registry.cancel_all()
+    } else {
+        0
+    }
 }
 
 /// App exit: stops every running clone and waits for its cleanup.

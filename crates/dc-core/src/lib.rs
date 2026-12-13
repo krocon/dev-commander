@@ -43,8 +43,9 @@ pub use cli::{
 };
 pub use clone_authorization::{
     CLONE_DESTINATIONS_FILE_NAME, CloneDestinationGrants, CloneSessionGrants,
-    authorize_clone_parent, is_clone_parent_authorized, list_clone_parents,
-    load_clone_destination_grants, normalize_clone_grant_path, revoke_clone_parent,
+    authorize_clone_parent, is_clone_parent_authorized, is_too_broad_for_clone_grant,
+    list_clone_parents, load_clone_destination_grants, normalize_clone_grant_path,
+    revoke_clone_parent,
 };
 pub use crash_reports::{
     CRASH_EXPORTS_DIR_NAME, CRASH_REPORTS_DIR_NAME, CrashReportExportResult, CrashReportPreview,

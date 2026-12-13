@@ -152,17 +152,26 @@ pub async fn confirm_clone_parent_natively<R: Runtime>(
     app: &AppHandle<R>,
     folder: &Path,
 ) -> DcResult<()> {
-    let message = format!(
+    let warning = dc_git::clone_grant_warning(folder, dc_git::user_home_dir().as_deref());
+    let body = format!(
         "Allow the Git-Browser to clone repositories into this folder?\n\n{}\n\n\
          Clones are only written into new or empty subfolders.",
         canonical_display_path(folder)
     );
+    let message = match warning {
+        Some(warning) => format!("{warning}\n\n{body}"),
+        None => body,
+    };
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut builder = app
         .dialog()
         .message(message)
         .title("Allow Cloning Into This Folder - Git-Browser")
-        .kind(MessageDialogKind::Info)
+        .kind(if warning.is_some() {
+            MessageDialogKind::Warning
+        } else {
+            MessageDialogKind::Info
+        })
         .buttons(MessageDialogButtons::OkCancelCustom(
             "Allow Cloning Here".to_string(),
             "Cancel".to_string(),

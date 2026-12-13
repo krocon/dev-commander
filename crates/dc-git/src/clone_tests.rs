@@ -516,3 +516,79 @@ fn resolve_clone_parent_for_grant_accepts_existing_or_one_missing_level() {
     );
     assert!(resolve_clone_parent_for_grant("relative", None).is_err());
 }
+
+#[test]
+fn query_strings_never_reach_the_history_progress_or_errors() {
+    let info =
+        validate_clone_url("https://gitlab.example.com/g/r.git?private_token=glpat-SECRET123#frag")
+            .expect("valid");
+    assert_eq!(info.display_url, "https://gitlab.example.com/g/r.git");
+    let line = "fatal: unable to access 'https://gitlab.example.com/g/r.git?private_token=glpat-SECRET123#frag/'";
+    let out = redact_clone_line(line, Some(&info));
+    assert!(!out.contains("SECRET123"), "{out}");
+    let creds = validate_clone_url("https://u:pw@h/r.git?access_token=abc").expect("valid");
+    assert_eq!(creds.display_url, "https://h/r.git");
+}
+
+#[test]
+fn hidden_destination_names_are_refused_and_never_derived() {
+    assert_eq!(
+        directory_name_problem(".config"),
+        Some("errors.clone.destination.hidden")
+    );
+    assert_eq!(
+        derive_repo_directory_name("https://github.com/o/.github.git").as_deref(),
+        Some("github")
+    );
+    assert_eq!(
+        derive_repo_directory_name("https://github.com/o/...git"),
+        None
+    );
+}
+
+#[test]
+fn validation_of_unreleased_folders_is_uniform_and_unresolved() {
+    let tmp = TempDir::new().expect("tmp");
+    let base = canon(tmp.path());
+    std::fs::create_dir_all(base.join("real")).expect("real");
+    std::fs::write(base.join("a-file"), "x").expect("file");
+    let denied = |_: &Path| false;
+    let url = "https://h/o/r.git";
+    let probe = |dest: PathBuf| {
+        validate_clone_target(url, Some(&dest.to_string_lossy()), None, None, denied)
+    };
+    let answers = [
+        probe(base.join("real").join("x")),
+        probe(base.join("missing").join("x")),
+        probe(base.join("missing").join("deeper").join("x")),
+        probe(base.join("a-file").join("x")),
+    ];
+    for (answer, dest) in answers.iter().zip([
+        base.join("real").join("x"),
+        base.join("missing").join("x"),
+        base.join("missing").join("deeper").join("x"),
+        base.join("a-file").join("x"),
+    ]) {
+        assert_eq!(
+            answer.destination_state,
+            CloneDestinationState::Unchecked,
+            "{dest:?}"
+        );
+        assert!(answer.destination_error.is_none());
+        assert!(!answer.parent_authorized);
+        assert_eq!(
+            answer.parent_to_authorize.as_deref().map(PathBuf::from),
+            dest.parent().map(Path::to_path_buf),
+            "the parent as typed, never resolved"
+        );
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(base.join("real"), base.join("innocent-link")).expect("link");
+        let linked = probe(base.join("innocent-link").join("x"));
+        assert_eq!(
+            linked.parent_to_authorize.as_deref().map(PathBuf::from),
+            Some(base.join("innocent-link"))
+        );
+    }
+}

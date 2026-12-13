@@ -133,6 +133,9 @@ pub fn run() {
 
     builder
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                git_clone_commands::on_window_destroyed(window.label());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<commands::BackendState>();
                 if !state.allow_close.load(Ordering::SeqCst) && state.has_any_unsaved_changes() {

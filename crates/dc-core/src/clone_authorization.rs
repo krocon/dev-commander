@@ -44,6 +44,14 @@ pub fn normalize_clone_grant_path(path: &Path) -> DcResult<String> {
             path,
         ));
     }
+    if is_too_broad_for_clone_grant(path) {
+        return Err(DcError::localized(
+            DcErrorCode::InvalidPath,
+            "errors.clone.grant.tooBroad",
+            std::collections::BTreeMap::new(),
+            "A filesystem or drive root cannot be released for cloning; choose a subfolder.",
+        ));
+    }
     normalize_trust_path(path)
 }
 
@@ -97,18 +105,59 @@ pub fn is_clone_parent_authorized(
     let Ok(key) = normalize_clone_grant_path(parent) else {
         return false;
     };
+    // A hidden folder below the released folder (`~/.config`, `~/.ssh`, ...) is never a clone
+    // target: a repository there can become configuration that runs code. A folder the user
+    // released explicitly (even a hidden one) counts as its own root.
+    authorized_clone_roots(config_dir, session_grants, &key)
+        .iter()
+        .any(|root| !has_hidden_segment_below(&key, root))
+}
+
+/// The released folders (normalized) that cover `key`: the most specific trusted local workspace
+/// (`""` when everything is trusted), session grants and persisted grants.
+fn authorized_clone_roots(config_dir: &Path, session_grants: &[String], key: &str) -> Vec<String> {
+    let covering = |root: &String| trust_path_is_same_or_descendant(key, root);
+    let mut roots: Vec<String> = Vec::new();
     if let Ok(trust) = load_workspace_trust(config_dir)
-        && is_path_trusted(&trust, Path::new(&key))
+        && is_path_trusted(&trust, Path::new(key))
     {
-        return true;
+        match trust
+            .trusted_folders
+            .iter()
+            .filter(|r| covering(r))
+            .max_by_key(|r| r.len())
+        {
+            Some(root) => roots.push(root.clone()),
+            None => roots.push(String::new()),
+        }
     }
-    let covered = |grant: &String| trust_path_is_same_or_descendant(&key, grant);
-    if session_grants.iter().any(covered) {
-        return true;
+    roots.extend(session_grants.iter().filter(|r| covering(r)).cloned());
+    if let Ok(grants) = load_clone_destination_grants(config_dir) {
+        roots.extend(
+            grants
+                .authorized_parents
+                .into_iter()
+                .filter(|r| covering(r)),
+        );
     }
-    load_clone_destination_grants(config_dir)
-        .map(|grants| grants.authorized_parents.iter().any(covered))
-        .unwrap_or(false)
+    roots
+}
+
+/// Whether a segment of `key` below `root` starts with `.`.
+fn has_hidden_segment_below(key: &str, root: &str) -> bool {
+    let key = key.replace('\\', "/");
+    let root = root.replace('\\', "/");
+    let rest = if root.is_empty() {
+        key.as_str()
+    } else {
+        key.get(root.trim_end_matches('/').len()..).unwrap_or("")
+    };
+    rest.split('/').any(|segment| segment.starts_with('.'))
+}
+
+/// A filesystem or drive root (`/`, `C:\\`, `\\\\server\\share`) is never released for cloning.
+pub fn is_too_broad_for_clone_grant(folder: &Path) -> bool {
+    folder.parent().is_none()
 }
 
 /// Folders picked in this app session through the dedicated native clone-folder dialog.
@@ -267,5 +316,73 @@ mod tests {
                 &link.join("repo")
             ));
         }
+    }
+
+    #[test]
+    fn hidden_folders_below_a_released_folder_and_root_grants_are_refused() {
+        let cfg = TempDir::new().expect("cfg");
+        let home = TempDir::new().expect("home");
+        let home = canon(home.path());
+        std::fs::create_dir_all(home.join(".config").join("git")).expect("config");
+        std::fs::create_dir_all(home.join("src")).expect("src");
+        authorize_clone_parent(cfg.path(), &home).expect("authorize home");
+        assert!(is_clone_parent_authorized(
+            cfg.path(),
+            &[],
+            &home.join("src")
+        ));
+        assert!(!is_clone_parent_authorized(
+            cfg.path(),
+            &[],
+            &home.join(".config")
+        ));
+        assert!(!is_clone_parent_authorized(
+            cfg.path(),
+            &[],
+            &home.join(".config").join("git")
+        ));
+        // A hidden folder the user released explicitly is fine; hidden folders below it are not.
+        let session = CloneSessionGrants::new();
+        session.grant(&home.join(".config")).expect("explicit");
+        assert!(is_clone_parent_authorized(
+            cfg.path(),
+            &session.snapshot(),
+            &home.join(".config")
+        ));
+        // Below the explicitly released hidden folder, a plain subfolder is fine again.
+        assert!(is_clone_parent_authorized(
+            cfg.path(),
+            &session.snapshot(),
+            &home.join(".config").join("git")
+        ));
+
+        // Trusted workspace with a hidden folder below it.
+        let ws = TempDir::new().expect("ws");
+        std::fs::create_dir_all(ws.path().join(".vscode")).expect("vscode");
+        crate::trust_folder(cfg.path(), ws.path()).expect("trust");
+        assert!(is_clone_parent_authorized(
+            cfg.path(),
+            &[],
+            &canon(ws.path())
+        ));
+        assert!(!is_clone_parent_authorized(
+            cfg.path(),
+            &[],
+            &canon(ws.path()).join(".vscode")
+        ));
+
+        let root = if cfg!(windows) {
+            Path::new("C:\\")
+        } else {
+            Path::new("/")
+        };
+        assert!(is_too_broad_for_clone_grant(root));
+        let err = authorize_clone_parent(cfg.path(), root).expect_err("root refused");
+        assert_eq!(
+            err.message_key.as_deref(),
+            Some("errors.clone.grant.tooBroad")
+        );
+        assert!(CloneSessionGrants::new().grant(root).is_err());
+        assert!(!is_clone_parent_authorized(cfg.path(), &[], root));
     }
 }
