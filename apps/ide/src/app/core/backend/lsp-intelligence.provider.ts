@@ -19,14 +19,17 @@ import {
 
 export { hashTextContentFnv1a };
 import {
+  fromLspTextEdit,
+  fromLspWorkspaceEdit,
+  inferCompletionContext,
+  mapLspItemToEditorItem,
+  mapSelectionRangeNode,
+} from './lsp-dto-mappers.helper';
+import {
   LspCompletionContext,
   LspCompletionItem,
-  LspCompletionTextEdit,
-  LspSelectionRange,
   LspServerCapabilitiesSummary,
   LspService,
-  LspTextEdit,
-  LspWorkspaceEdit,
   fileUriToPath,
   sameFsPath,
 } from '@dev-commander/ide-workbench/lsp-service';
@@ -38,7 +41,6 @@ import {
   EditorCompletionItem,
   EditorCompletionListResult,
   EditorCompletionRequestOptions,
-  EditorCompletionTextEdit,
   EditorDocumentHighlight,
   EditorDocumentLink,
   EditorFoldingRange,
@@ -69,117 +71,6 @@ import {
   mapPathDtoToCompletionItem,
 } from '@dev-commander/super-editor/core';
 
-function inferCompletionContext(
-  lineBefore: string,
-  serverTriggers?: readonly string[],
-): LspCompletionContext {
-  const lastChar = lineBefore.slice(-1);
-  const triggers =
-    serverTriggers && serverTriggers.length > 0 ? serverTriggers : ['.', ':', '@', '/', '<'];
-  if (lastChar && triggers.includes(lastChar)) {
-    return { triggerKind: 2, triggerCharacter: lastChar };
-  }
-  return { triggerKind: 1 };
-}
-
-function fromLspTextEdit(edit: LspTextEdit): EditorTextEdit {
-  return {
-    start: { line: edit.range.start.line, column: edit.range.start.column },
-    end: { line: edit.range.end.line, column: edit.range.end.column },
-    newText: edit.newText,
-  };
-}
-
-function fromLspCompletionTextEdit(
-  edit: LspCompletionTextEdit | null | undefined,
-): EditorCompletionTextEdit | undefined {
-  if (!edit) {
-    return undefined;
-  }
-  if (edit.kind === 'insertReplace') {
-    return {
-      kind: 'insertReplace',
-      newText: edit.newText,
-      insert: {
-        start: { line: edit.insert.start.line, column: edit.insert.start.column },
-        end: { line: edit.insert.end.line, column: edit.insert.end.column },
-      },
-      replace: {
-        start: { line: edit.replace.start.line, column: edit.replace.start.column },
-        end: { line: edit.replace.end.line, column: edit.replace.end.column },
-      },
-    };
-  }
-  return {
-    kind: 'textEdit',
-    newText: edit.newText,
-    range: {
-      start: { line: edit.range.start.line, column: edit.range.start.column },
-      end: { line: edit.range.end.line, column: edit.range.end.column },
-    },
-  };
-}
-
-function mapLspItemToEditorItem(
-  item: LspCompletionItem,
-  supportsResolve: boolean,
-): EditorCompletionItem {
-  const mappedTextEdit = fromLspCompletionTextEdit(item.textEdit);
-  const rawInsert = mappedTextEdit?.newText ?? item.insertText ?? item.label;
-  const additionalTextEdits =
-    item.additionalTextEdits.length > 0 ? item.additionalTextEdits.map(fromLspTextEdit) : undefined;
-  const needsResolve =
-    supportsResolve && (item.data !== undefined || (!item.documentation && !additionalTextEdits));
-
-  return {
-    label: item.label,
-    kind: item.kind,
-    labelDetails: item.labelDetails
-      ? {
-          detail: item.labelDetails.detail ?? undefined,
-          description: item.labelDetails.description ?? undefined,
-        }
-      : undefined,
-    detail: item.detail ?? item.labelDetails?.detail ?? undefined,
-    documentation: item.documentation ?? undefined,
-    sortText: item.sortText ?? undefined,
-    filterText: item.filterText ?? undefined,
-    preselect: item.preselect ?? false,
-    deprecated: item.deprecated ?? false,
-    insertText: rawInsert,
-    isSnippet: item.insertTextFormat === 2,
-    textEdit: mappedTextEdit,
-    additionalTextEdits,
-    commitCharacters:
-      item.commitCharacters && item.commitCharacters.length > 0 ? item.commitCharacters : undefined,
-    autoImport: item.additionalTextEdits[0]?.newText,
-    sourceLabel: item.sourceLabel ?? undefined,
-    needsResolve,
-    rawLspItem: item,
-  };
-}
-
-function fromLspWorkspaceEdit(ws: LspWorkspaceEdit, label?: string): EditorWorkspaceEditPayload {
-  const changes: Record<string, readonly EditorTextEdit[]> = {};
-  for (const [uri, edits] of Object.entries(ws.changes)) {
-    changes[fileUriToPath(uri)] = edits.map(fromLspTextEdit);
-  }
-  return {
-    changes,
-    resourceOperations: ws.resourceOperations?.length ? ws.resourceOperations : undefined,
-    orderedOperations: ws.orderedOperations?.length ? ws.orderedOperations : undefined,
-    label,
-  };
-}
-
-function mapSelectionRangeNode(node: LspSelectionRange): EditorSelectionRangeNode {
-  return {
-    start: { line: node.range.start.line, column: node.range.start.column },
-    end: { line: node.range.end.line, column: node.range.end.column },
-    parent: node.parent ? mapSelectionRangeNode(node.parent) : null,
-  };
-}
-
 /**
  * Live LSP-backed `EditorIntelligenceProvider` wired to `LspService` (`dc-lsp::LspOrchestrator`
  * over Tauri IPC on desktop). All coordinates are 1-based Unicode scalar editor coordinates;
@@ -196,9 +87,8 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
   private readonly ideBackend = inject(IdeBackendApi, { optional: true });
   private readonly settingsStore = inject(SettingsStoreService, { optional: true });
   private readonly liveTemplates = inject(LiveTemplateRegistryService);
-  private readonly fallback = new DefaultEditorIntelligenceProvider(
-    createWorkspaceFileReader(this.ideBackend),
-  );
+  private readonly workspaceFileReader = createWorkspaceFileReader(this.ideBackend);
+  private readonly fallback = new DefaultEditorIntelligenceProvider(this.workspaceFileReader);
   private readonly localFrecency = new ClientCompletionFrecencyScorer();
   private readonly inlayCache = new Map<string, readonly EditorInlayHint[]>();
   private readonly inlayRefresh = new DebouncedTextRefresh();
@@ -392,15 +282,22 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
 
     const lineScalars = Array.from(text.split('\n')[pos.line - 1] ?? '');
     const lineBefore = lineScalars.slice(0, Math.max(0, pos.column - 1)).join('');
-    const postfix = prefix.includes('.')
-      ? (
-          await import('@dev-commander/super-editor/completion-helpers')
-        ).buildPostfixCompletionItems(lineBefore, language)
-      : [];
+    let inAngularTemplate = false;
+    if (language === 'typeScript' || language === 'javaScript' || language === 'html') {
+      const { isInsideAngularTemplatePosition } =
+        await import('@dev-commander/super-editor/completion-helpers');
+      inAngularTemplate = isInsideAngularTemplatePosition(text, language, pos);
+    }
+    const postfix =
+      prefix.includes('.') && !inAngularTemplate
+        ? (
+            await import('@dev-commander/super-editor/completion-helpers')
+          ).buildPostfixCompletionItems(lineBefore, language)
+        : [];
     const emmet = buildEmmetCompletionItems(text, language, pos);
     const wordPrefix = (/([A-Za-z0-9_$]*)$/.exec(prefix)?.[1] ?? '').trim();
     const liveTemplateItems =
-      !prefix.includes('.') && wordPrefix.length > 0
+      !prefix.includes('.') && !inAngularTemplate && wordPrefix.length > 0
         ? this.liveTemplates.buildCompletionItems(language, wordPrefix)
         : [];
     const localPrefixExtras: EditorCompletionItem[] = [...postfix, ...emmet, ...liveTemplateItems];
@@ -451,7 +348,28 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     }
 
     if (combined.length === localPrefixExtras.length) {
-      const localItems = await this.fallback.provideCompletions(text, language, pos, prefix);
+      let fallbackText = text;
+      if (filePath && pos.line > 1 && text.startsWith('\n')) {
+        const diskText = await this.workspaceFileReader(filePath);
+        if (reqSeq !== this.completionRequestSeq) {
+          return { isIncomplete: false, items: [] };
+        }
+        if (diskText) {
+          const { mergeViewportSliceIntoDocument } =
+            await import('@dev-commander/super-editor/completion-helpers');
+          fallbackText = mergeViewportSliceIntoDocument(text, diskText);
+        }
+      }
+      const localItems = await this.fallback.provideCompletions(
+        fallbackText,
+        language,
+        pos,
+        prefix,
+        filePath,
+      );
+      if (reqSeq !== this.completionRequestSeq) {
+        return { isIncomplete: false, items: [] };
+      }
       const seenLabels = new Set(localPrefixExtras.map((item) => item.label));
       const dedupedLocal = localItems.filter((item) => !seenLabels.has(item.label));
       combined = [...localPrefixExtras, ...dedupedLocal];

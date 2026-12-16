@@ -456,15 +456,14 @@ impl LspClient {
         workspace_trusted: bool,
         ropes: Arc<DocumentRopeStore>,
     ) -> DcResult<Self> {
-        if server.kind == LspServerKind::Java
-            && let Some(idx) = server.args.iter().position(|a| a == "-data")
-            && let Some(data_dir) = server.args.get(idx + 1)
-        {
-            let _ = std::fs::create_dir_all(data_dir);
-        }
+        let launch_args = crate::angular_launch::prepare_server_launch_args(
+            server,
+            workspace_root,
+            workspace_trusted,
+        );
 
         let mut cmd = Command::new(&server.command);
-        cmd.args(&server.args)
+        cmd.args(&launch_args)
             .current_dir(workspace_root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

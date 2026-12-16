@@ -1,10 +1,10 @@
 //! Language Server Protocol orchestrator (`crates/dc-lsp`) for JS/TS & Rust.
-//!
 //! Pure, Tauri-free Rust crate providing:
 //! - JSON-RPC 2.0 `Content-Length` stdio framing codec and typed LSP 3.17 DTOs (`protocol`)
 //! - Cross-platform JS/TS & Rust language server discovery + Cargo gutter runnable extraction (`discovery`)
 //! - Async multi-server [`LspClient`] & [`LspOrchestrator`] with diagnostics/progress streaming (`client`)
 
+pub mod angular_launch;
 pub mod client;
 pub mod custom;
 pub mod discovery;

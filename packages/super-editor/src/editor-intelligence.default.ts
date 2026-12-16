@@ -181,6 +181,7 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     language: LanguageId,
     pos: EditorPosition,
     prefix: string,
+    filePath?: string,
   ): Promise<readonly EditorCompletionItem[]> {
     if (text.includes('/**')) {
       const { buildJsDocTagCompletions } = await import('./jsdoc.helper');
@@ -192,32 +193,60 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
 
     const items: EditorCompletionItem[] = [];
     const seen = new Set<string>();
+    const hasDot = prefix.includes('.');
+
+    let inAngularTemplate = false;
+    let semanticItems: readonly EditorCompletionItem[] = [];
+    if (language === 'typeScript' || language === 'javaScript' || language === 'html') {
+      const { isInsideAngularTemplatePosition, resolveAngularAndMemberCompletions } =
+        await import('./angular-template-completion.helper');
+      inAngularTemplate = isInsideAngularTemplatePosition(text, language, pos);
+      semanticItems = await resolveAngularAndMemberCompletions(
+        text,
+        language,
+        pos,
+        prefix,
+        filePath,
+        this.readFile,
+      );
+      for (const item of semanticItems) {
+        if (!seen.has(item.label)) {
+          seen.add(item.label);
+          items.push(item);
+        }
+      }
+    }
 
     // Emmet live suggestions in HTML, Svelte, CSS, JSX/TSX, and Angular inline templates
     const emmetItems = buildEmmetCompletionItems(text, language, pos);
     for (const em of emmetItems) {
-      items.push(em);
-      seen.add(em.label);
-    }
-
-    // Built-in Live Templates (preserving full $1/$0 snippet tabstops!)
-    for (const tpl of BUILTIN_LIVE_TEMPLATES) {
-      if (tpl.languages.includes(language)) {
-        const preview = previewSnippetExpanded(tpl.body);
-        items.push({
-          label: tpl.trigger,
-          kind: 'snippet',
-          detail: `Live Template - ${tpl.description}`,
-          documentation: `${tpl.description}\n\n\`\`\`${language}\n${preview}\n\`\`\``,
-          insertText: tpl.body,
-          isSnippet: true,
-        });
-        seen.add(tpl.trigger);
+      if (!seen.has(em.label)) {
+        items.push(em);
+        seen.add(em.label);
       }
     }
 
-    // Real postfix completions when line before caret ends with `<expr>.<trigger>`
-    if (prefix.includes('.')) {
+    // Built-in Live Templates (preserving full $1/$0 snippet tabstops!)
+    if (!hasDot && !inAngularTemplate) {
+      for (const tpl of BUILTIN_LIVE_TEMPLATES) {
+        if (tpl.languages.includes(language) && !seen.has(tpl.trigger)) {
+          const preview = previewSnippetExpanded(tpl.body);
+          items.push({
+            label: tpl.trigger,
+            kind: 'snippet',
+            detail: `Live Template - ${tpl.description}`,
+            documentation: `${tpl.description}\n\n\`\`\`${language}\n${preview}\n\`\`\``,
+            insertText: tpl.body,
+            isSnippet: true,
+          });
+          seen.add(tpl.trigger);
+        }
+      }
+    }
+
+    // Real postfix completions when line before caret ends with `<expr>.<trigger>`,
+    // except inside Angular HTML template expressions where statement postfixes like `.try` are invalid.
+    if (hasDot && !inAngularTemplate) {
       const lines = text.split('\n');
       const lineBefore = (lines[pos.line - 1] ?? '').slice(0, Math.max(0, pos.column - 1));
       const { buildPostfixCompletionItems } = await import('./postfix-completion.helper');
@@ -226,7 +255,7 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     }
 
     // Python keywords & builtins fallback when offline or before LSP warms up
-    if (language === 'python' && !prefix.includes('.')) {
+    if (language === 'python' && !hasDot) {
       for (const kw of PYTHON_COMPLETION_KEYWORDS) {
         if (!seen.has(kw)) {
           seen.add(kw);
@@ -254,27 +283,30 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
       }
     }
 
-    // Document identifiers
-    const regex = /[A-Za-z_$][A-Za-z0-9_$]*/g;
-    let m = regex.exec(text);
-    while (m) {
-      const word = m[0];
-      if (word.length >= 2 && !seen.has(word)) {
-        seen.add(word);
-        const kind = /^[A-Z]/.test(word) ? 'class' : 'variable';
-        items.push({
-          label: word,
-          kind,
-          detail: kind === 'class' ? 'Symbol / Type' : 'Identifier',
-          documentation: `Local ${kind} \`${word}\` in active document.`,
-          insertText: word,
-        });
+    // Document identifiers (skip polluting member completions when semantic members were resolved)
+    const shouldIncludeDocumentIdentifiers = !(hasDot && semanticItems.length > 0);
+    if (shouldIncludeDocumentIdentifiers) {
+      const regex = /[A-Za-z_$][A-Za-z0-9_$]*/g;
+      let m = regex.exec(text);
+      while (m) {
+        const word = m[0];
+        if (word.length >= 2 && !seen.has(word)) {
+          seen.add(word);
+          const kind = /^[A-Z]/.test(word) ? 'class' : 'variable';
+          items.push({
+            label: word,
+            kind,
+            detail: kind === 'class' ? 'Symbol / Type' : 'Identifier',
+            documentation: `Local ${kind} \`${word}\` in active document.`,
+            insertText: word,
+          });
+        }
+        m = regex.exec(text);
       }
-      m = regex.exec(text);
     }
 
     // Java keyword and core JDK stdlib completion fallback when jdtls is unavailable
-    if (language === 'java' && !prefix.includes('.')) {
+    if (language === 'java' && !hasDot) {
       for (const kw of JAVA_FALLBACK_KEYWORDS) {
         if (!seen.has(kw)) {
           seen.add(kw);
@@ -301,12 +333,44 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
       }
     }
 
-    const q = prefix.includes('.') ? prefix.slice(prefix.lastIndexOf('.')) : prefix;
+    const dotIdx = prefix.lastIndexOf('.');
+    const dotQuery = dotIdx >= 0 ? prefix.slice(dotIdx) : prefix;
+    const memberQuery = dotIdx >= 0 ? prefix.slice(dotIdx + 1) : prefix;
+
+    const scoreItem = (item: EditorCompletionItem): number => {
+      if (hasDot && item.label.startsWith('.')) {
+        return camelFuzzyMatch(dotQuery, item.label);
+      }
+      if (hasDot && item.replaceStartCol !== undefined) {
+        return camelFuzzyMatch(prefix, item.label);
+      }
+      const query = hasDot ? memberQuery : prefix;
+      if (!query) {
+        // Right after `.` (e.g. `c.`), surface resolved semantic members instead of all doc words
+        if (hasDot && !item.sortText) {
+          return 0;
+        }
+        return item.sortText?.startsWith('0_') ? 120 : 80;
+      }
+      const base = camelFuzzyMatch(query, item.label);
+      if (base <= 0) return 0;
+      return item.sortText?.startsWith('0_')
+        ? base + 40
+        : item.sortText?.startsWith('1_')
+          ? base + 20
+          : base;
+    };
+
     return items
-      .map((item) => ({ item, score: camelFuzzyMatch(q, item.label) }))
+      .map((item) => ({ item, score: scoreItem(item) }))
       .filter((entry) => entry.score > 0)
-      .sort((a, b) => b.score - a.score || a.item.label.localeCompare(b.item.label))
-      .slice(0, 24)
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        const sa = a.item.sortText ?? a.item.label;
+        const sb = b.item.sortText ?? b.item.label;
+        return sa.localeCompare(sb) || a.item.label.localeCompare(b.item.label);
+      })
+      .slice(0, 32)
       .map((entry) => entry.item);
   }
 

@@ -716,7 +716,7 @@
       "binaryNames": ["ngserver"],
       "args": ["--stdio"],
       "initializationOptions": {},
-      "version": "19.2.0",
+      "version": "22.3.3",
       "license": "MIT",
       "homepage": "https://angular.dev/tools/language-service",
       "description": "Angular template & component intelligence.",
@@ -724,7 +724,7 @@
       "packageSpec": "@angular/language-server",
       "requiresRuntime": "npm",
       "supportsAutoInstall": true,
-      "installHint": "npm install --prefix <ide-dir> @angular/language-server@19.2.0",
+      "installHint": "npm install --prefix <ide-dir> @angular/language-server@22.3.3",
       "artifacts": {}
     },
     {

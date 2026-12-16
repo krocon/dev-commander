@@ -314,6 +314,20 @@ export function buildEmmetCompletionItems(
     return [];
   }
 
+  // Never expand Emmet abbreviations inside an open HTML tag (e.g. `<p [innerHTML]="c.t`),
+  // inside Angular interpolations (`{{ c.t`), or inside `@if` / `@for` headers.
+  const lastLt = before.lastIndexOf('<');
+  const lastGt = before.lastIndexOf('>');
+  if (lastLt > lastGt) {
+    return [];
+  }
+  if (
+    /\{\{[^}]*$/.test(before) ||
+    /^\s*@(?:if|else\s+if|for|switch|case|defer|let)\b/.test(before)
+  ) {
+    return [];
+  }
+
   const abbrMatch = /([a-zA-Z0-9_.*#>\-+[\]{}=$'"-]+)$/.exec(before);
   const abbr = abbrMatch?.[1] ?? '';
   if (!abbr || abbr.startsWith('<')) {

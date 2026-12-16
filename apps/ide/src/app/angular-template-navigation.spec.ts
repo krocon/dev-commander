@@ -371,4 +371,196 @@ describe('Angular inline template highlighting and Cmd+B / Ctrl+Click navigation
       fixture.nativeElement.remove();
     }
   });
+
+  it('completes typed @for loop item properties (c.t -> c.text, c.title) inside Angular inline templates without bogus .try postfix', async () => {
+    const MODELS_TS = [
+      'export interface Comparison {',
+      '  /** e.g. "Angular-Bordmittel", "RxJS" or "Reactive Forms" */',
+      "  kind: 'angular' | 'rxjs' | 'reactive-forms';",
+      '  title: string;',
+      '  text: string;',
+      '  code?: string;',
+      '}',
+      'export interface Compatibility {',
+      '  package: string;',
+      '  verifiedWith: string;',
+      '  statement: string;',
+      '  source: string;',
+      '}',
+      'export interface SignalEntry {',
+      '  id: string;',
+      '  name: string;',
+      "  /** Optional symbols shown in the detail page's import block. */",
+      '  importSymbols?: string[];',
+      '  comparison?: Comparison[];',
+      '  compatibility: Compatibility;',
+      '  returns: { type: string; description: string };',
+      '}',
+    ].join('\n');
+
+    const CONTENT_INDEX_TS = [
+      "import { SignalEntry } from '../core/models';",
+      'export const ENTRIES: SignalEntry[] = [];',
+      'export const ENTRY_MAP = new Map(ENTRIES.map(e => [e.id, e]));',
+    ].join('\n');
+
+    const CATALOG_TS = [
+      "import { ENTRY_MAP } from '../content';",
+      'export const entryById = (id: string) => ENTRY_MAP.get(id);',
+    ].join('\n');
+
+    const COMP_TS = [
+      "import { Component, computed, input } from '@angular/core';",
+      "import { entryById } from '../core/catalog';",
+      "import { MdPipe } from '../shared/md.pipe';",
+      '',
+      '@Component({',
+      "  selector: 'app-detail-page',",
+      '  imports: [MdPipe],',
+      '  template: `',
+      '    @if (entry(); as e) {',
+      '      @for (w of e.comparison; track $index) { <li>{{ w.title }}</li> }',
+      '      @if (e.comparison?.length) {',
+      '        @for (c of e.comparison; track $index) {',
+      '          <div class="compare-card">',
+      '            <span class="compare-kind">{{ c.kind }}</span>',
+      '            <h3>{{ c.title }}</h3>',
+      '            <p [innerHTML]="c.t | md"></p>',
+      '            @if (c.code) { <pre>{{ c.code }}</pre> }',
+      '          </div>',
+      '        }',
+      '      }',
+      '      <dd>{{ e.compatibility. }}</dd>',
+      '    }',
+      '  `,',
+      '})',
+      'export class DetailPage {',
+      '  readonly id = input.required<string>();',
+      '  readonly entry = computed(() => entryById(this.id()));',
+      '}',
+    ].join('\n');
+
+    const files: Readonly<Record<string, string>> = {
+      '/workspace/src/app/pages/detail.page.ts': COMP_TS,
+      '/workspace/src/app/core/catalog.ts': CATALOG_TS,
+      '/workspace/src/app/content/index.ts': CONTENT_INDEX_TS,
+      '/workspace/src/app/core/models.ts': MODELS_TS,
+      '/workspace/src/app/shared/md.pipe.ts': MD_PIPE_TS,
+    };
+    const readFile = async (p: string): Promise<string | null> =>
+      files[p.replace(/\\/g, '/')] ?? null;
+
+    const provider = new DefaultEditorIntelligenceProvider(readFile);
+    const lines = COMP_TS.split('\n');
+
+    // 1. `<p [innerHTML]="c.t | md"></p>` -> suggests `text` and `title`, NOT `.try`!
+    const line16 = lines[15]!;
+    const colAfterCT = line16.indexOf('c.t') + 3 + 1;
+    const ctItems = await provider.provideCompletions(
+      COMP_TS,
+      'typeScript',
+      { line: 16, column: colAfterCT },
+      'c.t',
+      '/workspace/src/app/pages/detail.page.ts',
+    );
+    const ctLabels = ctItems.map((i) => i.label);
+    expect(ctLabels).toContain('text');
+    expect(ctLabels).toContain('title');
+    expect(ctLabels).not.toContain('.try');
+    expect(ctItems.find((i) => i.label === 'text')?.detail).toBe('string');
+
+    // 2. Right after `c.` -> lists all 4 Comparison properties (`code`, `kind`, `text`, `title`)
+    const compWithDot = COMP_TS.replace('c.t | md', 'c. | md');
+    const colAfterDot = line16.indexOf('c.t') + 2 + 1;
+    const dotItems = await provider.provideCompletions(
+      compWithDot,
+      'typeScript',
+      { line: 16, column: colAfterDot },
+      'c.',
+      '/workspace/src/app/pages/detail.page.ts',
+    );
+    expect(dotItems.map((i) => i.label)).toEqual(
+      expect.arrayContaining(['code', 'kind', 'text', 'title']),
+    );
+    expect(dotItems.some((i) => i.label.startsWith('.'))).toBe(false);
+
+    // 3. Nested member chain `e.compatibility.` -> lists Compatibility properties
+    const line21 = lines[20]!;
+    const colAfterCompat = line21.indexOf('e.compatibility.') + 'e.compatibility.'.length + 1;
+    const compatItems = await provider.provideCompletions(
+      COMP_TS,
+      'typeScript',
+      { line: 21, column: colAfterCompat },
+      'e.compatibility.',
+      '/workspace/src/app/pages/detail.page.ts',
+    );
+    expect(compatItems.map((i) => i.label)).toEqual(
+      expect.arrayContaining(['package', 'verifiedWith', 'statement', 'source']),
+    );
+
+    // 4. Pipe completion `c.text | m` -> suggests imported `md` pipe
+    const compPipe = COMP_TS.replace('c.t | md', 'c.text | m');
+    const pipeLine = compPipe.split('\n')[15]!;
+    const pipeCol = pipeLine.indexOf('| m') + 3 + 1;
+    const pipeItems = await provider.provideCompletions(
+      compPipe,
+      'typeScript',
+      { line: 16, column: pipeCol },
+      'm',
+      '/workspace/src/app/pages/detail.page.ts',
+    );
+    expect(pipeItems.map((i) => i.label)).toContain('md');
+
+    // 5. Viewport-sliced merge preserves live unsaved `c.t` while restoring full imports/class
+    const { mergeViewportSliceIntoDocument } =
+      await import('@dev-commander/super-editor/completion-helpers');
+    const diskText = COMP_TS.replace('c.t | md', 'c.text | md');
+    const viewportSlice = Array.from({ length: 18 }, (_, i) =>
+      i >= 11 ? (lines[i] ?? '') : '',
+    ).join('\n');
+    const merged = mergeViewportSliceIntoDocument(viewportSlice, diskText);
+    expect(merged.split('\n')[15]).toContain('c.t | md');
+    expect(merged).toContain('export class DetailPage');
+
+    // 6. End-to-end acceptCompletion inside SuperEditorComponent replaces `c.t` -> `c.text`
+    const backend = new InMemoryEditorBackend();
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [
+        { provide: EDITOR_BACKEND_API, useValue: backend },
+        { provide: EDITOR_INTELLIGENCE_PROVIDER, useValue: provider },
+      ],
+    });
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    try {
+      fixture.componentRef.setInput('initialBuffers', [
+        {
+          title: 'detail.page.ts',
+          path: '/workspace/src/app/pages/detail.page.ts',
+          text: COMP_TS,
+          language: 'typeScript',
+        },
+      ]);
+      fixture.detectChanges();
+      await fixture.componentInstance.ready;
+      await fixture.componentInstance.goToPosition(16, colAfterCT);
+      await fixture.componentInstance.triggerCompletions({ triggerKind: 1 });
+      fixture.detectChanges();
+
+      const textItem = fixture.componentInstance
+        .completionItems()
+        .find((item) => item.label === 'text');
+      expect(textItem).toBeTruthy();
+      expect(
+        fixture.componentInstance.completionItems().some((item) => item.label === '.try'),
+      ).toBe(false);
+
+      await fixture.componentInstance.acceptCompletion(textItem!);
+      const updated = await backend.getBufferText(fixture.componentInstance.activeBufferId()!);
+      expect(updated.split('\n')[15]).toContain('<p [innerHTML]="c.text | md"></p>');
+    } finally {
+      fixture.destroy();
+      fixture.nativeElement.remove();
+    }
+  });
 });
