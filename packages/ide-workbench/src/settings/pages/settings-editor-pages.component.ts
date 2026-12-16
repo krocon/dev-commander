@@ -249,7 +249,7 @@ export class SettingsEditorGeneralPageComponent {
     <div class="dc-page">
       <div class="dc-section">
         <h2 class="dc-section-title">Caret</h2>
-        <div class="dc-row-inline" [class.dc-search-hit]="matches('caret blink ms block')">
+        <div class="dc-row-inline" [class.dc-search-hit]="matches('caret blink ms cursor')">
           <label class="dc-checkbox-label">
             <input
               type="checkbox"
@@ -267,9 +267,23 @@ export class SettingsEditorGeneralPageComponent {
             step="50"
             [disabled]="!draft().editorAppearance.caretBlinkEnabled"
             [value]="draft().editorAppearance.caretBlinkMs"
-            (input)="onNumber('caretBlinkMs', $event)"
+            (input)="onCaretBlinkMsInput($event)"
+            (change)="onCaretBlinkMsCommit($event)"
           />
         </div>
+
+        <label
+          class="dc-checkbox-label"
+          [class.dc-search-hit]="matches('use smooth caret blinking cursor')"
+        >
+          <input
+            type="checkbox"
+            [disabled]="!draft().editorAppearance.caretBlinkEnabled"
+            [checked]="draft().editorAppearance.smoothCaretBlinking"
+            (change)="onBool('smoothCaretBlinking', $event)"
+          />
+          <span>Use smooth caret blinking</span>
+        </label>
 
         <div class="dc-two-col">
           <label class="dc-checkbox-label">
@@ -502,6 +516,7 @@ export class SettingsEditorAppearancePageComponent {
   onBool(
     key:
       | 'caretBlinkEnabled'
+      | 'smoothCaretBlinking'
       | 'blockCaret'
       | 'fullLineHeightCaret'
       | 'showHardWrapGuides'
@@ -512,6 +527,26 @@ export class SettingsEditorAppearancePageComponent {
     event: Event,
   ): void {
     this.store.patchEditorAppearance({ [key]: (event.target as HTMLInputElement).checked });
+  }
+
+  onCaretBlinkMsInput(event: Event): void {
+    const raw = (event.target as HTMLInputElement).value.trim();
+    if (raw === '') {
+      return;
+    }
+    const val = Number(raw);
+    if (Number.isFinite(val) && val >= 100 && val <= 2000) {
+      this.store.patchEditorAppearance({ caretBlinkMs: val });
+    }
+  }
+
+  onCaretBlinkMsCommit(event: Event): void {
+    const inputEl = event.target as HTMLInputElement;
+    const val = Number(inputEl.value);
+    if (Number.isFinite(val)) {
+      this.store.patchEditorAppearance({ caretBlinkMs: val });
+    }
+    inputEl.value = String(this.draft().editorAppearance.caretBlinkMs);
   }
 
   onNumber(key: 'caretBlinkMs' | 'hardWrapColumn' | 'tagTreeLevels', event: Event): void {

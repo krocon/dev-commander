@@ -78,15 +78,29 @@ type PendingMoveState = ExplorerPendingMoveState;
     class: 'dc-project-explorer-host',
   },
   template: `
-    <section class="dc-explorer" aria-label="Project Explorer">
+    <section class="dc-explorer" [attr.aria-label]="i18n.t('panel.explorer.title')">
       <header class="dc-explorer-header">
-        <div class="dc-explorer-title-group">
-          @if (activeProject(); as project) {
-            <span class="dc-project-badge" aria-hidden="true">{{ project.monogram }}</span>
-            <span class="dc-explorer-title" [title]="project.rootPath">{{ project.name }}</span>
-          } @else {
-            <span class="dc-explorer-title">{{ i18n.t('panel.explorer.title') }}</span>
+        <div class="dc-filter-bar">
+          <input
+            type="search"
+            class="dc-filter-input"
+            [placeholder]="i18n.t('panel.explorer.filterPlaceholder')"
+            aria-label="Filter project files"
+            [value]="filterQuery()"
+            (input)="onFilterInput($event)"
+            (keydown.escape)="explorer.clearFilter()"
+          />
+          @if (filterQuery()) {
+            <button
+              type="button"
+              class="dc-filter-clear"
+              aria-label="Clear filter"
+              (click)="explorer.clearFilter()"
+            >
+              <dc-icon name="close" [size]="12" />
+            </button>
           }
+          <span class="dc-filter-count" aria-live="polite">{{ totalRowCount() }}</span>
         </div>
         <div class="dc-explorer-actions" role="toolbar" aria-label="Explorer actions">
           <button
@@ -118,29 +132,6 @@ type PendingMoveState = ExplorerPendingMoveState;
           </button>
         </div>
       </header>
-
-      <div class="dc-filter-bar">
-        <input
-          type="search"
-          class="dc-filter-input"
-          [placeholder]="i18n.t('panel.explorer.filterPlaceholder')"
-          aria-label="Filter project files"
-          [value]="filterQuery()"
-          (input)="onFilterInput($event)"
-          (keydown.escape)="explorer.clearFilter()"
-        />
-        @if (filterQuery()) {
-          <button
-            type="button"
-            class="dc-filter-clear"
-            aria-label="Clear filter"
-            (click)="explorer.clearFilter()"
-          >
-            <dc-icon name="close" [size]="12" />
-          </button>
-        }
-        <span class="dc-filter-count" aria-live="polite">{{ totalRowCount() }}</span>
-      </div>
 
       @if (inlinePrompt(); as prompt) {
         <form
@@ -330,39 +321,11 @@ type PendingMoveState = ExplorerPendingMoveState;
     .dc-explorer-header {
       display: flex;
       align-items: center;
-      justify-content: space-between;
       gap: 6px;
-      padding: 8px 8px 4px 10px;
+      min-height: 36px;
+      padding: 5px 8px;
       background: transparent;
       flex-shrink: 0;
-    }
-
-    .dc-explorer-title-group {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-    }
-
-    .dc-project-badge {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 20px;
-      height: 20px;
-      border-radius: var(--dc-radius-sm);
-      background: var(--dc-project-accent);
-      color: var(--dc-accent-fg);
-      font-size: 10px;
-      font-weight: 700;
-      flex-shrink: 0;
-    }
-
-    .dc-explorer-title {
-      font-weight: 600;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
 
     .dc-explorer-actions {
@@ -393,17 +356,17 @@ type PendingMoveState = ExplorerPendingMoveState;
     .dc-filter-bar {
       display: flex;
       align-items: center;
+      flex: 1 1 auto;
+      min-width: 0;
       gap: 6px;
-      padding: 4px 8px 8px;
       background: transparent;
-      flex-shrink: 0;
     }
 
     .dc-filter-input {
       flex: 1;
       min-width: 0;
-      height: 28px;
-      padding: 2px 10px;
+      height: 26px;
+      padding: 2px 8px;
       border: none;
       border-radius: var(--dc-radius-sm);
       background: var(--dc-bg-control);

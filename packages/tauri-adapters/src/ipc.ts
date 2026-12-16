@@ -98,6 +98,18 @@ export async function listenDesktopEventForThisWindow<T>(
   return getCurrentWebviewWindow().listen<T>(eventName, (event) => handler(event.payload));
 }
 
+export async function isDesktopWindowFullscreen(): Promise<boolean> {
+  if (!isDesktopRuntime()) {
+    return false;
+  }
+  try {
+    const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+    return await getCurrentWebviewWindow().isFullscreen();
+  } catch {
+    return false;
+  }
+}
+
 export async function listenDragDropEvent(
   handler: (payload: DesktopDragDropPayload) => void,
 ): Promise<() => void> {

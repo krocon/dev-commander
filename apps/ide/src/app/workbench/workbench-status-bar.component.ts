@@ -87,7 +87,9 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
         @if (!wb.showWelcomeScreen()) {
           <dc-breadcrumbs
             [segments]="wb.breadcrumbSegments()"
+            [loadEntries]="wb.loadBreadcrumbEntries"
             (segmentSelected)="wb.onBreadcrumbSelect($event)"
+            (entryActivated)="wb.onBreadcrumbEntryActivated($event)"
           />
         }
       </div>

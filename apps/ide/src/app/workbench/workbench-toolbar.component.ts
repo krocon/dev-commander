@@ -1,22 +1,27 @@
-import { Component, inject } from '@angular/core';
-import {
-  DcFileIconComponent,
-  DcIconComponent,
-  MenuBarComponent,
-  TooltipDirective,
-} from '@dev-commander/ui-kit';
+import { Component, computed, inject, signal } from '@angular/core';
+import { DcIconComponent, MenuBarComponent, TooltipDirective } from '@dev-commander/ui-kit';
+import { isDesktopWindowFullscreen } from '../core/backend/ipc';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 
 @Component({
   selector: 'dc-workbench-toolbar',
-  imports: [DcFileIconComponent, DcIconComponent, MenuBarComponent, TooltipDirective],
-  host: { style: 'display: contents' },
+  imports: [DcIconComponent, MenuBarComponent, TooltipDirective],
+  host: {
+    style: 'display: contents',
+    '(window:resize)': 'syncMacFullscreen()',
+  },
   template: `
     @if (wb.showInAppMenuBar()) {
       <dc-menu-bar />
     }
 
-    <header class="toolbar" role="banner" [attr.aria-label]="wb.i18n.t('toolbar.mainAria')">
+    <header
+      class="toolbar"
+      [class.macos-overlay-titlebar]="useMacOverlayTitlebar()"
+      [attr.data-tauri-drag-region]="useMacOverlayTitlebar() ? 'deep' : null"
+      role="banner"
+      [attr.aria-label]="wb.i18n.t('toolbar.mainAria')"
+    >
       <div class="toolbar-group toolbar-group-left">
         <button
           type="button"
@@ -33,32 +38,25 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
             <dc-icon name="chevron-down" [size]="12" tone="muted" />
           </span>
         </button>
-        <button
-          type="button"
-          class="icon-btn"
-          [attr.aria-label]="wb.i18n.t('toolbar.openProject')"
-          [dcTooltip]="wb.i18n.t('welcome.openFolder')"
-          (click)="wb.openProjectFolder(false)"
-        >
-          <dc-icon name="folder-open" [size]="14" tone="accent" />
-          <span class="tb-btn-label">{{ wb.i18n.t('welcome.shortcut.openFolder') }}</span>
-        </button>
         @if (wb.gitBranchLabel()) {
-          <span class="pill branch-pill" [dcTooltip]="wb.i18n.t('toolbar.gitBranch')">
+          <button
+            #branchTrigger
+            id="dc-branch-pill-btn"
+            type="button"
+            class="pill branch-pill"
+            [class.open]="wb.branchPopupOpen()"
+            aria-haspopup="dialog"
+            [attr.aria-expanded]="wb.branchPopupOpen()"
+            [attr.aria-label]="wb.i18n.t('toolbar.gitBranch') + ': ' + wb.gitBranchLabel()"
+            [dcTooltip]="wb.i18n.t('toolbar.gitBranch')"
+            (click)="wb.toggleBranchPopup(branchTrigger)"
+          >
             <dc-icon name="git-branch" [size]="13" tone="accent" />
             <span>{{ wb.gitBranchLabel() }}</span>
-          </span>
-        }
-        @if (!wb.showWelcomeScreen()) {
-          <span class="active-file-chip" [title]="wb.activeFileDisplayPath()">
-            <dc-file-icon [path]="wb.activeFileDisplayPath()" [size]="13" />
-            <span class="active-file-chip-text active-file-chip-full">{{
-              wb.activeFileDisplayPath()
-            }}</span>
-            <span class="active-file-chip-text active-file-chip-short">{{
-              wb.activeFileDisplayName()
-            }}</span>
-          </span>
+            <span class="badge-caret" aria-hidden="true">
+              <dc-icon name="chevron-down" [size]="11" tone="muted" />
+            </span>
+          </button>
         }
       </div>
 
@@ -103,21 +101,30 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           <span class="tb-btn-label">{{ wb.i18n.t('tool.debug') }}</span>
         </button>
 
-        <label class="sr-only" for="quick-theme-select">
-          {{ wb.i18n.t('toolbar.ideThemeAria') }}
-        </label>
-        <select
-          id="quick-theme-select"
-          class="toolbar-select toolbar-theme-select"
-          [value]="wb.themeService.ideThemeId()"
-          (change)="wb.onIdeThemeChange($event)"
-        >
-          @for (theme of wb.themeService.themes(); track theme.id) {
-            <option [value]="theme.id" [selected]="theme.id === wb.themeService.ideThemeId()">
-              {{ theme.name }}
-            </option>
-          }
-        </select>
+        <div class="toolbar-theme-picker">
+          <span class="toolbar-theme-icon" aria-hidden="true">
+            <dc-icon name="palette" [size]="15" />
+            <dc-icon name="chevron-down" [size]="11" tone="muted" />
+          </span>
+          <label class="sr-only" for="quick-theme-select">
+            {{ wb.i18n.t('toolbar.ideThemeAria') }}
+          </label>
+          <select
+            id="quick-theme-select"
+            class="toolbar-theme-select-native"
+            [dcTooltip]="
+              wb.i18n.t('toolbar.ideThemeAria') + ': ' + wb.themeService.activeIdeTheme().name
+            "
+            [value]="wb.themeService.ideThemeId()"
+            (change)="wb.onIdeThemeChange($event)"
+          >
+            @for (theme of wb.themeService.themes(); track theme.id) {
+              <option [value]="theme.id" [selected]="theme.id === wb.themeService.ideThemeId()">
+                {{ theme.name }}
+              </option>
+            }
+          </select>
+        </div>
 
         <div
           class="layout-toggle-group"
@@ -186,4 +193,24 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
 })
 export class WorkbenchToolbarComponent {
   readonly wb = inject(IdeWorkbenchController);
+  readonly macFullscreen = signal<boolean>(false);
+  readonly useMacOverlayTitlebar = computed<boolean>(
+    () => !this.wb.showInAppMenuBar() && !this.macFullscreen(),
+  );
+
+  constructor() {
+    this.syncMacFullscreen();
+  }
+
+  syncMacFullscreen(): void {
+    if (this.wb.showInAppMenuBar()) {
+      this.macFullscreen.set(false);
+      return;
+    }
+    void isDesktopWindowFullscreen().then((fs) => {
+      if (this.macFullscreen() !== fs) {
+        this.macFullscreen.set(fs);
+      }
+    });
+  }
 }

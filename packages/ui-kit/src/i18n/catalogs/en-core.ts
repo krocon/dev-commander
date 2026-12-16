@@ -21,6 +21,12 @@ export const EN_CORE_CATALOG: I18nCatalog = {
   'modal.close': 'Close dialog',
   'toast.dismiss': 'Dismiss notification',
   'breadcrumbs.ariaLabel': 'File path breadcrumbs',
+  'breadcrumbs.pickerAria': 'Contents of {name}',
+  'breadcrumbs.loading': 'Loading...',
+  'breadcrumbs.emptyFolder': 'Empty folder',
+  'breadcrumbs.noMatches': 'No matches for "{query}"',
+  'breadcrumbs.backAria': 'Go to parent folder',
+  'breadcrumbs.clearFilterAria': 'Clear filter',
 
   // Command Palette / Search Everywhere
   'palette.title': 'Search Everywhere / Command Palette',

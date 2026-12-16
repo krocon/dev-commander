@@ -178,6 +178,7 @@ export type { MarkdownPreviewMode };
     '[style.--se-tab-size]': 'activeTabSize()',
     '[attr.data-show-line-numbers]': 'showLineNumbers()',
     '[attr.data-caret-blink]': 'caretBlinkEnabled() && !effectiveScreenReaderMode()',
+    '[attr.data-caret-smooth-blink]': 'smoothCaretBlinking()',
     '[attr.data-caret-full-height]': 'fullLineHeightCaret()',
     '[attr.data-show-color-previews]': 'showColorPreviews()',
     '[attr.data-screen-reader]': 'effectiveScreenReaderMode()',
@@ -255,7 +256,7 @@ export class SuperEditorComponent {
   readonly bracketColorization = model<boolean>(true);
   readonly showInlayHints = model<boolean>(true);
   readonly showCodeLens = model<boolean>(true);
-  readonly showInlineBlame = model<boolean>(true);
+  readonly showInlineBlame = model<boolean>(false);
   readonly showWhitespace = model<boolean>(false);
   readonly showVerticalRuler = model<boolean>(true);
   readonly verticalRulerColumn = input<number>(100);
@@ -265,7 +266,9 @@ export class SuperEditorComponent {
   readonly showStatusBar = input<boolean>(true);
   readonly showLineNumbers = model<boolean>(true);
   readonly caretBlinkEnabled = input<boolean>(true);
-  readonly caretBlinkMs = input<number>(1050);
+  /** Half-cycle blink interval in ms (e.g. 500ms visible + 500ms hidden = 1000ms full cycle). */
+  readonly caretBlinkMs = input<number>(500);
+  readonly smoothCaretBlinking = input<boolean>(false);
   readonly fullLineHeightCaret = input<boolean>(false);
   readonly showColorPreviews = input<boolean>(true);
   readonly mouseWheelZoom = input<boolean>(true);

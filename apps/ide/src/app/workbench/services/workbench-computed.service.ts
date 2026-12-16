@@ -30,6 +30,7 @@ import {
 import { BreadcrumbSegment, DcIconName, PaletteExtraItem } from '@dev-commander/ui-kit';
 import { BottomToolDescriptor, LeftToolDescriptor } from '../workbench.handles';
 import { WorkbenchHost } from './workbench-host.token';
+import { buildProjectBreadcrumbSegments } from './breadcrumb-path.helper';
 import {
   BOTTOM_OVERFLOW_TOOLS,
   DEFAULT_SCRIPTS,
@@ -239,11 +240,12 @@ export class WorkbenchComputedService {
     if (this.showWelcomeScreen()) {
       return [];
     }
-    return this.activeFileDisplayPath()
-      .replace(/\\/g, '/')
-      .split('/')
-      .filter(Boolean)
-      .map((label, idx) => ({ id: `${idx}-${label}`, label }));
+    return buildProjectBreadcrumbSegments(
+      this.activeFileDisplayPath(),
+      this.wb.explorerService.openProjects(),
+      this.wb.activeProject(),
+      this.activeProjectRoot(),
+    );
   });
 
   readonly paletteExtraItems = computed<readonly PaletteExtraItem[]>(() => {

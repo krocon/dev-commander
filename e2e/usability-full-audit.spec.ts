@@ -121,7 +121,7 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
     await expect(cargoMatch).toBeVisible();
     await cargoMatch.click();
     await expect(page.locator('dialog[open]')).toHaveCount(0);
-    await expect(page.locator('.active-file-chip')).toContainText('Cargo.toml');
+    await expect(page.locator('.se-tab.active')).toContainText('Cargo.toml');
 
     // User Bug #1 regression: closing all tabs shows Welcome Screen and genuinely hides SuperEditor
     const closeButtons = page.locator('.se-tab-close');
@@ -454,7 +454,7 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
         .first();
       await expect(readmeRow).toBeVisible();
       await readmeRow.dblclick();
-      await expect(page.locator('.active-file-chip')).toContainText('README.md');
+      await expect(page.locator('.se-tab.active')).toContainText('README.md');
 
       // Open Switcher via Navigate -> Switcher
       await page.locator('.dc-menubar-trigger', { hasText: 'Navigate' }).click();
@@ -472,7 +472,7 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
       await expect(switcherDialog.locator('.dc-switcher-row.selected').first()).toContainText('Cargo.toml');
       await page.keyboard.press('Enter');
       await expect(page.locator('dc-ide-switcher dialog[open]')).toHaveCount(0);
-      await expect(page.locator('.active-file-chip')).toContainText('Cargo.toml');
+      await expect(page.locator('.se-tab.active')).toContainText('Cargo.toml');
 
       // Open Recent Locations via Navigate -> Recent Locations -> shows visited files & closes on Escape
       await page.locator('.dc-menubar-trigger', { hasText: 'Navigate' }).click();
@@ -680,7 +680,7 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
         .locator('dc-project-explorer [role="treeitem"]', { hasText: 'README.md' })
         .first();
       await readmeRow.dblclick();
-      await expect(page.locator('.active-file-chip')).toContainText('README.md');
+      await expect(page.locator('.se-tab.active')).toContainText('README.md');
 
       const mdPreview = page.locator('.se-md-preview-pane').first();
       await expect(mdPreview).toBeVisible();

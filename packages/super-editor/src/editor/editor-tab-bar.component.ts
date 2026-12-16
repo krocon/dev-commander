@@ -1,10 +1,10 @@
 import { Component, inject } from '@angular/core';
-import { DcFileIconComponent, DcIconComponent } from '@dev-commander/ui-kit';
+import { DcFileIconComponent, DcIconComponent, TooltipDirective } from '@dev-commander/ui-kit';
 import { SUPER_EDITOR_HOST } from './editor-host.token';
 
 @Component({
   selector: 'dc-editor-tab-bar',
-  imports: [DcFileIconComponent, DcIconComponent],
+  imports: [DcFileIconComponent, DcIconComponent, TooltipDirective],
   host: { style: 'display: contents' },
   styleUrl: './editor-tab-bar.component.css',
   template: `
@@ -29,7 +29,7 @@ import { SUPER_EDITOR_HOST } from './editor-host.token';
               type="button"
               class="se-tab-select"
               [attr.aria-current]="tab.id === se.activeBufferId() ? 'page' : null"
-              [title]="se.tabTooltip(tab, gitStatus)"
+              [dcTooltip]="se.tabTooltip(tab, gitStatus)"
               (click)="se.onTabSelect(tab.id)"
               (dblclick)="se.promotePreviewTab(tab.id)"
             >

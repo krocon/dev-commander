@@ -4,5 +4,5 @@
   "description": "Explicit local-only IPC capabilities for the primary Dev Commander IDE main window. Preview iframes and remote origins receive zero IPC access.",
   "windows": ["main"],
   "local": true,
-  "permissions": ["core:default", "ide-main-all"]
+  "permissions": ["core:default", "core:window:allow-start-dragging", "ide-main-all"]
 }

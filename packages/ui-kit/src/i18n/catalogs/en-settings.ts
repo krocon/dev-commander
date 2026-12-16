@@ -56,7 +56,8 @@ export const EN_SETTINGS_CATALOG: I18nCatalog = {
   'settings.kw.editor-postfix-completion': 'postfix templates expansion',
   'settings.kw.editor-live-templates': 'live templates snippets',
   'settings.kw.editor-tabs': 'tabs placement limit pin',
-  'settings.kw.editor-appearance': 'line numbers sticky scroll caret whitespace',
+  'settings.kw.editor-appearance':
+    'line numbers sticky scroll caret cursor blink smooth whitespace',
   'settings.kw.editor-color-scheme': 'color scheme syntax tokens highlight',
   'settings.kw.version-control': 'git vcs diff merge blame',
   'settings.kw.directories': 'directories exclude source roots',

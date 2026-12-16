@@ -78,9 +78,13 @@ describe('Git File Status Colors (Project Tree, Editor Tabs, Live Refresh & Sett
     const gartenTab = tabByTitle('garten.json');
     expect(gartenTab?.getAttribute('data-git-status')).toBe('modified');
     expect(gartenTab?.classList.contains('active')).toBe(true);
-    expect(gartenTab?.querySelector('.se-tab-select')?.getAttribute('title')).toContain(
-      'Modified in Git',
-    );
+    const gartenSelect = gartenTab?.querySelector('.se-tab-select') as HTMLButtonElement | null;
+    expect(gartenSelect?.getAttribute('data-dc-tooltip')).toContain('/repo/data/garten.json');
+    expect(gartenSelect?.getAttribute('data-dc-tooltip')).toContain('Modified in Git');
+    gartenSelect?.dispatchEvent(new MouseEvent('mouseenter'));
+    const tip = document.body.querySelector('.dc-floating-tooltip');
+    expect(tip?.textContent).toContain('/repo/data/garten.json');
+    gartenSelect?.dispatchEvent(new MouseEvent('mouseleave'));
     expect(gartenTab?.querySelector('.se-sr-only')?.textContent).toContain('Modified in Git');
 
     expect(tabByTitle('new-feature.ts')?.getAttribute('data-git-status')).toBe('added');

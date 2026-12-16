@@ -19,7 +19,12 @@ import {
   isUnsupportedBinaryError,
   isUnsupportedBinaryPath,
 } from '@dev-commander/super-editor/core';
-import { ActionCatalogService, BreadcrumbSegment, MarkdownViewMode } from '@dev-commander/ui-kit';
+import {
+  ActionCatalogService,
+  BreadcrumbPickerEntry,
+  BreadcrumbSegment,
+  MarkdownViewMode,
+} from '@dev-commander/ui-kit';
 import { Injectable } from '@angular/core';
 import { WorkbenchHost } from './workbench-host.token';
 import { basenameOf, mapLspDocSymbolToStructure } from './workbench-helpers';
@@ -899,20 +904,36 @@ export class WorkbenchEditorTabsService {
   }
 
   onBreadcrumbSelect(segment: BreadcrumbSegment): void {
-    const segments = this.wb.computed.breadcrumbSegments();
-    const idx = segments.findIndex((s) => s.id === segment.id);
-    if (idx >= 0) {
-      const prefix = segments
-        .slice(0, idx + 1)
-        .map((s) => s.label)
-        .join('/');
-      const raw = this.wb.computed.activeFileDisplayPath();
-      const targetPath = raw.startsWith('/') ? `/${prefix}` : prefix;
-      this.wb.nav.ensureLeftTool('project');
+    const targetPath = segment.path ?? this.wb.computed.activeFileDisplayPath();
+    this.wb.nav.ensureLeftTool('project');
+    if (targetPath) {
       void this.wb.explorerService.revealPath(targetPath);
       this.wb.lastRunMessage.set(`Revealed ${segment.label} in Project Explorer`);
+    }
+  }
+
+  async loadBreadcrumbEntries(dirPath: string): Promise<readonly BreadcrumbPickerEntry[]> {
+    const { loadBreadcrumbDirectoryEntries } = await import('./breadcrumb-entries.loader');
+    return loadBreadcrumbDirectoryEntries(
+      this.wb.workspaceBackend,
+      dirPath,
+      this.wb.explorerService.openProjects(),
+      this.wb.activeProject(),
+      this.wb.computed.activeProjectRoot(),
+      this.wb.settingsStore.committed().directories.hideIgnoredFiles,
+    );
+  }
+
+  onBreadcrumbEntryActivated(entry: BreadcrumbPickerEntry): void {
+    if (!entry.path) {
       return;
     }
-    this.wb.nav.ensureLeftTool('project');
+    if (entry.isDir) {
+      this.wb.nav.ensureLeftTool('project');
+      void this.wb.explorerService.revealPath(entry.path);
+      this.wb.lastRunMessage.set(`Revealed ${entry.label} in Project Explorer`);
+      return;
+    }
+    void this.wb.openFileInEditor(entry.path, 1, 1);
   }
 }

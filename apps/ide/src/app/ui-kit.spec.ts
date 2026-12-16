@@ -48,6 +48,17 @@ describe('UI-Kit Theme Engine & Workbench Primitives', () => {
     }
   });
 
+  it('differentiates IntelliJ Light cleanly from Islands Light', () => {
+    const islandsLight = BUILTIN_THEMES.find((t) => t.id === 'islands-light');
+    const intellijLight = BUILTIN_THEMES.find((t) => t.id === 'intellij-light');
+    expect(islandsLight).toBeDefined();
+    expect(intellijLight).toBeDefined();
+    expect(intellijLight?.background).not.toBe(islandsLight?.background);
+    expect(intellijLight?.accent).not.toBe(islandsLight?.accent);
+    expect(intellijLight?.background).toBe('#e6e7eb');
+    expect(intellijLight?.accent).toBe('#1a5ca0');
+  });
+
   it('supports independent editor schemes, OS sync, zoom, fonts, and accessibility flags', () => {
     const themeService = TestBed.inject(ThemeService);
     themeService.resetDefaults();

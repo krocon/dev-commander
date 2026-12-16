@@ -164,7 +164,10 @@ export const SETTINGS_TREE: readonly SettingsTreeNode[] = [
         breadcrumb: ['Editor', 'General', 'Appearance'],
         keywords: [
           'caret',
+          'cursor',
           'blink',
+          'smooth caret',
+          'smooth blinking',
           'block caret',
           'hard wrap',
           'line numbers',

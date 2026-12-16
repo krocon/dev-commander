@@ -1,0 +1,513 @@
+<div
+  #popupEl
+  id="dc-branch-popup"
+  class="bp-panel"
+  data-tauri-drag-region="false"
+  role="dialog"
+  aria-modal="false"
+  [attr.aria-label]="wb.i18n.t('git.branchPopup.ariaLabel')"
+  [attr.popover]="supportsNativePopover ? 'manual' : null"
+  [style.--bp-left.px]="fallbackLeftPx()"
+  [style.--bp-top.px]="fallbackTopPx()"
+  [style.--bp-max-h.px]="fallbackMaxHeightPx()"
+  (keydown)="onPopupKeydown($event)"
+>
+  @if (subview().kind === 'main') {
+    <header class="bp-header">
+      <div class="bp-search-box">
+        <dc-icon name="search" [size]="13" tone="muted" />
+        <input
+          #searchInput
+          type="search"
+          class="bp-search-input"
+          [value]="query()"
+          [placeholder]="wb.i18n.t('git.branchPopup.searchPlaceholder')"
+          [attr.aria-label]="wb.i18n.t('git.branchPopup.searchAria')"
+          (input)="onSearchInput($event)"
+        />
+      </div>
+      <button
+        type="button"
+        class="bp-header-btn"
+        [disabled]="busy()"
+        [attr.aria-label]="wb.i18n.t('git.branchPopup.fetchTip')"
+        [dcTooltip]="wb.i18n.t('git.branchPopup.fetchTip')"
+        (click)="runFetch()"
+      >
+        <dc-icon name="download" [size]="14" />
+      </button>
+      <button
+        type="button"
+        class="bp-header-btn"
+        [attr.aria-label]="wb.i18n.t('git.branchPopup.settingsTip')"
+        [dcTooltip]="wb.i18n.t('git.branchPopup.settingsTip')"
+        (click)="openGitSettings()"
+      >
+        <dc-icon name="settings" [size]="14" />
+      </button>
+    </header>
+
+    <div class="bp-body">
+      @if (filteredGroup1Actions().length > 0) {
+        <div class="bp-group">
+          @for (act of filteredGroup1Actions(); track act.id) {
+            <button
+              type="button"
+              class="bp-row"
+              [attr.data-bp-action]="act.id"
+              [disabled]="busy()"
+              (click)="act.run()"
+            >
+              <span class="bp-row-icon" aria-hidden="true">
+                @if (act.icon) {
+                  <dc-icon [name]="act.icon" [size]="14" tone="muted" />
+                }
+              </span>
+              <span class="bp-row-label">{{ act.label }}</span>
+              @if (act.shortcut) {
+                <span class="bp-row-shortcut" aria-hidden="true">{{ act.shortcut }}</span>
+              }
+            </button>
+          }
+        </div>
+      }
+
+      @if (filteredGroup1Actions().length > 0 && filteredGroup2Actions().length > 0) {
+        <hr class="bp-sep" aria-hidden="true" />
+      }
+
+      @if (filteredGroup2Actions().length > 0) {
+        <div class="bp-group">
+          @for (act of filteredGroup2Actions(); track act.id) {
+            <button
+              type="button"
+              class="bp-row"
+              [attr.data-bp-action]="act.id"
+              [disabled]="busy()"
+              (click)="act.run()"
+            >
+              <span class="bp-row-icon" aria-hidden="true">
+                @if (act.icon) {
+                  <dc-icon [name]="act.icon" [size]="14" tone="muted" />
+                }
+              </span>
+              <span class="bp-row-label">{{ act.label }}</span>
+              @if (act.shortcut) {
+                <span class="bp-row-shortcut" aria-hidden="true">{{ act.shortcut }}</span>
+              }
+            </button>
+          }
+        </div>
+      }
+
+      <hr class="bp-sep" aria-hidden="true" />
+
+      @if (loading()) {
+        <div class="bp-empty">{{ wb.i18n.t('git.branchPopup.loading') }}</div>
+      } @else if (notARepo()) {
+        <div class="bp-empty">{{ wb.i18n.t('git.branchPopup.notARepo') }}</div>
+      } @else if (
+        query().trim().length > 0 &&
+        filteredGroup1Actions().length === 0 &&
+        filteredGroup2Actions().length === 0 &&
+        filteredLocal().length === 0 &&
+        filteredRemote().length === 0 &&
+        filteredTags().length === 0
+      ) {
+        <div class="bp-empty">
+          {{ wb.i18n.t('git.branchPopup.noMatches', { query: query().trim() }) }}
+        </div>
+      } @else {
+        <div class="bp-section">
+          <button
+            type="button"
+            class="bp-section-toggle"
+            [attr.aria-expanded]="isLocalOpen()"
+            (click)="localOpen.set(!localOpen())"
+          >
+            <dc-icon
+              [name]="isLocalOpen() ? 'chevron-down' : 'chevron-right'"
+              [size]="12"
+              tone="muted"
+            />
+            <span>{{ wb.i18n.t('git.branchPopup.groupLocal') }}</span>
+          </button>
+          @if (isLocalOpen()) {
+            @for (branch of filteredLocal(); track branch.fullRef) {
+              <button
+                type="button"
+                class="bp-row bp-ref-row"
+                [class.is-head]="branch.isHead"
+                [attr.data-bp-branch]="shortName(branch)"
+                [disabled]="busy()"
+                (click)="openRefActions(branch)"
+                (dblclick)="onBranchDoubleClick(branch)"
+              >
+                <span class="bp-row-icon" aria-hidden="true">
+                  @if (branch.isHead) {
+                    <dc-icon name="tag" [size]="13" tone="warning" />
+                  } @else {
+                    <dc-icon name="git-branch" [size]="13" tone="muted" />
+                  }
+                </span>
+                <span class="bp-row-label">{{ shortName(branch) }}</span>
+                @if (trackingLabelFor(branch); as upstream) {
+                  <span class="bp-row-meta">{{ upstream }}</span>
+                }
+                <dc-icon name="chevron-right" [size]="11" tone="muted" />
+              </button>
+            } @empty {
+              <div class="bp-section-empty">{{ wb.i18n.t('git.branchPopup.emptyGroup') }}</div>
+            }
+          }
+        </div>
+
+        <div class="bp-section">
+          <button
+            type="button"
+            class="bp-section-toggle"
+            [attr.aria-expanded]="isRemoteOpen()"
+            (click)="remoteOpen.set(!remoteOpen())"
+          >
+            <dc-icon
+              [name]="isRemoteOpen() ? 'chevron-down' : 'chevron-right'"
+              [size]="12"
+              tone="muted"
+            />
+            <span>{{ wb.i18n.t('git.branchPopup.groupRemote') }}</span>
+          </button>
+          @if (isRemoteOpen()) {
+            @for (branch of filteredRemote(); track branch.fullRef) {
+              <button
+                type="button"
+                class="bp-row bp-ref-row"
+                [attr.data-bp-remote]="branch.name"
+                [disabled]="busy()"
+                (click)="openRefActions(branch)"
+                (dblclick)="onBranchDoubleClick(branch)"
+              >
+                <span class="bp-row-icon" aria-hidden="true">
+                  <dc-icon name="git-branch" [size]="13" tone="muted" />
+                </span>
+                <span class="bp-row-label">{{ branch.name }}</span>
+                <dc-icon name="chevron-right" [size]="11" tone="muted" />
+              </button>
+            } @empty {
+              <div class="bp-section-empty">{{ wb.i18n.t('git.branchPopup.emptyGroup') }}</div>
+            }
+          }
+        </div>
+
+        <div class="bp-section">
+          <button
+            type="button"
+            class="bp-section-toggle"
+            [attr.aria-expanded]="isTagsOpen()"
+            (click)="tagsOpen.set(!tagsOpen())"
+          >
+            <dc-icon
+              [name]="isTagsOpen() ? 'chevron-down' : 'chevron-right'"
+              [size]="12"
+              tone="muted"
+            />
+            <span>{{ wb.i18n.t('git.branchPopup.groupTags') }}</span>
+          </button>
+          @if (isTagsOpen()) {
+            @for (tag of filteredTags(); track tag.fullRef) {
+              <button
+                type="button"
+                class="bp-row bp-ref-row"
+                [attr.data-bp-tag]="shortName(tag)"
+                [disabled]="busy()"
+                (click)="openRefActions(tag)"
+                (dblclick)="onBranchDoubleClick(tag)"
+              >
+                <span class="bp-row-icon" aria-hidden="true">
+                  <dc-icon name="tag" [size]="13" tone="muted" />
+                </span>
+                <span class="bp-row-label">{{ shortName(tag) }}</span>
+                <dc-icon name="chevron-right" [size]="11" tone="muted" />
+              </button>
+            } @empty {
+              <div class="bp-section-empty">{{ wb.i18n.t('git.branchPopup.emptyGroup') }}</div>
+            }
+          }
+        </div>
+      }
+    </div>
+  } @else if (subview(); as sv) {
+    @if (sv.kind === 'refActions') {
+      <header class="bp-sub-header">
+        <button
+          type="button"
+          class="bp-back-btn"
+          [attr.aria-label]="wb.i18n.t('git.branchPopup.backAria')"
+          (click)="returnToMain()"
+        >
+          <dc-icon name="arrow-left" [size]="13" />
+          <span class="bp-sub-title">{{ shortName(sv.ref) }}</span>
+        </button>
+      </header>
+      <div class="bp-body">
+        <div class="bp-group">
+          @if (!sv.ref.isHead) {
+            <button
+              type="button"
+              class="bp-row"
+              data-bp-ref-action="checkout"
+              [disabled]="busy()"
+              (click)="checkoutRef(sv.ref)"
+            >
+              <span class="bp-row-icon" aria-hidden="true">
+                <dc-icon name="check" [size]="14" tone="accent" />
+              </span>
+              <span class="bp-row-label">{{ wb.i18n.t('git.branchPopup.actionCheckout') }}</span>
+            </button>
+          }
+          <button
+            type="button"
+            class="bp-row"
+            data-bp-ref-action="newBranchFrom"
+            [disabled]="busy()"
+            (click)="openNewBranchForm(shortName(sv.ref))"
+          >
+            <span class="bp-row-icon" aria-hidden="true">
+              <dc-icon name="plus" [size]="14" tone="muted" />
+            </span>
+            <span class="bp-row-label">{{
+              wb.i18n.t('git.branchPopup.actionNewBranchFrom', { name: shortName(sv.ref) })
+            }}</span>
+          </button>
+          @if (!sv.ref.isHead && currentHeadName()) {
+            <button
+              type="button"
+              class="bp-row"
+              data-bp-ref-action="merge"
+              [disabled]="busy()"
+              (click)="mergeRef(sv.ref)"
+            >
+              <span class="bp-row-icon" aria-hidden="true">
+                <dc-icon name="git-merge" [size]="14" tone="muted" />
+              </span>
+              <span class="bp-row-label">{{
+                wb.i18n.t('git.branchPopup.actionMergeInto', {
+                  name: shortName(sv.ref),
+                  head: currentHeadName(),
+                })
+              }}</span>
+            </button>
+            @if (wb.gitBackend.rebase) {
+              <button
+                type="button"
+                class="bp-row"
+                data-bp-ref-action="rebase"
+                [disabled]="busy()"
+                (click)="rebaseOntoRef(sv.ref)"
+              >
+                <span class="bp-row-icon" aria-hidden="true">
+                  <dc-icon name="git-branch" [size]="14" tone="muted" />
+                </span>
+                <span class="bp-row-label">{{
+                  wb.i18n.t('git.branchPopup.actionRebaseOnto', {
+                    head: currentHeadName(),
+                    name: shortName(sv.ref),
+                  })
+                }}</span>
+              </button>
+            }
+          }
+          @if (sv.ref.isHead) {
+            <button
+              type="button"
+              class="bp-row"
+              data-bp-ref-action="push"
+              [disabled]="busy()"
+              (click)="runAction('git.push')"
+            >
+              <span class="bp-row-icon" aria-hidden="true">
+                <dc-icon name="upload" [size]="14" tone="muted" />
+              </span>
+              <span class="bp-row-label">{{ wb.i18n.t('git.branchPopup.push') }}</span>
+            </button>
+            <button
+              type="button"
+              class="bp-row"
+              data-bp-ref-action="update"
+              [disabled]="busy()"
+              (click)="runAction('git.updateProject')"
+            >
+              <span class="bp-row-icon" aria-hidden="true">
+                <dc-icon name="download" [size]="14" tone="muted" />
+              </span>
+              <span class="bp-row-label">{{ wb.i18n.t('git.branchPopup.updateProject') }}</span>
+            </button>
+          }
+          @if (sv.ref.kind === 'local' && wb.gitBackend.renameBranch) {
+            <hr class="bp-sep" aria-hidden="true" />
+            <button
+              type="button"
+              class="bp-row"
+              data-bp-ref-action="rename"
+              [disabled]="busy()"
+              (click)="openRenameForm(sv.ref)"
+            >
+              <span class="bp-row-icon" aria-hidden="true">
+                <dc-icon name="edit" [size]="14" tone="muted" />
+              </span>
+              <span class="bp-row-label">{{ wb.i18n.t('git.branchPopup.actionRename') }}</span>
+            </button>
+          }
+          @if (sv.ref.kind === 'local' && !sv.ref.isHead) {
+            <button
+              type="button"
+              class="bp-row bp-row-danger"
+              data-bp-ref-action="delete"
+              [disabled]="busy()"
+              (click)="deleteLocalBranch(sv.ref)"
+            >
+              <span class="bp-row-icon" aria-hidden="true">
+                <dc-icon name="trash" [size]="14" tone="danger" />
+              </span>
+              <span class="bp-row-label">{{ wb.i18n.t('git.branchPopup.actionDelete') }}</span>
+            </button>
+          }
+          @if (sv.ref.kind === 'tag' && wb.gitBackend.deleteTag) {
+            <hr class="bp-sep" aria-hidden="true" />
+            <button
+              type="button"
+              class="bp-row bp-row-danger"
+              data-bp-ref-action="deleteTag"
+              [disabled]="busy()"
+              (click)="deleteTag(sv.ref)"
+            >
+              <span class="bp-row-icon" aria-hidden="true">
+                <dc-icon name="trash" [size]="14" tone="danger" />
+              </span>
+              <span class="bp-row-label">{{ wb.i18n.t('git.branchPopup.actionDeleteTag') }}</span>
+            </button>
+          }
+        </div>
+      </div>
+    } @else if (sv.kind === 'newBranch') {
+      <header class="bp-sub-header">
+        <button
+          type="button"
+          class="bp-back-btn"
+          [attr.aria-label]="wb.i18n.t('git.branchPopup.backAria')"
+          (click)="returnToMain()"
+        >
+          <dc-icon name="arrow-left" [size]="13" />
+          <span class="bp-sub-title">{{ wb.i18n.t('git.branchPopup.newBranchTitle') }}</span>
+        </button>
+      </header>
+      <form class="bp-form" (submit)="submitNewBranch($event, sv.startPoint)">
+        @if (sv.startPoint) {
+          <div class="bp-form-hint">
+            {{ wb.i18n.t('git.branchPopup.newBranchFrom', { ref: sv.startPoint }) }}
+          </div>
+        }
+        <input
+          #formInput
+          type="text"
+          class="bp-text-input"
+          [value]="formValue()"
+          [placeholder]="wb.i18n.t('git.branchPopup.newBranchPlaceholder')"
+          [attr.aria-label]="wb.i18n.t('git.branchPopup.newBranchPlaceholder')"
+          (input)="onFormInput($event)"
+        />
+        <label class="bp-checkbox">
+          <input
+            type="checkbox"
+            [checked]="checkoutNewBranch()"
+            (change)="onCheckoutCheckbox($event)"
+          />
+          <span>{{ wb.i18n.t('git.branchPopup.checkoutBranchOpt') }}</span>
+        </label>
+        <div class="bp-form-actions">
+          <button type="button" class="bp-btn" (click)="returnToMain()">
+            {{ wb.i18n.t('common.cancel') }}
+          </button>
+          <button
+            type="submit"
+            class="bp-btn bp-btn-primary"
+            [disabled]="busy() || !formValue().trim()"
+          >
+            {{ wb.i18n.t('git.branchPopup.createBtn') }}
+          </button>
+        </div>
+      </form>
+    } @else if (sv.kind === 'rename') {
+      <header class="bp-sub-header">
+        <button
+          type="button"
+          class="bp-back-btn"
+          [attr.aria-label]="wb.i18n.t('git.branchPopup.backAria')"
+          (click)="openRefActions(sv.ref)"
+        >
+          <dc-icon name="arrow-left" [size]="13" />
+          <span class="bp-sub-title">{{
+            wb.i18n.t('git.branchPopup.renameTitle', { name: shortName(sv.ref) })
+          }}</span>
+        </button>
+      </header>
+      <form class="bp-form" (submit)="submitRename($event, sv.ref)">
+        <input
+          #formInput
+          type="text"
+          class="bp-text-input"
+          [value]="formValue()"
+          [placeholder]="wb.i18n.t('git.branchPopup.renamePlaceholder')"
+          [attr.aria-label]="wb.i18n.t('git.branchPopup.renamePlaceholder')"
+          (input)="onFormInput($event)"
+        />
+        <div class="bp-form-actions">
+          <button type="button" class="bp-btn" (click)="openRefActions(sv.ref)">
+            {{ wb.i18n.t('common.cancel') }}
+          </button>
+          <button
+            type="submit"
+            class="bp-btn bp-btn-primary"
+            [disabled]="busy() || !formValue().trim() || formValue().trim() === shortName(sv.ref)"
+          >
+            {{ wb.i18n.t('git.branchPopup.renameBtn') }}
+          </button>
+        </div>
+      </form>
+    } @else if (sv.kind === 'checkoutRef') {
+      <header class="bp-sub-header">
+        <button
+          type="button"
+          class="bp-back-btn"
+          [attr.aria-label]="wb.i18n.t('git.branchPopup.backAria')"
+          (click)="returnToMain()"
+        >
+          <dc-icon name="arrow-left" [size]="13" />
+          <span class="bp-sub-title">{{ wb.i18n.t('git.branchPopup.checkoutRefTitle') }}</span>
+        </button>
+      </header>
+      <form class="bp-form" (submit)="submitCheckoutRef($event)">
+        <input
+          #formInput
+          type="text"
+          class="bp-text-input"
+          [value]="formValue()"
+          [placeholder]="wb.i18n.t('git.branchPopup.checkoutRefPlaceholder')"
+          [attr.aria-label]="wb.i18n.t('git.branchPopup.checkoutRefPlaceholder')"
+          (input)="onFormInput($event)"
+        />
+        <div class="bp-form-actions">
+          <button type="button" class="bp-btn" (click)="returnToMain()">
+            {{ wb.i18n.t('common.cancel') }}
+          </button>
+          <button
+            type="submit"
+            class="bp-btn bp-btn-primary"
+            [disabled]="busy() || !formValue().trim()"
+          >
+            {{ wb.i18n.t('git.branchPopup.checkoutBtn') }}
+          </button>
+        </div>
+      </form>
+    }
+  }
+</div>

@@ -121,15 +121,15 @@ pub fn builtin_themes() -> Vec<ThemeDescriptor> {
             "intellij-light",
             "IntelliJ Light",
             ThemeMode::Light,
-            "#2470b3",
+            "#1a5ca0",
             "#ffffff",
-            "#f2f3f5",
+            "#e6e7eb",
             "#ffffff",
-            "#1a1c20",
-            "#535a65",
+            "#1a1a1a",
+            "#525252",
             "#ffffff",
-            "#1a1c20",
-            "Classic IntelliJ bright neutral UI",
+            "#080808",
+            "Classic IntelliJ neutral-gray panels with crisp 1px borders",
         ),
         theme(
             "github-light",
@@ -545,6 +545,16 @@ mod tests {
                 accent_fg_on_accent
             );
         }
+    }
+
+    #[test]
+    fn intellij_light_differs_visibly_from_islands_light() {
+        let islands = find_theme("islands-light").expect("islands-light theme exists");
+        let intellij = find_theme("intellij-light").expect("intellij-light theme exists");
+        assert_ne!(islands.background, intellij.background);
+        assert_ne!(islands.accent, intellij.accent);
+        assert_eq!(intellij.background, "#e6e7eb");
+        assert_eq!(intellij.accent, "#1a5ca0");
     }
 
     #[test]

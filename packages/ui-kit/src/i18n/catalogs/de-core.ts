@@ -21,6 +21,12 @@ export const DE_CORE_CATALOG: I18nCatalog = {
   'modal.close': 'Dialog schließen',
   'toast.dismiss': 'Benachrichtigung schließen',
   'breadcrumbs.ariaLabel': 'Dateipfad-Navigation',
+  'breadcrumbs.pickerAria': 'Inhalt von {name}',
+  'breadcrumbs.loading': 'Wird geladen...',
+  'breadcrumbs.emptyFolder': 'Leerer Ordner',
+  'breadcrumbs.noMatches': 'Keine Treffer für „{query}“',
+  'breadcrumbs.backAria': 'Zum übergeordneten Ordner',
+  'breadcrumbs.clearFilterAria': 'Filter leeren',
 
   // Command Palette / Search Everywhere
   'palette.title': 'Überall suchen / Befehlspalette',

@@ -456,4 +456,97 @@ describe('Prompt 048: Keyboard Engine, Menus, Actions, Navigation & Effective Se
     expect(ctxMenu.menu().items.length).toBe(31);
     ctxMenu.close();
   });
+
+  it('wires Editor > General > Appearance caret blinking interval and smooth blinking end-to-end', async () => {
+    await TestBed.configureTestingModule({
+      imports: [App, SettingsDialogComponent],
+      providers: [...(appConfig.providers ?? [])],
+    }).compileComponents();
+
+    const appFixture = TestBed.createComponent(App);
+    appFixture.detectChanges();
+    await appFixture.whenStable();
+
+    const store = TestBed.inject(SettingsStoreService);
+    const editorDe = appFixture.debugElement.query(By.directive(SuperEditorComponent));
+    const editor = editorDe.componentInstance as SuperEditorComponent;
+    const editorHost = editorDe.nativeElement as HTMLElement;
+
+    expect(store.committed().editorAppearance.caretBlinkEnabled).toBe(true);
+    expect(store.committed().editorAppearance.caretBlinkMs).toBe(500);
+    expect(store.committed().editorAppearance.smoothCaretBlinking).toBe(false);
+    expect(editor.caretBlinkEnabled()).toBe(true);
+    expect(editor.caretBlinkMs()).toBe(500);
+    expect(editor.smoothCaretBlinking()).toBe(false);
+    expect(editorHost.getAttribute('data-caret-blink')).toBe('true');
+    expect(editorHost.getAttribute('data-caret-smooth-blink')).toBe('false');
+    expect(editorHost.style.getPropertyValue('--ed-caret-blink-ms')).toBe('500ms');
+
+    // Open Settings > Editor > General > Appearance and adjust caret options via UI controls.
+    const dlgFixture = TestBed.createComponent(SettingsDialogComponent);
+    dlgFixture.componentRef.setInput('open', true);
+    dlgFixture.detectChanges();
+    await dlgFixture.whenStable();
+
+    dlgFixture.componentInstance.navigateTo('editor-appearance');
+    dlgFixture.detectChanges();
+
+    const dlgEl = dlgFixture.nativeElement as HTMLElement;
+    const msInput = dlgEl.querySelector(
+      'input[aria-label="Caret blinking interval in milliseconds"]',
+    ) as HTMLInputElement | null;
+    const checkboxes = Array.from(
+      dlgEl.querySelectorAll('input[type="checkbox"]'),
+    ) as HTMLInputElement[];
+    const blinkCheckbox = checkboxes.find((cb) =>
+      cb.closest('label')?.textContent?.includes('Caret blinking (ms):'),
+    );
+    const smoothCheckbox = checkboxes.find((cb) =>
+      cb.closest('label')?.textContent?.includes('Use smooth caret blinking'),
+    );
+
+    expect(msInput).toBeTruthy();
+    expect(blinkCheckbox).toBeTruthy();
+    expect(smoothCheckbox).toBeTruthy();
+    expect(msInput?.value).toBe('500');
+    expect(smoothCheckbox?.checked).toBe(false);
+    expect(smoothCheckbox?.disabled).toBe(false);
+
+    // Partial typing ("7") does not hijack input before blur; valid value ("750") updates draft.
+    msInput!.value = '7';
+    msInput!.dispatchEvent(new Event('input'));
+    dlgFixture.detectChanges();
+    expect(store.draft().editorAppearance.caretBlinkMs).toBe(500);
+
+    msInput!.value = '750';
+    msInput!.dispatchEvent(new Event('input'));
+    dlgFixture.detectChanges();
+    expect(store.draft().editorAppearance.caretBlinkMs).toBe(750);
+
+    // Enable smooth caret blinking and apply.
+    smoothCheckbox!.checked = true;
+    smoothCheckbox!.dispatchEvent(new Event('change'));
+    store.apply();
+    appFixture.detectChanges();
+    await appFixture.whenStable();
+
+    expect(editor.caretBlinkMs()).toBe(750);
+    expect(editor.smoothCaretBlinking()).toBe(true);
+    expect(editorHost.style.getPropertyValue('--ed-caret-blink-ms')).toBe('750ms');
+    expect(editorHost.getAttribute('data-caret-smooth-blink')).toBe('true');
+
+    // Disabling caret blinking disables both interval and smooth controls and updates host attr.
+    blinkCheckbox!.checked = false;
+    blinkCheckbox!.dispatchEvent(new Event('change'));
+    dlgFixture.detectChanges();
+    expect(msInput?.disabled).toBe(true);
+    expect(smoothCheckbox?.disabled).toBe(true);
+
+    store.commitAndClose();
+    appFixture.detectChanges();
+    await appFixture.whenStable();
+
+    expect(editor.caretBlinkEnabled()).toBe(false);
+    expect(editorHost.getAttribute('data-caret-blink')).toBe('false');
+  });
 });

@@ -78,23 +78,9 @@
   background: var(--ed-selection-inactive);
 }
 
-:host([data-caret-blink='false']) .se-caret {
-  animation: none;
-}
-
-:host([data-caret-full-height='true']) .se-caret {
-  top: 0;
-  bottom: 0;
-}
-
 :host([data-show-line-numbers='false']) .se-linenum,
 :host([data-show-color-previews='false']) .se-color-swatch {
   display: none;
-}
-
-:host(.se-unfocused) .se-caret {
-  animation: none;
-  opacity: 0.35;
 }
 
 .se-doc-hl-text,

@@ -27,7 +27,6 @@ export const DE_WORKBENCH_CATALOG: I18nCatalog = {
   'toolbar.searchShort': 'Suchen',
   'toolbar.switchProject': 'Projektordner wechseln oder öffnen',
   'toolbar.noScripts': 'Keine Skripte',
-  'toolbar.openProject': 'Projektordner öffnen',
   'toolbar.gitBranch': 'Git-Branch',
   'toolbar.runConfigAria': 'Ausführungskonfiguration',
   'toolbar.runSelected': 'Ausgewählte Konfiguration ausführen',

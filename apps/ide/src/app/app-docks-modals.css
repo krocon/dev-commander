@@ -1,23 +1,32 @@
-/* Airy Canvas: docked sidebars sit seamlessly on the tinted canvas without card frames */
+/* Islands UI: docked side tool windows match the editor surface as distinct rounded islands */
 .toolwindow-island.left-panel,
 .toolwindow-island.right-panel {
+  --dc-bg-header: var(--dc-bg-toolwindow);
   background: var(--dc-bg-toolwindow);
-  border: none;
-  box-shadow: none;
-  border-radius: var(--dc-radius-md);
+  border: var(--dc-island-border);
+  border-radius: var(--dc-radius-island);
+  box-shadow: var(--dc-shadow);
 }
 
-:root[data-dc-alt-toolwindow='true'] .toolwindow-island.left-panel,
-:root[data-dc-alt-toolwindow='true'] .toolwindow-island.right-panel {
-  box-shadow: var(--dc-shadow);
+/* Split left dock: render each stacked pane as its own island separated by the canvas gap */
+.toolwindow-island.left-panel.is-split {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+.toolwindow-island.left-panel.is-split .dock-pane {
+  background: var(--dc-bg-toolwindow);
   border: var(--dc-island-border);
+  border-radius: var(--dc-radius-island);
+  box-shadow: var(--dc-shadow);
 }
 
 .bottom-island {
-  --dc-bg-toolwindow: var(--dc-bg-surface);
-  --dc-bg-header: var(--dc-bg-surface);
-  --dc-bg-surface-alt: var(--dc-bg-surface);
-  background: var(--dc-bg-surface);
+  --dc-bg-header: var(--dc-bg-toolwindow);
+  --dc-bg-surface-alt: var(--dc-bg-toolwindow);
+  background: var(--dc-bg-toolwindow);
 }
 
 .dock-pane {
@@ -51,69 +60,6 @@
   overflow: hidden;
 }
 
-.tree-list,
-.product-list {
-  list-style: none;
-  margin: 0;
-  padding: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tree-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 8px;
-  border: none;
-  border-radius: var(--dc-radius-sm);
-  background: transparent;
-  color: var(--dc-text);
-  cursor: pointer;
-  text-align: left;
-}
-
-.tree-item:hover {
-  background: var(--dc-bg-hover);
-}
-
-.tree-item.selected {
-  background: var(--dc-bg-selected);
-  font-weight: 600;
-}
-
-.file-lang {
-  font-size: 11px;
-  color: var(--dc-text-muted);
-}
-
-.section-divider {
-  padding: 8px 10px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--dc-text-muted);
-  border-top: 1px solid var(--dc-border-subtle);
-}
-
-.product-card {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
-  border-radius: var(--dc-radius-sm);
-  background: var(--dc-bg-surface-alt);
-  border: 1px solid var(--dc-border-subtle);
-}
-
-.product-card small {
-  color: var(--dc-text-muted);
-  font-size: 11px;
-}
-
 .panel-hint {
   margin: 12px;
   color: var(--dc-text-muted);
@@ -132,85 +78,6 @@
 
 .center-column.bottom-closed {
   grid-template-rows: minmax(0, 1fr);
-}
-
-.editor-tabs {
-  display: flex;
-  gap: 2px;
-  padding: 4px 6px 0;
-  background: var(--dc-bg-surface-alt);
-  border-bottom: 1px solid var(--dc-border-subtle);
-  overflow-x: auto;
-}
-
-.editor-tab {
-  padding: 6px 12px;
-  border: none;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--dc-text-muted);
-  cursor: pointer;
-  border-radius: var(--dc-radius-sm) var(--dc-radius-sm) 0 0;
-}
-
-.editor-tab:hover {
-  background: var(--dc-bg-hover);
-  color: var(--dc-text);
-}
-
-.editor-tab.active {
-  background: var(--ed-bg);
-  color: var(--dc-text);
-  border-bottom-color: var(--dc-accent);
-  font-weight: 600;
-}
-
-.editor-surface {
-  flex: 1;
-  overflow: auto;
-  background: var(--ed-bg);
-  color: var(--ed-text);
-  font-family: var(--dc-font-mono);
-  font-size: var(--dc-font-size-code);
-  padding: 8px 0;
-}
-
-.code-line {
-  display: grid;
-  grid-template-columns: 44px 24px 1fr;
-  align-items: center;
-  line-height: 1.65;
-  padding-right: 16px;
-}
-
-.code-line:hover {
-  background: var(--ed-line-highlight);
-}
-
-.gutter-num {
-  text-align: right;
-  padding-right: 10px;
-  color: var(--ed-gutter-fg);
-  user-select: none;
-}
-
-.gutter-action {
-  display: grid;
-  place-items: center;
-}
-
-.gutter-play {
-  border: none;
-  background: transparent;
-  color: var(--dc-success);
-  cursor: pointer;
-  font-size: 11px;
-  padding: 0 2px;
-}
-
-.code-text {
-  white-space: pre;
-  font-family: inherit;
 }
 
 .bottom-header {
@@ -369,6 +236,7 @@
   min-width: 0;
   max-width: 100%;
   background: var(--dc-bg-canvas);
+  border-top: var(--dc-chrome-border);
   font-size: 11px;
   color: var(--dc-text-muted);
   overflow: hidden;
@@ -513,40 +381,22 @@
   border: 0;
 }
 
-:root[data-dc-view-mode='zen'] .tool-stripe,
-:root[data-dc-view-mode='zen'] .left-panel,
-:root[data-dc-view-mode='zen'] .right-panel,
-:root[data-dc-view-mode='zen'] .bottom-island,
-:root[data-dc-view-mode='zen'] .dock-sash,
-:root[data-dc-view-mode='presentation'] .tool-stripe,
-:root[data-dc-view-mode='presentation'] .left-panel,
-:root[data-dc-view-mode='presentation'] .right-panel,
-:root[data-dc-view-mode='presentation'] .bottom-island,
-:root[data-dc-view-mode='presentation'] .dock-sash {
+:root:is([data-dc-view-mode='zen'], [data-dc-view-mode='presentation'])
+  :is(.tool-stripe, .left-panel, .right-panel, .bottom-island, .dock-sash) {
   display: none;
 }
 
-:root[data-dc-toolwindow-bars='false'] .workspace-body {
+:root:is(
+    [data-dc-toolwindow-bars='false'],
+    [data-dc-view-mode='zen'],
+    [data-dc-view-mode='presentation']
+  )
+  .workspace-body,
+:root:is([data-dc-view-mode='zen'], [data-dc-view-mode='presentation'])
+  .workspace-upper:is(*, .right-open, .left-closed, .left-closed.right-open) {
   grid-template-columns: minmax(0, 1fr);
 }
 
-:root[data-dc-view-mode='zen'] .workspace-body,
-:root[data-dc-view-mode='presentation'] .workspace-body {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-:root[data-dc-view-mode='zen'] .workspace-upper,
-:root[data-dc-view-mode='zen'] .workspace-upper.right-open,
-:root[data-dc-view-mode='zen'] .workspace-upper.left-closed,
-:root[data-dc-view-mode='zen'] .workspace-upper.left-closed.right-open,
-:root[data-dc-view-mode='presentation'] .workspace-upper,
-:root[data-dc-view-mode='presentation'] .workspace-upper.right-open,
-:root[data-dc-view-mode='presentation'] .workspace-upper.left-closed,
-:root[data-dc-view-mode='presentation'] .workspace-upper.left-closed.right-open {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-:root[data-dc-view-mode='zen'] .center-column,
-:root[data-dc-view-mode='presentation'] .center-column {
+:root:is([data-dc-view-mode='zen'], [data-dc-view-mode='presentation']) .center-column {
   grid-template-rows: minmax(0, 1fr);
 }

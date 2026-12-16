@@ -499,7 +499,7 @@ export const DEFAULT_VERSION_CONTROL_SETTINGS: VersionControlSettings = {
   autoFetchMinutes: 5,
   defaultDiffMode: 'sideBySide',
   signCommits: false,
-  showInlineBlame: true,
+  showInlineBlame: false,
   enableFileStatusColors: true,
   fileStatusColors: {},
   defaultCloneDirectory: '',

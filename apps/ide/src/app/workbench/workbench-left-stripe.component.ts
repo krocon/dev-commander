@@ -33,7 +33,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
                 ? 'shield-alert'
                 : tool.icon
             "
-            [size]="19"
+            [size]="20"
             [tone]="
               tool.id === 'security' && wb.securityService.restrictedMode() ? 'warning' : 'default'
             "
@@ -51,7 +51,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         [class.active]="wb.isOverflowLeftToolActive()"
         (click)="wb.openLeftToolMoreMenu($event)"
       >
-        <dc-icon name="more-horizontal" [size]="19" />
+        <dc-icon name="more-horizontal" [size]="20" />
         <span class="stripe-label">More</span>
       </button>
 
@@ -71,7 +71,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           "
           (click)="wb.selectBottomTool('terminal')"
         >
-          <dc-icon name="terminal" [size]="19" />
+          <dc-icon name="terminal" [size]="20" />
           <span class="stripe-label">Console</span>
         </button>
 
@@ -90,7 +90,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           "
           (click)="wb.selectBottomTool('problems')"
         >
-          <dc-icon name="warning" [size]="19" />
+          <dc-icon name="warning" [size]="20" />
           <span class="stripe-label">Problems</span>
         </button>
 
@@ -109,7 +109,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           "
           (click)="wb.selectBottomTool('git')"
         >
-          <dc-icon name="git-branch" [size]="19" />
+          <dc-icon name="git-branch" [size]="20" />
           <span class="stripe-label">Git</span>
         </button>
 
@@ -128,7 +128,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         >
           <dc-icon
             [name]="wb.layoutService.bottomDock().open ? 'panel-bottom' : 'chevron-up'"
-            [size]="19"
+            [size]="20"
           />
           <span class="stripe-label">{{
             wb.layoutService.bottomDock().open ? 'Panel' : 'Open'

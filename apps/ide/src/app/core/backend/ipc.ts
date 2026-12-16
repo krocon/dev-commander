@@ -2,6 +2,7 @@ export {
   createIpcChannel,
   invokeCommand,
   isDesktopRuntime,
+  isDesktopWindowFullscreen,
   listenDesktopEvent,
   listenDesktopEventForThisWindow,
   listenDragDropEvent,

@@ -301,6 +301,14 @@ export class IdeWorkbenchController {
   readonly lspStatusPopoverOpen = signal(false);
   readonly mcpStatusPopoverOpen = signal(false);
   readonly inlineCompletionPopoverOpen = signal(false);
+  readonly branchPopupOpen = signal(false);
+  readonly branchPopupTrigger = signal<HTMLElement | null>(null);
+
+  toggleBranchPopup(triggerEl: HTMLElement | null): void {
+    const next = !this.branchPopupOpen();
+    this.branchPopupTrigger.set(next ? triggerEl : null);
+    this.branchPopupOpen.set(next);
+  }
   readonly inlineEditMentionOptions = signal<readonly InlineEditMentionOption[]>([]);
   readonly dismissedLspOfferIds = signal<ReadonlySet<string>>(new Set());
   readonly terminalAiGenerator: TerminalAiCommandGenerator = (goal, shellId, cwd) =>
@@ -607,6 +615,8 @@ export class IdeWorkbenchController {
   readonly startDockResize = bind(this.nav, 'startDockResize');
   readonly onDockSashKeydown = bind(this.nav, 'onDockSashKeydown');
   readonly onBreadcrumbSelect = bind(this.tabs, 'onBreadcrumbSelect');
+  readonly loadBreadcrumbEntries = bind(this.tabs, 'loadBreadcrumbEntries');
+  readonly onBreadcrumbEntryActivated = bind(this.tabs, 'onBreadcrumbEntryActivated');
   readonly onRunConfigChange = bind(this.run, 'onRunConfigChange');
   readonly runScriptFromEditor = bind(this.run, 'runScriptFromEditor');
   readonly debugScriptFromEditor = bind(this.run, 'debugScriptFromEditor');

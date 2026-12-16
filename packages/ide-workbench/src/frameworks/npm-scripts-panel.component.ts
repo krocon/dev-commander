@@ -158,6 +158,9 @@ import {
                       tone="muted"
                     />
                   </span>
+                  <span class="dc-npm-manifest-icon" aria-hidden="true">
+                    <dc-icon name="npm-badge" [size]="14" tone="danger" />
+                  </span>
                   <span class="dc-npm-manifest-label" [title]="pkg.manifestPath">
                     {{ manifestDisplayLabel(pkg) }}
                   </span>
@@ -295,6 +298,8 @@ import {
     }
 
     .dc-npm-panel {
+      --dc-npm-row-gap: 6px;
+      --dc-npm-copy-gap: 8px;
       display: flex;
       flex-direction: column;
       height: 100%;
@@ -312,7 +317,7 @@ import {
       justify-content: space-between;
       gap: 8px;
       padding: 6px 10px;
-      background: var(--dc-bg-header);
+      background: transparent;
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
     }
@@ -409,7 +414,7 @@ import {
 
     .dc-npm-filter-bar {
       padding: 6px 10px;
-      background: var(--dc-bg-surface-alt);
+      background: transparent;
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
     }
@@ -453,11 +458,11 @@ import {
       font-size: 11px;
       font-weight: 600;
       color: var(--dc-text-muted);
-      background: var(--dc-bg-surface-alt);
+      background: transparent;
       border-bottom: 1px solid var(--dc-border-subtle);
     }
 
-    .dc-npm-pkg-group {
+    .dc-npm-pkg-group:not(:last-child) {
       border-bottom: 1px solid var(--dc-border-subtle);
     }
 
@@ -465,14 +470,19 @@ import {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
+      gap: 0;
       padding: 4px 8px;
-      background: var(--dc-bg-surface-alt);
+      background: transparent;
+    }
+
+    .dc-npm-pkg-header:hover {
+      background: var(--dc-bg-hover);
     }
 
     .dc-npm-pkg-toggle {
       flex: 1;
       min-width: 0;
+      min-block-size: 22px;
       display: flex;
       align-items: center;
       gap: 6px;
@@ -493,6 +503,13 @@ import {
       flex-shrink: 0;
     }
 
+    .dc-npm-manifest-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
     .dc-npm-manifest-label {
       font-weight: 600;
       font-size: 12px;
@@ -506,6 +523,12 @@ import {
       align-items: center;
       gap: 4px;
       flex-shrink: 0;
+      min-inline-size: 0;
+      max-inline-size: 0;
+      overflow: hidden;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 120ms ease-out;
     }
 
     .dc-npm-fw-pill {
@@ -527,7 +550,7 @@ import {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
+      gap: 0;
       padding: 3px 8px 3px 14px;
     }
 
@@ -538,6 +561,7 @@ import {
     .dc-npm-run-trigger {
       flex: 1 1 auto;
       min-inline-size: 0;
+      min-block-size: 22px;
       display: flex;
       align-items: center;
       gap: 6px;
@@ -560,7 +584,7 @@ import {
       flex: 1 1 auto;
       display: flex;
       align-items: baseline;
-      gap: 8px;
+      gap: 0;
       min-inline-size: 0;
       overflow: hidden;
     }
@@ -585,13 +609,13 @@ import {
     }
 
     @container (max-width: 300px) {
-      .dc-npm-script-row {
-        padding: 3px 6px 3px 10px;
-        gap: 4px;
+      .dc-npm-body {
+        --dc-npm-row-gap: 4px;
+        --dc-npm-copy-gap: 4px;
       }
 
-      .dc-npm-script-copy {
-        gap: 4px;
+      .dc-npm-script-row {
+        padding: 3px 6px 3px 10px;
       }
 
       .dc-npm-script-cmd {
@@ -607,6 +631,10 @@ import {
     .dc-npm-script-meta {
       flex: 1 1 0;
       min-inline-size: 0;
+      max-inline-size: 0;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 120ms ease-out;
       font-family: var(--dc-font-mono);
       font-size: 11px;
       color: var(--dc-text-muted);
@@ -620,6 +648,71 @@ import {
       align-items: center;
       gap: 4px;
       flex-shrink: 0;
+      min-inline-size: 0;
+      max-inline-size: 0;
+      overflow: hidden;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 120ms ease-out;
+    }
+
+    .dc-npm-panel:is(:hover, :has(:focus-visible)) .dc-npm-pkg-header,
+    .dc-npm-panel:is(:hover, :has(:focus-visible)) .dc-npm-script-row {
+      gap: var(--dc-npm-row-gap);
+    }
+
+    .dc-npm-panel:is(:hover, :has(:focus-visible)) .dc-npm-script-copy {
+      gap: var(--dc-npm-copy-gap);
+    }
+
+    .dc-npm-panel:is(:hover, :has(:focus-visible)) .dc-npm-pkg-right,
+    .dc-npm-panel:is(:hover, :has(:focus-visible)) .dc-npm-row-actions {
+      opacity: 1;
+      max-inline-size: none;
+      overflow: visible;
+      pointer-events: auto;
+    }
+
+    .dc-npm-panel:is(:hover, :has(:focus-visible)) .dc-npm-script-cmd,
+    .dc-npm-panel:is(:hover, :has(:focus-visible)) .dc-npm-script-meta {
+      opacity: 1;
+      max-inline-size: none;
+      pointer-events: auto;
+    }
+
+    @media (hover: none) {
+      .dc-npm-pkg-header,
+      .dc-npm-script-row {
+        gap: var(--dc-npm-row-gap);
+      }
+
+      .dc-npm-script-copy {
+        gap: var(--dc-npm-copy-gap);
+      }
+
+      .dc-npm-pkg-right,
+      .dc-npm-row-actions {
+        opacity: 1;
+        max-inline-size: none;
+        overflow: visible;
+        pointer-events: auto;
+      }
+
+      .dc-npm-script-cmd,
+      .dc-npm-script-meta {
+        opacity: 1;
+        max-inline-size: none;
+        pointer-events: auto;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .dc-npm-pkg-right,
+      .dc-npm-script-cmd,
+      .dc-npm-script-meta,
+      .dc-npm-row-actions {
+        transition: none;
+      }
     }
 
     .dc-npm-empty,
@@ -635,7 +728,7 @@ import {
       align-items: center;
       gap: 6px;
       padding: 6px 10px;
-      background: var(--dc-bg-header);
+      background: transparent;
       border-top: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
     }

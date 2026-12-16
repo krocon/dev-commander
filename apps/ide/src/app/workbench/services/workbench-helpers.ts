@@ -36,7 +36,7 @@ export const LEFT_STRIPE_TOOLS: readonly LeftToolDescriptor[] = [
     label: 'pnpm',
     ariaLabel: 'npm and pnpm Scripts',
     tooltip: 'npm / pnpm Scripts',
-    icon: 'package',
+    icon: 'npm',
   },
   {
     id: 'docker',

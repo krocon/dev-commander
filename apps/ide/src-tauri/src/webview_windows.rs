@@ -4,12 +4,16 @@
 //! webview configuration, navigation allowlisting, and per-window CSP `frame-src`
 //! scoping are applied consistently in one place.
 //!
-//! On macOS the webview is created with Writing Tools switched off. Without
-//! this, the system shows its floating "Write with Siri" / Writing Tools
-//! affordance above the caret of the code editor and the terminal, because
-//! both capture input through a hidden `<textarea>`. WebKit offers no
-//! per-element opt-out for that affordance, so it is disabled for the whole
-//! webview (`WKWebViewConfiguration.writingToolsBehavior = .none`).
+//! On macOS the webview is created with Writing Tools and inline predictions
+//! switched off. Without this, the system shows its floating "Ask Siri" /
+//! "Write with Siri" / Writing Tools affordance above the caret of the code
+//! editor and the terminal, because both capture input through a hidden
+//! `<textarea>`. WebKit offers no per-element opt-out for that affordance, and
+//! on macOS 26/27 `WKWebView` continues to return `YES` for
+//! `allowsWritingToolsAffordance` / `providesWritingToolsContextMenu` even when
+//! `WKWebViewConfiguration.writingToolsBehavior = .none`. We therefore both
+//! configure `WKWebViewConfiguration` and override the Writing Tools affordance
+//! and responder hooks on wry's concrete `WryWebView` subclass.
 
 use crate::commands::{BackendState, PREVIEW_PORT_MAX, PREVIEW_PORT_MIN};
 use std::collections::{BTreeSet, HashMap};
@@ -20,6 +24,13 @@ use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindow, WebviewWindowBuilde
 
 /// Label of the main IDE window declared in `tauri.conf.json`.
 pub const MAIN_WINDOW_LABEL: &str = "main";
+
+/// macOS overlay traffic-light horizontal offset (logical px) inside the 40px IDE toolbar.
+#[cfg(target_os = "macos")]
+const MACOS_TRAFFIC_LIGHT_X: f64 = 14.0;
+/// macOS overlay traffic-light vertical offset (logical px) matching the 40px IDE toolbar.
+#[cfg(target_os = "macos")]
+const MACOS_TRAFFIC_LIGHT_Y: f64 = 20.0;
 
 /// Determines whether a navigation URL is permitted inside the given IDE window.
 ///
@@ -198,13 +209,24 @@ pub fn build_ide_window<R: Runtime, M: Manager<R>>(
         });
 
     #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(
+            MACOS_TRAFFIC_LIGHT_X,
+            MACOS_TRAFFIC_LIGHT_Y,
+        ));
+    #[cfg(target_os = "macos")]
     let builder = match macos::configuration_without_writing_tools() {
         Some(configuration) => builder.with_webview_configuration(configuration),
         None => builder,
     };
     #[cfg(all(windows, debug_assertions, feature = "desktop-e2e"))]
     let builder = apply_webdriver_session_env(builder);
-    builder.build()
+    let window = builder.build()?;
+    #[cfg(target_os = "macos")]
+    macos::disable_writing_tools_on_webview(&window);
+    Ok(window)
 }
 
 /// Hands the WebDriver session parameters of `msedgedriver` on to the WebView2 of an IDE window
@@ -262,19 +284,200 @@ mod webdriver_session {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use objc2::ffi::{
+        class_addMethod, class_getInstanceMethod, method_getImplementation, method_getTypeEncoding,
+        object_getClass,
+    };
     use objc2::rc::Retained;
-    use objc2::runtime::NSObjectProtocol;
-    use objc2::{MainThreadMarker, msg_send, sel};
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObjectProtocol, Sel};
+    use objc2::{MainThreadMarker, class, msg_send, sel};
     use objc2_web_kit::WKWebViewConfiguration;
+    use std::sync::{Once, OnceLock};
+    use tauri::{Runtime, WebviewWindow};
 
     /// `NSWritingToolsBehaviorNone`.
-    const WRITING_TOOLS_BEHAVIOR_NONE: isize = -1;
+    pub(super) const WRITING_TOOLS_BEHAVIOR_NONE: isize = -1;
 
-    /// Returns a fresh webview configuration with Writing Tools disabled, or
-    /// `None` when not called on the main thread.
+    type ValidateUiItemFn =
+        unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> Bool;
+
+    static PATCH_WRY_WEBVIEW: Once = Once::new();
+    static SUPER_VALIDATE_UI_ITEM: OnceLock<ValidateUiItemFn> = OnceLock::new();
+
+    unsafe extern "C-unwind" fn return_no(_this: *mut AnyObject, _cmd: Sel) -> Bool {
+        Bool::NO
+    }
+
+    unsafe extern "C-unwind" fn return_writing_tools_none(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+    ) -> isize {
+        WRITING_TOOLS_BEHAVIOR_NONE
+    }
+
+    unsafe extern "C-unwind" fn return_zero_result_options(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+    ) -> usize {
+        0
+    }
+
+    unsafe extern "C-unwind" fn noop_with_sender(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _sender: *mut AnyObject,
+    ) {
+    }
+
+    unsafe extern "C-unwind" fn noop_no_args(_this: *mut AnyObject, _cmd: Sel) {}
+
+    unsafe extern "C-unwind" fn validate_user_interface_item(
+        this: *mut AnyObject,
+        cmd: Sel,
+        item: *mut AnyObject,
+    ) -> Bool {
+        if !item.is_null() {
+            // SAFETY: AppKit passes an `id<NSValidatedUserInterfaceItem>` which implements `action`.
+            let action: Option<Sel> = unsafe { msg_send![item, action] };
+            if matches!(action, Some(a) if a == sel!(showWritingTools:) || a == sel!(_showWritingTools))
+            {
+                return Bool::NO;
+            }
+        }
+        if let Some(super_imp) = SUPER_VALIDATE_UI_ITEM.get() {
+            // SAFETY: `super_imp` is the original `WKWebView` implementation of
+            // `validateUserInterfaceItem:` captured before overriding `WryWebView`.
+            return unsafe { super_imp(this, cmd, item) };
+        }
+        Bool::NO
+    }
+
+    /// Overrides Writing Tools affordance, context-menu, and responder hooks on
+    /// a concrete `WKWebView` subclass (never on `WKWebView` itself).
     ///
-    /// `writingToolsBehavior` exists since macOS 15; on older systems (which
-    /// have no Writing Tools) the configuration is returned unchanged.
+    /// On macOS 26/27 `WKWebView` still returns `YES` for
+    /// `allowsWritingToolsAffordance` and `providesWritingToolsContextMenu` even
+    /// when `WKWebViewConfiguration.writingToolsBehavior == .none`, allowing the
+    /// floating "Ask Siri" / Writing Tools pill to appear over `<textarea>`
+    /// carets. Overriding those hooks on `WryWebView` suppresses the affordance
+    /// synchronously in `NSTextInputContext`.
+    pub(super) fn install_writing_tools_suppression_on_class(cls: *mut AnyClass) {
+        if cls.is_null() {
+            return;
+        }
+        let wk_webview_cls: *const AnyClass = class!(WKWebView);
+        if std::ptr::eq(cls.cast_const(), wk_webview_cls) {
+            return;
+        }
+
+        // SAFETY: Each `transmute` casts a concrete `extern "C-unwind"` fn item
+        // to the opaque Objective-C `Imp` function pointer type, and we copy the
+        // exact Objective-C type encoding from `WKWebView`'s inherited method.
+        unsafe {
+            add_override_if_present(
+                cls,
+                sel!(allowsWritingToolsAffordance),
+                std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool, Imp>(
+                    return_no,
+                ),
+            );
+            add_override_if_present(
+                cls,
+                sel!(providesWritingToolsContextMenu),
+                std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool, Imp>(
+                    return_no,
+                ),
+            );
+            add_override_if_present(
+                cls,
+                sel!(writingToolsBehavior),
+                std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> isize, Imp>(
+                    return_writing_tools_none,
+                ),
+            );
+            add_override_if_present(
+                cls,
+                sel!(allowedWritingToolsResultOptions),
+                std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> usize, Imp>(
+                    return_zero_result_options,
+                ),
+            );
+            add_override_if_present(
+                cls,
+                sel!(showWritingTools:),
+                std::mem::transmute::<
+                    unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject),
+                    Imp,
+                >(noop_with_sender),
+            );
+            add_override_if_present(
+                cls,
+                sel!(_showWritingTools),
+                std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel), Imp>(
+                    noop_no_args,
+                ),
+            );
+
+            let validate_sel = sel!(validateUserInterfaceItem:);
+            let method = class_getInstanceMethod(cls.cast_const(), validate_sel);
+            if !method.is_null() {
+                let types = method_getTypeEncoding(method);
+                if !types.is_null()
+                    && let Some(orig_imp) = method_getImplementation(method)
+                {
+                    let super_fn: ValidateUiItemFn =
+                        std::mem::transmute::<Imp, ValidateUiItemFn>(orig_imp);
+                    let _ = SUPER_VALIDATE_UI_ITEM.set(super_fn);
+                    let override_imp =
+                        std::mem::transmute::<ValidateUiItemFn, Imp>(validate_user_interface_item);
+                    let _ = class_addMethod(cls, validate_sel, override_imp, types);
+                }
+            }
+        }
+    }
+
+    /// Adds `imp` on `cls` for `selector` only if the class hierarchy actually
+    /// implements `selector` on the running macOS version.
+    ///
+    /// # Safety
+    /// `cls` must be a valid non-null Objective-C class pointer and `imp` must
+    /// match the ABI of `selector`.
+    unsafe fn add_override_if_present(cls: *mut AnyClass, selector: Sel, imp: Imp) {
+        // SAFETY: Caller guarantees `cls` is valid and `imp` matches `selector`'s ABI.
+        unsafe {
+            let method = class_getInstanceMethod(cls.cast_const(), selector);
+            if method.is_null() {
+                return;
+            }
+            let types = method_getTypeEncoding(method);
+            if !types.is_null() {
+                let _ = class_addMethod(cls, selector, imp, types);
+            }
+        }
+    }
+
+    /// Applies the `WryWebView` Writing Tools suppression overrides once for the
+    /// live webview attached to `window`.
+    pub fn disable_writing_tools_on_webview<R: Runtime>(window: &WebviewWindow<R>) {
+        let _ = window.with_webview(|webview| {
+            let ptr = webview.inner().cast::<AnyObject>();
+            if ptr.is_null() {
+                return;
+            }
+            PATCH_WRY_WEBVIEW.call_once(|| {
+                // SAFETY: `webview.inner()` returns the live `WryWebView` pointer
+                // on the main thread inside `with_webview`.
+                let cls = unsafe { object_getClass(ptr.cast_const()) };
+                install_writing_tools_suppression_on_class(cls.cast_mut());
+            });
+        });
+    }
+
+    /// Returns a fresh webview configuration with Writing Tools and inline
+    /// predictions disabled, or `None` when not called on the main thread.
+    ///
+    /// `writingToolsBehavior` exists since macOS 15 and `allowsInlinePredictions`
+    /// since macOS 14; on older systems the configuration is returned unchanged.
     pub fn configuration_without_writing_tools() -> Option<Retained<WKWebViewConfiguration>> {
         let mtm = MainThreadMarker::new()?;
         // SAFETY: `mtm` proves we are on the main thread, which is the only
@@ -286,6 +489,11 @@ mod macos {
             let _: () = unsafe {
                 msg_send![&*configuration, setWritingToolsBehavior: WRITING_TOOLS_BEHAVIOR_NONE]
             };
+        }
+        if configuration.respondsToSelector(sel!(setAllowsInlinePredictions:)) {
+            // SAFETY: the selector is implemented (checked above) and takes a
+            // single Objective-C `BOOL`.
+            let _: () = unsafe { msg_send![&*configuration, setAllowsInlinePredictions: Bool::NO] };
         }
         Some(configuration)
     }
@@ -417,5 +625,112 @@ mod tests {
         assert!(
             merged.starts_with("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection ")
         );
+    }
+
+    #[test]
+    fn macos_overlay_titlebar_and_drag_capability_are_configured() {
+        let tauri_conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json"))
+                .expect("valid tauri.conf.json");
+        let main_window = tauri_conf["app"]["windows"]
+            .as_array()
+            .and_then(|wins| wins.iter().find(|w| w["label"] == MAIN_WINDOW_LABEL))
+            .expect("main window config");
+        assert_eq!(main_window["titleBarStyle"], "Overlay");
+        assert_eq!(main_window["hiddenTitle"], true);
+        assert!(main_window["trafficLightPosition"]["x"].as_f64().is_some());
+        assert!(main_window["trafficLightPosition"]["y"].as_f64().is_some());
+
+        for cap_raw in [
+            include_str!("../capabilities/main-window.json"),
+            include_str!("../capabilities/detached-editor.json"),
+        ] {
+            let cap: serde_json::Value = serde_json::from_str(cap_raw).expect("valid capability");
+            let perms = cap["permissions"].as_array().expect("permissions array");
+            assert!(
+                perms
+                    .iter()
+                    .any(|p| p.as_str() == Some("core:window:allow-start-dragging")),
+                "capability must allow window dragging for overlay titlebar"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_writing_tools_suppression_overrides_subclass_without_mutating_wkwebview() {
+        use objc2::ffi::{
+            class_getInstanceMethod, method_getImplementation, objc_allocateClassPair,
+            objc_registerClassPair,
+        };
+        use objc2::runtime::{AnyClass, Bool};
+        use objc2::{class, sel};
+
+        let wk_cls: *const AnyClass = class!(WKWebView);
+        let test_cls =
+            unsafe { objc_allocateClassPair(wk_cls, c"DcTestQuietWKWebView".as_ptr(), 0) };
+        assert!(
+            !test_cls.is_null(),
+            "failed to allocate WKWebView test subclass"
+        );
+        unsafe { objc_registerClassPair(test_cls) };
+
+        // Must refuse to mutate WKWebView itself.
+        let orig_aff = unsafe {
+            let m = class_getInstanceMethod(wk_cls, sel!(allowsWritingToolsAffordance));
+            (!m.is_null())
+                .then(|| method_getImplementation(m))
+                .flatten()
+        };
+        macos::install_writing_tools_suppression_on_class(wk_cls.cast_mut());
+        let after_base_aff = unsafe {
+            let m = class_getInstanceMethod(wk_cls, sel!(allowsWritingToolsAffordance));
+            (!m.is_null())
+                .then(|| method_getImplementation(m))
+                .flatten()
+        };
+        assert!(
+            match (orig_aff, after_base_aff) {
+                (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            },
+            "WKWebView base class must not be mutated"
+        );
+
+        // Must override Writing Tools hooks on the concrete subclass.
+        macos::install_writing_tools_suppression_on_class(test_cls);
+        if let Some(base_imp) = orig_aff {
+            let sub_m = unsafe {
+                class_getInstanceMethod(test_cls.cast_const(), sel!(allowsWritingToolsAffordance))
+            };
+            assert!(!sub_m.is_null());
+            let sub_imp = unsafe { method_getImplementation(sub_m) }
+                .expect("subclass allowsWritingToolsAffordance implementation");
+            assert!(
+                !std::ptr::fn_addr_eq(sub_imp, base_imp),
+                "subclass must override allowsWritingToolsAffordance"
+            );
+
+            let aff_fn: unsafe extern "C-unwind" fn(
+                *mut objc2::runtime::AnyObject,
+                objc2::runtime::Sel,
+            ) -> Bool = unsafe { std::mem::transmute(sub_imp) };
+            let val = unsafe { aff_fn(std::ptr::null_mut(), sel!(allowsWritingToolsAffordance)) };
+            assert_eq!(val, Bool::NO);
+        }
+
+        let wt_m =
+            unsafe { class_getInstanceMethod(test_cls.cast_const(), sel!(writingToolsBehavior)) };
+        if !wt_m.is_null() {
+            let wt_imp = unsafe { method_getImplementation(wt_m) }
+                .expect("subclass writingToolsBehavior implementation");
+            let wt_fn: unsafe extern "C-unwind" fn(
+                *mut objc2::runtime::AnyObject,
+                objc2::runtime::Sel,
+            ) -> isize = unsafe { std::mem::transmute(wt_imp) };
+            let val = unsafe { wt_fn(std::ptr::null_mut(), sel!(writingToolsBehavior)) };
+            assert_eq!(val, macos::WRITING_TOOLS_BEHAVIOR_NONE);
+        }
     }
 }

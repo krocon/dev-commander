@@ -748,12 +748,8 @@ export const ICON_REGISTRY = {
   'zoom-in': {
     primitives: [c(7, 7, 4.5), l(10.4, 10.4, 14, 14), l(7, 5, 7, 9), l(5, 7, 9, 7)],
   },
-  'zoom-out': {
-    primitives: [c(7, 7, 4.5), l(10.4, 10.4, 14, 14), l(5, 7, 9, 7)],
-  },
-  record: {
-    primitives: [c(8, 8, 5.5), c(8, 8, 2.5, 'currentColor')],
-  },
+  'zoom-out': { primitives: [c(7, 7, 4.5), l(10.4, 10.4, 14, 14), l(5, 7, 9, 7)] },
+  record: { primitives: [c(8, 8, 5.5), c(8, 8, 2.5, 'currentColor')] },
   // Wave-3 Icons (Security, Profiler, Cloud/K8s, Graph, Collab, Marketplace, Agent)
   shield: {
     primitives: [p('M8 2L13.5 4.2v3.6c0 3.3-2.3 5.5-5.5 6.4-3.2-.9-5.5-3.1-5.5-6.4V4.2L8 2z')],
@@ -856,6 +852,8 @@ export const ICON_REGISTRY = {
       c(9.4, 11.9, 0.65, 'currentColor'),
     ],
   },
+  npm: { primitives: [p('M2.5 2.5h11v11h-3v-8h-3v8h-5z')] },
+  'npm-badge': { primitives: [pf('M2 2h12v12H2V2zm1.8 1.8v8.4H8V5.8h2.2v6.4h2V3.8H3.8z')] },
 } as const satisfies Record<string, DcIconDefinition>;
 
 export type DcIconName = keyof typeof ICON_REGISTRY;

@@ -12,6 +12,7 @@ let tooltipSeq = 0;
     '(focusin)': 'onFocusIn()',
     '(focusout)': 'onFocusOut()',
     '(keydown.escape)': 'hide()',
+    '(dragstart)': 'hide()',
     '(pointerdown)': 'onPointerDown()',
     '(click)': 'onPointerDown()',
   },

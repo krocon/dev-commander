@@ -84,6 +84,33 @@ describe('Prompt 047: Workbench Usability, Islands Declutter, Themes & Honest UI
     expect(document.documentElement.getAttribute('data-ed-scheme')).toBe('2026-dark-mid');
   });
 
+  it('renders a compact palette icon theme picker in the toolbar without showing the theme name text', async () => {
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const picker = host.querySelector<HTMLElement>('.toolbar-theme-picker');
+    const iconWrap = picker?.querySelector<HTMLElement>('.toolbar-theme-icon');
+    const select = picker?.querySelector<HTMLSelectElement>('#quick-theme-select');
+
+    expect(picker).toBeTruthy();
+    expect(iconWrap?.querySelector('dc-icon')).toBeTruthy();
+    expect(iconWrap?.textContent?.trim()).toBe('');
+    expect(select).toBeTruthy();
+    expect(select?.options.length).toBe(BUILTIN_THEMES.length);
+    expect(select?.getAttribute('data-dc-tooltip')).toContain('Islands Light');
+
+    if (select) {
+      select.value = 'intellij-light';
+      select.dispatchEvent(new Event('change'));
+    }
+    fixture.detectChanges();
+
+    expect(document.documentElement.getAttribute('data-dc-theme')).toBe('intellij-light');
+    expect(select?.getAttribute('data-dc-tooltip')).toContain('IntelliJ Light');
+  });
+
   it('renders error toasts with role="alert" and cancels timers on dismiss', () => {
     vi.useFakeTimers();
     try {

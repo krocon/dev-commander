@@ -35,6 +35,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
   ],
   host: {
     class: 'island toolwindow-island left-panel',
+    '[class.is-split]': 'secondaryTool() !== null',
     role: 'complementary',
     'aria-label': 'Explorer Sidebar',
   },

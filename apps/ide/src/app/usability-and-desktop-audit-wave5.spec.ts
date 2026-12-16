@@ -2121,11 +2121,12 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
       const appFixture = TestBed.createComponent(App);
       appFixture.detectChanges();
       const wb = appFixture.componentInstance.wb;
+      expect(wb.settingsStore.committed().versionControl.showInlineBlame).toBe(false);
+      wb.onShowInlineBlameChange(true);
+      expect(wb.settingsStore.committed().versionControl.showInlineBlame).toBe(true);
       wb.onShowInlineBlameChange(false);
       expect(wb.settingsStore.committed().versionControl.showInlineBlame).toBe(false);
       expect(wb.activeEditorBlameAnnotations()).toEqual([]);
-      wb.onShowInlineBlameChange(true);
-      expect(wb.settingsStore.committed().versionControl.showInlineBlame).toBe(true);
       appFixture.destroy();
     });
 

@@ -56,7 +56,8 @@ export const DE_SETTINGS_CATALOG: I18nCatalog = {
   'settings.kw.editor-postfix-completion': 'postfix vorlagen erweiterung',
   'settings.kw.editor-live-templates': 'live-vorlagen code-schnipsel snippets',
   'settings.kw.editor-tabs': 'tabs reiter anheften limit',
-  'settings.kw.editor-appearance': 'zeilennummern leerzeichen cursor sticky scroll',
+  'settings.kw.editor-appearance':
+    'zeilennummern leerzeichen cursor caret blinken sanft sticky scroll',
   'settings.kw.editor-color-scheme': 'farbschema syntax hervorhebung farben',
   'settings.kw.version-control': 'git versionskontrolle vergleich blame zusammenführen',
   'settings.kw.directories': 'verzeichnisse ordner ausschließen quellordner',

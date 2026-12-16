@@ -54,13 +54,14 @@ import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-sty
             </option>
           </select>
         </div>
-        <label class="dc-checkbox-label" [class.dc-search-hit]="matches('inline blame gutter')">
+        <label class="dc-checkbox-label" [class.dc-search-hit]="matches('inline blame author')">
           <input
+            id="dc-vcs-show-inline-blame"
             type="checkbox"
             [checked]="draft().versionControl.showInlineBlame"
             (change)="onBool('showInlineBlame', $event)"
           />
-          <span>Show Git blame annotations in editor</span>
+          <span>Show inline Git blame info in editor (author, age, commit message)</span>
         </label>
         <label class="dc-checkbox-label" [class.dc-search-hit]="matches('gpg sign commits')">
           <input

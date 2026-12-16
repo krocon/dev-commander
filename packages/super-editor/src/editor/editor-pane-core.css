@@ -330,27 +330,59 @@
 }
 
 .se-caret {
+  --se-caret-opacity: 1;
   position: absolute;
   width: 2px;
   background: var(--ed-caret);
+  opacity: var(--se-caret-opacity);
   pointer-events: none;
-  animation: se-caret-blink var(--ed-caret-blink-ms, 1050ms) ease-in-out infinite;
+  /* caretBlinkMs is the half-cycle interval (ms ON + ms OFF = 2x full cycle). */
+  animation: se-caret-blink calc(var(--ed-caret-blink-ms, 500ms) * 2) step-end infinite;
 }
 
 .se-caret.block {
+  --se-caret-opacity: 0.45;
   width: 1ch;
-  opacity: 0.45;
+}
+
+.dc-super-editor-host[data-caret-smooth-blink='true'] .se-caret {
+  animation: se-caret-blink-smooth calc(var(--ed-caret-blink-ms, 500ms) * 2) ease-in-out infinite;
+}
+
+.dc-super-editor-host[data-caret-blink='false'] .se-caret {
+  animation: none;
+}
+
+.dc-super-editor-host[data-caret-full-height='true'] .se-caret {
+  top: 0;
+  bottom: 0;
+}
+
+.dc-super-editor-host.se-unfocused .se-caret {
+  animation: none;
+  opacity: 0.35;
 }
 
 @keyframes se-caret-blink {
   0%,
-  48%,
-  100% {
-    opacity: 1;
+  49.99% {
+    opacity: var(--se-caret-opacity, 1);
   }
-  55%,
-  95% {
-    opacity: 0.15;
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes se-caret-blink-smooth {
+  0%,
+  25%,
+  100% {
+    opacity: var(--se-caret-opacity, 1);
+  }
+  50%,
+  75% {
+    opacity: 0;
   }
 }
 

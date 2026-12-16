@@ -27,6 +27,8 @@ describe('SVG Icon System and Icon Themes (Prompt 020)', () => {
       const def = ICON_REGISTRY[name as keyof typeof ICON_REGISTRY];
       expect(def.primitives.length).toBeGreaterThan(0);
     }
+    expect(isValidIconName('npm')).toBe(true);
+    expect(isValidIconName('npm-badge')).toBe(true);
     expect(isValidIconName('non-existent-icon-xyz')).toBe(false);
   });
 

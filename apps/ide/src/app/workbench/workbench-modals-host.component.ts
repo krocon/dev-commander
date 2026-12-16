@@ -25,6 +25,7 @@ import { ContextMenuComponent, ToastHostComponent } from '@dev-commander/ui-kit'
 import { CommandPaletteComponent } from '@dev-commander/ui-kit/command-palette';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 import { WorkbenchActionModalsComponent } from './workbench-action-modals.component';
+import { WorkbenchBranchPopupComponent } from './workbench-branch-popup.component';
 import { WorkbenchClipboardCompareDialogComponent } from './workbench-clipboard-compare-dialog.component';
 import { WorkbenchCloneDialogComponent } from './workbench-clone-dialog.component';
 import { WorkbenchGitCompareDialogsComponent } from './workbench-git-compare-dialogs.component';
@@ -55,6 +56,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     ToastHostComponent,
     UpdateReleaseDialogComponent,
     WorkbenchActionModalsComponent,
+    WorkbenchBranchPopupComponent,
     WorkbenchClipboardCompareDialogComponent,
     WorkbenchCloneDialogComponent,
     WorkbenchGitCompareDialogsComponent,
@@ -328,6 +330,12 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     @if (hasTransientOverlay()) {
       @defer (when hasTransientOverlay()) {
         <dc-workbench-transient-overlays />
+      }
+    }
+
+    @if (wb.branchPopupOpen()) {
+      @defer (when wb.branchPopupOpen()) {
+        <dc-workbench-branch-popup [triggerEl]="wb.branchPopupTrigger()" />
       }
     }
 
