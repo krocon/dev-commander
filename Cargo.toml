@@ -131,3 +131,9 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2-z
 ts-rs = { version = "12.0.1", features = ["serde-json-impl", "no-serde-warnings"] }
 agent-client-protocol = { version = "5.7", default-features = false }
 tokio-util = { version = "0.7", features = ["compat"] }
+
+# Keep workspace crates unoptimized for fast incremental rebuilds & full debugging,
+# while optimizing third-party dependencies so macOS ld `__eh_frame` stays below 16MB
+# and dev-mode runtime stays snappy.
+[profile.dev.package."*"]
+opt-level = 2
