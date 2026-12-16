@@ -2,6 +2,19 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
+## [1.3.0] - 2026-12-16
+
+Major IDE feature and UI polish release on top of `v1.2.0`: complete Git revision/branch comparisons, sync/stash/hosting workflows and Clone Repository dialog, native Compare with Clipboard, Angular template intelligence, native macOS overlay titlebar, and WebStorm Islands UI refinements.
+
+### Highlights
+
+- **Git revision & branch comparison (Prompt 032):** Compare files and directories against any commit, branch, or tag (`git_read_file_at_revision`, `git_diff_path_against_rev`), open locked read-only snapshot tabs via Show Current Revision, and browse branch-scoped history and directory diffs in dedicated picker dialogs.
+- **Git sync, stash & hosting menus (Prompt 033):** Push preview, Pull with explicit strategy, Rebase, Stash/Unstash with patch preview, Abort stopped operations, native OS Git menu parity, and GitHub/GitLab web links (Open on GitHub/GitLab, Copy Link via native clipboard).
+- **Clone Repository workflow (Prompt 034):** Cross-entry-point Clone Repository dialog with URL history, shallow clone, streaming progress, cancellation, identity-safe cleanup, and clone folder grants in Settings > Security Center.
+- **Compare with Clipboard (Prompt 036):** Native OS clipboard reader (`clipboard_read_text`), exact selection/line-number/EOL-preserving snapshots, and an accessible Compare with Clipboard diff dialog across editor and tool window entry points.
+- **Angular template intelligence & Super-Editor:** Inline/external Angular template syntax highlighting, `Cmd+B` / `Ctrl+Click` navigation, type-aware Angular template expression & member completion, Emmet expansion in templates, trust-aware `--tsProbeLocations`/`--ngProbeLocations` launch resolution for `ngserver`, full last-line scrolling in primary and split panes, and automatic viewport refill on resize.
+- **WebStorm Islands UI & native macOS overlay titlebar:** Native macOS `TitleBarStyle::Overlay` titlebar with fullscreen-aware traffic-light clearance and drag regions, distinct `IntelliJ Light` vs. `Islands Light` themes, project-root-relative breadcrumbs with lazy per-segment directory/file picker popups, lazy top-layer toolbar Git branch popup, compact palette-icon theme selector, authentic `npm` stripe/package icons with hover-reveal row actions, flush editor tabs with instant full-path tooltips, compact single-row Project Explorer header, and inline Git blame annotations defaulting to off under Settings > Version Control.
+
 ## [1.2.0] - 2026-12-12
 
 Feature and stability release on top of `v1.1.0`: real Git actions from the context menus, a round of Windows fixes, a more robust editor and a smaller start bundle.
