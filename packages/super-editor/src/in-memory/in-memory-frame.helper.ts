@@ -25,6 +25,14 @@ import {
   evaluateLargeFileProfileClient,
 } from '../editor-backend.models';
 import {
+  AngularTemplateScanState,
+  clipSpansToViewport,
+  detectAngularEmbeddedRegionsInMemory,
+  isAngularHtmlBufferInMemory,
+  overlayAngularRegionsOnLineInMemory,
+  tokenizeAngularTemplateLineInMemory,
+} from '../angular-template-highlight.helper';
+import {
   MarkupScanState,
   MemoryBuffer,
   advanceMarkupState,
@@ -240,13 +248,48 @@ export function buildFrameInMemory(
   const colors: FrameColorSwatch[] = [];
 
   let markupState: MarkupScanState = 'normal';
-  const isMarkup = buf.language === 'html' || buf.language === 'xml';
+  const isAngularHtml =
+    buf.language === 'html' &&
+    isAngularHtmlBufferInMemory(buf.path ?? buf.title, allLines, startIdx, targetRows);
+  let angularHtmlState: AngularTemplateScanState = { kind: 'text' };
+  const isMarkup = (buf.language === 'html' || buf.language === 'xml') && !isAngularHtml;
   if (isMarkup) {
     const scanLimit = Math.min(startIdx, 2000);
     for (let idx = 0; idx < scanLimit; idx += 1) {
       markupState = advanceMarkupState(allLines[idx] ?? '', markupState);
     }
+  } else if (isAngularHtml) {
+    const lookbackStart = Math.max(0, startIdx - 512);
+    for (let idx = lookbackStart; idx < startIdx; idx += 1) {
+      angularHtmlState = tokenizeAngularTemplateLineInMemory(
+        allLines[idx] ?? '',
+        angularHtmlState,
+      ).nextState;
+    }
   }
+
+  const angularRegions =
+    buf.language === 'typeScript' || buf.language === 'javaScript'
+      ? detectAngularEmbeddedRegionsInMemory(allLines, buf.language).map((region) => {
+          let state: AngularTemplateScanState = { kind: 'text' };
+          if (region.kind === 'angularTemplate' && startIdx > region.contentStartRow) {
+            const scanFrom = Math.max(region.contentStartRow, startIdx - 512);
+            for (let r = scanFrom; r < startIdx; r += 1) {
+              const rowLine = allLines[r] ?? '';
+              const chars = Array.from(rowLine);
+              const sCol = r === region.contentStartRow ? region.contentStartCol : 0;
+              const eCol = r === region.contentEndRow ? region.contentEndCol : chars.length;
+              if (sCol < eCol) {
+                state = tokenizeAngularTemplateLineInMemory(
+                  chars.slice(sCol, eCol).join(''),
+                  state,
+                ).nextState;
+              }
+            }
+          }
+          return { region, state };
+        })
+      : [];
 
   let maxLineCols = 0;
   const visibleLineSet = new Set<number>();
@@ -263,6 +306,13 @@ export function buildFrameInMemory(
     if (hidden.has(lineNumber)) {
       if (isMarkup) {
         markupState = advanceMarkupState(fullLine, markupState);
+      } else if (isAngularHtml) {
+        angularHtmlState = tokenizeAngularTemplateLineInMemory(
+          fullLine,
+          angularHtmlState,
+        ).nextState;
+      } else if (angularRegions.length > 0) {
+        overlayAngularRegionsOnLineInMemory(fullLine, idx, [], angularRegions, () => []);
       }
       idx += 1;
       continue;
@@ -299,7 +349,29 @@ export function buildFrameInMemory(
       hasRtl: /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/.test(sliced),
       runnableScript,
     });
-    spans.push(highlightLineInMemory(buf.language, fullLine, firstCol, visibleCols, markupState));
+    if (isAngularHtml) {
+      const res = tokenizeAngularTemplateLineInMemory(fullLine, angularHtmlState);
+      angularHtmlState = res.nextState;
+      spans.push(clipSpansToViewport(res.spans, firstCol, visibleCols));
+    } else if (angularRegions.some((r) => idx >= r.region.startRow && idx <= r.region.endRow)) {
+      const baseRaw = highlightLineInMemory(
+        buf.language,
+        fullLine,
+        0,
+        fullLine.length,
+        markupState,
+      );
+      const overlaid = overlayAngularRegionsOnLineInMemory(
+        fullLine,
+        idx,
+        baseRaw,
+        angularRegions,
+        (slice) => highlightLineInMemory('css', slice, 0, slice.length),
+      );
+      spans.push(clipSpansToViewport(overlaid, firstCol, visibleCols));
+    } else {
+      spans.push(highlightLineInMemory(buf.language, fullLine, firstCol, visibleCols, markupState));
+    }
     if (isMarkup) {
       markupState = advanceMarkupState(fullLine, markupState);
     }

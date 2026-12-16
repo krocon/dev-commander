@@ -360,6 +360,24 @@ export class EditorMenusTabsService {
 
   onEditorContextMenu(event: MouseEvent): void {
     event.preventDefault();
+    if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      if (Date.now() <= this.se.suppressCtrlContextMenuUntilMs) {
+        this.se.suppressCtrlContextMenuUntilMs = 0;
+        return;
+      }
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('.se-code-line[data-line]')) {
+        const pos = this.se.pointerSvc.hitTestViewport(event, 'primary');
+        const id = this.se.activeBufferId();
+        if (pos && id) {
+          void this.se.backend.setCaret(id, pos, 'primary').then((f) => {
+            this.se.pointerSvc.setFrameForPane('primary', f);
+            return this.se.intellisenseSvc.goToDefinition('definition', pos);
+          });
+          return;
+        }
+      }
+    }
     const items = this.buildEditorContextMenuItems();
     this.se.contextMenu.openAt(event.clientX, event.clientY, items, 'Editor Actions');
   }
@@ -369,6 +387,7 @@ export class EditorMenusTabsService {
     const activeTab = this.se.render.activeBuffer();
     const selectionRange = this.getActiveSelectionLineRange();
     return buildEditorContextMenu({
+      goToDefinition: () => void this.se.intellisenseSvc.goToDefinition('declaration'),
       openPeekDefinition: () => void this.se.intellisenseSvc.openPeekDefinition(),
       openInlineRename: () => this.se.intellisenseSvc.openInlineRename(),
       toggleCodeActions: () => void this.se.intellisenseSvc.toggleCodeActions(),

@@ -313,6 +313,16 @@ export class EditorKeyboardService {
       void this.se.intellisenseSvc.openPeekDefinition();
       return;
     }
+    if (key === 'F12' && !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      void this.se.intellisenseSvc.goToDefinition('definition');
+      return;
+    }
+    if (mod && !event.shiftKey && !event.altKey && lower === 'b' && !this.se.keyboardDispatcher) {
+      event.preventDefault();
+      void this.se.intellisenseSvc.goToDefinition('declaration');
+      return;
+    }
     if (key === 'F2') {
       event.preventDefault();
       this.se.intellisenseSvc.openInlineRename();

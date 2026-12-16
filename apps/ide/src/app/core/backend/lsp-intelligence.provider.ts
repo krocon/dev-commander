@@ -3,6 +3,8 @@ import { CODE_ANALYSIS_BACKEND_API } from '@dev-commander/ide-workbench/tokens';
 import { SettingsStoreService } from '@dev-commander/ide-workbench/settings-store';
 import { LazyWorkbenchServices } from '../../workbench/services/lazy-workbench-services';
 import { DebouncedTextRefresh } from './debounced-text-refresh';
+import { IdeBackendApi } from './ide-backend.api';
+import { createWorkspaceFileReader } from './workspace-symbol-resolver';
 import {
   decorationsInText,
   textLineSpan,
@@ -191,9 +193,12 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
   private readonly debugService = this.lazyServices?.debugService ?? null;
   private readonly aiService = this.lazyServices?.aiAssistantService ?? null;
   private readonly codeAnalysisBackend = inject(CODE_ANALYSIS_BACKEND_API, { optional: true });
+  private readonly ideBackend = inject(IdeBackendApi, { optional: true });
   private readonly settingsStore = inject(SettingsStoreService, { optional: true });
   private readonly liveTemplates = inject(LiveTemplateRegistryService);
-  private readonly fallback = new DefaultEditorIntelligenceProvider();
+  private readonly fallback = new DefaultEditorIntelligenceProvider(
+    createWorkspaceFileReader(this.ideBackend),
+  );
   private readonly localFrecency = new ClientCompletionFrecencyScorer();
   private readonly inlayCache = new Map<string, readonly EditorInlayHint[]>();
   private readonly inlayRefresh = new DebouncedTextRefresh();
@@ -658,7 +663,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         return extHover;
       }
     }
-    return this.fallback.provideHover(text, language, pos);
+    return this.fallback.provideHover(text, language, pos, filePath);
   }
 
   async provideSignatureHelp(
@@ -787,7 +792,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         // Fall through to local peek.
       }
     }
-    return this.fallback.providePeekLocations(text, filePath, pos);
+    return this.fallback.providePeekLocations(text, filePath, pos, mode);
   }
 
   async prepareRename(

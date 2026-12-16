@@ -1,4 +1,6 @@
+export * from './angular-template-highlight.helper';
 export * from './completion-ranking.helper';
+export * from './symbol-definition.helper';
 export * from './emmet-completion.helper';
 export * from './hippie-completion.helper';
 export * from './inline-completion.helper';

@@ -216,7 +216,12 @@
         [containerHeight]="viewportHeightPx()"
         (signatureClosed)="signatureHelp.set(null)"
         (hoverClosed)="hoverCard.set(null)"
-        (peekRequested)="openPeekDefinition()"
+        (peekRequested)="
+          openPeekDefinition(
+            'definition',
+            hoverCard() ? { line: hoverCard()!.lineNumber, column: hoverCard()!.column } : undefined
+          )
+        "
         (renameRequested)="openInlineRename()"
         (codeActionSelected)="applyCodeAction($event)"
         (codeActionsClosed)="closeCodeActions()"

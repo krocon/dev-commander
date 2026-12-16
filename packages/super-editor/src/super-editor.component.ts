@@ -564,6 +564,8 @@ export class SuperEditorComponent {
   lastClickTimeMs = 0;
   lastClickLine = -1;
   clickStreak = 0;
+  suppressCtrlContextMenuUntilMs = 0;
+  readonly navModifierActive = signal<boolean>(false);
   readonly activeImageMetrics = signal<EditorImageMetrics | null>(null);
   readonly previewImageLoader: PreviewImageLoader | null = this.backend.readPreviewImage
     ? (path) => this.backend.readPreviewImage?.(path) ?? Promise.resolve(null)
@@ -909,6 +911,7 @@ export class SuperEditorComponent {
   readonly toggleCodeActions = this.intellisenseSvc.toggleCodeActions.bind(this.intellisenseSvc);
   readonly applyCodeAction = this.intellisenseSvc.applyCodeAction.bind(this.intellisenseSvc);
   readonly openPeekDefinition = this.intellisenseSvc.openPeekDefinition.bind(this.intellisenseSvc);
+  readonly goToDefinition = this.intellisenseSvc.goToDefinition.bind(this.intellisenseSvc);
   readonly onPeekOpenLocation = this.intellisenseSvc.onPeekOpenLocation.bind(this.intellisenseSvc);
   readonly onCodeLensClick = this.intellisenseSvc.onCodeLensClick.bind(this.intellisenseSvc);
   readonly openInlineRename = this.intellisenseSvc.openInlineRename.bind(this.intellisenseSvc);

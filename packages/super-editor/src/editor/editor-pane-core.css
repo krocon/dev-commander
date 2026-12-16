@@ -304,6 +304,10 @@
   min-width: 0;
 }
 
+.se-viewport.se-nav-modifier .se-code-line {
+  cursor: pointer;
+}
+
 .se-sel-rect {
   position: absolute;
   background: var(--ed-selection);

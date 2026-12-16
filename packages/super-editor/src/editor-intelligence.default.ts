@@ -1,6 +1,11 @@
 import type { EditorPosition, LanguageId } from './editor-backend.models';
 import { buildEmmetCompletionItems } from './emmet-completion.helper';
 import { previewSnippetExpanded } from './snippet-session.helper';
+import {
+  FileTextReader,
+  resolveSymbolDefinitions,
+  resolveSymbolHover,
+} from './symbol-definition.helper';
 import { BUILTIN_LIVE_TEMPLATES, camelFuzzyMatch } from './editor-intelligence.models';
 import type {
   EditorCodeActionItem,
@@ -10,6 +15,7 @@ import type {
   EditorInlayHint,
   EditorIntelligenceProvider,
   EditorPeekLocation,
+  EditorPeekMode,
   EditorSignatureHelp,
 } from './editor-intelligence.models';
 
@@ -168,6 +174,8 @@ const JAVA_FALLBACK_STDLIB: readonly {
 ];
 
 export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProvider {
+  constructor(private readonly readFile?: FileTextReader) {}
+
   async provideCompletions(
     text: string,
     language: LanguageId,
@@ -306,32 +314,9 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     text: string,
     language: LanguageId,
     pos: EditorPosition,
+    filePath?: string,
   ): Promise<EditorHoverCard | null> {
-    const lines = text.split('\n');
-    const line = lines[pos.line - 1] ?? '';
-    const idx = Math.max(0, Math.min(pos.column - 1, Math.max(0, line.length - 1)));
-    let start = idx;
-    let end = idx;
-    while (start > 0 && /[A-Za-z0-9_$]/.test(line[start - 1] ?? '')) start -= 1;
-    while (end < line.length && /[A-Za-z0-9_$]/.test(line[end] ?? '')) end += 1;
-    const symbol = line.slice(start, end);
-    if (!symbol) {
-      return null;
-    }
-    const declLine = lines.find((l) =>
-      new RegExp(
-        `\\b(?:function|class|interface|record|const|let|fn|def|struct|enum|trait)\\s+${symbol}\\b`,
-      ).test(l),
-    );
-    return {
-      symbol,
-      signature: declLine?.trim() || `${language}: ${symbol}`,
-      documentation: declLine
-        ? `Declared in active document. Press F12 to jump or Alt+F12 to peek definition.`
-        : `Symbol \`${symbol}\` (${language}).`,
-      lineNumber: pos.line,
-      column: start + 1,
-    };
+    return resolveSymbolHover(text, language, filePath, pos, { readFile: this.readFile });
   }
 
   async provideSignatureHelp(
@@ -426,39 +411,12 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     text: string,
     filePath: string,
     pos: EditorPosition,
+    mode: EditorPeekMode = 'definition',
   ): Promise<readonly EditorPeekLocation[]> {
-    const lines = text.split('\n');
-    const line = lines[pos.line - 1] ?? '';
-    const idx = Math.max(0, Math.min(pos.column - 1, Math.max(0, line.length - 1)));
-    let start = idx;
-    let end = idx;
-    while (start > 0 && /[A-Za-z0-9_$]/.test(line[start - 1] ?? '')) start -= 1;
-    while (end < line.length && /[A-Za-z0-9_$]/.test(line[end] ?? '')) end += 1;
-    const symbol = line.slice(start, end);
-    if (!symbol) {
-      return [];
-    }
-    const locations: EditorPeekLocation[] = [];
-    const wordRe = new RegExp(`\\b${symbol}\\b`);
-    for (let i = 0; i < lines.length; i += 1) {
-      const m = wordRe.exec(lines[i] ?? '');
-      if (m) {
-        const from = Math.max(0, i - 2);
-        const to = Math.min(lines.length, i + 4);
-        const snippetLines = [];
-        for (let k = from; k < to; k += 1) {
-          snippetLines.push({ lineNumber: k + 1, text: lines[k] ?? '' });
-        }
-        locations.push({
-          filePath,
-          line: i + 1,
-          column: m.index + 1,
-          symbolName: symbol,
-          snippetLines,
-        });
-      }
-    }
-    return locations;
+    return resolveSymbolDefinitions(text, filePath, pos, {
+      mode,
+      readFile: this.readFile,
+    });
   }
 
   provideInlayHints(text: string, language: LanguageId): readonly EditorInlayHint[] {

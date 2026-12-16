@@ -3,6 +3,7 @@
 //!
 //! Derived from `krocon/editlicious` (MIT) (`ed-core/src/editor/layout.rs`, `model.rs`, `mod.rs`).
 
+use crate::angular_template::AngularViewportHighlighter;
 use crate::brackets::{
     BracketColorSpan, MatchingBracketPair, compute_bracket_color_spans,
     compute_viewport_brackets_and_match,
@@ -35,7 +36,7 @@ use crate::text_context::{TextContextLimits, TextContextSlice};
 use crate::text_safety::{TextSafetyFinding, line_has_rtl, scan_line_text_safety};
 use crate::treesitter::{
     BackgroundParseJob, EnclosingBlockRange, IncrementalTsState, ts_compute_bracket_color_spans,
-    ts_enclosing_block, ts_highlight_line,
+    ts_enclosing_block,
 };
 use crate::vim::{VimKeyInput, VimKeyResponse, VimState, VimStatusDto, process_vim_key};
 use crate::vscode_ops::CaseTransformKind;
@@ -1930,6 +1931,13 @@ impl EditorSession {
         };
 
         let mut lex_state = self.highlighter.state_at_line(&self.document, start_idx);
+        let mut angular_hl = AngularViewportHighlighter::new(
+            self.language(),
+            self.ts_state.tree(),
+            &self.document,
+            start_idx,
+            visible_rows.saturating_add(hidden.len()),
+        );
 
         let mut lines = Vec::with_capacity(visible_rows);
         let mut spans = Vec::with_capacity(visible_rows);
@@ -1952,6 +1960,7 @@ impl EditorSession {
                         .highlighter
                         .highlight_line_clipped(&full_line, lex_state, 0, 0);
                     lex_state = next_state;
+                    angular_hl.skip_line(&full_line, line_idx);
                 }
                 line_idx += 1;
                 continue;
@@ -1987,69 +1996,43 @@ impl EditorSession {
             let (line_spans, next_state) = if raw_len <= MAX_FULL_LINE_LEX_CHARS {
                 let full_line = self.document.line_text(line_idx);
                 let col_end = first_col.saturating_add(visible_cols);
-                let res = if let (Some(pack), Some(ts_tree)) =
+                let (raw_spans, next_lex) = if let (Some(pack), Some(ts_tree)) =
                     (self.ts_state.compiled_pack(), self.ts_state.tree())
                 {
-                    let raw_ts_spans = highlight_line_with_pack_query(
+                    let spans = highlight_line_with_pack_query(
                         pack,
                         ts_tree,
                         self.document.rope(),
                         line_idx,
                         &full_line,
                     );
-                    let frame_spans = if has_semantics {
-                        clip_merged_spans(
-                            &merge_semantic_over_syntax(
-                                &raw_ts_spans,
-                                &self.semantic_tokens,
-                                line_idx,
-                            ),
-                            first_col,
-                            col_end,
-                        )
-                    } else {
-                        clip_syntax_spans(&raw_ts_spans, first_col, col_end)
-                    };
-                    (frame_spans, lex_state)
+                    (spans, lex_state)
                 } else if let Some(ts_tree) = self.ts_state.tree() {
-                    let raw_ts_spans =
-                        ts_highlight_line(ts_tree, &full_line, line_idx, self.language());
-                    let frame_spans = if has_semantics {
-                        clip_merged_spans(
-                            &merge_semantic_over_syntax(
-                                &raw_ts_spans,
-                                &self.semantic_tokens,
-                                line_idx,
-                            ),
-                            first_col,
-                            col_end,
-                        )
-                    } else {
-                        clip_syntax_spans(&raw_ts_spans, first_col, col_end)
-                    };
-                    (frame_spans, lex_state)
-                } else if has_semantics {
-                    let (raw_lex_spans, next_lex) = self.highlighter.highlight_line_clipped(
+                    let spans = angular_hl.highlight_ts_line(
+                        ts_tree,
                         &full_line,
-                        lex_state,
-                        0,
-                        usize::MAX,
+                        line_idx,
+                        self.language(),
                     );
-                    let merged =
-                        merge_semantic_over_syntax(&raw_lex_spans, &self.semantic_tokens, line_idx);
-                    (clip_merged_spans(&merged, first_col, col_end), next_lex)
+                    (spans, lex_state)
                 } else {
-                    let (clipped, next_lex) = self.highlighter.highlight_line_clipped(
+                    angular_hl.highlight_lex_line(
+                        &self.highlighter,
                         &full_line,
                         lex_state,
-                        first_col,
-                        visible_cols,
-                    );
-                    (
-                        clipped.into_iter().map(FrameSpan::from_syntax).collect(),
-                        next_lex,
+                        line_idx,
                     )
                 };
+                let frame_spans = if has_semantics {
+                    clip_merged_spans(
+                        &merge_semantic_over_syntax(&raw_spans, &self.semantic_tokens, line_idx),
+                        first_col,
+                        col_end,
+                    )
+                } else {
+                    clip_syntax_spans(&raw_spans, first_col, col_end)
+                };
+                let res = (frame_spans, next_lex);
                 if matches!(
                     self.language(),
                     LanguageId::Css

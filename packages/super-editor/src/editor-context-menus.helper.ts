@@ -136,6 +136,7 @@ export function buildEditorGitSubmenu(
 }
 
 export interface EditorContextMenuCallbacks {
+  readonly goToDefinition?: () => void;
   readonly openPeekDefinition: () => void;
   readonly openInlineRename: () => void;
   readonly toggleCodeActions: () => void;
@@ -489,6 +490,17 @@ export function buildTabContextMenu(
 
 export function buildEditorContextMenu(cb: EditorContextMenuCallbacks): ContextMenuItem[] {
   return [
+    ...(cb.goToDefinition
+      ? [
+          {
+            id: 'ed.goToDefinition',
+            label: 'Go to Declaration',
+            shortcut: 'Cmd+B',
+            icon: 'arrow-right',
+            action: () => cb.goToDefinition?.(),
+          } satisfies ContextMenuItem,
+        ]
+      : []),
     {
       id: 'ed.peek',
       label: 'Peek Definition / References',

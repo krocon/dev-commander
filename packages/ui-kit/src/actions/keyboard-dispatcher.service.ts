@@ -429,6 +429,10 @@ export class KeyboardDispatcherService {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
       return false;
     }
+    const targetContext = resolveContextForTarget(event.target);
+    if (targetContext !== 'global' && targetContext !== this.activeContext()) {
+      this.activeContext.set(targetContext);
+    }
     const editableTarget = isEditableTextTarget(event.target);
     const now = Date.now();
     // Double-Shift detection (never steal typing inside regular inputs/textareas)

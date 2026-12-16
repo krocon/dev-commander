@@ -1,4 +1,6 @@
+export * from './angular-template-highlight.helper';
 export * from './completion-ranking.helper';
+export * from './symbol-definition.helper';
 export * from './editor-a11y.helper';
 export * from './editor-backend.models';
 export * from './editor-backend.token';

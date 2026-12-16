@@ -647,7 +647,11 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     title: 'Go to Declaration',
     category: 'Navigate',
     when: 'editor',
-    shortcuts: {},
+    shortcuts: {
+      'webstorm-macos': 'Cmd+B',
+      'webstorm-win-linux': 'Ctrl+B',
+      vscode: 'F12',
+    },
   },
   {
     id: 'navigate.goToTypeDefinition',

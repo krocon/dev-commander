@@ -27,6 +27,7 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
           #primaryViewport
           id="se-primary-viewport"
           class="se-viewport"
+          [class.se-nav-modifier]="se.navModifierActive()"
           [class.se-pane-focused]="
             se.splitEnabled() && se.activePane() === 'primary' && se.editorFocused()
           "
@@ -70,6 +71,7 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
             (copy)="se.onImeCopy($event, 'primary')"
             (cut)="se.onImeCut($event, 'primary')"
             (keydown)="se.onEditorKeydown($event, 'primary')"
+            (keyup)="!($event.metaKey || $event.ctrlKey) && se.navModifierActive.set(false)"
           ></textarea>
 
           @if (se.showVerticalRuler()) {

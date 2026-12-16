@@ -5,6 +5,7 @@
 //! search/replace, and edit-tracking decorations in Rust, sending only bounded `O(viewport)` frames
 //! across IPC.
 
+pub mod angular_template;
 pub mod ast;
 pub mod brackets;
 pub mod collab_hooks;
@@ -40,6 +41,10 @@ pub mod vim;
 pub mod vscode_ops;
 pub mod web_studio;
 
+pub use angular_template::{
+    AngularTemplateState, AngularViewportHighlighter, EmbeddedRegion, EmbeddedRegionKind,
+    find_angular_regions_from_tree, tokenize_angular_template_line,
+};
 pub use ast::{
     AstNode, AstNodeKind, OccurrenceSpan, SelectionRange, SurroundKind, SymbolKind, SymbolNode,
     SyntaxTree, TagDepthSpan, auto_indent_lines, extend_selection, extract_structure_from_tree,

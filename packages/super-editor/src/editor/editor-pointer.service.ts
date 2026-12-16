@@ -142,6 +142,7 @@ export class EditorPointerService {
       this.se.secondaryFocused.set(false);
     } else {
       this.se.editorFocused.set(false);
+      this.se.navModifierActive.set(false);
       this.se.aiInlineSvc.cancelPendingInlineCompletion();
     }
     this.se.isComposing.set(false);
@@ -174,7 +175,14 @@ export class EditorPointerService {
   }
 
   onViewportMouseDown(event: MouseEvent, pane: EditorViewId = 'primary'): void {
-    if (event.button !== 0 && event.button !== 1) return;
+    const isCtrlNav =
+      pane === 'primary' &&
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      (event.button === 0 || event.button === 2);
+    if (event.button !== 0 && event.button !== 1 && !isCtrlNav) return;
     if (this.isInteractiveTarget(event.target)) return;
     event.preventDefault();
     this.focusImeInput(pane);
@@ -243,7 +251,14 @@ export class EditorPointerService {
     line: RenderedLine,
     pane: EditorViewId = 'primary',
   ): void {
-    if (event.button !== 0 && event.button !== 1) return;
+    const isCtrlNavClick =
+      pane === 'primary' &&
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      (event.button === 0 || event.button === 2);
+    if (event.button !== 0 && event.button !== 1 && !isCtrlNavClick) return;
     event.stopPropagation();
     this.focusImeInput(pane);
     this.clearHoverTimer();
@@ -263,13 +278,17 @@ export class EditorPointerService {
       }
     }
 
-    // Cmd/Ctrl+Click -> Document Link or Go to / Peek definition
+    // Cmd/Ctrl+Click -> Document Link or Go to Definition
     if (
       pane === 'primary' &&
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
       !event.shiftKey
     ) {
+      event.preventDefault();
+      if (event.ctrlKey && !event.metaKey) {
+        this.se.suppressCtrlContextMenuUntilMs = Date.now() + 500;
+      }
       const clickedLink = this.se.intellisenseSvc.findDocumentLinkAt(pos);
       if (clickedLink) {
         this.se.documentLinkActivated.emit(clickedLink);
@@ -277,7 +296,7 @@ export class EditorPointerService {
       }
       void this.se.backend.setCaret(id, pos, viewId).then((f) => {
         this.setFrameForPane(pane, f);
-        return this.se.intellisenseSvc.openPeekDefinition();
+        return this.se.intellisenseSvc.goToDefinition('definition', pos);
       });
       return;
     }
@@ -375,6 +394,12 @@ export class EditorPointerService {
   }
 
   onViewportPointerMove(event: PointerEvent, pane: EditorViewId = 'primary'): void {
+    if (pane === 'primary') {
+      const navMod = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+      if (this.se.navModifierActive() !== navMod) {
+        this.se.navModifierActive.set(navMod);
+      }
+    }
     if (this.se.dragMode === 'none' || !this.se.dragAnchor) {
       if (pane === 'primary' && event.buttons === 0) {
         this.scheduleMouseHover(event);
@@ -525,6 +550,7 @@ export class EditorPointerService {
 
   onViewportPointerLeave(): void {
     this.clearHoverTimer();
+    this.se.navModifierActive.set(false);
   }
 
   clearHoverTimer(): void {
@@ -829,7 +855,7 @@ export class EditorPointerService {
     return { line: line.lineNumber, column: col };
   }
 
-  hitTestViewport(event: PointerEvent, pane: EditorViewId = 'primary'): EditorPosition | null {
+  hitTestViewport(event: MouseEvent, pane: EditorViewId = 'primary'): EditorPosition | null {
     const vp =
       pane === 'secondary'
         ? this.se.secondaryViewport()?.nativeElement

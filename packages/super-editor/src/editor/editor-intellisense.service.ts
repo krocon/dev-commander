@@ -454,15 +454,22 @@ export class EditorIntellisenseService {
     }
   }
 
-  async openPeekDefinition(mode: EditorPeekMode = 'definition'): Promise<void> {
+  async openPeekDefinition(
+    mode: EditorPeekMode = 'definition',
+    atPos?: EditorPosition,
+  ): Promise<void> {
     const frame = this.se.primaryFrame();
     const buf = this.se.render.activeBuffer();
     if (!frame || !buf) return;
+    const pos = atPos ?? frame.caret;
+    if (atPos) {
+      this.se.hoverCard.set(null);
+    }
     const text = await this.se.imeInputSvc.ensureIntelligenceText();
     const locs = await this.se.intelligence.providePeekLocations(
       text,
       buf.path ?? buf.title,
-      frame.caret,
+      pos,
       mode,
     );
     const title =
@@ -476,8 +483,63 @@ export class EditorIntellisenseService {
               ? 'Peek References'
               : 'Peek Definition / References';
     this.se.peekTitle.set(title);
-    this.se.peekAnchorLine.set(frame.caret.line);
+    this.se.peekAnchorLine.set(pos.line);
     this.se.peekLocations.set(locs);
+  }
+
+  async goToDefinition(
+    mode: EditorPeekMode = 'definition',
+    atPos?: EditorPosition,
+  ): Promise<boolean> {
+    const frame = this.se.primaryFrame();
+    const buf = this.se.render.activeBuffer();
+    if (!frame || !buf) return false;
+    const pos = atPos ?? frame.caret;
+    this.se.hoverCard.set(null);
+    const activePath = buf.path ?? buf.title;
+    const text = await this.se.imeInputSvc.ensureIntelligenceText();
+    const rawLocs = await this.se.intelligence.providePeekLocations(text, activePath, pos, mode);
+
+    const seen = new Set<string>();
+    const locs: EditorPeekLocation[] = [];
+    for (const loc of rawLocs) {
+      const key = `${normalizeEditPath(loc.filePath)}:${loc.line}:${loc.column}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        locs.push(loc);
+      }
+    }
+    if (locs.length === 0) {
+      this.se.peekLocations.set([]);
+      this.se.peekAnchorLine.set(null);
+      return false;
+    }
+
+    const activeNorm = normalizeEditPath(activePath);
+    const nonSelf = locs.filter(
+      (loc) =>
+        normalizeEditPath(loc.filePath) !== activeNorm ||
+        loc.line !== pos.line ||
+        Math.abs(loc.column - pos.column) > 1,
+    );
+    const directTarget = locs.length === 1 ? locs[0] : nonSelf.length === 1 ? nonSelf[0] : null;
+    if (directTarget) {
+      this.onPeekOpenLocation(directTarget);
+      return true;
+    }
+
+    const title =
+      mode === 'declaration'
+        ? 'Declarations'
+        : mode === 'typeDefinition'
+          ? 'Type Definitions'
+          : mode === 'implementation'
+            ? 'Implementations'
+            : 'Definitions';
+    this.se.peekTitle.set(title);
+    this.se.peekAnchorLine.set(pos.line);
+    this.se.peekLocations.set(locs);
+    return true;
   }
 
   onPeekOpenLocation(loc: EditorPeekLocation): void {

@@ -98,7 +98,7 @@ export class WorkbenchNavigationService {
     });
     catalog.registerHandler('navigate.switcher', () => this.wb.switcherOpen.set(true));
     catalog.registerHandler('navigate.goToDeclaration', () => {
-      void this.wb.editorRef()?.openPeekDefinition('declaration');
+      void this.wb.editorRef()?.goToDefinition('declaration');
     });
     catalog.registerHandler('navigate.goToTypeDefinition', () => {
       void this.wb.editorRef()?.openPeekDefinition('typeDefinition');
