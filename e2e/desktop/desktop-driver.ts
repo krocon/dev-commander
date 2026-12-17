@@ -683,8 +683,29 @@ export async function launchDesktopApp(opts: LaunchDesktopAppOptions): Promise<D
   }
   const transport = resolveTransport(opts.transport);
 
-  if (transport === 'tauri-driver') {
-    return launchViaTauriDriver(binaryPath, configDir, opts);
+  const startedAt = Date.now();
+  const session =
+    transport === 'tauri-driver'
+      ? await launchViaTauriDriver(binaryPath, configDir, opts)
+      : await launchViaDebugBridge(binaryPath, configDir, opts);
+  reportSlowLaunch(Date.now() - startedAt);
+  return session;
+}
+
+let slowLaunchReported = false;
+
+/**
+ * A start takes a few seconds. One that takes much longer still passes, so nothing else would
+ * point at it: on a new runner image every launch waited 30 s for a D-Bus activation timeout
+ * and the suite ran 24 instead of 4 minutes. Reported once per worker, as a CI annotation.
+ */
+function reportSlowLaunch(elapsedMs: number): void {
+  if (elapsedMs < 15_000 || slowLaunchReported) {
+    return;
   }
-  return launchViaDebugBridge(binaryPath, configDir, opts);
+  slowLaunchReported = true;
+  const message = `The desktop app took ${Math.round(elapsedMs / 1000)} s to start (driver, window and workbench); a normal start takes a few seconds.`;
+  console.warn(
+    process.env['GITHUB_ACTIONS'] ? `::warning title=Slow desktop app start::${message}` : message,
+  );
 }

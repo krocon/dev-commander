@@ -482,7 +482,10 @@ jobs:
             Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
             XVFB_PID=$!
             sleep 1
-            DISPLAY=:99 DC_DESKTOP_E2E_TOKEN="release-probe" "$APP_BIN" >"$SMOKE_LOG" 2>&1 &
+            # No session bus: on the runner's user bus xdg-desktop-portal never finishes
+            # starting, and the app would wait about 30 s for it before it opens its window
+            # (see the desktop E2E job in ci-suite.yml), longer than this check waits.
+            DISPLAY=:99 DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/dc-smoke-no-session-bus" DC_DESKTOP_E2E_TOKEN="release-probe" "$APP_BIN" >"$SMOKE_LOG" 2>&1 &
             APP_PID=$!
 
             FOUND_WIN=0

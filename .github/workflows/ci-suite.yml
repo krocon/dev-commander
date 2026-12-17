@@ -286,6 +286,13 @@ jobs:
         if: runner.os == 'Linux'
         env:
           DC_DESKTOP_E2E_DRIVER: tauri-driver
+          # The runner's systemd user session offers a D-Bus session bus on which
+          # xdg-desktop-portal never finishes starting (there is no graphical session under
+          # xvfb). The app asks for org.freedesktop.portal.Desktop when it starts and waited
+          # about 30 s per launch for that activation to time out (runner image 20261214: 24
+          # instead of 4 minutes of tests). Without a reachable session bus it starts at once,
+          # as it did on the earlier images.
+          DBUS_SESSION_BUS_ADDRESS: unix:path=/nonexistent/dc-e2e-no-session-bus
         run: xvfb-run -a pnpm test:e2e:desktop
 
       - name: Run Real Tauri Desktop E2E (Windows via tauri-driver)
