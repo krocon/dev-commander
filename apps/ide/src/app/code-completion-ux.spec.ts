@@ -50,6 +50,86 @@ function makeMockProvider(
 }
 
 describe('Completion 002: WebStorm Basic Completion UX', () => {
+  it('does not open the popup for a completion request that was dismissed while it was running', async () => {
+    const editorBackend = new InMemoryEditorBackend();
+    const items: readonly EditorCompletionItem[] = [
+      { label: 'fooBar', kind: 'function', insertText: 'fooBar' },
+    ];
+    let asked = false;
+    let answer: (result: EditorCompletionListResult) => void = () => undefined;
+    const provider: EditorIntelligenceProvider = {
+      ...makeMockProvider(items),
+      provideCompletionList: () =>
+        new Promise<EditorCompletionListResult>((resolve) => {
+          asked = true;
+          answer = resolve;
+        }),
+    };
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [
+        { provide: EDITOR_BACKEND_API, useValue: editorBackend },
+        { provide: EDITOR_INTELLIGENCE_PROVIDER, useValue: provider },
+      ],
+    });
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    const comp = fixture.componentInstance;
+    fixture.componentRef.setInput('initialBuffers', [
+      { title: 'a.ts', path: '/repo/a.ts', language: 'typeScript', text: 'foo\n' },
+    ]);
+    fixture.detectChanges();
+    await comp.ready;
+    comp.primaryFrame.set(
+      await editorBackend.setCaret(comp.activeBufferId()!, { line: 1, column: 4 }),
+    );
+
+    const request = comp.triggerCompletions({ triggerKind: 1 });
+    await vi.waitFor(() => expect(asked).toBe(true));
+    comp.closeCompletionPopup(); // Escape while the answer is still on its way
+    answer({ isIncomplete: false, items });
+    await request;
+
+    expect(comp.completionOpen()).toBe(false);
+  });
+
+  it('does not open the auto-popup when Escape was pressed before it appeared', async () => {
+    vi.useFakeTimers();
+    try {
+      const editorBackend = new InMemoryEditorBackend();
+      const provider = makeMockProvider([
+        { label: 'fetchUser', kind: 'function', insertText: 'fetchUser' },
+      ]);
+      TestBed.configureTestingModule({
+        imports: [SuperEditorComponent],
+        providers: [
+          { provide: EDITOR_BACKEND_API, useValue: editorBackend },
+          { provide: EDITOR_INTELLIGENCE_PROVIDER, useValue: provider },
+        ],
+      });
+      const fixture = TestBed.createComponent(SuperEditorComponent);
+      const comp = fixture.componentInstance;
+      fixture.componentRef.setInput('autoPopupDelayMs', 40);
+      fixture.componentRef.setInput('initialBuffers', [
+        { title: 'demo.ts', path: '/repo/demo.ts', language: 'typeScript', text: '' },
+      ]);
+      fixture.detectChanges();
+      await comp.ready;
+      const textarea = fixture.nativeElement.querySelector(
+        'textarea.se-ime-capture',
+      ) as HTMLTextAreaElement;
+
+      textarea.value = 'f';
+      textarea.dispatchEvent(new Event('input'));
+      await vi.advanceTimersByTimeAsync(10); // the popup is due in another 30 ms
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(comp.completionOpen()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens auto-popup on identifier typing, live-filters, updates on Backspace, and closes on empty match / Escape', async () => {
     vi.useFakeTimers();
     try {

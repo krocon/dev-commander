@@ -477,6 +477,9 @@ export class EditorAiInlineService {
 
   closeCompletionPopup(): void {
     this.cancelAutoPopupTimer();
+    // A request that is still running must not open the popup after it was dismissed: its
+    // answer belongs to an older caret position, and the next Tab or Enter would accept it.
+    this.se.completionQuerySeq += 1;
     if (this.se.completionResolveTimer !== null) {
       clearTimeout(this.se.completionResolveTimer);
       this.se.completionResolveTimer = null;

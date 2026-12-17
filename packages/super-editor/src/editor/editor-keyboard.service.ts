@@ -558,6 +558,9 @@ export class EditorKeyboardService {
 
     if (key === 'Escape' && !event.shiftKey && !mod && !event.altKey) {
       event.preventDefault();
+      // No popup is open here, but one may be on its way (auto-popup timer or a running
+      // request). Escape withdraws it, so that it cannot appear under the next Tab or Enter.
+      this.se.aiInlineSvc.closeCompletionPopup();
       if (this.se.fileTypePickerBufferId()) {
         this.se.searchA11ySvc.closeFileTypePicker();
       } else if (this.se.encodingPickerOpen()) {

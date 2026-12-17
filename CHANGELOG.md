@@ -9,6 +9,8 @@ Bug-fix release on top of `v1.3.0`: menus that stayed open after a click next to
 ### Fixes
 
 - **Menus and popups close on a click next to them:** Context menus, the main menu bar, dropdowns, the breadcrumb picker, the toolbar Git branch popup, the inline colour picker, the HTTP client snippet menu and the terminal profile / AI agent menus stayed open when the click landed in the editor, and closed only on `Esc` or on an item. The editor stops `pointerdown` on its code lines, and these menus listened in the bubble phase. They now listen in the capture phase and recognise clicks inside their own menu by the click target.
+- **No false "File Changed on Disk" dialog:** A file with unsaved changes was reported as changed on disk whenever the window got the focus back or all open files were checked after a Git operation, although the file on disk was untouched. The dialog now appears only when the disk content really differs from what it held when the editor and the disk last agreed.
+- **Code completion:** `Esc` now also withdraws a completion popup that is still on its way (auto-popup delay or a running request). Before, such a popup appeared after it was dismissed, and the next `Tab` or `Enter` accepted an entry the user never saw.
 - **Dark themes:** The Git status colours for modified, untracked, conflicting and ignored files meet WCAG AA contrast (at least 4.5:1) on Nord and all dark tool window surfaces.
 - **Editor:** Resizing no longer fetches a frame the editor already has, mounting the horizontal scrollbar while typing no longer costs an extra `editor_get_frame` call, and a semantic token refresh no longer replaces a frame that a newer document revision (for example a Live Share update) has superseded.
 
