@@ -2,6 +2,20 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
+## [1.3.1] - 2026-12-17
+
+Bug-fix release on top of `v1.3.0`: menus that stayed open after a click next to them, dark theme contrast for Git status colours, and less IPC traffic in the editor.
+
+### Fixes
+
+- **Menus and popups close on a click next to them:** Context menus, the main menu bar, dropdowns, the breadcrumb picker, the toolbar Git branch popup, the inline colour picker, the HTTP client snippet menu and the terminal profile / AI agent menus stayed open when the click landed in the editor, and closed only on `Esc` or on an item. The editor stops `pointerdown` on its code lines, and these menus listened in the bubble phase. They now listen in the capture phase and recognise clicks inside their own menu by the click target.
+- **Dark themes:** The Git status colours for modified, untracked, conflicting and ignored files meet WCAG AA contrast (at least 4.5:1) on Nord and all dark tool window surfaces.
+- **Editor:** Resizing no longer fetches a frame the editor already has, mounting the horizontal scrollbar while typing no longer costs an extra `editor_get_frame` call, and a semantic token refresh no longer replaces a frame that a newer document revision (for example a Live Share update) has superseded.
+
+### Build & CI
+
+- Push and pull request CI runs on Linux and Windows; macOS verify and macOS desktop E2E run in a nightly and on-demand full platform workflow. Superseded runs are cancelled, failed E2E runs upload their Playwright report, and release jobs have timeouts.
+
 ## [1.3.0] - 2026-12-16
 
 Major IDE feature and UI polish release on top of `v1.2.0`: complete Git revision/branch comparisons, sync/stash/hosting workflows and Clone Repository dialog, native Compare with Clipboard, Angular template intelligence, native macOS overlay titlebar, and WebStorm Islands UI refinements.

@@ -20,7 +20,7 @@ const STABLE_ENDPOINT =
 const BETA_ENDPOINT = 'https://github.com/krocon/dev-commander/releases/download/beta/latest.json';
 
 const DEFAULT_BROWSER_STATUS: ReleaseStatusSnapshotDto = {
-  currentVersion: '1.3.0',
+  currentVersion: '1.3.1',
   platformTarget: 'browser-web',
   activeEndpoint: STABLE_ENDPOINT,
   settings: {
