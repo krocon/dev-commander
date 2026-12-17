@@ -88,12 +88,12 @@ test.describe('Dev Commander Core IDE Journeys', () => {
     await page.setViewportSize({ width: 860, height: 700 });
     await assertRightStripeInViewport(860);
 
-    // Bottom panel spans full width from left icon stripe to right icon stripe and toggles via rail icon
+    // Bottom panel spans full width from left icon stripe to right icon stripe (separated by --dc-gap-island = 8px)
     const leftStripeBox = await page.locator('nav[aria-label="Left Tool Windows"]').boundingBox();
     const bottomIslandBox = await page.locator('.bottom-island').boundingBox();
     expect(leftStripeBox).not.toBeNull();
     expect(bottomIslandBox).not.toBeNull();
-    expect(bottomIslandBox!.x).toBeLessThanOrEqual(leftStripeBox!.x + leftStripeBox!.width + 4);
+    expect(bottomIslandBox!.x).toBeLessThanOrEqual(leftStripeBox!.x + leftStripeBox!.width + 12);
 
     const railBottomToggle = page.getByRole('button', { name: 'Collapse or expand bottom panel' });
     await railBottomToggle.click();

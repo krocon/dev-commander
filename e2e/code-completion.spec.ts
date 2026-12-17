@@ -163,9 +163,10 @@ test.describe('Prompt 008: Code-Completion End-to-End, Language Smoke, Settings 
       await expect(page.locator('html')).toHaveAttribute('data-dc-theme', themeId);
       await page.waitForTimeout(160);
 
-      // 1. Audit open Completion Popup
+      // 1. Audit open Completion Popup (move to end of line so Control+Space never lands mid-import-string)
       const firstLine = page.locator('.se-code-line').first();
       await firstLine.click();
+      await page.keyboard.press('End');
       await page.keyboard.press('Control+Space');
       await expect(page.locator('[role="listbox"][aria-label="Code completion suggestions"]')).toBeVisible({
         timeout: 5_000,

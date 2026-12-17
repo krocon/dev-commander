@@ -403,12 +403,12 @@
   --dc-backdrop: rgba(0, 0, 0, 0.52);
   --dc-scrollbar-thumb: rgba(160, 174, 192, 0.32);
   --dc-scrollbar-thumb-hover: rgba(160, 174, 192, 0.56);
-  --dc-vcs-modified: #6897f5;
+  --dc-vcs-modified: #78a5fa;
   --dc-vcs-added: #62b86f;
-  --dc-vcs-untracked: #e06c65;
-  --dc-vcs-conflict: #ff6b68;
+  --dc-vcs-untracked: #ea827b;
+  --dc-vcs-conflict: #ff7976;
   --dc-vcs-deleted: #98a2b3;
-  --dc-vcs-ignored: #a19679;
+  --dc-vcs-ignored: #b0a587;
   --dc-vcs-renamed: #56b6c2;
 }
 

@@ -296,17 +296,24 @@ export function registerSuperEditorEffects(se: SuperEditorHost): void {
     obs.observe(svp);
     onCleanup(() => obs.disconnect());
   });
-  // A changed viewport height (bottom panel collapsed, window resized) needs a frame with the new
-  // row count right away, not only on the next scroll or edit. The first run only records.
+  // A grown viewport height (bottom panel collapsed, window made taller) needs a frame with the
+  // new row count right away, not only on the next scroll or edit. Shrinking (for example when
+  // the horizontal scrollbar mounts mid-typing) already has all visible rows in the current frame,
+  // so re-fetching would add an unnecessary `editor_get_frame` IPC on the typing hot path.
   let lastPrimaryHeight: number | null = null;
+  let lastPrimaryRows: number | null = null;
   effect(() => {
     const height = se.viewportHeightPx();
-    se.render.effectiveVisibleRows();
-    if (lastPrimaryHeight === null) {
+    const rows = se.render.effectiveVisibleRows();
+    if (lastPrimaryHeight === null || lastPrimaryRows === null) {
       lastPrimaryHeight = height;
+      lastPrimaryRows = rows;
       return;
     }
+    const grew = height > lastPrimaryHeight || rows > lastPrimaryRows;
     lastPrimaryHeight = height;
+    lastPrimaryRows = rows;
+    if (!grew) return;
     untracked(() => {
       if (se.activeBufferId()) void se.scrollRange.syncAfterResize('primary');
     });
@@ -314,7 +321,7 @@ export function registerSuperEditorEffects(se: SuperEditorHost): void {
   let lastSecondaryHeight: number | null = null;
   effect(() => {
     const height = se.secondaryViewportHeightPx();
-    if (lastSecondaryHeight === null || height === lastSecondaryHeight) {
+    if (lastSecondaryHeight === null || height <= lastSecondaryHeight) {
       lastSecondaryHeight = height;
       return;
     }

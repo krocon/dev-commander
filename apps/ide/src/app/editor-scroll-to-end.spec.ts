@@ -195,6 +195,19 @@ describe('Editor can scroll to the last line of a file', () => {
     expect(comp.primaryFirstLine()).toBe(1);
   });
 
+  it('does not fetch an extra frame when the viewport shrinks (e.g. horizontal scrollbar appearing while typing)', async () => {
+    const { fixture, comp } = await mountShortEditor();
+    const getFrameSpy = vi.spyOn(comp.backend, 'getViewportFrame');
+    getFrameSpy.mockClear();
+    // Simulate `.se-hscroll` (10px) mounting mid-typing and shrinking the primary viewport.
+    const nextHeight = comp.viewportHeightPx() - 10;
+    comp.viewportHeightPx.set(nextHeight);
+    comp.measuredRows.set(Math.max(12, Math.ceil(nextHeight / comp.lineHeightPx()) + 2));
+    fixture.detectChanges();
+    await settle();
+    expect(getFrameSpy).not.toHaveBeenCalled();
+  });
+
   it('pulls the end of the file down when the editor grows while scrolled to the end', async () => {
     const { fixture, comp } = await mountShortEditor();
     for (let i = 0; i < 60; i += 1) {
