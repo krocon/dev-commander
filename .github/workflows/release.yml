@@ -429,23 +429,34 @@ jobs:
             test -x "$APP_BIN"
             DC_DESKTOP_E2E_TOKEN="release-probe" "$APP_BIN" >"$SMOKE_LOG" 2>&1 &
             APP_PID=$!
-            sleep 4
-            kill -0 "$APP_PID"
+            sleep 2
 
-            WIN_COUNT=""
-            if WIN_COUNT="$(osascript -e "tell application \"System Events\" to count windows of (first process whose unix id is ${APP_PID})" 2>/dev/null)"; then
-              echo "macOS System Events window count for PID ${APP_PID}: ${WIN_COUNT}"
-              test "$WIN_COUNT" -ge 1
-            else
-              echo "macOS System Events Accessibility unavailable on headless runner; checking CoreGraphics window list..."
-              CG_COUNT="$(swift -e "import CoreGraphics; let list = (CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]) ?? []; print(list.filter { ($0[kCGWindowOwnerPID as String] as? Int) == ${APP_PID} }.count)" 2>/dev/null || echo "unavailable")"
-              echo "macOS CoreGraphics window entries for PID ${APP_PID}: ${CG_COUNT}"
-              if [ "$CG_COUNT" != "unavailable" ] && [ "$CG_COUNT" -ge 1 ]; then
-                echo "Verified macOS native window via CoreGraphics."
-              else
-                echo "macOS headless WindowServer/Accessibility did not expose window list; process PID ${APP_PID} stayed alive without crash."
+            FOUND_WIN=0
+            WIN_METHOD=""
+            for _ in $(seq 1 20); do
+              kill -0 "$APP_PID"
+              CG_COUNT="$(swift -e "import CoreGraphics; let list = (CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]) ?? []; let hits = list.filter { (\$0[kCGWindowOwnerPID as String] as? Int) == ${APP_PID} && (\$0[kCGWindowLayer as String] as? Int) == 0 && (((\$0[kCGWindowBounds as String] as? [String: Any])?[\"Width\"] as? Double) ?? 0) >= 400 && (((\$0[kCGWindowBounds as String] as? [String: Any])?[\"Height\"] as? Double) ?? 0) >= 300 }; print(hits.count)" 2>/dev/null || echo "")"
+              if [ -n "$CG_COUNT" ] && [ "$CG_COUNT" -ge 1 ] 2>/dev/null; then
+                echo "Verified macOS native Layer-0 window for PID ${APP_PID} via CoreGraphics (count=${CG_COUNT})."
+                FOUND_WIN=1
+                WIN_METHOD="CoreGraphics"
+                break
               fi
+              WIN_COUNT="$(osascript -e "tell application \"System Events\" to count windows of (first process whose unix id is ${APP_PID})" 2>/dev/null || echo "")"
+              if [ -n "$WIN_COUNT" ] && [ "$WIN_COUNT" -ge 1 ] 2>/dev/null; then
+                echo "Verified macOS native window for PID ${APP_PID} via System Events (count=${WIN_COUNT})."
+                FOUND_WIN=1
+                WIN_METHOD="System Events"
+                break
+              fi
+              sleep 1
+            done
+            if [ "$FOUND_WIN" -ne 1 ]; then
+              echo "::error::macOS release binary (PID ${APP_PID}) did not open a native window within 20s"
+              cat "$SMOKE_LOG" || true
+              exit 1
             fi
+            echo "macOS window check succeeded via ${WIN_METHOD}."
 
             kill -TERM "$APP_PID" || true
             wait "$APP_PID" || true
