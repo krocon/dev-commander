@@ -445,6 +445,7 @@ export class WorkbenchEditorActionsService {
   async onLocalHistoryReverted(ev: LocalHistoryRevertEvent): Promise<void> {
     const normPath = ev.filePath.replace(/\\/g, '/');
     this.wb.runtime.recentSelfSaves.set(normPath, Date.now());
+    this.wb.runtime.knownDiskContent.delete(normPath);
     try {
       if (this.wb.backend.isDesktop) {
         await this.wb.backend.writeTextFile(ev.filePath, ev.content);

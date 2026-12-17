@@ -18,6 +18,12 @@ export class WorkbenchRuntimeState {
   readonly pendingGitBrowserAction = signal<((git: GitBrowserHandle) => void) | null>(null);
   readonly recentSelfSaves = new Map<string, number>();
   readonly dismissedConflictContent = new Map<string, string>();
+  /**
+   * Signature of the disk content of an open file at the last moment its buffer and the disk
+   * agreed. Without it a file with unsaved changes cannot be told apart from one that changed
+   * on disk: both differ from the buffer. Dropped when the IDE writes the file itself.
+   */
+  readonly knownDiskContent = new Map<string, string>();
   externalSyncInFlight = false;
   /** Paths reported while a disk sync was running; `'all'` asks for every open file. */
   queuedExternalSync: Set<string> | 'all' | null = null;

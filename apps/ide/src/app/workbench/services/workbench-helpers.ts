@@ -282,6 +282,18 @@ export function isRestrictedModeError(err: unknown): boolean {
   return /restricted mode/i.test(describeBackendError(err));
 }
 
+/**
+ * Short signature of a text (length plus 32-bit FNV-1a hash), to remember what a file held
+ * without keeping its content.
+ */
+export function contentSignature(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  }
+  return `${text.length}:${(hash >>> 0).toString(16)}`;
+}
+
 export function basenameOf(path: string): string {
   const norm = path.replace(/\\/g, '/').replace(/\/+$/, '');
   const idx = norm.lastIndexOf('/');

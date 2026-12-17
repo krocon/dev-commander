@@ -384,6 +384,7 @@ export class WorkbenchEditorTabsService {
       const normPath = buffer.path.replace(/\\/g, '/');
       this.wb.runtime.recentSelfSaves.set(normPath, Date.now());
       this.wb.runtime.dismissedConflictContent.delete(normPath);
+      this.wb.runtime.knownDiskContent.delete(normPath);
     }
     this.wb.toastService.show(`Saved ${buffer.title}`, {
       detail: buffer.path ?? undefined,

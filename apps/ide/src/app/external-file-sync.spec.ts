@@ -127,6 +127,45 @@ describe('External file sync: changes that arrive while a sync is running', () =
     expect(app.externalFileConflict()?.diskContent).toBe(DISK_V1);
   });
 
+  it('does not ask about unsaved changes when the disk has not changed', async () => {
+    await app.syncOpenFilesWithDisk([FILE]); // the buffer now holds what is on disk
+    await editor.commitTextInput(TYPED);
+
+    // A window focus checks every open file; the unsaved edit alone is no external change.
+    await app.syncOpenFilesWithDisk();
+    expect(app.externalFileConflict()).toBeNull();
+    await app.syncOpenFilesWithDisk([FILE]);
+    expect(app.externalFileConflict()).toBeNull();
+
+    disk = DISK_V2;
+    await app.syncOpenFilesWithDisk();
+    expect(app.externalFileConflict()?.diskContent).toBe(DISK_V2);
+  });
+
+  it('does not ask on window focus about a file that was edited before its first disk check', async () => {
+    await editor.commitTextInput(TYPED);
+
+    await app.syncOpenFilesWithDisk();
+    expect(app.externalFileConflict()).toBeNull();
+
+    disk = DISK_V2;
+    await app.syncOpenFilesWithDisk();
+    expect(app.externalFileConflict()?.diskContent).toBe(DISK_V2);
+  });
+
+  it('forgets the known disk content when the editor saves the file itself', async () => {
+    await app.syncOpenFilesWithDisk([FILE]);
+    await editor.commitTextInput(TYPED);
+    // The editor wrote the file: the disk now differs from what the last check saw, by design.
+    disk = `${DISK_V1}${TYPED}`;
+    app.wb.onEditorBufferSaved({ ...app.activeEditorBuffer()!, path: FILE });
+    app.wb.runtime.recentSelfSaves.clear(); // as if the save were more than a moment ago
+    await editor.commitTextInput(TYPED);
+
+    await app.syncOpenFilesWithDisk();
+    expect(app.externalFileConflict()).toBeNull();
+  });
+
   it('keeps text typed at the moment the buffer is being reloaded', async () => {
     const reload = backend.reloadBuffer!.bind(backend);
     let typing: Promise<void> | undefined;

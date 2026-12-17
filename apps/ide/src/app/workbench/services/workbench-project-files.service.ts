@@ -7,7 +7,7 @@ import {
 import { IgnoreFileKindDto } from '../../core/backend/ide-backend.api';
 import { Injectable } from '@angular/core';
 import { WorkbenchHost } from './workbench-host.token';
-import { PendingCreateIgnoreFile, basenameOf } from './workbench-helpers';
+import { PendingCreateIgnoreFile, basenameOf, contentSignature } from './workbench-helpers';
 
 @Injectable({ providedIn: 'root' })
 export class WorkbenchProjectFilesService {
@@ -250,7 +250,9 @@ export class WorkbenchProjectFilesService {
       const currentText = await editor.getBufferText(buf.id);
       const normalizedDisk = diskContent.replace(/\r\n/g, '\n');
       const normalizedCurrent = currentText.replace(/\r\n/g, '\n');
+      const diskSignature = contentSignature(normalizedDisk);
       if (normalizedDisk === normalizedCurrent) {
+        this.wb.runtime.knownDiskContent.set(normPath, diskSignature);
         continue;
       }
 
@@ -260,6 +262,7 @@ export class WorkbenchProjectFilesService {
           this.queueExternalSync([buf.path]);
           continue;
         }
+        this.wb.runtime.knownDiskContent.set(normPath, diskSignature);
         if (this.wb.activeEditorBuffer()?.id === buf.id) {
           this.wb.activeBufferText.set(diskContent);
         }
@@ -270,6 +273,15 @@ export class WorkbenchProjectFilesService {
           severity: 'info',
         });
       } else {
+        // An unsaved edit makes the buffer differ from the disk as well. It is an external
+        // change only if the disk no longer holds what it held when both last agreed. A file
+        // not compared yet counts as changed when a watcher named it, and as unchanged in a
+        // check of all open files (window focus, after a Git operation).
+        const known = this.wb.runtime.knownDiskContent.get(normPath);
+        if (known === diskSignature || (known === undefined && requested === 'all')) {
+          this.wb.runtime.knownDiskContent.set(normPath, diskSignature);
+          continue;
+        }
         if (this.wb.runtime.dismissedConflictContent.get(normPath) === normalizedDisk) {
           continue;
         }
@@ -303,6 +315,10 @@ export class WorkbenchProjectFilesService {
         this.wb.activeBufferText.set(conflict.diskContent);
       }
       this.wb.runtime.dismissedConflictContent.delete(normPath);
+      this.wb.runtime.knownDiskContent.set(
+        normPath,
+        contentSignature(conflict.diskContent.replace(/\r\n/g, '\n')),
+      );
       this.wb.lastRunMessage.set(`Loaded disk version of ${conflict.title}`);
       this.wb.toastService.show(`Loaded disk version of ${conflict.title}`, {
         detail: conflict.path,
@@ -311,6 +327,7 @@ export class WorkbenchProjectFilesService {
     } else if (choice === 'overwrite') {
       this.wb.runtime.recentSelfSaves.set(normPath, Date.now());
       this.wb.runtime.dismissedConflictContent.delete(normPath);
+      this.wb.runtime.knownDiskContent.delete(normPath);
       if (editor) {
         const memoryText = await editor.getBufferText(conflict.bufferId);
         await this.wb.externalFileSource?.writeDiskContent?.(normPath, memoryText);
