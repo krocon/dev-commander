@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CODE_LENS_ROW_PX,
   CreateBufferOptions,
+  DefaultEditorIntelligenceProvider,
   EDITOR_BACKEND_API,
+  EDITOR_INTELLIGENCE_PROVIDER,
+  EditorIntelligenceProvider,
   InMemoryEditorBackend,
   SuperEditorComponent,
   VIEWPORT_VERTICAL_PADDING_PX,
@@ -204,6 +207,88 @@ describe('Editor can scroll to the last line of a file', () => {
     comp.viewportHeightPx.set(nextHeight);
     comp.measuredRows.set(Math.max(12, Math.ceil(nextHeight / comp.lineHeightPx()) + 2));
     fixture.detectChanges();
+    await settle();
+    expect(getFrameSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not fetch an extra frame when the viewport grows while the whole short file is already loaded', async () => {
+    vi.useFakeTimers();
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [{ provide: EDITOR_BACKEND_API, useValue: new InMemoryEditorBackend() }],
+    });
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    const comp = fixture.componentInstance;
+    fixture.componentRef.setInput('initialBuffers', [
+      {
+        title: 'short.ts',
+        path: '/ws/short.ts',
+        language: 'typeScript',
+        text: 'export const answer = 42;\n',
+      },
+    ]);
+    fixture.detectChanges();
+    await comp.ready;
+    await settle();
+    await resizePrimary(fixture, comp, 20.5);
+    await comp.buffersSvc.refreshPrimaryFrame();
+    fixture.detectChanges();
+    await settle();
+
+    const getFrameSpy = vi.spyOn(comp.backend, 'getViewportFrame');
+    getFrameSpy.mockClear();
+    await resizePrimary(fixture, comp, 40.5);
+    expect(getFrameSpy).not.toHaveBeenCalled();
+  });
+
+  it('skips a stale semantic-tokens frame refresh after a newer remote frame push arrives', async () => {
+    vi.useFakeTimers();
+    let resolveSemantic!: (updated: boolean) => void;
+    const baseProvider = new DefaultEditorIntelligenceProvider();
+    const semanticProvider: EditorIntelligenceProvider = Object.assign(
+      Object.create(Object.getPrototypeOf(baseProvider) as object),
+      baseProvider,
+      {
+        refreshSemanticTokens: () =>
+          new Promise<boolean>((resolve) => {
+            resolveSemantic = resolve;
+          }),
+      },
+    );
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [
+        { provide: EDITOR_BACKEND_API, useValue: new InMemoryEditorBackend() },
+        { provide: EDITOR_INTELLIGENCE_PROVIDER, useValue: semanticProvider },
+      ],
+    });
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    const comp = fixture.componentInstance;
+    fixture.componentRef.setInput('initialBuffers', [
+      {
+        title: 'shared.ts',
+        path: '/ws/shared.ts',
+        language: 'typeScript',
+        text: 'export const answer = 42;\n',
+      },
+    ]);
+    fixture.detectChanges();
+    await comp.ready;
+    await settle();
+    fixture.detectChanges();
+
+    const activeId = comp.activeBufferId()!;
+    const currentFrame = comp.primaryFrame()!;
+    const getFrameSpy = vi.spyOn(comp.backend, 'getViewportFrame');
+    getFrameSpy.mockClear();
+
+    // Simulate a live remote frame push advancing the document revision before semantic tokens return.
+    comp.viewportSyncSvc.handleDerivedEvent({
+      kind: 'frameUpdated',
+      bufferId: activeId,
+      frame: { ...currentFrame, documentRevision: (currentFrame.documentRevision ?? 1) + 1 },
+    });
+    resolveSemantic(true);
     await settle();
     expect(getFrameSpy).not.toHaveBeenCalled();
   });

@@ -29,18 +29,31 @@ import { removeDirBestEffort } from './fixture-workspace';
 const INSTALL_IPC_TRACKER = `
 if (!window.__dcCollabIpcLog) {
   window.__dcCollabIpcLog = [];
+  window.__dcCollabIpcTraces = [];
   const origFetch = window.fetch.bind(window);
   window.fetch = async function(input, init) {
     const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
     // Tauri IPC endpoint: ipc://localhost/<cmd> on macOS/Linux, http://ipc.localhost/<cmd> on Windows.
     const m = /^(?:ipc:\\/\\/localhost|https?:\\/\\/ipc\\.localhost)\\/([^?]+)/.exec(url);
     if (m) {
-      window.__dcCollabIpcLog.push(decodeURIComponent(m[1]));
+      const cmd = decodeURIComponent(m[1]);
+      window.__dcCollabIpcLog.push(cmd);
+      if (cmd === 'editor_get_frame' || cmd === 'editor_get_text' || cmd === 'collab_send_ops') {
+        const vp = document.getElementById('se-primary-viewport');
+        const rect = vp ? vp.getBoundingClientRect() : null;
+        window.__dcCollabIpcTraces.push({
+          cmd,
+          viewport: window.innerWidth + 'x' + window.innerHeight,
+          editorRect: rect ? Math.round(rect.width) + 'x' + Math.round(rect.height) : null,
+          stack: (new Error().stack || '').split('\\n').slice(1, 12).join(' | '),
+        });
+      }
     }
     return origFetch(input, init);
   };
 }
 window.__dcCollabIpcLog = [];
+window.__dcCollabIpcTraces = [];
 return true;
 `;
 
@@ -290,6 +303,16 @@ test.describe('Prompt 028: Dual-Instance Real Tauri Desktop Live Share E2E', () 
     const guestIpcCmds = await guestApp.evalAsync<string[]>(
       `return window.__dcCollabIpcLog || [];`,
     );
+    if (
+      guestIpcCmds.includes('editor_get_frame') ||
+      guestIpcCmds.includes('editor_get_text') ||
+      guestIpcCmds.includes('collab_send_ops')
+    ) {
+      const guestTraces = await guestApp.evalAsync<unknown[]>(
+        `return window.__dcCollabIpcTraces || [];`,
+      );
+      console.error('COLLAB_GUEST_IPC_TRACES=' + JSON.stringify(guestTraces));
+    }
     expect(hostIpcDuringTyping).not.toContain('collab_send_ops');
     expect(guestIpcCmds).not.toContain('collab_send_ops');
     expect(hostIpcDuringTyping).not.toContain('editor_get_text');

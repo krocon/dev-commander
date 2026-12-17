@@ -44,6 +44,9 @@ export class EditorScrollRangeService {
     try {
       do {
         state.again = false;
+        if (!this.needsFrameAfterResize(pane)) {
+          continue;
+        }
         await this.refreshPane(pane);
         const max = this.maxFirstLine(pane);
         const first =
@@ -57,6 +60,26 @@ export class EditorScrollRangeService {
     } finally {
       state.running = false;
     }
+  }
+
+  /**
+   * Skips a redundant `editor_get_frame` IPC after a viewport resize when the current frame
+   * already starts at the pane's scroll offset, stays within the scroll limit, and either holds
+   * enough rows for the new height or already reaches the end of the document.
+   */
+  private needsFrameAfterResize(pane: EditorViewId): boolean {
+    const frame = pane === 'secondary' ? this.se.secondaryFrame() : this.se.primaryFrame();
+    if (!frame) return true;
+    const first = pane === 'secondary' ? this.se.secondaryFirstLine() : this.se.primaryFirstLine();
+    if (first > this.maxFirstLine(pane)) return true;
+    if (frame.firstLine !== first) return true;
+    const neededRows =
+      pane === 'secondary'
+        ? Math.max(this.se.render.effectiveVisibleRows(), this.secondaryFitRows() + 2)
+        : this.se.render.effectiveVisibleRows();
+    if (frame.lines.length >= neededRows) return false;
+    const lastLoadedLine = frame.lines[frame.lines.length - 1]?.lineNumber ?? 0;
+    return lastLoadedLine < frame.totalLines;
   }
 
   private refreshPane(pane: EditorViewId): Promise<void> {

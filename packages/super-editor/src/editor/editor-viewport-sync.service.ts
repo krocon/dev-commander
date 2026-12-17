@@ -422,6 +422,7 @@ export class EditorViewportSyncService {
         !this.se.render.largeFileProfile().disableSemanticTokens
       ) {
         const semSeq = ++this.se.semanticRefreshSeq;
+        const startVer = this.se.bufferVersions.get(id) ?? 0;
         void this.se.intelligence
           .refreshSemanticTokens(activePath)
           .then((updated) => {
@@ -429,7 +430,8 @@ export class EditorViewportSyncService {
               updated &&
               !this.se.destroyed &&
               semSeq === this.se.semanticRefreshSeq &&
-              this.se.activeBufferId() === id
+              this.se.activeBufferId() === id &&
+              (this.se.bufferVersions.get(id) ?? 0) === startVer
             ) {
               void this.se.buffersSvc.refreshPrimaryFrame();
             }
