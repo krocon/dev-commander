@@ -736,8 +736,17 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
 
       // ===== 6. Git > Rollback... resets the file again =======================================
       await pickGitEntry(app, mathPath, 'Rollback...');
+      // The dialog is a deferred block: Angular creates it one tick before it applies its
+      // bindings. Until then the button exists and looks enabled, but the dialog has no files
+      // yet and a click does nothing. Wait for the file row, as a user would see it.
       await app.waitFor(
-        `const btn = document.querySelector('dc-git-rollback-dialog [data-testid="git-rollback-confirm"]'); if (!btn || btn.disabled) return false; btn.click(); return true;`,
+        `
+          const dlg = document.querySelector('dc-git-rollback-dialog');
+          const btn = dlg?.querySelector('[data-testid="git-rollback-confirm"]');
+          if (!btn || btn.disabled || !(dlg.textContent || '').includes('src/math.ts')) return false;
+          btn.click();
+          return true;
+        `,
         {},
         15_000,
       );
