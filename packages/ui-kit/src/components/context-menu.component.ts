@@ -11,6 +11,7 @@ import {
 } from '@angular/core';
 import { DcIconComponent } from '../icons/icon.component';
 import { DcIconName, isValidIconName } from '../icons/icon-registry';
+import { isPointerEventInside, onGlobalPointerDown } from '../runtime/global-pointer-down';
 
 export interface ContextMenuItem {
   readonly id: string;
@@ -195,9 +196,6 @@ export class ContextMenuService {
 @Component({
   selector: 'dc-context-menu',
   imports: [DcIconComponent],
-  host: {
-    '(window:pointerdown)': 'onWindowPointerDown()',
-  },
   template: `
     <div #popoverHost popover="manual" class="dc-context-menu-popover">
       @if (menu().open) {
@@ -425,6 +423,7 @@ export class ContextMenuComponent {
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', captureKeydown, true);
     }
+    onGlobalPointerDown((event) => this.onGlobalPointerDown(event));
 
     effect(() => {
       const current = this.menu();
@@ -557,11 +556,12 @@ export class ContextMenuComponent {
     item.action?.();
   }
 
-  onWindowPointerDown(): void {
-    if (this.menu().open) {
-      this.clearHoverTimers();
-      this.service.close();
+  onGlobalPointerDown(event: Event): void {
+    if (!this.menu().open || isPointerEventInside(event, null, '.dc-context-menu')) {
+      return;
     }
+    this.clearHoverTimers();
+    this.service.close();
   }
 
   onWindowKeydown(event: KeyboardEvent): void {

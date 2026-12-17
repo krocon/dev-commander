@@ -8,7 +8,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { DcIconComponent } from '@dev-commander/ui-kit';
+import { DcIconComponent, onGlobalPointerDown } from '@dev-commander/ui-kit';
 import { clampOverlayPosition } from './editor-wrap-layout';
 
 export interface ActiveColorPickerRequest {
@@ -71,7 +71,6 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   imports: [DcIconComponent],
   host: {
     '(document:keydown.escape)': 'onGlobalEscape($event)',
-    '(document:pointerdown)': 'onDocumentPointerDown($event)',
   },
   template: `
     <div
@@ -300,6 +299,7 @@ export class EditorColorPickerComponent {
   });
 
   constructor() {
+    onGlobalPointerDown((event) => this.onDocumentPointerDown(event));
     effect(() => {
       // Reset custom selection whenever a different swatch is opened.
       const req = this.request();

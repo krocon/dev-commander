@@ -66,7 +66,9 @@ test.describe('Dev Commander Core IDE Journeys', () => {
 
       // Verify right stripe icons remain clickable inside the viewport
       await expect(page.getByRole('button', { name: 'AI Assistant' })).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Themes and Appearance Settings' })).toBeVisible();
+      await expect(
+        page.getByRole('button', { name: 'Themes and Appearance Settings' }),
+      ).toBeVisible();
     };
 
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -162,10 +164,17 @@ test.describe('Dev Commander Core IDE Journeys', () => {
           .filter((el) => {
             const style = getComputedStyle(el);
             const rect = el.getBoundingClientRect();
-            return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+            return (
+              style.display !== 'none' &&
+              style.visibility !== 'hidden' &&
+              rect.width > 0 &&
+              rect.height > 0
+            );
           })
           .map((el) => ({
-            text: (el.textContent || el.getAttribute('aria-label') || el.tagName).trim().slice(0, 32),
+            text: (el.textContent || el.getAttribute('aria-label') || el.tagName)
+              .trim()
+              .slice(0, 32),
             rect: el.getBoundingClientRect(),
           }));
 
@@ -200,7 +209,9 @@ test.describe('Dev Commander Core IDE Journeys', () => {
 
     // 5. Git tab opens cleanly and preserves filter query across interaction
     await page.getByRole('tab', { name: /^Git$/i }).click();
-    const gitFilter = page.locator('dc-git-browser input[type="search"], dc-git-browser input[placeholder*="Filter" i]').first();
+    const gitFilter = page
+      .locator('dc-git-browser input[type="search"], dc-git-browser input[placeholder*="Filter" i]')
+      .first();
     if (await gitFilter.isVisible()) {
       await gitFilter.fill('feat');
       await expect(gitFilter).toHaveValue('feat');
@@ -420,5 +431,44 @@ test.describe('Dev Commander Core IDE Journeys', () => {
         await expect(shellConsole.locator('.xterm')).toHaveCount(1);
       }
     }
+  });
+
+  test('menus close on a click next to them, also when the click lands in the editor', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    const codeLine = page.locator('.se-code-line').nth(3);
+    await expect(codeLine).toBeVisible();
+    const treeRows = page.locator('dc-project-explorer .dc-tree-row');
+    await expect(treeRows.nth(3)).toBeVisible();
+    const contextMenu = page.locator('.dc-context-menu');
+
+    // Project tree context menu: a click into the editor closes it. The editor stops the
+    // propagation of `pointerdown` on code lines, so the menu must not depend on bubbling.
+    await treeRows.nth(3).click({ button: 'right' });
+    await expect(contextMenu.first()).toBeVisible();
+    await codeLine.click();
+    await expect(contextMenu).toHaveCount(0);
+
+    // ... and so does a click on a tree row (the same folder row, so the rows above it stay).
+    await treeRows.nth(3).click({ button: 'right' });
+    await expect(contextMenu.first()).toBeVisible();
+    await treeRows.nth(3).click();
+    await expect(contextMenu).toHaveCount(0);
+
+    // A click on a submenu parent inside the menu keeps it open.
+    await treeRows.nth(3).click({ button: 'right' });
+    await contextMenu.first().locator('.dc-menu-item[aria-haspopup="menu"]').first().click();
+    await expect(contextMenu).toHaveCount(2);
+    await codeLine.click();
+    await expect(contextMenu).toHaveCount(0);
+
+    // Main menu bar dropdown.
+    const menuBarDropdown = page.locator('.dc-menubar-dropdown');
+    await page.locator('.dc-menubar-trigger').first().click();
+    await expect(menuBarDropdown).toBeVisible();
+    await codeLine.click();
+    await expect(menuBarDropdown).toHaveCount(0);
   });
 });

@@ -15,6 +15,7 @@ import {
   DcIconName,
   KeyboardDispatcherService,
   TooltipDirective,
+  onGlobalPointerDown,
 } from '@dev-commander/ui-kit';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 
@@ -65,7 +66,6 @@ function shortBranchName(ref: BranchRef): string {
   templateUrl: './workbench-branch-popup.component.html',
   styleUrl: './workbench-branch-popup.component.css',
   host: {
-    '(document:pointerdown)': 'onDocumentPointerDown($event)',
     '(window:resize)': 'onWindowResize()',
   },
 })
@@ -212,6 +212,7 @@ export class WorkbenchBranchPopupComponent {
   });
 
   constructor() {
+    onGlobalPointerDown((event) => this.onDocumentPointerDown(event));
     effect(() => {
       const trigger = this.triggerEl();
       if (trigger) {

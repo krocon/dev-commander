@@ -13,6 +13,7 @@ import {
 import { DcIconComponent } from '../icons/icon.component';
 import { DcFileIconComponent } from '../icons/file-icon.component';
 import { I18nService } from '../i18n/i18n.service';
+import { onGlobalPointerDown } from '../runtime/global-pointer-down';
 import type {
   BreadcrumbEntriesLoader,
   BreadcrumbPickerEntry,
@@ -68,7 +69,6 @@ function detectAnchoredPopoverSupport(): boolean {
   selector: 'dc-breadcrumb-picker-popup',
   imports: [DcIconComponent, DcFileIconComponent],
   host: {
-    '(document:pointerdown)': 'onDocumentPointerDown($event)',
     '(document:keydown)': 'onDocumentKeydown($event)',
     '(window:resize)': 'onWindowResize()',
   },
@@ -397,6 +397,7 @@ export class BreadcrumbPickerPopupComponent {
   private loadSeq = 0;
 
   constructor() {
+    onGlobalPointerDown((event) => this.onDocumentPointerDown(event));
     let lastSegmentsKey: string | null = null;
     effect(() => {
       const nextKey = this.segments()

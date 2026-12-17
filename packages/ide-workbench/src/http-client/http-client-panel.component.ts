@@ -9,7 +9,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { DataGridComponent, DcIconComponent } from '@dev-commander/ui-kit';
+import { DataGridComponent, DcIconComponent, onGlobalPointerDown } from '@dev-commander/ui-kit';
 import {
   ColumnDef,
   SelectionModel,
@@ -106,7 +106,6 @@ const QUICK_ASSERTIONS: readonly string[] = [
   host: {
     class: 'dc-http-client-panel-host',
     '(document:keydown.escape)': 'onGlobalEscape($event)',
-    '(document:pointerdown)': 'onDocumentPointerDown($event)',
   },
   template: `
     <section class="dc-http-panel" aria-label="HTTP, REST and GraphQL Client">
@@ -1712,6 +1711,7 @@ export class HttpClientPanelComponent {
   readonly historyTableOptions: Partial<TableOptions> = this.createHistorySelectionOptions();
 
   constructor() {
+    onGlobalPointerDown((event) => this.onDocumentPointerDown(event));
     effect(() => {
       const root = this.workspaceRoot().trim();
       if (this.autoInitialize()) {

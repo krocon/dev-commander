@@ -11,6 +11,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { DcIconComponent } from '../icons/icon.component';
+import { isPointerEventInside, onGlobalPointerDown } from '../runtime/global-pointer-down';
 
 export interface DropdownOption {
   readonly value: string;
@@ -24,9 +25,6 @@ const activeDropdowns = new Set<DropdownComponent>();
 @Component({
   selector: 'dc-dropdown',
   imports: [DcIconComponent],
-  host: {
-    '(document:pointerdown)': 'onDocumentClick()',
-  },
   template: `
     <div class="dc-dropdown" (pointerdown)="$event.stopPropagation()">
       <button
@@ -224,6 +222,7 @@ export class DropdownComponent {
   readonly alignRight = signal<boolean>(false);
   readonly listboxId = `dc-listbox-${++dropdownSeq}`;
 
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly triggerRef = viewChild<ElementRef<HTMLButtonElement>>('triggerBtn');
   private readonly searchRef = viewChild<ElementRef<HTMLInputElement>>('searchInput');
   private readonly listRef = viewChild<ElementRef<HTMLElement>>('listEl');
@@ -255,6 +254,7 @@ export class DropdownComponent {
   });
 
   constructor() {
+    onGlobalPointerDown((event) => this.onGlobalPointerDown(event));
     const destroyRef = inject(DestroyRef);
     destroyRef.onDestroy(() => {
       activeDropdowns.delete(this);
@@ -303,8 +303,8 @@ export class DropdownComponent {
     this.highlightedIndex.set(0);
   }
 
-  onDocumentClick(): void {
-    if (this.open()) {
+  onGlobalPointerDown(event: Event): void {
+    if (this.open() && !isPointerEventInside(event, this.hostRef.nativeElement)) {
       this.open.set(false);
     }
   }

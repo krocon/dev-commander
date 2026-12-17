@@ -12,7 +12,7 @@ import {
   viewChild,
   viewChildren,
 } from '@angular/core';
-import { DcIconComponent } from '@dev-commander/ui-kit';
+import { DcIconComponent, onGlobalPointerDownOutside } from '@dev-commander/ui-kit';
 import {
   TerminalAiCommandGenerator,
   TerminalErrorFixExplainer,
@@ -114,7 +114,6 @@ let nextTabSeq = 1;
     TerminalPaneViewportComponent,
   ],
   host: {
-    '(document:pointerdown)': 'onDocumentPointerDown()',
     '(keydown)': 'onHostKeydown($event)',
   },
   template: `
@@ -982,6 +981,7 @@ export class ShellConsoleComponent implements OnInit {
   });
 
   constructor() {
+    onGlobalPointerDownOutside('.shell-menu-anchor', () => this.onDocumentPointerDown());
     effect(() => {
       const nextCwd = this.initialCwd().trim();
       if (this.lastKnownInitialCwd === null) {

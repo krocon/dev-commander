@@ -9,6 +9,7 @@ import { KeyboardDispatcherService } from '../actions/keyboard-dispatcher.servic
 import { DcIconComponent } from '../icons/icon.component';
 import { DcIconName, isValidIconName } from '../icons/icon-registry';
 import { I18nService } from '../i18n/i18n.service';
+import { isPointerEventInside, onGlobalPointerDown } from '../runtime/global-pointer-down';
 
 function resolveActionIcon(action: ActionDefinition): DcIconName | null {
   if (action.icon && isValidIconName(action.icon)) {
@@ -47,7 +48,6 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
   selector: 'dc-menu-bar',
   imports: [DcIconComponent],
   host: {
-    '(document:pointerdown)': 'closeMenu()',
     '(window:keydown.escape)': 'onEscape()',
   },
   template: `
@@ -259,6 +259,14 @@ export class MenuBarComponent {
   readonly alignRight = signal<boolean>(false);
 
   private readonly menubarRef = viewChild<ElementRef<HTMLElement>>('menubarEl');
+
+  constructor() {
+    onGlobalPointerDown((event) => {
+      if (!isPointerEventInside(event, this.menubarRef()?.nativeElement)) {
+        this.closeMenu();
+      }
+    });
+  }
 
   iconFor(action: ActionDefinition): DcIconName | null {
     return resolveActionIcon(action);
