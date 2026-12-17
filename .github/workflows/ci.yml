@@ -246,6 +246,9 @@ jobs:
   e2e-desktop-macos:
     name: Real Tauri Desktop E2E (macos-latest, nightly)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Serialize behind `verify` so two `macos-latest` jobs do not contend for the macOS runner
+    # slot and hit the 15-minute queue timeout on scheduled / workflow_dispatch runs.
+    needs: verify
     runs-on: macos-latest
     timeout-minutes: 75
     steps:
