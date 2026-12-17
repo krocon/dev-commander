@@ -1,0 +1,50 @@
+name: Nightly Full Platform
+
+# Full platform matrix including macOS: every night, and on demand from the Actions tab
+# ("Run workflow"), where `platforms` and `tests` narrow the run to what should be re-checked.
+on:
+  schedule:
+    # 03:17 UTC. GitHub delays or drops scheduled runs queued at the top of the hour, so this
+    # stays off minute 0.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to run on
+        type: choice
+        default: all
+        options:
+          - all
+          - macos
+          - linux-windows
+      tests:
+        description: Test groups to run (e2e = web, desktop and remote workspace integration tests)
+        type: choice
+        default: all
+        options:
+          - all
+          - verify
+          - e2e
+
+# All full platform runs share one group and are never cancelled: a second run waits for the
+# first instead of competing with it for the scarce macOS runners. A push to `main` cannot
+# cancel a run here, because `ci.yml` uses its own groups. GitHub keeps at most one waiting run
+# per group; starting a third replaces the waiting one, not the running one.
+concurrency:
+  group: full-platform
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: Full
+    uses: ./.github/workflows/ci-suite.yml
+    # `inputs.*` is empty on `schedule`, so every expression falls through to the full run.
+    with:
+      verify_os: ${{ inputs.tests == 'e2e' && '[]' || inputs.platforms == 'macos' && '["macos-latest"]' || inputs.platforms == 'linux-windows' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]' }}
+      desktop_e2e_os: ${{ (inputs.tests == 'verify' || inputs.platforms == 'macos') && '[]' || '["ubuntu-latest","windows-latest"]' }}
+      macos_desktop_e2e: ${{ inputs.tests != 'verify' && inputs.platforms != 'linux-windows' }}
+      web_e2e: ${{ inputs.tests != 'verify' && inputs.platforms != 'macos' }}
+      remote_integration: ${{ inputs.tests != 'verify' && inputs.platforms != 'macos' }}

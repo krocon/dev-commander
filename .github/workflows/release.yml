@@ -18,6 +18,8 @@ jobs:
   preflight:
     name: Preflight & Security Audit Gates
     runs-on: ubuntu-latest
+    # Measured: 2-13 min.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux Tauri system dependencies for export_ipc_types
@@ -33,6 +35,11 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A cache written by a tag run is scoped to that tag and cannot be restored by the
+          # next release tag, but it does count against the 10 GB repository budget and evicts
+          # the CI caches. Only runs on `main` (manual dry runs) write a cache.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
@@ -111,6 +118,9 @@ jobs:
     name: Build Installer (${{ matrix.target }})
     needs: preflight
     runs-on: ${{ matrix.os }}
+    # Measured: 18-60 min on Linux / Windows, 25-95 min for the universal macOS bundle (two
+    # targets plus notarization). Without a limit a hung job runs into GitHub's 6 h default.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -160,6 +170,11 @@ jobs:
           targets: ${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A cache written by a tag run is scoped to that tag and cannot be restored by the
+          # next release tag, but it does count against the 10 GB repository budget and evicts
+          # the CI caches. Only runs on `main` (manual dry runs) write a cache.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:all
@@ -581,6 +596,8 @@ jobs:
     needs: bundle
     if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
     runs-on: ubuntu-latest
+    # Measured: about 1 min.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 

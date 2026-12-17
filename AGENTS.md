@@ -79,6 +79,11 @@ Read and follow these specialized rule files in `.agents/rules/` whenever workin
   3. Frontend checks pass: `pnpm format:check`, `pnpm lint`, `pnpm test`, `pnpm build`.
   4. Full gate passes: `pnpm check`.
   5. Documentation updated (`docs/architecture.md`, prompt status in `.prompts/README.md`).
+- **GitHub Actions (`.github/workflows/`):**
+  - `ci.yml` (**CI**) runs on every push and pull request to `main`: Linux + Windows only (verify gate, web E2E, desktop E2E, remote workspace integration). A newer commit on the same branch or pull request cancels the run it supersedes.
+  - `nightly.yml` (**Nightly Full Platform**) runs every night and on demand ("Run workflow", inputs `platforms` and `tests`): the same jobs plus macOS verify and macOS desktop E2E. macOS is not part of the push gate because hosted macOS arm64 runners are scarce and GitHub drops a job that no runner picked up within about 15 minutes. If a macOS job is cancelled for that reason, use "Re-run failed jobs".
+  - `ci-suite.yml` holds the job definitions for both; change jobs there, not in the two callers.
+  - Failed E2E runs upload `playwright-report/` and `test-results/` as workflow artifacts.
 - **Never touch `.vorlagen/`** (read-only UI reference templates).
 - **Never write into real user home/project data during tests**; always use temporary directories (`tempfile::TempDir` in Rust, isolated fakes in Vitest).
 

@@ -7,7 +7,11 @@ export default defineConfig({
   testDir: './e2e',
   timeout: 30_000,
   fullyParallel: true,
-  reporter: [['list']],
+  // CI additionally writes an HTML report (uploaded as a workflow artifact together with
+  // `test-results/`) and annotates failed tests on the run summary.
+  reporter: isCi
+    ? [['list'], ['github'], ['html', { open: 'never', outputFolder: 'playwright-report' }]]
+    : [['list']],
   // A broken launch fails every desktop test the same way; stop early instead of spending
   // 30-60 s per test on a hosted runner.
   maxFailures: isCi ? 15 : 0,
@@ -18,7 +22,10 @@ export default defineConfig({
       testIgnore: ['**/desktop/**', '**/fixtures/**'],
       use: {
         baseURL: 'http://localhost:1460',
-        trace: 'on-first-retry',
+        // The web project has no retries, so `on-first-retry` never recorded anything. On CI a
+        // failed test keeps its trace and a screenshot of the page it failed on.
+        trace: isCi ? 'retain-on-failure' : 'on-first-retry',
+        screenshot: isCi ? 'only-on-failure' : 'off',
       },
     },
     {
