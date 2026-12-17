@@ -23,21 +23,16 @@ test.describe('Prompt 019: WASM Language Packs & LSP Registry Auto-Install Offer
     const fixture: TempFixtureWorkspace = createTempFixtureWorkspace('dc-e2e-lang019-');
     let app: DesktopAppSession | null = null;
 
+    // Keep all highlighted Go constructs within the first 12 lines so even compact
+    // CI viewports (e.g. macOS headless 1024x677 with bottom dock + LSP banner) render every token.
     const goSource = [
       'package main',
-      '',
       'import "fmt"',
-      '',
       '// Greeter formats a welcome message for Dev Commander.',
-      'type Greeter struct {',
-      '\tPrefix string',
-      '\tCount  int',
-      '}',
-      '',
+      'type Greeter struct { Prefix string; Count int }',
       'func NewGreeter(prefix string) *Greeter {',
       '\treturn &Greeter{Prefix: prefix, Count: 42}',
       '}',
-      '',
       'func main() {',
       '\tg := NewGreeter("hello dev commander")',
       '\tfmt.Println(g.Prefix, g.Count)',
@@ -128,9 +123,12 @@ test.describe('Prompt 019: WASM Language Packs & LSP Registry Auto-Install Offer
       await app.waitFor(
         `
           const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
-          const cmdRow = rows.find((el) => (el.textContent || '').trim() === 'cmd' || (el.textContent || '').includes('cmd'));
+          const cmdRow = rows.find((el) => (el.querySelector('.dc-tree-name')?.textContent || el.textContent || '').trim() === 'cmd');
           if (!cmdRow) return false;
-          if (!(document.querySelector('dc-project-explorer')?.textContent || '').includes('main.go')) {
+          if (
+            cmdRow.getAttribute('aria-expanded') !== 'true' &&
+            !(document.querySelector('dc-project-explorer')?.textContent || '').includes('main.go')
+          ) {
             cmdRow.click();
           }
           return (document.querySelector('dc-project-explorer')?.textContent || '').includes('main.go');
@@ -155,8 +153,11 @@ test.describe('Prompt 019: WASM Language Packs & LSP Registry Auto-Install Offer
           const editor = document.querySelector('dc-super-editor');
           if (!editor) return false;
           const text = editor.textContent || '';
-          if (!text.includes('package main') || !text.includes('NewGreeter')) return false;
-          return editor.querySelectorAll('.se-code-line .syn-keyword').length > 0;
+          if (!text.includes('package main') || !text.includes('NewGreeter') || !text.includes('hello dev commander')) return false;
+          return (
+            editor.querySelectorAll('.se-code-line .syn-keyword').length > 0 &&
+            editor.querySelectorAll('.se-code-line .syn-string').length > 0
+          );
         `,
         {},
         20_000,
@@ -188,7 +189,9 @@ test.describe('Prompt 019: WASM Language Packs & LSP Registry Auto-Install Offer
       );
 
       expect(goDomHighlight.plainOnly).toBe(false);
-      expect(goDomHighlight.keywords).toEqual(expect.arrayContaining(['package', 'func', 'return']));
+      expect(goDomHighlight.keywords).toEqual(
+        expect.arrayContaining(['package', 'func', 'return']),
+      );
       expect(goDomHighlight.strings.some((s) => s.includes('hello dev commander'))).toBe(true);
       expect(goDomHighlight.comments.some((c) => c.includes('Greeter formats'))).toBe(true);
       expect(goDomHighlight.typesOrFns.length).toBeGreaterThan(0);
@@ -386,9 +389,12 @@ test.describe('Prompt 019: WASM Language Packs & LSP Registry Auto-Install Offer
       await app.waitFor(
         `
           const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
-          const libRow = rows.find((el) => (el.textContent || '').trim() === 'lib' || (el.textContent || '').includes('lib'));
+          const libRow = rows.find((el) => (el.querySelector('.dc-tree-name')?.textContent || el.textContent || '').trim() === 'lib');
           if (!libRow) return false;
-          if (!(document.querySelector('dc-project-explorer')?.textContent || '').includes('sample.ex')) {
+          if (
+            libRow.getAttribute('aria-expanded') !== 'true' &&
+            !(document.querySelector('dc-project-explorer')?.textContent || '').includes('sample.ex')
+          ) {
             libRow.click();
           }
           return (document.querySelector('dc-project-explorer')?.textContent || '').includes('sample.ex');

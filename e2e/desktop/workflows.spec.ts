@@ -55,9 +55,12 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
       await app.waitFor(
         `
           const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
-          const srcRow = rows.find((el) => (el.textContent || '').trim() === 'src' || (el.textContent || '').includes('src'));
+          const srcRow = rows.find((el) => (el.querySelector('.dc-tree-name')?.textContent || el.textContent || '').trim() === 'src');
           if (!srcRow) return false;
-          if (!document.querySelector('dc-project-explorer')?.textContent?.includes('math.ts')) {
+          if (
+            srcRow.getAttribute('aria-expanded') !== 'true' &&
+            !document.querySelector('dc-project-explorer')?.textContent?.includes('math.ts')
+          ) {
             srcRow.click();
           }
           return (document.querySelector('dc-project-explorer')?.textContent || '').includes('math.ts');
@@ -156,9 +159,12 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
       await app.waitFor(
         `
           const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
-          const srcRow = rows.find((el) => (el.textContent || '').trim() === 'src' || (el.textContent || '').includes('src'));
+          const srcRow = rows.find((el) => (el.querySelector('.dc-tree-name')?.textContent || el.textContent || '').trim() === 'src');
           if (!srcRow) return false;
-          if (!document.querySelector('dc-project-explorer')?.textContent?.includes('app.ts')) {
+          if (
+            srcRow.getAttribute('aria-expanded') !== 'true' &&
+            !document.querySelector('dc-project-explorer')?.textContent?.includes('app.ts')
+          ) {
             srcRow.click();
           }
           return (document.querySelector('dc-project-explorer')?.textContent || '').includes('app.ts');
@@ -483,8 +489,12 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         await app.waitFor(
           `
             const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
-            const srcRow = rows.find((el) => (el.textContent || '').trim() === 'src');
-            if (srcRow && !(document.querySelector('dc-project-explorer')?.textContent || '').includes('math.ts')) {
+            const srcRow = rows.find((el) => (el.querySelector('.dc-tree-name')?.textContent || el.textContent || '').trim() === 'src');
+            if (
+              srcRow &&
+              srcRow.getAttribute('aria-expanded') !== 'true' &&
+              !(document.querySelector('dc-project-explorer')?.textContent || '').includes('math.ts')
+            ) {
               srcRow.click();
             }
             const mathRow = rows.find((el) => (el.textContent || '').includes('math.ts'));
@@ -613,8 +623,12 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         await app.waitFor(
           `
             const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
-            const srcRow = rows.find((el) => (el.textContent || '').trim() === 'src');
-            if (srcRow && !(document.querySelector('dc-project-explorer')?.textContent || '').includes('util.rs')) {
+            const srcRow = rows.find((el) => (el.querySelector('.dc-tree-name')?.textContent || el.textContent || '').trim() === 'src');
+            if (
+              srcRow &&
+              srcRow.getAttribute('aria-expanded') !== 'true' &&
+              !(document.querySelector('dc-project-explorer')?.textContent || '').includes('util.rs')
+            ) {
               srcRow.click();
             }
             const utilRow = rows.find((el) => (el.textContent || '').includes('util.rs'));

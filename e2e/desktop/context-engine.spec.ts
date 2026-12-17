@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
-import { TempFixtureWorkspace, createTempFixtureWorkspace, removeDirBestEffort } from './fixture-workspace';
+import {
+  TempFixtureWorkspace,
+  createTempFixtureWorkspace,
+  removeDirBestEffort,
+} from './fixture-workspace';
 
 /**
  * Real Tauri Desktop E2E Suite for Prompt 016 (Context Engine: @-Mentions with real content,
@@ -30,10 +34,7 @@ test.describe('Real Desktop E2E: Context Engine (@-Mentions, Active Rules, .dc/m
     fixture.writeFile('secrets/secret.txt', 'SUPER_SECRET_DO_NOT_LEAK_999\n');
 
     const origMath = fixture.readFile('src/math.ts');
-    fixture.writeFile(
-      'src/math.ts',
-      `${origMath}\nexport const E2E_CONTEXT_MARKER = 42;\n`,
-    );
+    fixture.writeFile('src/math.ts', `${origMath}\nexport const E2E_CONTEXT_MARKER = 42;\n`);
 
     let app: DesktopAppSession | null = null;
     try {
@@ -49,7 +50,9 @@ test.describe('Real Desktop E2E: Context Engine (@-Mentions, Active Rules, .dc/m
           if (!document.querySelector('dc-ai-assistant-panel')) {
             const btn = document.querySelector('dc-workbench-right-stripe button[aria-label="AI Assistant"]');
             if (!btn) throw new Error('AI Assistant stripe button not found');
-            btn.click();
+            if (btn.getAttribute('aria-pressed') !== 'true') {
+              btn.click();
+            }
           }
         `,
       );
@@ -274,7 +277,12 @@ test.describe('Real Desktop E2E: Context Engine (@-Mentions, Active Rules, .dc/m
         10_000,
       );
 
-      const expectedMemoryFile = path.join(fixture.rootDir, '.dc', 'memory', 'architecture-note.md');
+      const expectedMemoryFile = path.join(
+        fixture.rootDir,
+        '.dc',
+        'memory',
+        'architecture-note.md',
+      );
       expect(fs.existsSync(expectedMemoryFile)).toBe(true);
       const diskMemory = fs.readFileSync(expectedMemoryFile, 'utf8');
       expect(diskMemory).toContain('Architecture Note');
@@ -326,18 +334,17 @@ test.describe('Real Desktop E2E: Context Engine (@-Mentions, Active Rules, .dc/m
         configDir: sharedConfigDir,
       });
 
-      await app.evalAsync(
+      await app.waitFor(
         `
-          if (!document.querySelector('dc-ai-assistant-panel')) {
-            const btn = document.querySelector('dc-workbench-right-stripe button[aria-label="AI Assistant"]');
-            if (!btn) throw new Error('AI Assistant stripe button not found after restart');
+          if (document.querySelector('dc-ai-assistant-panel [data-testid="chat-history-toggle"]')) {
+            return true;
+          }
+          const btn = document.querySelector('dc-workbench-right-stripe button[aria-label="AI Assistant"]');
+          if (btn && btn.getAttribute('aria-pressed') !== 'true') {
             btn.click();
           }
+          return false;
         `,
-      );
-
-      await app.waitFor(
-        `return !!document.querySelector('dc-ai-assistant-panel [data-testid="chat-history-toggle"]');`,
         {},
         15_000,
       );

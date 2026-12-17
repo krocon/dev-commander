@@ -74,9 +74,12 @@ test.describe('Real Desktop E2E: ACP-Host for External Agents (Prompt 013)', () 
       await app.waitFor(
         `
           const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
-          const srcRow = rows.find((el) => (el.textContent || '').trim() === 'src' || (el.textContent || '').includes('src'));
+          const srcRow = rows.find((el) => (el.querySelector('.dc-tree-name')?.textContent || el.textContent || '').trim() === 'src');
           if (!srcRow) return false;
-          if (!document.querySelector('dc-project-explorer')?.textContent?.includes('math.ts')) {
+          if (
+            srcRow.getAttribute('aria-expanded') !== 'true' &&
+            !document.querySelector('dc-project-explorer')?.textContent?.includes('math.ts')
+          ) {
             srcRow.click();
           }
           return (document.querySelector('dc-project-explorer')?.textContent || '').includes('math.ts');
