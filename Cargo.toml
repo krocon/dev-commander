@@ -122,7 +122,7 @@ webpki-roots = "0.26"
 libc = "0.2"
 futures-util = "0.3"
 wasmi = "2.0.5"
-wasmtime = { version = "36.0.24", default-features = false, features = ["runtime", "cranelift", "component-model", "std"] }
+wasmtime = { version = "36.0.25", default-features = false, features = ["runtime", "cranelift", "component-model", "std"] }
 wit-component = "0.221.3"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
