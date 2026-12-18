@@ -1,4 +1,4 @@
-import { rankDefaultRootFiles } from '@dev-commander/ide-workbench/tokens';
+import { FsChangeEvent, rankDefaultRootFiles } from '@dev-commander/ide-workbench/tokens';
 import { ActionCatalogService, ContextMenuItem } from '@dev-commander/ui-kit';
 import {
   listenDesktopEvent,
@@ -139,6 +139,19 @@ export class WorkbenchProjectService {
     return true;
   }
 
+  /**
+   * A debounced batch of the workspace watcher: files changed outside the IDE. Updates the
+   * project tree, the open editors and the Git status.
+   */
+  handleWorkspaceFsEvents(events: readonly FsChangeEvent[]): void {
+    if (events.length === 0) {
+      return;
+    }
+    void this.wb.explorerService.applyFsChanges(events);
+    void this.wb.projFiles.syncOpenFilesWithDisk(events.map((ev) => ev.path));
+    this.wb.git.scheduleGitStatusRefresh(250);
+  }
+
   async init(): Promise<void> {
     this.wb.registerAllDomainActions();
     this.registerCleanup(() => {
@@ -170,15 +183,10 @@ export class WorkbenchProjectService {
     if (!this.registerCleanup(() => unlistenCloseReq())) {
       return;
     }
-    const unlistenFsWatch = await listenDesktopEvent<
-      readonly { readonly path: string; readonly kind: string }[]
-    >('dc://file-changed', (events) => {
-      const paths = events.map((ev) => ev.path).filter((p) => p.length > 0);
-      if (paths.length > 0) {
-        void this.wb.projFiles.syncOpenFilesWithDisk(paths);
-        this.wb.git.scheduleGitStatusRefresh(250);
-      }
-    });
+    const unlistenFsWatch = await listenDesktopEvent<readonly FsChangeEvent[]>(
+      'dc://file-changed',
+      (events) => this.handleWorkspaceFsEvents(events),
+    );
     if (!this.registerCleanup(() => unlistenFsWatch())) {
       return;
     }

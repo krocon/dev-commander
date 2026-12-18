@@ -29,7 +29,6 @@
     "crates/dc-arch/src/extractor.rs": 2694,
     "crates/dc-collab/src/network.rs": 1227,
     "crates/dc-collab/src/session.rs": 1610,
-    "crates/dc-core/src/fs_ops.rs": 1122,
     "crates/dc-core/src/fs.rs": 1371,
     "crates/dc-core/src/packages.rs": 1735,
     "crates/dc-core/src/refactor.rs": 1158,

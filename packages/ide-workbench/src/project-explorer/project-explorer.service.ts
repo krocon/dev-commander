@@ -2,6 +2,7 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { isRasterImagePath, isUnsupportedBinaryPath } from '@dev-commander/super-editor/core';
 import { SettingsStoreService } from '../settings/settings-store.service';
 import { GitStatusLookup, GitWorkingTreeStore } from './project-explorer-git-index';
+import { ExplorerFsRefresher } from './project-explorer-fs-refresh';
 import { BrowserWorkspaceBackendFake } from './project-explorer.in-memory';
 import {
   DeleteResult,
@@ -899,27 +900,19 @@ export class ProjectExplorerService {
     this.statusMessageSignal.set('Reloaded workspace from disk');
   }
 
-  async applyFsChanges(events: readonly FsChangeEvent[]): Promise<void> {
-    const dirsToRefresh = new Set<string>();
-    const loaded = this.childrenMap();
+  private readonly fsRefresher = new ExplorerFsRefresher({
+    children: this.childrenMap,
+    expanded: this.expandedSet,
+    rootOf: (dir) => this.findProjectForPath(dir)?.rootPath,
+    read: async (dir) => {
+      const project = this.findProjectForPath(dir)!;
+      return this.backend.readDirectoryTreeNode(project.rootPath, dir, project.marks);
+    },
+  });
 
-    for (const event of events) {
-      const clean = normalizePath(event.path);
-      const parent = parentDirOf(clean);
-      if (loaded.has(parent)) {
-        dirsToRefresh.add(parent);
-      }
-      if (loaded.has(clean)) {
-        dirsToRefresh.add(clean);
-      }
-    }
-
-    for (const dir of dirsToRefresh) {
-      const project = this.findProjectForPath(dir);
-      if (project) {
-        await this.reloadDirectory(project.id, dir);
-      }
-    }
+  /** Brings the loaded part of the tree in line with changes made outside the IDE. */
+  applyFsChanges(events: readonly FsChangeEvent[]): Promise<void> {
+    return this.fsRefresher.apply(events);
   }
 
   selectPath(path: string | null): void {

@@ -10,6 +10,7 @@ pub mod error;
 pub mod external_terminal;
 pub mod fs;
 pub mod fs_ops;
+pub mod fs_watch;
 pub mod ignore_files;
 pub mod keymap;
 pub mod layout;
@@ -88,10 +89,11 @@ pub use fs::{
 };
 pub use fs_ops::{
     DeleteResult, FileKind, FsChangeEvent, FsChangeKind, IGNORED_WATCH_DIRS, ProjectTreeNode,
-    WorkspaceWatcher, classify_file_kind, copy_entry, copy_path_reference, create_directory,
-    create_file, delete_entry, is_ignored_watch_dir_name, is_ignored_watch_path, move_entry,
+    classify_file_kind, copy_entry, copy_path_reference, create_directory, create_file,
+    delete_entry, is_ignored_watch_dir_name, is_ignored_watch_path, move_entry,
     read_directory_tree_node, rename_entry,
 };
+pub use fs_watch::WorkspaceWatcher;
 pub use ignore_files::{
     IgnoreFileKind, IgnoreFileStatus, IgnoreMatchState, add_to_ignore_file, inspect_ignore_status,
     remove_or_unignore,

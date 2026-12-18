@@ -2,19 +2,13 @@ use crate::error::{DcError, DcErrorCode, DcResult};
 use crate::fs::atomic_write_bytes;
 use crate::workspace::DirectoryMark;
 use ignore::gitignore::Gitignore;
-use notify::event::{CreateKind, ModifyKind, RemoveKind};
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEFAULT_TRASH_DIR_NAME: &str = ".dc-trash";
-const MIN_DEBOUNCE_MS: u64 = 10;
-const MAX_DEBOUNCE_MS: u64 = 2_000;
 
 static TRASH_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -678,223 +672,11 @@ pub fn read_directory_tree_node(
     Ok(nodes)
 }
 
-fn map_notify_event_kind(kind: EventKind) -> Option<FsChangeKind> {
-    match kind {
-        EventKind::Create(
-            CreateKind::Any | CreateKind::File | CreateKind::Folder | CreateKind::Other,
-        ) => Some(FsChangeKind::Created),
-        EventKind::Modify(ModifyKind::Name(_)) => Some(FsChangeKind::Renamed),
-        EventKind::Modify(_) => Some(FsChangeKind::Modified),
-        EventKind::Remove(
-            RemoveKind::Any | RemoveKind::File | RemoveKind::Folder | RemoveKind::Other,
-        ) => Some(FsChangeKind::Removed),
-        EventKind::Any => Some(FsChangeKind::Modified),
-        EventKind::Access(_) | EventKind::Other => None,
-    }
-}
-
-fn coalesce_change_kind(existing: FsChangeKind, incoming: FsChangeKind) -> FsChangeKind {
-    match (existing, incoming) {
-        (FsChangeKind::Created, FsChangeKind::Modified) => FsChangeKind::Created,
-        (FsChangeKind::Created, FsChangeKind::Removed) => FsChangeKind::Removed,
-        (_, next) => next,
-    }
-}
-
-/// Cross-platform debounced filesystem watcher wrapping `notify::RecommendedWatcher`.
-pub struct WorkspaceWatcher {
-    watcher: Option<RecommendedWatcher>,
-    debouncer_thread: Option<JoinHandle<()>>,
-}
-
-impl WorkspaceWatcher {
-    /// Starts watching `root` recursively and emits debounced `FsChangeEvent` batches on the returned receiver.
-    pub fn new(root: &Path, debounce: Duration) -> DcResult<(Self, Receiver<Vec<FsChangeEvent>>)> {
-        if !root.exists() || !root.is_dir() {
-            return Err(DcError::with_path(
-                DcErrorCode::InvalidPath,
-                "Watched workspace root must be an existing directory",
-                root,
-            ));
-        }
-
-        let clamped_debounce = Duration::from_millis(
-            (debounce.as_millis() as u64).clamp(MIN_DEBOUNCE_MS, MAX_DEBOUNCE_MS),
-        );
-
-        let (raw_tx, raw_rx) = mpsc::channel::<(PathBuf, FsChangeKind)>();
-        let (out_tx, out_rx) = mpsc::channel::<Vec<FsChangeEvent>>();
-
-        let watch_root_for_cb = root.to_path_buf();
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-            if let Ok(event) = res
-                && let Some(kind) = map_notify_event_kind(event.kind)
-            {
-                for path in event.paths {
-                    if is_ignored_watch_path(&watch_root_for_cb, &path) {
-                        continue;
-                    }
-                    let _ = raw_tx.send((path, kind));
-                }
-            }
-        })
-        .map_err(|err| {
-            DcError::with_path(
-                DcErrorCode::IoError,
-                format!("Failed to initialize filesystem watcher: {err}"),
-                root,
-            )
-        })?;
-
-        register_filtered_watches(&mut watcher, root)?;
-
-        let debouncer_thread = thread::spawn(move || {
-            let mut pending: BTreeMap<PathBuf, FsChangeKind> = BTreeMap::new();
-            let mut deadline: Option<Instant> = None;
-
-            loop {
-                let recv_result = match deadline {
-                    Some(target) => {
-                        let wait = target.saturating_duration_since(Instant::now());
-                        raw_rx.recv_timeout(wait)
-                    }
-                    None => raw_rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                };
-
-                match recv_result {
-                    Ok((path, kind)) => {
-                        pending
-                            .entry(path)
-                            .and_modify(|existing| {
-                                *existing = coalesce_change_kind(*existing, kind)
-                            })
-                            .or_insert(kind);
-                        if deadline.is_none() {
-                            deadline = Some(Instant::now() + clamped_debounce);
-                        }
-                    }
-                    Err(RecvTimeoutError::Timeout) => {
-                        if !pending.is_empty() {
-                            let batch: Vec<FsChangeEvent> = pending
-                                .iter()
-                                .map(|(path, kind)| FsChangeEvent {
-                                    path: path.to_string_lossy().into_owned(),
-                                    kind: *kind,
-                                })
-                                .collect();
-                            pending.clear();
-                            if out_tx.send(batch).is_err() {
-                                break;
-                            }
-                        }
-                        deadline = None;
-                    }
-                    Err(RecvTimeoutError::Disconnected) => {
-                        if !pending.is_empty() {
-                            let batch: Vec<FsChangeEvent> = pending
-                                .iter()
-                                .map(|(path, kind)| FsChangeEvent {
-                                    path: path.to_string_lossy().into_owned(),
-                                    kind: *kind,
-                                })
-                                .collect();
-                            let _ = out_tx.send(batch);
-                        }
-                        break;
-                    }
-                }
-            }
-        });
-
-        Ok((
-            Self {
-                watcher: Some(watcher),
-                debouncer_thread: Some(debouncer_thread),
-            },
-            out_rx,
-        ))
-    }
-
-    /// Adds an additional directory path to this watcher (for multi-project attached workspaces)
-    /// while skipping `node_modules`, `target`, `.git`, and `.gitignore`-excluded directories.
-    pub fn watch_path(&mut self, path: &Path) -> DcResult<()> {
-        let watcher = self.watcher.as_mut().ok_or_else(|| {
-            DcError::new(DcErrorCode::Internal, "WorkspaceWatcher has been stopped")
-        })?;
-        register_filtered_watches(watcher, path)
-    }
-
-    /// Removes a watched directory path from this watcher.
-    pub fn unwatch_path(&mut self, path: &Path) -> DcResult<()> {
-        let watcher = self.watcher.as_mut().ok_or_else(|| {
-            DcError::new(DcErrorCode::Internal, "WorkspaceWatcher has been stopped")
-        })?;
-        watcher.unwatch(path).map_err(|err| {
-            DcError::with_path(
-                DcErrorCode::IoError,
-                format!("Failed to unwatch path: {err}"),
-                path,
-            )
-        })
-    }
-}
-
-fn register_filtered_watches(watcher: &mut RecommendedWatcher, root: &Path) -> DcResult<()> {
-    watcher
-        .watch(root, RecursiveMode::NonRecursive)
-        .map_err(|err| {
-            DcError::with_path(
-                DcErrorCode::IoError,
-                format!("Failed to watch directory: {err}"),
-                root,
-            )
-        })?;
-
-    let mut walk = ignore::WalkBuilder::new(root);
-    walk.hidden(false)
-        .require_git(false)
-        .git_ignore(true)
-        .git_exclude(true)
-        .git_global(false)
-        .filter_entry(|entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            let name = entry.file_name().to_string_lossy();
-            !is_ignored_watch_dir_name(&name)
-        });
-
-    const MAX_WATCHED_DIRS: usize = 4_096;
-    let mut watched = 1usize;
-    for entry in walk.build().flatten() {
-        if watched >= MAX_WATCHED_DIRS {
-            break;
-        }
-        if entry.depth() == 0 {
-            continue;
-        }
-        let p = entry.path();
-        if p.is_dir() && watcher.watch(p, RecursiveMode::NonRecursive).is_ok() {
-            watched += 1;
-        }
-    }
-    Ok(())
-}
-
-impl Drop for WorkspaceWatcher {
-    fn drop(&mut self) {
-        // Drop the notify watcher first so the internal raw_tx closes and wakes the debouncer.
-        self.watcher.take();
-        if let Some(handle) = self.debouncer_thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    use std::time::{Duration, Instant};
     use tempfile::TempDir;
 
     #[test]
@@ -1051,46 +833,6 @@ mod tests {
             elapsed < budget,
             "Expected lazy root open < {budget:?}, best of 5 took {elapsed:?}"
         );
-    }
-
-    #[test]
-    fn workspace_watcher_reports_external_file_change_within_300ms() {
-        let root = TempDir::new().expect("temp root");
-        let (watcher, rx) =
-            WorkspaceWatcher::new(root.path(), Duration::from_millis(25)).expect("start watcher");
-
-        // Allow OS watcher registration to settle briefly before triggering external write.
-        thread::sleep(Duration::from_millis(40));
-
-        let target = root.path().join("external-change.ts");
-        let triggered_at = Instant::now();
-        fs::write(&target, "export const changed = true;").expect("write external file");
-
-        let deadline = Duration::from_millis(600);
-        let mut seen = Vec::new();
-        let mut found = false;
-        while triggered_at.elapsed() < deadline {
-            let remaining = deadline.saturating_sub(triggered_at.elapsed());
-            if let Ok(batch) = rx.recv_timeout(remaining) {
-                if batch
-                    .iter()
-                    .any(|ev| ev.path.ends_with("external-change.ts"))
-                {
-                    found = true;
-                    break;
-                }
-                seen.extend(batch);
-            } else {
-                break;
-            }
-        }
-        assert!(
-            found,
-            "Expected watcher to report external-change.ts within {:?}, got {:?}",
-            deadline, seen
-        );
-
-        drop(watcher);
     }
 
     #[test]
