@@ -246,6 +246,9 @@ pub struct ViewportFrame {
     pub document_revision: u64,
     #[serde(default)]
     pub read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub read_only_reason: Option<ReadOnlyReason>,
     pub language: LanguageId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -1779,9 +1782,9 @@ impl EditorSession {
             return None;
         }
         let sec = self.snapshot_secondary_char_offsets();
-        let deltas = self.document.undo()?;
+        let (deltas, restored_sel) = self.document.undo_with_selection()?;
         let earliest = deltas.iter().map(|d| d.0).min().unwrap_or(0);
-        self.sync_after_history_deltas(&deltas, sec);
+        self.sync_after_history_deltas(&deltas, sec, restored_sel);
         Some(earliest)
     }
 
@@ -1790,10 +1793,10 @@ impl EditorSession {
             return false;
         }
         let sec = self.snapshot_secondary_char_offsets();
-        let Some(deltas) = self.document.redo() else {
+        let Some((deltas, restored_sel)) = self.document.redo_with_selection() else {
             return false;
         };
-        self.sync_after_history_deltas(&deltas, sec);
+        self.sync_after_history_deltas(&deltas, sec, restored_sel);
         true
     }
 
@@ -1810,7 +1813,7 @@ impl EditorSession {
         if deltas.is_empty() {
             return Ok(0);
         }
-        self.sync_after_history_deltas(&deltas, sec);
+        self.sync_after_history_deltas(&deltas, sec, None);
         Ok(1)
     }
 
@@ -1827,7 +1830,7 @@ impl EditorSession {
         let (count, deltas) =
             crate::search::replace_all(&mut self.document, query, replacement, options, None)?;
         if !deltas.is_empty() {
-            self.sync_after_history_deltas(&deltas, sec);
+            self.sync_after_history_deltas(&deltas, sec, None);
         }
         Ok(count)
     }
@@ -1836,6 +1839,7 @@ impl EditorSession {
         &mut self,
         deltas: &[EditDelta],
         secondary_offsets: Vec<(usize, usize)>,
+        restored_selection: Option<Vec<(EditorPosition, EditorPosition)>>,
     ) {
         self.decorations.track_edit(deltas);
         let earliest_char = deltas.iter().map(|d| d.0).min().unwrap_or(0);
@@ -1848,7 +1852,18 @@ impl EditorSession {
         self.semantic_tokens.retain(|tok| tok.line < earliest_line);
         self.ts_state.invalidate();
         let _ = self.ts_state.ensure_parsed_if_sync(&self.document);
-        if let Some(&(start, _, inserted)) = deltas.last() {
+        if let Some(sel) = restored_selection
+            && !sel.is_empty()
+        {
+            self.carets = sel
+                .into_iter()
+                .map(|(a, h)| Caret {
+                    anchor: self.clamp_position(a).0,
+                    head: self.clamp_position(h).0,
+                    virtual_col: None,
+                })
+                .collect();
+        } else if let Some(&(start, _, inserted)) = deltas.last() {
             let pos = self.document.char_to_pos(start + inserted);
             self.carets = vec![Caret::at(pos)];
         }
@@ -2180,6 +2195,7 @@ impl EditorSession {
             dirty: self.document.is_dirty(),
             document_revision: self.document.revision(),
             read_only: self.read_only,
+            read_only_reason: self.read_only_reason,
             language: self.language(),
             language_pack_id: self
                 .ts_state

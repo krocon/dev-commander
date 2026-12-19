@@ -38,7 +38,7 @@ pub const SYNC_TREESITTER_MAX_BYTES: usize = 256 * 1024;
 pub const ASYNC_TREESITTER_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// Reason a buffer is locked into read-only mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ReadOnlyReason {
     ManualToggle,

@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 
 use crate::document::{Document, EditorPosition, LineEnding};
+use crate::read_only_encoding::ReadOnlyReason;
 #[cfg(test)]
 use crate::session::Caret;
 use crate::session::{EditorSession, EditorSessionStore};
@@ -66,6 +67,10 @@ impl CompareSide {
     }
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Atomic snapshot of the editor side of `Compare with Clipboard`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +95,17 @@ pub struct CompareSource {
     /// `true` when the compared lines are consecutive document lines, so the dialog can number
     /// them from `start_line` (false for several selections on non-adjacent lines).
     pub line_numbers_exact: bool,
+    /// `true` when the compared text comes from one contiguous range `[start, end)` (whole
+    /// document or single selection) and can be written back safely (Prompt 037).
+    #[serde(default = "default_true")]
+    pub single_range: bool,
+    /// Buffer read-only state at snapshot time (Prompt 037).
+    #[serde(default)]
+    pub read_only: bool,
+    /// Detailed read-only reason when `read_only` is true (Prompt 037).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub read_only_reason: Option<ReadOnlyReason>,
     /// `Document::revision()` at snapshot time (base for applying changes later, Prompt 037).
     pub revision: u64,
 }
@@ -323,6 +339,7 @@ impl EditorSession {
         } else {
             CompareEol::from(line_ending)
         };
+        let single_range = whole_document || segments.len() == 1;
         Ok(CompareSource {
             text,
             whole_document,
@@ -334,6 +351,9 @@ impl EditorSession {
             eol,
             mixed_eol_on_load: breaks > 0 && document.had_mixed_line_endings(),
             line_numbers_exact,
+            single_range,
+            read_only: self.is_read_only(),
+            read_only_reason: self.read_only_reason(),
             revision: document.revision(),
         })
     }
