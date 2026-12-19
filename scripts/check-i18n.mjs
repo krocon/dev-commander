@@ -64,8 +64,13 @@ const ENFORCED_TEMPLATES = [
   'apps/ide/src/app/workbench/workbench-git-sync-dialogs.component.ts',
   'apps/ide/src/app/workbench/workbench-clone-dialog.component.ts',
   'packages/git-browser/src/clone/clone-repository-dialog.component.ts',
+  'packages/git-browser/src/clone/clone-target-fields.component.ts',
   'packages/git-browser/src/clone/clone-url-combobox.component.ts',
+  'packages/git-browser/src/clone/hosting-account-login-form.component.ts',
+  'packages/git-browser/src/clone/hosting-repo-browser.component.ts',
+  'packages/git-browser/src/clone/hosting-accounts-manager.component.ts',
   'packages/ide-workbench/src/settings/pages/settings-clone-directory.component.ts',
+  'packages/ide-workbench/src/settings/pages/settings-hosting-accounts-page.component.ts',
   'packages/ide-workbench/src/security/clone-destination-grants.component.ts',
   // Prompt 036: Compare with Clipboard dialog and its IDE host.
   'packages/file-compare/src/compare-clipboard-dialog.component.ts',

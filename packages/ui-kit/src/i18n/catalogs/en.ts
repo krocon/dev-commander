@@ -4,6 +4,7 @@ import { EN_CLONE_CATALOG } from './en-clone';
 import { EN_COMPARE_CATALOG } from './en-compare';
 import { EN_CORE_CATALOG } from './en-core';
 import { EN_GIT_CATALOG } from './en-git';
+import { EN_HOSTING_CATALOG } from './en-hosting';
 import { EN_SETTINGS_CATALOG } from './en-settings';
 import { EN_WORKBENCH_CATALOG } from './en-workbench';
 
@@ -13,6 +14,7 @@ export const EN_CATALOG: I18nCatalog = {
   ...EN_WORKBENCH_CATALOG,
   ...EN_GIT_CATALOG,
   ...EN_CLONE_CATALOG,
+  ...EN_HOSTING_CATALOG,
   ...EN_COMPARE_CATALOG,
   ...EN_SETTINGS_CATALOG,
 };

@@ -1,0 +1,315 @@
+/* Hosting Accounts & Repository Browser styles (Prompt 035). Strictly `--dc-*` tokens only. */
+
+.dc-hosting-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  color: var(--dc-text);
+  font-size: 13px;
+}
+
+.dc-hosting-restricted,
+.dc-hosting-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--dc-border-subtle);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+}
+
+.dc-hosting-restricted-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.dc-hosting-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dc-hosting-subtitle,
+.dc-hosting-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dc-text-muted);
+}
+
+.dc-hosting-cli-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--dc-border-subtle);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface);
+}
+
+.dc-hosting-cli-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dc-hosting-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dc-hosting-form-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.dc-hosting-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dc-hosting-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.dc-hosting-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: var(--dc-radius-sm);
+  background: transparent;
+  color: var(--dc-accent);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.dc-hosting-link-btn:hover:not(:disabled) {
+  opacity: 0.85;
+}
+
+.dc-hosting-link-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}
+
+.dc-hosting-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--dc-border-subtle);
+}
+
+.dc-hosting-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dc-hosting-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--dc-bg-selected);
+  color: var(--dc-accent);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.dc-hosting-identity-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dc-hosting-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--dc-border-subtle);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+  color: var(--dc-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dc-hosting-badge-warn {
+  border-color: var(--dc-warning);
+  color: var(--dc-warning);
+}
+
+.dc-hosting-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.dc-hosting-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 200px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--dc-border);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+}
+
+.dc-hosting-search:focus-within {
+  box-shadow: var(--dc-focus-ring);
+}
+
+.dc-hosting-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--dc-text);
+  font: inherit;
+}
+
+.dc-hosting-segmented {
+  display: inline-flex;
+  border: 1px solid var(--dc-border);
+  border-radius: var(--dc-radius-sm);
+  overflow: hidden;
+}
+
+.dc-hosting-seg-btn {
+  padding: 4px 10px;
+  border: none;
+  background: var(--dc-bg-control);
+  color: var(--dc-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dc-hosting-seg-btn + .dc-hosting-seg-btn {
+  border-left: 1px solid var(--dc-border);
+}
+
+.dc-hosting-seg-btn[aria-pressed='true'] {
+  background: var(--dc-accent);
+  color: var(--dc-accent-fg);
+}
+
+.dc-hosting-seg-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}
+
+.dc-hosting-grid-wrap {
+  height: 230px;
+  min-height: 160px;
+  overflow: hidden;
+  border: 1px solid var(--dc-border-subtle);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface);
+}
+
+.dc-hosting-grid-wrap:focus-within {
+  box-shadow: var(--dc-focus-ring);
+}
+
+.dc-hosting-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+  padding: 16px;
+  box-sizing: border-box;
+  text-align: center;
+  color: var(--dc-text-muted);
+}
+
+.dc-hosting-state-error {
+  color: var(--dc-danger);
+}
+
+.dc-hosting-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.dc-hosting-account-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--dc-border-subtle);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+}
+
+.dc-hosting-account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dc-hosting-url-account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dc-text-muted);
+}
+
+.dc-hosting-select {
+  padding: 4px 8px;
+  border: 1px solid var(--dc-border);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+  color: var(--dc-text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.dc-hosting-select:focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}
+
+.dc-hosting-btn-sm {
+  padding: 3px 9px;
+  font-size: 12px;
+}

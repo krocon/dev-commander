@@ -245,6 +245,28 @@ export const SETTINGS_TREE: readonly SettingsTreeNode[] = [
       'untracked',
       'ignored',
       'conflict',
+      'clone',
+      'https',
+      'ssh',
+    ],
+    children: [
+      {
+        id: 'version-control-hosting',
+        label: 'Hosting Accounts',
+        breadcrumb: ['Version Control', 'Hosting Accounts'],
+        keywords: [
+          'hosting',
+          'accounts',
+          'github',
+          'github enterprise',
+          'gitlab',
+          'token',
+          'pat',
+          'cli',
+          'gh',
+          'glab',
+        ],
+      },
     ],
   },
   {

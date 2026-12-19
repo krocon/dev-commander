@@ -140,7 +140,6 @@
     "packages/super-editor/src/ide-features.ts": 1165,
     "packages/super-editor/src/structured-editor.component.ts": 1157,
     "packages/super-editor/src/structured-modes.ts": 2683,
-    "packages/ui-kit/src/actions/action-catalog.service.ts": 1650,
-    "packages/ui-kit/src/icons/icon-registry.ts": 1045
+    "packages/ui-kit/src/actions/action-catalog.service.ts": 1650
   }
 }

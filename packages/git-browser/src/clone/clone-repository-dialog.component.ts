@@ -19,14 +19,30 @@ import {
   ModalDialogComponent,
 } from '@dev-commander/ui-kit';
 import { GIT_BACKEND_API } from '../git-backend.token';
-import type { CloneFailureKind, CloneProgressPhase } from './git-clone.api';
+import type { VcsAccount, VcsHostingProvider } from './git-hosting.api';
 import {
   CLONE_SOURCE_PROVIDERS,
   CloneSourceProvider,
   normalizeCloneUrlInput,
 } from './clone-repository.models';
 import { CloneFieldMessage, CloneRepositoryDialogState } from './clone-repository-dialog.state';
+import { CloneTargetFieldsComponent } from './clone-target-fields.component';
 import { CloneUrlComboboxComponent } from './clone-url-combobox.component';
+import { HostingAccountLoginFormComponent } from './hosting-account-login-form.component';
+import {
+  HostingRepoBrowserComponent,
+  SelectedHostedRepository,
+} from './hosting-repo-browser.component';
+import {
+  ACCOUNT_STATE_LABEL_KEYS,
+  accountDisplayLabel,
+  extractHttpsHostFromCloneUrl,
+  guessProviderForHost,
+  hostingErrorInfo,
+  hostingProviderToSourceId,
+  matchAccountsForCloneUrl,
+  sourceIdToHostingProvider,
+} from './hosting-accounts.models';
 
 /** What the user chose after a successful clone. */
 export interface CloneCompletion {
@@ -35,55 +51,40 @@ export interface CloneCompletion {
   readonly action: 'open' | 'attach' | 'close';
 }
 
+interface SidebarTabItem {
+  readonly key: string;
+  readonly sourceId: string;
+  readonly accountId: string | null;
+}
+
 let dialogSeq = 0;
 
-const PHASE_LABELS: Record<CloneProgressPhase, string> = {
-  connecting: 'clone.phase.connecting',
-  counting: 'clone.phase.counting',
-  compressing: 'clone.phase.compressing',
-  receiving: 'clone.phase.receiving',
-  resolving: 'clone.phase.resolving',
-  checkingOut: 'clone.phase.checkingOut',
-  done: 'clone.phase.done',
-};
-
-/** Heading and hint per failure kind. */
-const FAILURE_TEXT: Record<CloneFailureKind, readonly [string, string]> = {
-  authenticationFailed: [
-    'clone.failure.authenticationFailed',
-    'clone.failure.authenticationFailed.hint',
-  ],
-  hostKeyVerificationFailed: [
-    'clone.failure.hostKeyVerificationFailed',
-    'clone.failure.hostKeyVerificationFailed.hint',
-  ],
-  repositoryNotFound: ['clone.failure.repositoryNotFound', 'clone.failure.repositoryNotFound.hint'],
-  networkUnreachable: ['clone.failure.networkUnreachable', 'clone.failure.networkUnreachable.hint'],
-  destinationNotEmpty: [
-    'clone.failure.destinationNotEmpty',
-    'clone.failure.destinationNotEmpty.hint',
-  ],
-  invalidUrl: ['clone.failure.invalidUrl', 'clone.failure.invalidUrl.hint'],
-  gitNotInstalled: ['clone.failure.gitNotInstalled', 'clone.failure.gitNotInstalled.hint'],
-  cancelled: ['clone.failure.cancelled', 'clone.failure.cancelled.hint'],
-  other: ['clone.failure.other', 'clone.failure.other.hint'],
-};
-
 /**
- * `Clone Repository` (PyCharm/WebStorm template): source sidebar, `Version control`, URL with
- * history, `Clone into` with automatic folder, shallow clone, progress and cancellation. Without
- * an open project the clone is opened right away; with one the dialog offers Open / Attach /
- * Close. Logic lives in `CloneRepositoryDialogState`.
+ * `Clone Repository` (Prompts 034 & 035): source sidebar (`Repository URL`, `GitHub`,
+ * `GitHub Enterprise`, `GitLab` with connected account subrows), URL combobox with host account
+ * matching, hosting login & repository browser, shared `Clone into` / shallow / progress block.
  */
 @Component({
   selector: 'dc-clone-repository-dialog',
-  imports: [CloneUrlComboboxComponent, DcIconComponent, DropdownComponent, ModalDialogComponent],
-  styleUrls: ['./clone-repository-dialog.component.css', './clone-fields.css'],
+  imports: [
+    CloneTargetFieldsComponent,
+    CloneUrlComboboxComponent,
+    DcIconComponent,
+    DropdownComponent,
+    HostingAccountLoginFormComponent,
+    HostingRepoBrowserComponent,
+    ModalDialogComponent,
+  ],
+  styleUrls: [
+    './clone-repository-dialog.component.css',
+    './clone-fields.css',
+    './hosting-styles.css',
+  ],
   template: `
     <dc-modal-dialog
       [open]="open()"
       [title]="i18n.t('clone.title')"
-      width="780px"
+      width="860px"
       [lightDismiss]="false"
       [closeGuard]="closeGuard"
       (closed)="closed.emit()"
@@ -95,22 +96,56 @@ const FAILURE_TEXT: Record<CloneFailureKind, readonly [string, string]> = {
           aria-orientation="vertical"
           [attr.aria-label]="i18n.t('clone.sources')"
         >
-          @for (source of sources; track source.id; let i = $index) {
+          @for (source of sources; track source.id) {
             <button
               type="button"
               role="tab"
               class="dc-clone-source"
-              [id]="tabId(source)"
-              [class.dc-clone-source-active]="activeSource() === source.id"
-              [attr.aria-selected]="activeSource() === source.id ? 'true' : 'false'"
+              [id]="providerTabId(source.id)"
+              [attr.data-testid]="'clone-source-' + source.id"
+              [class.dc-clone-source-active]="isProviderTabActive(source.id)"
+              [attr.aria-selected]="isProviderTabActive(source.id) ? 'true' : 'false'"
               [attr.aria-controls]="panelId"
-              [tabindex]="activeSource() === source.id ? 0 : -1"
-              (click)="activeSource.set(source.id)"
-              (keydown)="onSourceKeydown($event, i)"
+              [tabindex]="isProviderTabActive(source.id) ? 0 : -1"
+              (click)="selectSource(source.id, null)"
+              (keydown)="onSidebarTabKeydown($event, providerTabKey(source.id))"
             >
-              <dc-icon [name]="source.icon" [size]="14" tone="accent" />
-              <span>{{ i18n.t(source.labelKey) }}</span>
+              <span class="dc-clone-source-row">
+                <dc-icon [name]="source.icon" [size]="14" tone="accent" />
+                <span>{{ i18n.t(source.labelKey) }}</span>
+              </span>
+              @if (isHostingSource(source.id) && accountsForSource(source.id).length === 0) {
+                <span
+                  class="dc-clone-source-sub"
+                  [attr.data-testid]="'clone-source-empty-' + source.id"
+                >
+                  {{ i18n.t('clone.source.noAccounts') }}
+                </span>
+              }
             </button>
+
+            @for (acc of accountsForSource(source.id); track acc.id) {
+              <button
+                type="button"
+                role="tab"
+                class="dc-clone-account-tab"
+                data-testid="clone-account-subrow"
+                [id]="accountTabId(acc.id)"
+                [attr.data-account-id]="acc.id"
+                [class.dc-clone-account-tab-active]="isAccountTabActive(source.id, acc.id)"
+                [attr.aria-selected]="isAccountTabActive(source.id, acc.id) ? 'true' : 'false'"
+                [attr.aria-controls]="panelId"
+                [tabindex]="isAccountTabActive(source.id, acc.id) ? 0 : -1"
+                (click)="selectSource(source.id, acc.id)"
+                (keydown)="onSidebarTabKeydown($event, accountTabKey(acc.id))"
+              >
+                <span class="dc-clone-account-tab-label">{{ accountLabel(acc) }}</span>
+                @if (acc.state !== 'ok') {
+                  <dc-icon name="warning" [size]="12" tone="warning" />
+                  <span class="dc-clone-sr-only">{{ accountWarningText(acc) }}</span>
+                }
+              </button>
+            }
           }
         </div>
 
@@ -118,7 +153,7 @@ const FAILURE_TEXT: Record<CloneFailureKind, readonly [string, string]> = {
           class="dc-clone-panel"
           role="tabpanel"
           [id]="panelId"
-          [attr.aria-labelledby]="activeTabId()"
+          [attr.aria-labelledby]="activeTabElementId()"
         >
           @if (state.phase() === 'done') {
             <div class="dc-clone-done" data-testid="clone-done" role="status">
@@ -129,6 +164,53 @@ const FAILURE_TEXT: Record<CloneFailureKind, readonly [string, string]> = {
                 <p class="dc-clone-muted">{{ i18n.t('clone.done.question') }}</p>
               </div>
             </div>
+          } @else if (activeHostingProvider(); as provider) {
+            @if (isHostingRestricted()) {
+              <div
+                class="dc-hosting-restricted"
+                role="status"
+                data-testid="hosting-restricted-notice"
+              >
+                <div class="dc-hosting-restricted-head">
+                  <dc-icon name="shield" [size]="16" tone="warning" />
+                  <span>{{ i18n.t('clone.hosting.restrictedTitle') }}</span>
+                </div>
+                <p class="dc-hosting-subtitle">{{ i18n.t('clone.hosting.restrictedBody') }}</p>
+              </div>
+            } @else if (showHostingLoginForm()) {
+              <dc-hosting-account-login-form
+                [provider]="provider"
+                [initialServerUrl]="addAccountInitialServer()"
+                [cliAccounts]="cliAccounts()"
+                [showCancel]="activeProviderAccounts().length > 0"
+                [disabled]="state.busy()"
+                (accountConnected)="onHostingAccountConnected($event)"
+                (cancelled)="cancelHostingLogin()"
+                (openExternalUrl)="openExternalUrl.emit($event)"
+              />
+            } @else {
+              <dc-hosting-repo-browser
+                #repoBrowser
+                [provider]="provider"
+                [accounts]="activeProviderAccounts()"
+                [selectedAccountId]="selectedAccountFilterId()"
+                [defaultProtocol]="defaultCloneProtocol()"
+                [busy]="state.busy()"
+                (repositorySelected)="onHostedRepoSelected($event)"
+                (cloneRequested)="startClone()"
+                (addAccountRequested)="openAddAccountForProvider()"
+                (reloginRequested)="openReloginForAccount($event)"
+                (accountRemoved)="onHostingAccountRemoved($event)"
+              />
+              <dc-clone-target-fields
+                [state]="state"
+                [ids]="targetIds"
+                [restrictedMode]="isHostingRestricted()"
+                (submitRequested)="startClone()"
+                (cancelAndCloseRequested)="cancelAndClose()"
+                (connectHostRequested)="openConnectForHost($event)"
+              />
+            }
           } @else {
             <div class="dc-clone-grid">
               <span class="dc-clone-label">{{ i18n.t('clone.versionControl') }}</span>
@@ -153,9 +235,9 @@ const FAILURE_TEXT: Record<CloneFailureKind, readonly [string, string]> = {
                   [value]="state.url()"
                   [history]="state.history()"
                   [disabled]="state.busy()"
-                  (valueChange)="state.setUrl($event)"
-                  (pasted)="state.setUrlNormalized($event)"
-                  (picked)="state.setUrlNormalized($event)"
+                  (valueChange)="onUrlChanged($event)"
+                  (pasted)="onUrlNormalized($event)"
+                  (picked)="onUrlNormalized($event)"
                   (blurred)="normalizeUrlOnBlur()"
                   (enter)="startClone()"
                   (clearHistory)="state.clearHistory()"
@@ -170,178 +252,52 @@ const FAILURE_TEXT: Record<CloneFailureKind, readonly [string, string]> = {
                     {{ text(msg) }}
                   </p>
                 }
-              </div>
-
-              <label class="dc-clone-label" [for]="ids.dest">{{ i18n.t('clone.into') }}</label>
-              <div class="dc-clone-field">
-                <div class="dc-clone-path">
-                  <input
-                    type="text"
-                    class="dc-clone-input"
-                    spellcheck="false"
-                    data-testid="clone-destination-input"
-                    [id]="ids.dest"
-                    [attr.aria-describedby]="state.destinationMessage() ? ids.destMsg : null"
-                    [attr.aria-invalid]="
-                      state.destinationMessage()?.severity === 'error' ? 'true' : null
-                    "
-                    [value]="state.destination()"
-                    [disabled]="state.busy()"
-                    (input)="state.setDestination(textOf($event))"
-                    (keydown.enter)="startClone()"
-                  />
-                  <button
-                    type="button"
-                    class="dc-clone-icon-btn"
-                    data-testid="clone-pick-directory"
-                    [attr.aria-label]="i18n.t('clone.pickDirectory')"
-                    [title]="i18n.t('clone.pickDirectory')"
-                    [disabled]="state.busy()"
-                    (click)="state.pickDirectory()"
-                  >
-                    <dc-icon name="folder-open" [size]="14" />
-                  </button>
-                </div>
-                @if (state.destinationMessage(); as msg) {
-                  <p
-                    data-testid="clone-destination-message"
-                    [id]="ids.destMsg"
-                    [class]="'dc-clone-msg dc-clone-msg-' + msg.severity"
-                  >
-                    {{ text(msg) }}
-                  </p>
+                @if (!isHostingRestricted() && matchedUrlAccounts().length === 1) {
+                  <div class="dc-hosting-url-account" data-testid="clone-url-matched-account">
+                    <dc-icon name="shield" [size]="12" tone="accent" />
+                    <span>
+                      {{
+                        i18n.t('clone.hosting.urlMatchedSingle', {
+                          account: accountLabel(matchedUrlAccounts()[0]),
+                        })
+                      }}
+                    </span>
+                  </div>
+                } @else if (!isHostingRestricted() && matchedUrlAccounts().length > 1) {
+                  <div class="dc-hosting-url-account" data-testid="clone-url-matched-account">
+                    <label [for]="ids.urlAccount">
+                      {{
+                        i18n.t('clone.hosting.urlMatchedLabel', {
+                          host: matchedUrlHost() ?? '',
+                        })
+                      }}
+                    </label>
+                    <select
+                      class="dc-hosting-select"
+                      data-testid="clone-url-account-select"
+                      [id]="ids.urlAccount"
+                      [value]="state.selectedAccountId() ?? ''"
+                      [disabled]="state.busy()"
+                      (change)="onUrlAccountSelected($event)"
+                    >
+                      @for (acc of matchedUrlAccounts(); track acc.id) {
+                        <option [value]="acc.id">{{ accountLabel(acc) }}</option>
+                      }
+                      <option value="">{{ i18n.t('clone.hosting.urlMatchedNone') }}</option>
+                    </select>
+                  </div>
                 }
               </div>
             </div>
 
-            <div class="dc-clone-shallow" role="group" [attr.aria-labelledby]="ids.shallowPrefix">
-              <input
-                type="checkbox"
-                data-testid="clone-shallow"
-                [id]="ids.shallow"
-                [attr.aria-labelledby]="
-                  ids.shallowPrefix + ' ' + ids.depth + ' ' + ids.shallowSuffix
-                "
-                [checked]="state.shallow()"
-                [disabled]="state.busy()"
-                (change)="state.setShallow(checkedOf($event))"
-              />
-              <label [id]="ids.shallowPrefix" [for]="ids.shallow">{{
-                i18n.t('clone.shallow.prefix')
-              }}</label>
-              <input
-                type="number"
-                min="1"
-                step="1"
-                inputmode="numeric"
-                class="dc-clone-input dc-clone-depth"
-                data-testid="clone-depth"
-                [id]="ids.depth"
-                [attr.aria-labelledby]="
-                  ids.shallowPrefix + ' ' + ids.depth + ' ' + ids.shallowSuffix
-                "
-                [attr.aria-invalid]="state.depthError() ? 'true' : null"
-                [attr.aria-describedby]="state.depthError() ? ids.depthMsg : null"
-                [value]="state.depthText()"
-                [disabled]="!state.shallow() || state.busy()"
-                (input)="state.setDepth(textOf($event))"
-                (keydown.enter)="startClone()"
-              />
-              <span [id]="ids.shallowSuffix">{{ i18n.t('clone.shallow.suffix') }}</span>
-            </div>
-            @if (state.depthError(); as key) {
-              <p
-                class="dc-clone-msg dc-clone-msg-error"
-                data-testid="clone-depth-message"
-                [id]="ids.depthMsg"
-              >
-                {{ i18n.t(key) }}
-              </p>
-            }
-
-            @if (state.busy()) {
-              <div class="dc-clone-progress" data-testid="clone-progress">
-                <div class="dc-clone-progress-head">
-                  <dc-icon name="spinner" [size]="14" />
-                  <span data-testid="clone-progress-phase">{{ phaseLabel() }}</span>
-                  @if (state.progress()?.percent; as percent) {
-                    <span class="dc-clone-muted">{{ percent }}%</span>
-                  }
-                </div>
-                <div
-                  class="dc-clone-bar"
-                  role="progressbar"
-                  aria-valuemin="0"
-                  aria-valuemax="100"
-                  [attr.aria-label]="i18n.t('clone.progressAria')"
-                  [attr.aria-valuenow]="state.progress()?.percent ?? null"
-                  [attr.aria-valuetext]="phaseLabel()"
-                  [class.dc-clone-bar-indeterminate]="state.progress()?.percent == null"
-                >
-                  <div
-                    class="dc-clone-bar-fill"
-                    [style.width.%]="state.progress()?.percent ?? 30"
-                  ></div>
-                </div>
-                <p class="dc-clone-mono dc-clone-status-line" data-testid="clone-status-line">
-                  {{ state.progress()?.message }}
-                </p>
-              </div>
-            }
-            <div class="dc-clone-sr-only" aria-live="polite" data-testid="clone-live">
-              {{ announcement() }}
-            </div>
-
-            @if (state.confirmCloseOpen()) {
-              <div class="dc-clone-confirm" role="alert" data-testid="clone-confirm-close">
-                <p>{{ i18n.t('clone.confirmClose.message') }}</p>
-                <div class="dc-clone-actions">
-                  <button
-                    type="button"
-                    class="dc-clone-btn dc-clone-btn-danger"
-                    data-testid="clone-confirm-cancel-close"
-                    (click)="cancelAndClose()"
-                  >
-                    {{ i18n.t('clone.confirmClose.cancelAndClose') }}
-                  </button>
-                  <button
-                    type="button"
-                    class="dc-clone-btn"
-                    data-testid="clone-confirm-continue"
-                    (click)="state.confirmCloseOpen.set(false)"
-                  >
-                    {{ i18n.t('clone.confirmClose.continue') }}
-                  </button>
-                </div>
-              </div>
-            }
-
-            @if (state.error(); as err) {
-              <div class="dc-clone-error" role="alert" data-testid="clone-error">
-                <div class="dc-clone-error-head">
-                  <dc-icon name="error" [size]="14" tone="danger" />
-                  <strong data-testid="clone-error-title">{{ errorTitle() }}</strong>
-                </div>
-                @if (errorHint(); as hint) {
-                  <p data-testid="clone-error-hint">{{ hint }}</p>
-                }
-                <pre class="dc-clone-mono dc-clone-error-detail">{{ err.detail }}</pre>
-                @if (err.leftover) {
-                  <p data-testid="clone-error-leftover">
-                    {{ i18n.t(err.leftover.key, { path: err.leftover.path }) }}
-                  </p>
-                }
-              </div>
-            }
-            @if (state.notice(); as notice) {
-              <p
-                data-testid="clone-notice"
-                [attr.role]="notice.severity === 'error' ? 'alert' : 'status'"
-                [class]="'dc-clone-msg dc-clone-msg-' + notice.severity"
-              >
-                {{ text(notice) }}
-              </p>
-            }
+            <dc-clone-target-fields
+              [state]="state"
+              [ids]="targetIds"
+              [restrictedMode]="isHostingRestricted()"
+              (submitRequested)="startClone()"
+              (cancelAndCloseRequested)="cancelAndClose()"
+              (connectHostRequested)="openConnectForHost($event)"
+            />
           }
         </div>
       </div>
@@ -387,7 +343,7 @@ const FAILURE_TEXT: Record<CloneFailureKind, readonly [string, string]> = {
               type="button"
               class="dc-clone-btn dc-clone-btn-primary"
               data-testid="clone-confirm"
-              [disabled]="!state.canClone()"
+              [disabled]="!canTriggerClone()"
               (click)="startClone()"
             >
               {{ i18n.t('clone.clone') }}
@@ -416,7 +372,8 @@ const FAILURE_TEXT: Record<CloneFailureKind, readonly [string, string]> = {
 export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
   readonly i18n = inject(I18nService);
   private readonly host = inject(ElementRef);
-  readonly state = new CloneRepositoryDialogState(inject(GIT_BACKEND_API));
+  private readonly backend = inject(GIT_BACKEND_API);
+  readonly state = new CloneRepositoryDialogState(this.backend);
   readonly sources: readonly CloneSourceProvider[] = [...inject(CLONE_SOURCE_PROVIDERS)].sort(
     (a, b) => a.order - b.order,
   );
@@ -424,11 +381,25 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
   readonly open = input(false);
   /** With an open project the dialog offers Open / Attach / Close after the clone. */
   readonly hasOpenProject = input(false);
+  /** Default clone protocol from `Settings > Version Control`. */
+  readonly defaultCloneProtocol = input<'https' | 'ssh'>('https');
+  /** When true, hosting provider views display a Restricted Mode notice immediately. */
+  readonly restrictedMode = input(false);
   readonly cloned = output<CloneCompletion>();
   readonly closed = output<void>();
+  readonly openExternalUrl = output<string>();
 
   readonly activeSource = signal(this.sources[0]?.id ?? 'repositoryUrl');
-  readonly activeTabId = computed(() => `dc-clone-tab-${this.activeSource()}`);
+  readonly selectedAccountFilterId = signal<string | null>(null);
+  readonly accounts = signal<readonly VcsAccount[]>([]);
+  readonly cliAccounts = signal<readonly VcsAccount[]>([]);
+  readonly hostingRestrictedByBackend = signal(false);
+  readonly addAccountMode = signal(false);
+  readonly addAccountInitialServer = signal<string | null>(null);
+
+  private cliDiscoveryAttempted = false;
+  private manualUrlAccountChoice: string | null | undefined = undefined;
+
   readonly vcsOptions = [{ value: 'git', label: 'Git' }];
   private readonly seq = ++dialogSeq;
   readonly panelId = `dc-clone-panel-${this.seq}`;
@@ -436,6 +407,9 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
     url: `dc-clone-url-${this.seq}`,
     urlLabel: `dc-clone-url-label-${this.seq}`,
     urlMsg: `dc-clone-url-msg-${this.seq}`,
+    urlAccount: `dc-clone-url-account-${this.seq}`,
+  };
+  readonly targetIds = {
     dest: `dc-clone-dest-${this.seq}`,
     destMsg: `dc-clone-dest-msg-${this.seq}`,
     shallow: `dc-clone-shallow-${this.seq}`,
@@ -445,45 +419,94 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
     depthMsg: `dc-clone-depth-msg-${this.seq}`,
   };
   private readonly urlBox = viewChild<CloneUrlComboboxComponent>('urlBox');
+  private readonly repoBrowser = viewChild<HostingRepoBrowserComponent>('repoBrowser');
 
   /** Escape, the close button and backdrop clicks ask first while a clone runs. */
   readonly closeGuard = (): boolean => this.state.requestClose();
 
-  readonly phaseLabel = computed(() => {
-    if (this.state.phase() === 'authorizing') {
-      return this.i18n.t('clone.phase.authorizing');
-    }
-    if (this.state.phase() === 'cancelling') {
-      return this.i18n.t('clone.cancelling');
-    }
-    return this.i18n.t(PHASE_LABELS[this.state.progress()?.phase ?? 'connecting']);
+  readonly isHostingRestricted = computed(
+    () => this.restrictedMode() || this.hostingRestrictedByBackend(),
+  );
+
+  readonly activeHostingProvider = computed<VcsHostingProvider | null>(() =>
+    sourceIdToHostingProvider(this.activeSource()),
+  );
+
+  readonly activeProviderAccounts = computed<readonly VcsAccount[]>(() => {
+    const provider = this.activeHostingProvider();
+    if (!provider) return [];
+    return this.accounts().filter((a) => a.provider === provider);
   });
-  /** Announced on phase changes only, not on every percent. */
-  readonly announcement = computed(() => {
-    const phase = this.state.announcedPhase();
-    return this.state.busy() && phase ? this.i18n.t(PHASE_LABELS[phase]) : '';
-  });
-  readonly errorTitle = computed(() => {
-    const err = this.state.error();
-    if (!err) return '';
-    return this.i18n.t(FAILURE_TEXT[err.kind ?? 'other'][0]);
-  });
-  readonly errorHint = computed(() => {
-    const err = this.state.error();
-    if (!err) return null;
-    if (err.kind) return this.i18n.t(FAILURE_TEXT[err.kind][1]);
-    if (err.messageKey) {
-      const translated = this.i18n.t(err.messageKey, { path: err.detail, detail: err.detail });
-      return translated === err.messageKey ? null : translated;
+
+  readonly showHostingLoginForm = computed(
+    () =>
+      this.activeHostingProvider() !== null &&
+      !this.isHostingRestricted() &&
+      (this.addAccountMode() || this.activeProviderAccounts().length === 0),
+  );
+
+  readonly matchedUrlHost = computed(() => extractHttpsHostFromCloneUrl(this.state.url()));
+  readonly matchedUrlAccounts = computed(() =>
+    matchAccountsForCloneUrl(this.state.url(), this.accounts()),
+  );
+
+  readonly canTriggerClone = computed(() => {
+    if (this.activeHostingProvider() !== null) {
+      if (this.isHostingRestricted() || this.showHostingLoginForm()) {
+        return false;
+      }
     }
-    return null;
+    return this.state.canClone();
+  });
+
+  readonly sidebarTabs = computed<readonly SidebarTabItem[]>(() => {
+    const list: SidebarTabItem[] = [];
+    for (const source of this.sources) {
+      list.push({ key: this.providerTabKey(source.id), sourceId: source.id, accountId: null });
+      for (const acc of this.accountsForSource(source.id)) {
+        list.push({ key: this.accountTabKey(acc.id), sourceId: source.id, accountId: acc.id });
+      }
+    }
+    return list;
+  });
+
+  readonly activeTabElementId = computed(() => {
+    const accId = this.selectedAccountFilterId();
+    return accId ? this.accountTabId(accId) : this.providerTabId(this.activeSource());
   });
 
   private previousPhase: string = 'editing';
 
   constructor() {
-    // Keyboard users keep their place: the Clone button disappears while cloning, so the focus
-    // moves to `Cancel Clone`, then to the completion actions, or back to the form.
+    // Sync host-matched account onto CloneRepositoryDialogState when on Repository URL tab.
+    effect(() => {
+      const isUrlTab = this.activeHostingProvider() === null;
+      const matches = this.matchedUrlAccounts();
+      const restricted = this.isHostingRestricted();
+      if (!isUrlTab) {
+        return;
+      }
+      untracked(() => {
+        if (restricted || matches.length === 0) {
+          this.state.setSelectedAccountId(null);
+          return;
+        }
+        if (matches.length === 1) {
+          this.state.setSelectedAccountId(matches[0].id);
+          return;
+        }
+        const current = this.manualUrlAccountChoice;
+        if (current === null) {
+          this.state.setSelectedAccountId(null);
+        } else if (current && matches.some((m) => m.id === current)) {
+          this.state.setSelectedAccountId(current);
+        } else {
+          this.state.setSelectedAccountId(matches[0].id);
+        }
+      });
+    });
+
+    // Keyboard users keep their place across phase transitions.
     effect(() => {
       const phase = this.state.phase();
       const hasError = this.state.error() !== null;
@@ -499,7 +522,9 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
             : phase === 'done'
               ? 'clone-done-open'
               : phase === 'editing' && (hasError || previous !== 'editing')
-                ? 'clone-url-input'
+                ? this.activeHostingProvider()
+                  ? 'hosting-repo-search'
+                  : 'clone-url-input'
                 : null;
         if (target) {
           setTimeout(() => this.focusTestId(target), 0);
@@ -508,26 +533,13 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
     });
   }
 
-  private focusTestId(testId: string): void {
-    const root = this.host.nativeElement as HTMLElement;
-    const el = root.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
-    if (el && !(el as HTMLButtonElement).disabled) {
-      el.focus();
-    } else if (testId === 'clone-url-input') {
-      this.urlBox()?.focus();
-    }
-  }
-
   ngOnInit(): void {
-    // `data-autofocus` focuses the URL right after `showModal()`. If the focus got lost meanwhile
-    // (another top-layer dialog closed), the URL gets it once the defaults are loaded.
+    void this.loadHostingAccounts();
     void this.state.init().then(() => {
       const active = document.activeElement as HTMLElement | null;
       const root = this.host.nativeElement as HTMLElement;
-      // Only when the focus is nowhere in the dialog (e.g. on `body`); a button or field the user
-      // already chose keeps it.
       const outside = active === null || active === document.body || !root.contains(active);
-      if (outside && this.state.phase() === 'editing') {
+      if (outside && this.state.phase() === 'editing' && this.activeHostingProvider() === null) {
         this.urlBox()?.focus();
       }
     });
@@ -537,20 +549,156 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
     this.state.dispose();
   }
 
-  tabId(source: CloneSourceProvider): string {
-    return `dc-clone-tab-${source.id}`;
+  isHostingSource(sourceId: string): boolean {
+    return sourceIdToHostingProvider(sourceId) !== null;
+  }
+
+  accountsForSource(sourceId: string): readonly VcsAccount[] {
+    const provider = sourceIdToHostingProvider(sourceId);
+    if (!provider) return [];
+    return this.accounts().filter((a) => a.provider === provider);
+  }
+
+  providerTabKey(sourceId: string): string {
+    return `source:${sourceId}`;
+  }
+
+  accountTabKey(accountId: string): string {
+    return `account:${accountId}`;
+  }
+
+  providerTabId(sourceId: string): string {
+    return `dc-clone-tab-${this.seq}-${sourceId}`;
+  }
+
+  accountTabId(accountId: string): string {
+    return `dc-clone-acc-${this.seq}-${accountId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  }
+
+  isProviderTabActive(sourceId: string): boolean {
+    return this.activeSource() === sourceId && this.selectedAccountFilterId() === null;
+  }
+
+  isAccountTabActive(sourceId: string, accountId: string): boolean {
+    return this.activeSource() === sourceId && this.selectedAccountFilterId() === accountId;
+  }
+
+  accountLabel(account: VcsAccount): string {
+    return accountDisplayLabel(account);
+  }
+
+  accountWarningText(account: VcsAccount): string {
+    const status = this.i18n.t(ACCOUNT_STATE_LABEL_KEYS[account.state]);
+    return this.i18n.t('clone.source.accountWarningAria', { status });
+  }
+
+  selectSource(sourceId: string, accountId: string | null): void {
+    this.activeSource.set(sourceId);
+    this.selectedAccountFilterId.set(accountId);
+    this.addAccountMode.set(false);
+    this.addAccountInitialServer.set(null);
+    if (sourceIdToHostingProvider(sourceId) !== null) {
+      void this.ensureCliDiscovered();
+      setTimeout(() => this.repoBrowser()?.focusSearch(), 0);
+    }
+  }
+
+  onSidebarTabKeydown(event: KeyboardEvent, currentKey: string): void {
+    const tabs = this.sidebarTabs();
+    if (tabs.length < 2) return;
+    const idx = tabs.findIndex((t) => t.key === currentKey);
+    if (idx < 0) return;
+    let nextIdx = -1;
+    if (event.key === 'ArrowDown') {
+      nextIdx = (idx + 1) % tabs.length;
+    } else if (event.key === 'ArrowUp') {
+      nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    } else if (event.key === 'Home') {
+      nextIdx = 0;
+    } else if (event.key === 'End') {
+      nextIdx = tabs.length - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    const next = tabs[nextIdx];
+    this.selectSource(next.sourceId, next.accountId);
+    const nextId = next.accountId
+      ? this.accountTabId(next.accountId)
+      : this.providerTabId(next.sourceId);
+    queueMicrotask(() => document.getElementById(nextId)?.focus());
+  }
+
+  onUrlChanged(url: string): void {
+    this.manualUrlAccountChoice = undefined;
+    this.state.setUrl(url);
+  }
+
+  onUrlNormalized(url: string): void {
+    this.manualUrlAccountChoice = undefined;
+    this.state.setUrlNormalized(url);
+  }
+
+  onUrlAccountSelected(event: Event): void {
+    const value = (event.target as HTMLSelectElement).value;
+    const selected = value.trim() || null;
+    this.manualUrlAccountChoice = selected;
+    this.state.setSelectedAccountId(selected);
+  }
+
+  onHostedRepoSelected(sel: SelectedHostedRepository): void {
+    this.state.selectHostedRepository(sel.url, sel.accountId);
+  }
+
+  openAddAccountForProvider(): void {
+    this.addAccountInitialServer.set(null);
+    this.addAccountMode.set(true);
+    void this.ensureCliDiscovered();
+  }
+
+  openReloginForAccount(account: VcsAccount): void {
+    this.addAccountInitialServer.set(
+      account.provider === 'github' ? null : `https://${account.host}`,
+    );
+    this.addAccountMode.set(true);
+    void this.ensureCliDiscovered();
+  }
+
+  openConnectForHost(host: string): void {
+    const provider = guessProviderForHost(host);
+    this.activeSource.set(hostingProviderToSourceId(provider));
+    this.selectedAccountFilterId.set(null);
+    this.addAccountInitialServer.set(provider === 'github' ? null : `https://${host}`);
+    this.addAccountMode.set(true);
+    void this.ensureCliDiscovered();
+  }
+
+  cancelHostingLogin(): void {
+    this.addAccountMode.set(false);
+    this.addAccountInitialServer.set(null);
+  }
+
+  onHostingAccountConnected(account: VcsAccount): void {
+    this.accounts.update((prev) => [...prev.filter((a) => a.id !== account.id), account]);
+    this.addAccountMode.set(false);
+    this.addAccountInitialServer.set(null);
+    this.activeSource.set(hostingProviderToSourceId(account.provider));
+    this.selectedAccountFilterId.set(account.id);
+    setTimeout(() => this.repoBrowser()?.focusSearch(), 0);
+  }
+
+  onHostingAccountRemoved(accountId: string): void {
+    this.accounts.update((prev) => prev.filter((a) => a.id !== accountId));
+    if (this.selectedAccountFilterId() === accountId) {
+      this.selectedAccountFilterId.set(null);
+    }
+    if (this.state.selectedAccountId() === accountId) {
+      this.state.setSelectedAccountId(null);
+    }
   }
 
   text(msg: CloneFieldMessage): string {
     return this.i18n.t(msg.key, msg.params ?? {});
-  }
-
-  textOf(event: Event): string {
-    return (event.target as HTMLInputElement).value;
-  }
-
-  checkedOf(event: Event): boolean {
-    return (event.target as HTMLInputElement).checked;
   }
 
   normalizeUrlOnBlur(): void {
@@ -560,19 +708,8 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
     }
   }
 
-  onSourceKeydown(event: KeyboardEvent, index: number): void {
-    const delta = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
-    if (!delta || this.sources.length < 2) {
-      return;
-    }
-    event.preventDefault();
-    const next = this.sources[(index + delta + this.sources.length) % this.sources.length];
-    this.activeSource.set(next.id);
-    queueMicrotask(() => document.getElementById(this.tabId(next))?.focus());
-  }
-
   async startClone(): Promise<void> {
-    if (!this.state.canClone()) {
+    if (!this.canTriggerClone()) {
       return;
     }
     const path = await this.state.clone();
@@ -595,6 +732,50 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
     const path = this.state.clonedPath();
     if (path) {
       this.cloned.emit({ path, action });
+    }
+  }
+
+  private focusTestId(testId: string): void {
+    const root = this.host.nativeElement as HTMLElement;
+    const el = root.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+    if (el && !(el as HTMLButtonElement).disabled) {
+      el.focus();
+    } else if (testId === 'clone-url-input') {
+      this.urlBox()?.focus();
+    }
+  }
+
+  private async loadHostingAccounts(): Promise<void> {
+    if (this.restrictedMode() || typeof this.backend.listHostingAccounts !== 'function') {
+      return;
+    }
+    try {
+      const list = await this.backend.listHostingAccounts();
+      this.accounts.set(list);
+      this.hostingRestrictedByBackend.set(false);
+    } catch (err) {
+      if (hostingErrorInfo(err).isRestrictedMode) {
+        this.hostingRestrictedByBackend.set(true);
+      }
+    }
+  }
+
+  private async ensureCliDiscovered(): Promise<void> {
+    if (
+      this.cliDiscoveryAttempted ||
+      this.isHostingRestricted() ||
+      typeof this.backend.discoverCliHostingAccounts !== 'function'
+    ) {
+      return;
+    }
+    this.cliDiscoveryAttempted = true;
+    try {
+      const discovered = await this.backend.discoverCliHostingAccounts();
+      this.cliAccounts.set(discovered);
+    } catch (err) {
+      if (hostingErrorInfo(err).isRestrictedMode) {
+        this.hostingRestrictedByBackend.set(true);
+      }
     }
   }
 }

@@ -295,8 +295,7 @@ function mergeWithDefaults(partial: Partial<IdeSettingsDocument> | null): IdeSet
       partial.versionControl?.enableFileStatusColors ?? base.versionControl.enableFileStatusColors,
     fileStatusColors: sanitizeFileStatusColors(partial.versionControl?.fileStatusColors),
     defaultCloneDirectory: String(partial.versionControl?.defaultCloneDirectory ?? '').trim(),
-    defaultCloneProtocol:
-      partial.versionControl?.defaultCloneProtocol === 'ssh' ? 'ssh' : 'https',
+    defaultCloneProtocol: partial.versionControl?.defaultCloneProtocol === 'ssh' ? 'ssh' : 'https',
   };
 
   const directories: DirectoriesSettings = {

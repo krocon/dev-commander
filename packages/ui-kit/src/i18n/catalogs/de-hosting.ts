@@ -1,0 +1,97 @@
+import { I18nCatalog } from '../i18n.models';
+
+/** Prompt 035: VCS-Hosting-Konten & Repository-Browser in „Repository klonen“ & Einstellungen. */
+export const DE_HOSTING_CATALOG: I18nCatalog = {
+  'clone.source.github': 'GitHub',
+  'clone.source.githubEnterprise': 'GitHub Enterprise',
+  'clone.source.gitlab': 'GitLab',
+  'clone.source.noAccounts': 'Keine Konten',
+  'clone.source.accountWarningAria': 'Konto erfordert Aufmerksamkeit: {status}',
+  'clone.hosting.restrictedTitle': 'Hosting-Konten im eingeschränkten Modus nicht verfügbar',
+  'clone.hosting.restrictedBody':
+    'Vertrauen Sie dem aktuellen Workspace oder schließen Sie ihn, um Hosting-Konten zu verbinden und private Repositorys zu durchsuchen.',
+  'clone.hosting.loginTitle': '{provider} verbinden',
+  'clone.hosting.loginSubtitle':
+    'Melden Sie sich an, um Ihre Repositorys direkt von {provider} zu durchsuchen und zu klonen.',
+  'clone.hosting.useCliGithub': 'Konto aus gh CLI verwenden',
+  'clone.hosting.useCliGitlab': 'Konto aus glab CLI verwenden',
+  'clone.hosting.cliAdoptBtn': '{label} verbinden',
+  'clone.hosting.cliSectionHint': 'Erkannte lokale CLI-Sitzungen:',
+  'clone.hosting.loginWithToken': 'Mit Token anmelden...',
+  'clone.hosting.serverLabel': 'Server:',
+  'clone.hosting.serverPlaceholderGhes': 'https://git.firma.example',
+  'clone.hosting.serverPlaceholderGitlab': 'https://gitlab.com',
+  'clone.hosting.tokenLabel': 'Token:',
+  'clone.hosting.tokenPlaceholder': 'Personal Access Token einfügen',
+  'clone.hosting.tokenScopeGithub':
+    'Erforderliche Berechtigung: repo (klassisches Token) oder Contents: Read-only (Fine-grained Token).',
+  'clone.hosting.tokenScopeGitlab': 'Erforderliche Berechtigung: read_api und read_repository.',
+  'clone.hosting.generateTokenLink': 'Token auf {host} erzeugen',
+  'clone.hosting.connectBtn': 'Anmelden',
+  'clone.hosting.connecting': 'Prüfe...',
+  'clone.hosting.cancelAdd': 'Abbrechen',
+  'clone.hosting.searchPlaceholder': 'Repositorys durchsuchen...',
+  'clone.hosting.searchAria': 'Repositorys durchsuchen',
+  'clone.hosting.protocolAria': 'Clone-Protokoll',
+  'clone.hosting.protocolHttps': 'HTTPS',
+  'clone.hosting.protocolSsh': 'SSH',
+  'clone.hosting.sshUnavailable': 'Für dieses Repository ist keine SSH-URL verfügbar.',
+  'clone.hosting.addAccount': 'Konto hinzufügen...',
+  'clone.hosting.refresh': 'Aktualisieren',
+  'clone.hosting.removeAccount': 'Konto entfernen',
+  'clone.hosting.removeConfirm':
+    '{label} entfernen und das gespeicherte Token von diesem Gerät löschen?',
+  'clone.hosting.removeConfirmBtn': 'Entfernen',
+  'clone.hosting.logInAgain': 'Erneut anmelden',
+  'clone.hosting.revalidate': 'Prüfen',
+  'clone.hosting.allAccounts': 'Alle {provider}-Konten',
+  'clone.hosting.tableAria': 'Hosting-Repositorys',
+  'clone.hosting.col.repository': 'Repository',
+  'clone.hosting.col.visibility': 'Status',
+  'clone.hosting.col.description': 'Beschreibung',
+  'clone.hosting.col.updated': 'Aktualisiert',
+  'clone.hosting.badge.private': 'Privat',
+  'clone.hosting.badge.fork': 'Fork',
+  'clone.hosting.badge.archived': 'Archiviert',
+  'clone.hosting.loadingRepos': 'Lade Repositorys...',
+  'clone.hosting.loadingMore': 'Lade weitere Repositorys...',
+  'clone.hosting.loadMore': 'Mehr laden',
+  'clone.hosting.emptyRepos': 'Für dieses Konto wurden keine Repositorys gefunden.',
+  'clone.hosting.emptySearch': 'Keine Repositorys passen zu „{query}“.',
+  'clone.hosting.retry': 'Erneut versuchen',
+  'clone.hosting.rateLimitedUntil': 'Rate-Limit erreicht. Erneut versuchen nach {time}.',
+  'clone.hosting.accountState.ok': 'Verbunden',
+  'clone.hosting.accountState.tokenInvalid': 'Token abgelaufen oder ungültig',
+  'clone.hosting.accountState.cliUnavailable': 'CLI-Sitzung nicht verfügbar',
+  'clone.hosting.accountState.unreachable': 'Server nicht erreichbar',
+  'clone.hosting.authSource.cli': 'CLI',
+  'clone.hosting.authSource.token': 'Token',
+  'clone.hosting.urlMatchedSingle': 'Klonen als {account}',
+  'clone.hosting.urlMatchedLabel': 'Konto für {host}:',
+  'clone.hosting.urlMatchedNone': 'Kein Konto (System-Git / SSH)',
+  'clone.hosting.connectForHost': 'Konto verbinden...',
+  'clone.hosting.authFailedUsedAccountHint':
+    'Die gespeicherten Zugangsdaten für {host} wurden abgelehnt. Melden Sie das Konto erneut an oder prüfen Sie die Repository-Berechtigungen.',
+  'clone.hosting.settingsTitle': 'Hosting-Konten',
+  'clone.hosting.settingsHint':
+    'Tokens werden ausschließlich im Schlüsselbund Ihres Betriebssystems gespeichert und niemals in Einstellungsdateien geschrieben oder synchronisiert.',
+  'clone.hosting.settingsEmpty': 'Noch keine Hosting-Konten verbunden.',
+  'clone.hosting.providerLabel': 'Anbieter:',
+  'settings.vcs.cloneProtocol': 'Standard-Clone-Protokoll:',
+  'settings.vcs.cloneProtocolAria': 'Standard-Clone-Protokoll',
+  'errors.hosting.unauthorized':
+    'Anmeldung fehlgeschlagen. Prüfen Sie, ob Ihr Token gültig und nicht abgelaufen ist.',
+  'errors.hosting.insufficientScope':
+    'Dieses Token hat nicht genügend Berechtigungen. Erteilen Sie Lesezugriff auf Repositorys und versuchen Sie es erneut.',
+  'errors.hosting.ssoRequired':
+    'Für diese Organisation ist eine Single-Sign-On-Freigabe (SSO) erforderlich. Autorisieren Sie Ihr Token zuerst beim Anbieter.',
+  'errors.hosting.rateLimited':
+    'API-Rate-Limit erreicht. Bitte warten Sie einen Moment und versuchen Sie es erneut.',
+  'errors.hosting.notFound':
+    'Der angeforderte Server-Endpunkt oder das Konto wurde nicht gefunden.',
+  'errors.hosting.network':
+    'Der Hosting-Server ist nicht erreichbar. Prüfen Sie die Server-URL und Ihre Netzwerkverbindung.',
+  'errors.hosting.invalidServerUrl':
+    'Ungültige Server-URL. Verwenden Sie eine https://-Adresse ohne eingebettete Zugangsdaten.',
+  'errors.hosting.other': 'Hosting-Anfrage fehlgeschlagen: {detail}',
+};

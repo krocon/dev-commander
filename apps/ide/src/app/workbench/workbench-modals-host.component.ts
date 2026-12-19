@@ -117,9 +117,14 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           [open]="wb.settingsOpen()"
           [initialPage]="wb.settingsInitialPage()"
           [workspaceRoot]="wb.activeProjectRoot()"
+          [restrictedMode]="
+            Boolean(wb.activeProjectRoot()) &&
+            (wb.securityService.restrictedMode() || wb.remoteStatusBarLabel() !== 'Local')
+          "
           (applied)="wb.onSettingsApplied($event)"
           (closed)="wb.closeSettings()"
           (openOnboardingRequested)="wb.openOnboarding()"
+          (openExternalUrlRequested)="wb.openExternalUrl($event)"
           (openSyncConflictDiffRequested)="wb.openSyncConflictInDiff($event)"
           (syncPickFolderRequested)="
             wb.onSyncPickFolder(settingsDlg.setSyncFolderPath.bind(settingsDlg))

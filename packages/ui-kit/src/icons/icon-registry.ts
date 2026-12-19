@@ -1,161 +1,13 @@
-export type DcIconThemeId = 'islands' | 'codicons' | 'material' | 'monochrome-hc';
-
-export type DcToolWindowStripeStyle = 'iconsAndLabels' | 'iconsOnly';
-
-export type DcIconTone =
-  | 'default'
-  | 'muted'
-  | 'accent'
-  | 'success'
-  | 'warning'
-  | 'danger'
-  | 'type'
-  | 'property'
-  | 'function'
-  | 'keyword';
-
-export interface DcIconThemeDescriptor {
-  readonly id: DcIconThemeId;
-  readonly name: string;
-  readonly description: string;
-}
-
-export const BUILTIN_ICON_THEMES: readonly DcIconThemeDescriptor[] = [
-  {
-    id: 'islands',
-    name: 'Dev Commander Islands',
-    description: 'Crisp JetBrains-inspired semantic SVG icons with balanced theme colors',
-  },
-  {
-    id: 'codicons',
-    name: 'VS Code Minimal',
-    description: 'Technical thin-stroke monochrome UI outlines with subtle file accents',
-  },
-  {
-    id: 'material',
-    name: 'Material File Icons',
-    description: 'High-contrast vibrant file and folder badges for rapid tree scanning',
-  },
-  {
-    id: 'monochrome-hc',
-    name: 'Monochrome High Contrast',
-    description: 'Maximum stroke clarity in currentColor for WCAG AAA accessibility',
-  },
-];
-
-export type SvgPrimitive =
-  | {
-      readonly kind: 'path';
-      readonly d: string;
-      readonly fill?: 'currentColor' | 'none';
-      readonly stroke?: 'currentColor' | 'none';
-      readonly strokeWidth?: number;
-      readonly opacity?: number;
-    }
-  | {
-      readonly kind: 'circle';
-      readonly cx: number;
-      readonly cy: number;
-      readonly r: number;
-      readonly fill?: 'currentColor' | 'none';
-      readonly stroke?: 'currentColor' | 'none';
-      readonly strokeWidth?: number;
-    }
-  | {
-      readonly kind: 'rect';
-      readonly x: number;
-      readonly y: number;
-      readonly width: number;
-      readonly height: number;
-      readonly rx?: number;
-      readonly fill?: 'currentColor' | 'none';
-      readonly stroke?: 'currentColor' | 'none';
-      readonly strokeWidth?: number;
-    }
-  | {
-      readonly kind: 'line';
-      readonly x1: number;
-      readonly y1: number;
-      readonly x2: number;
-      readonly y2: number;
-      readonly strokeWidth?: number;
-    }
-  | {
-      readonly kind: 'polyline';
-      readonly points: string;
-      readonly strokeWidth?: number;
-    }
-  | {
-      readonly kind: 'polygon';
-      readonly points: string;
-      readonly fill?: 'currentColor' | 'none';
-      readonly stroke?: 'currentColor' | 'none';
-      readonly strokeWidth?: number;
-    };
-
-export interface DcIconDefinition {
-  readonly primitives: readonly SvgPrimitive[];
-  readonly filled?: boolean;
-}
-
-const p = (d: string, fill: 'currentColor' | 'none' = 'none'): SvgPrimitive => ({
-  kind: 'path',
-  d,
-  fill,
-  stroke: fill === 'currentColor' ? 'none' : 'currentColor',
-});
-
-const pf = (d: string): SvgPrimitive => ({
-  kind: 'path',
-  d,
-  fill: 'currentColor',
-  stroke: 'none',
-});
-
-const c = (
-  cx: number,
-  cy: number,
-  r: number,
-  fill: 'currentColor' | 'none' = 'none',
-): SvgPrimitive => ({
-  kind: 'circle',
-  cx,
-  cy,
-  r,
-  fill,
-  stroke: fill === 'currentColor' ? 'none' : 'currentColor',
-});
-
-const r = (
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  rx = 1.5,
-  fill: 'currentColor' | 'none' = 'none',
-): SvgPrimitive => ({
-  kind: 'rect',
-  x,
-  y,
-  width,
-  height,
-  rx,
-  fill,
-  stroke: fill === 'currentColor' ? 'none' : 'currentColor',
-});
-
-const l = (x1: number, y1: number, x2: number, y2: number): SvgPrimitive => ({
-  kind: 'line',
-  x1,
-  y1,
-  x2,
-  y2,
-});
-
-const pl = (points: string): SvgPrimitive => ({
-  kind: 'polyline',
-  points,
-});
+import { c, DcIconDefinition, DcIconTone, l, p, pf, pl, r } from './icon-primitives';
+export {
+  BUILTIN_ICON_THEMES,
+  type DcIconDefinition,
+  type DcIconThemeDescriptor,
+  type DcIconThemeId,
+  type DcIconTone,
+  type DcToolWindowStripeStyle,
+  type SvgPrimitive,
+} from './icon-primitives';
 
 export const ICON_REGISTRY = {
   // Navigation & Chevrons
@@ -514,6 +366,16 @@ export const ICON_REGISTRY = {
         'M8 1.5a6.5 6.5 0 0 0-2.06 12.67c.33.06.44-.14.44-.31v-1.1c-1.8.39-2.18-.87-2.18-.87-.3-.75-.72-.95-.72-.95-.59-.4.04-.39.04-.39.65.05 1 .67 1 .67.58.99 1.52.7 1.89.54.06-.42.23-.7.41-.87-1.44-.16-2.95-.72-2.95-3.2 0-.71.25-1.29.67-1.74-.07-.17-.29-.83.06-1.72 0 0 .55-.18 1.79.66a6.2 6.2 0 0 1 3.26 0c1.24-.84 1.79-.66 1.79-.66.35.89.13 1.55.06 1.72.42.45.67 1.03.67 1.74 0 2.49-1.52 3.04-2.96 3.2.23.2.44.6.44 1.2v1.78c0 .17.12.38.45.31A6.5 6.5 0 0 0 8 1.5z',
         'currentColor',
       ),
+    ],
+  },
+  'github-enterprise': {
+    primitives: [
+      r(2, 2.5, 12, 4.2, 1.1),
+      r(2, 9.3, 12, 4.2, 1.1),
+      c(4.5, 4.6, 0.7, 'currentColor'),
+      c(4.5, 11.4, 0.7, 'currentColor'),
+      l(7.5, 4.6, 11.5, 4.6),
+      l(7.5, 11.4, 11.5, 11.4),
     ],
   },
   gitlab: {

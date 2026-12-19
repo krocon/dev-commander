@@ -11,6 +11,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./backend": "./src/git-backend.api.ts",
+    "./hosting": "./src/clone/hosting-accounts-manager.component.ts",
     "./token": "./src/git-backend.token.ts"
   },
   "dependencies": {

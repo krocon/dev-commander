@@ -38,6 +38,7 @@ export const DE_SETTINGS_CATALOG: I18nCatalog = {
   'settings.tree.editor-appearance': 'Darstellung',
   'settings.tree.editor-color-scheme': 'Farbschema',
   'settings.tree.version-control': 'Versionskontrolle',
+  'settings.tree.version-control-hosting': 'Hosting-Konten',
   'settings.tree.directories': 'Verzeichnisse',
   'settings.tree.build-deployment': 'Erstellen, Ausführen, Bereitstellen',
   'settings.tree.languages-frameworks': 'Sprachen & Frameworks',
@@ -59,7 +60,10 @@ export const DE_SETTINGS_CATALOG: I18nCatalog = {
   'settings.kw.editor-appearance':
     'zeilennummern leerzeichen cursor caret blinken sanft sticky scroll',
   'settings.kw.editor-color-scheme': 'farbschema syntax hervorhebung farben',
-  'settings.kw.version-control': 'git versionskontrolle vergleich blame zusammenführen',
+  'settings.kw.version-control':
+    'git versionskontrolle vergleich blame zusammenführen klonen protokoll https ssh',
+  'settings.kw.version-control-hosting':
+    'github enterprise gitlab hosting konten accounts token cli pat',
   'settings.kw.directories': 'verzeichnisse ordner ausschließen quellordner',
   'settings.kw.build-deployment': 'erstellen ausführen bereitstellen docker',
   'settings.kw.languages-frameworks': 'sprachen frameworks typescript rust node lsp',

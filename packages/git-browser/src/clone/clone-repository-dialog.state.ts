@@ -49,6 +49,8 @@ export class CloneRepositoryDialogState {
   readonly baseDirectory = signal('');
   readonly shallow = signal(false);
   readonly depthText = signal('1');
+  /** Optional connected hosting account ID attached to HTTPS clones. */
+  readonly selectedAccountId = signal<string | null>(null);
 
   readonly validation = signal<CloneTargetValidation | null>(null);
   readonly validating = signal(false);
@@ -164,6 +166,19 @@ export class CloneRepositoryDialogState {
   /** Normalizes a pasted or picked URL (`git clone ` prefix, surrounding whitespace). */
   setUrlNormalized(value: string): void {
     this.setUrl(normalizeCloneUrlInput(value));
+  }
+
+  /** Selects a repository from a hosting browser: sets URL & account and validates immediately. */
+  selectHostedRepository(url: string, accountId: string | null): void {
+    this.url.set(url);
+    this.selectedAccountId.set(accountId);
+    this.error.set(null);
+    this.notice.set(null);
+    void this.validateNow();
+  }
+
+  setSelectedAccountId(accountId: string | null): void {
+    this.selectedAccountId.set(accountId);
   }
 
   setDestination(value: string): void {
@@ -304,8 +319,14 @@ export class CloneRepositoryDialogState {
     this.progress.set({ phase: 'connecting', percent: null, message: '' });
     this.announcedPhase.set('connecting');
     try {
+      const accountId = this.selectedAccountId();
       const path = await this.backend.startClone(
-        { url: normalizeCloneUrlInput(this.url()), destination, depth },
+        {
+          url: normalizeCloneUrlInput(this.url()),
+          destination,
+          depth,
+          ...(accountId ? { accountId } : {}),
+        },
         id,
         (event) => {
           this.progress.set(event);

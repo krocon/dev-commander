@@ -16,6 +16,7 @@ export type SettingsPageId =
   | 'editor-appearance'
   | 'editor-color-scheme'
   | 'version-control'
+  | 'version-control-hosting'
   | 'directories'
   | 'build-deployment'
   | 'languages-frameworks'

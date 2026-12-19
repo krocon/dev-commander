@@ -41,6 +41,25 @@ import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-sty
         <dc-icon name="folder-open" [size]="13" />
       </button>
     </div>
+    <div
+      class="dc-row-inline"
+      [class.dc-search-hit]="matches('clone protocol https ssh default repository')"
+    >
+      <label class="dc-label" for="dc-vcs-clone-protocol">{{
+        i18n.t('settings.vcs.cloneProtocol')
+      }}</label>
+      <select
+        id="dc-vcs-clone-protocol"
+        class="dc-select"
+        data-testid="settings-clone-protocol"
+        [attr.aria-label]="i18n.t('settings.vcs.cloneProtocolAria')"
+        [value]="store.draft().versionControl.defaultCloneProtocol"
+        (change)="setProtocol(valueOf($event))"
+      >
+        <option value="https">{{ i18n.t('clone.hosting.protocolHttps') }}</option>
+        <option value="ssh">{{ i18n.t('clone.hosting.protocolSsh') }}</option>
+      </select>
+    </div>
   `,
   styles: [SETTINGS_PAGE_STYLES],
 })
@@ -60,6 +79,12 @@ export class SettingsCloneDirectoryComponent {
 
   setDirectory(value: string): void {
     this.store.patchVersionControl({ defaultCloneDirectory: value });
+  }
+
+  setProtocol(value: string): void {
+    this.store.patchVersionControl({
+      defaultCloneProtocol: value === 'ssh' ? 'ssh' : 'https',
+    });
   }
 
   async pick(): Promise<void> {

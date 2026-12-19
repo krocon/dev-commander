@@ -55,6 +55,7 @@ import {
   SettingsVcsPageComponent,
 } from './pages/settings-workspace-pages.component';
 import { SettingsReleasePageComponent } from '../release/settings-release-page.component';
+import { SettingsHostingAccountsPageComponent } from './pages/settings-hosting-accounts-page.component';
 
 @Component({
   selector: 'dc-settings-dialog',
@@ -72,6 +73,7 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
     SettingsEditorAppearancePageComponent,
     SettingsColorSchemePageComponent,
     SettingsVcsPageComponent,
+    SettingsHostingAccountsPageComponent,
     SettingsDirectoriesPageComponent,
     SettingsBuildPageComponent,
     SettingsLanguagesPageComponent,
@@ -353,6 +355,12 @@ import { SettingsReleasePageComponent } from '../release/settings-release-page.c
               @case ('version-control') {
                 <dc-settings-vcs-page [searchQuery]="searchQuery()" />
               }
+              @case ('version-control-hosting') {
+                <dc-settings-hosting-accounts-page
+                  [restrictedMode]="restrictedMode()"
+                  (openExternalUrlRequested)="openExternalUrlRequested.emit($event)"
+                />
+              }
               @case ('directories') {
                 <dc-settings-directories-page [searchQuery]="searchQuery()" />
               }
@@ -628,9 +636,11 @@ export class SettingsDialogComponent {
   readonly open = input<boolean>(false);
   readonly initialPage = input<SettingsPageId>('appearance');
   readonly workspaceRoot = input<string | null>(null);
+  readonly restrictedMode = input<boolean>(false);
   readonly closed = output<void>();
   readonly applied = output<IdeSettingsDocument>();
   readonly openOnboardingRequested = output<void>();
+  readonly openExternalUrlRequested = output<string>();
   readonly openSyncConflictDiffRequested = output<SyncConflictPayloadDto>();
   readonly syncPickFolderRequested = output<void>();
   readonly syncExportFileRequested = output<string | null>();
@@ -645,7 +655,7 @@ export class SettingsDialogComponent {
   readonly draft = this.store.draft;
   readonly searchQuery = signal<string>('');
   readonly expandedNodes = signal<ReadonlySet<SettingsPageId>>(
-    new Set(['editor-general', 'languages-frameworks']),
+    new Set(['editor-general', 'version-control', 'languages-frameworks']),
   );
   readonly history = signal<readonly SettingsPageId[]>(['appearance']);
   readonly historyIndex = signal<number>(0);

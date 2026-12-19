@@ -20,8 +20,9 @@
 
 .dc-clone-source {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
   padding: 7px 10px;
   border: none;
   border-radius: var(--dc-radius-sm);
@@ -31,6 +32,58 @@
   font-weight: 600;
   text-align: left;
   cursor: pointer;
+}
+
+.dc-clone-source-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.dc-clone-source-sub {
+  padding-left: 22px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--dc-text-muted);
+}
+
+.dc-clone-account-tab {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 10px 5px 28px;
+  border: none;
+  border-radius: var(--dc-radius-sm);
+  background: transparent;
+  color: var(--dc-text-muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dc-clone-account-tab:hover {
+  background: var(--dc-bg-hover);
+  color: var(--dc-text);
+}
+
+.dc-clone-account-tab-active {
+  background: var(--dc-bg-selected);
+  color: var(--dc-text);
+  font-weight: 600;
+}
+
+.dc-clone-account-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dc-clone-account-tab:focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
 }
 
 .dc-clone-source:hover {

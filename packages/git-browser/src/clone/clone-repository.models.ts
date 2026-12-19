@@ -1,6 +1,11 @@
 import { InjectionToken } from '@angular/core';
 import type { DcIconName } from '@dev-commander/ui-kit';
 import type { CloneFailureKind } from './git-clone.api';
+import {
+  GITHUB_CLONE_SOURCE,
+  GITHUB_ENTERPRISE_CLONE_SOURCE,
+  GITLAB_CLONE_SOURCE,
+} from './hosting-accounts.models';
 
 /**
  * One entry of the `Clone Repository` sidebar. `034` registers `Repository URL`; `035` adds
@@ -24,7 +29,14 @@ export const REPOSITORY_URL_CLONE_SOURCE: CloneSourceProvider = {
 
 export const CLONE_SOURCE_PROVIDERS = new InjectionToken<readonly CloneSourceProvider[]>(
   'CLONE_SOURCE_PROVIDERS',
-  { factory: () => [REPOSITORY_URL_CLONE_SOURCE] },
+  {
+    factory: () => [
+      REPOSITORY_URL_CLONE_SOURCE,
+      GITHUB_CLONE_SOURCE,
+      GITHUB_ENTERPRISE_CLONE_SOURCE,
+      GITLAB_CLONE_SOURCE,
+    ],
+  },
 );
 
 /** Entries kept in the URL history (same as Rust `MAX_CLONE_URL_HISTORY`). */
@@ -101,6 +113,10 @@ export interface CloneErrorInfo {
   readonly detail: string;
   /** Folder the cleanup left behind instead of deleting it, and why (i18n key). */
   readonly leftover: { readonly path: string; readonly key: string } | null;
+  /** True when the failed clone used a saved hosting account's token. */
+  readonly authUsed: boolean;
+  /** Host[:port] associated with the failed HTTPS clone, when known. */
+  readonly host: string | null;
 }
 
 /** Reads kind, key and detail from a backend error (structured IPC error or plain `Error`). */
@@ -130,8 +146,11 @@ export function cloneErrorInfo(err: unknown): CloneErrorInfo {
         key: LEFTOVER_KEYS[String(params?.['leftoverReason'])] ?? LEFTOVER_KEYS['failed'],
       }
     : null;
+  const authUsed = params?.['authUsed'] === 'true' || params?.['authUsed'] === true;
+  const host =
+    typeof params?.['host'] === 'string' && params['host'].trim() ? params['host'].trim() : null;
   const detail = fromParams ?? fromCause ?? plain;
-  return { kind, messageKey: key, detail, leftover };
+  return { kind, messageKey: key, detail, leftover, authUsed, host };
 }
 
 let cloneSeq = 0;

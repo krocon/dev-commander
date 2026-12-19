@@ -17,8 +17,14 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
       <dc-clone-repository-dialog
         [open]="true"
         [hasOpenProject]="request.hasProject"
+        [defaultCloneProtocol]="wb.settingsStore.committed().versionControl.defaultCloneProtocol"
+        [restrictedMode]="
+          request.hasProject &&
+          (wb.securityService.restrictedMode() || wb.remoteStatusBarLabel() !== 'Local')
+        "
         (cloned)="onCloned($event)"
         (closed)="wb.cloneService.close()"
+        (openExternalUrl)="wb.openExternalUrl($event)"
       />
     }
   `,

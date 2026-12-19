@@ -32,6 +32,9 @@
       "@dev-commander/git-browser/backend": [
         "../../packages/git-browser/src/git-backend.api.ts"
       ],
+      "@dev-commander/git-browser/hosting": [
+        "../../packages/git-browser/src/clone/hosting-accounts-manager.component.ts"
+      ],
       "@dev-commander/git-browser/token": [
         "../../packages/git-browser/src/git-backend.token.ts"
       ],
