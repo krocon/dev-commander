@@ -1,8 +1,6 @@
-//! Language Server Protocol orchestrator (`crates/dc-lsp`) for JS/TS & Rust.
-//! Pure, Tauri-free Rust crate providing:
-//! - JSON-RPC 2.0 `Content-Length` stdio framing codec and typed LSP 3.17 DTOs (`protocol`)
-//! - Cross-platform JS/TS & Rust language server discovery + Cargo gutter runnable extraction (`discovery`)
-//! - Async multi-server [`LspClient`] & [`LspOrchestrator`] with diagnostics/progress streaming (`client`)
+//! Pure, Tauri-free Language Server Protocol orchestrator (`crates/dc-lsp`): JSON-RPC 2.0
+//! framing (`protocol`), server discovery & pre-flight probing (`discovery`, `preflight`), and
+//! async multi-server [`LspClient`] / [`LspOrchestrator`] (`client`).
 
 pub mod angular_launch;
 pub mod client;
@@ -11,6 +9,7 @@ pub mod discovery;
 pub mod installer;
 pub mod java_env;
 pub mod position;
+pub mod preflight;
 pub mod protocol;
 pub mod python_env;
 pub mod registry;
@@ -55,6 +54,12 @@ pub use position::{
     WireRange, apply_editor_text_edits, apply_wire_change_to_rope, editor_pos_to_rope_char,
     editor_pos_to_wire, editor_range_to_wire, normalize_uri_key, rope_line_content_chars,
     wire_pos_to_editor, wire_pos_to_rope_char, wire_range_to_editor, wire_semantic_span_to_scalar,
+};
+pub use preflight::{
+    DEFAULT_PREFLIGHT_TIMEOUT, PreFlightFailure, PreFlightFailureKind, PreFlightOutcome,
+    RUST_ANALYZER_INSTALL_HINT, classify_probe_output, is_likely_rustup_shim_path,
+    is_rustup_proxied_lsp_binary, probe_server_binary, probe_server_binary_with_timeout,
+    requires_preflight_probe, verify_server_preflight,
 };
 pub use protocol::{
     CompletionItemKind, DiagnosticSeverity, FileChangeType, LspCallHierarchyCall,
@@ -1671,8 +1676,6 @@ mod tests {
             completions.items[0].additional_text_edits[0].new_text,
             "import java.util.List;\n"
         );
-
-        // Read-only jdt:// classfile contents
         let jdt_uri = "jdt://contents/java.base/java.lang/String.class";
         let decompiled = client
             .request_java_classfile_contents(jdt_uri)
@@ -1680,15 +1683,12 @@ mod tests {
             .expect("jdt classfile contents")
             .expect("some decompiled content");
         assert!(decompiled.contains("public final class String"));
-
-        // Non-jdt:// URIs must be rejected
         assert!(
             client
                 .request_java_classfile_contents("file:///etc/passwd")
                 .await
                 .is_err()
         );
-
         client.shutdown().await.expect("shutdown jdtls");
         server_task.await.expect("server exited cleanly");
     }

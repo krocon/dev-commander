@@ -456,12 +456,12 @@ impl LspClient {
         workspace_trusted: bool,
         ropes: Arc<DocumentRopeStore>,
     ) -> DcResult<Self> {
+        crate::preflight::verify_server_preflight(server, Some(workspace_root))?;
         let launch_args = crate::angular_launch::prepare_server_launch_args(
             server,
             workspace_root,
             workspace_trusted,
         );
-
         let mut cmd = Command::new(&server.command);
         cmd.args(&launch_args)
             .current_dir(workspace_root)

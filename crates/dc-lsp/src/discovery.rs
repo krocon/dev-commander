@@ -80,6 +80,40 @@ fn non_empty_init_options(val: &Value) -> Option<Value> {
     }
 }
 
+fn detected_from_candidate(
+    candidate: &ServerCandidate,
+    command: PathBuf,
+    source: ServerDiscoverySource,
+) -> DetectedServer {
+    DetectedServer {
+        kind: candidate.kind,
+        server_id: None,
+        name: candidate.display_name.to_owned(),
+        command,
+        args: candidate.args.iter().map(|s| (*s).to_owned()).collect(),
+        source,
+        initialization_options: registry_init_options_for_kind(candidate.kind),
+        env: BTreeMap::new(),
+    }
+}
+
+fn detected_from_registry_entry(
+    entry: &crate::registry::LspRegistryEntry,
+    command: PathBuf,
+    source: ServerDiscoverySource,
+) -> DetectedServer {
+    DetectedServer {
+        kind: entry.server_kind,
+        server_id: Some(entry.id.clone()),
+        name: entry.display_name.clone(),
+        command,
+        args: entry.args.clone(),
+        source,
+        initialization_options: non_empty_init_options(&entry.initialization_options),
+        env: BTreeMap::new(),
+    }
+}
+
 fn registry_init_options_for_kind(kind: LspServerKind) -> Option<Value> {
     let entries = crate::registry::lsp_registry_entries().ok()?;
     entries
@@ -284,7 +318,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
 ];
 
 #[cfg(unix)]
-fn resolve_executable_in_dir(dir: &Path, binary: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_executable_in_dir(dir: &Path, binary: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
 
     let candidate = dir.join(binary);
@@ -297,7 +331,7 @@ fn resolve_executable_in_dir(dir: &Path, binary: &str) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn resolve_executable_in_dir(dir: &Path, binary: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_executable_in_dir(dir: &Path, binary: &str) -> Option<PathBuf> {
     const EXTENSIONS: &[&str] = &[".cmd", ".exe", ".bat", ""];
     for ext in EXTENSIONS {
         let candidate = dir.join(format!("{binary}{ext}"));
@@ -309,7 +343,7 @@ fn resolve_executable_in_dir(dir: &Path, binary: &str) -> Option<PathBuf> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn resolve_executable_in_dir(dir: &Path, binary: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_executable_in_dir(dir: &Path, binary: &str) -> Option<PathBuf> {
     let candidate = dir.join(binary);
     if candidate.is_file() {
         Some(candidate)
@@ -319,18 +353,24 @@ fn resolve_executable_in_dir(dir: &Path, binary: &str) -> Option<PathBuf> {
 }
 
 fn find_in_path_env(path_env: &OsStr, binary: &str) -> Option<PathBuf> {
-    for dir in std::env::split_paths(path_env) {
-        if let Some(found) = resolve_executable_in_dir(&dir, binary) {
-            return Some(found);
-        }
-    }
-    None
+    std::env::split_paths(path_env).find_map(|dir| resolve_executable_in_dir(&dir, binary))
 }
 
 /// Locates an executable binary in the current process `PATH`.
 pub fn find_executable_in_path(binary: &str) -> Option<PathBuf> {
     let path_env = std::env::var_os("PATH")?;
     find_in_path_env(&path_env, binary)
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(unix)]
+    let home = std::env::var_os("HOME");
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(any(unix, windows)))]
+    let home: Option<std::ffi::OsString> = None;
+
+    home.map(PathBuf::from)
 }
 
 fn default_go_bin() -> Option<PathBuf> {
@@ -344,14 +384,7 @@ fn default_go_bin() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(gopath).join("bin"));
     }
-    #[cfg(unix)]
-    let home = std::env::var_os("HOME");
-    #[cfg(windows)]
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-    #[cfg(not(any(unix, windows)))]
-    let home: Option<std::ffi::OsString> = None;
-
-    home.map(|h| PathBuf::from(h).join("go").join("bin"))
+    user_home_dir().map(|h| h.join("go").join("bin"))
 }
 
 fn default_cargo_home() -> Option<PathBuf> {
@@ -360,14 +393,7 @@ fn default_cargo_home() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(dir));
     }
-    #[cfg(unix)]
-    let home = std::env::var_os("HOME");
-    #[cfg(windows)]
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-    #[cfg(not(any(unix, windows)))]
-    let home: Option<std::ffi::OsString> = None;
-
-    home.map(|h| PathBuf::from(h).join(".cargo"))
+    user_home_dir().map(|h| h.join(".cargo"))
 }
 
 /// Detects available JS/TS (vtsls, typescript-language-server, ngserver, vue-language-server)
@@ -448,26 +474,26 @@ pub fn detect_language_servers_for_trust_with_dir(
     let cargo_bin = cargo_home.as_ref().map(|c| c.join("bin"));
     if let Ok(entries) = crate::registry::lsp_registry_entries() {
         for entry in entries {
-            if resolved_kinds.contains(&entry.server_kind) {
+            if resolved_kinds.contains(&entry.server_kind)
+                || entry.server_kind == LspServerKind::RustAnalyzer
+            {
                 continue;
             }
             for bin in &entry.binary_names {
                 if let Some(paths) = path_env.as_deref()
-                    && let Some(cmd) = find_in_path_env(paths, bin)
+                    && let Some(cmd) = crate::preflight::find_verified_executable_in_path(
+                        entry.server_kind,
+                        paths,
+                        bin,
+                        workspace_root,
+                    )
                 {
                     resolved_kinds.insert(entry.server_kind);
-                    detected.push(DetectedServer {
-                        kind: entry.server_kind,
-                        server_id: Some(entry.id.clone()),
-                        name: entry.display_name.clone(),
-                        command: cmd,
-                        args: entry.args.clone(),
-                        source: ServerDiscoverySource::SystemPath,
-                        initialization_options: non_empty_init_options(
-                            &entry.initialization_options,
-                        ),
-                        env: BTreeMap::new(),
-                    });
+                    detected.push(detected_from_registry_entry(
+                        entry,
+                        cmd,
+                        ServerDiscoverySource::SystemPath,
+                    ));
                     break;
                 }
                 if entry.server_kind == LspServerKind::Go
@@ -475,18 +501,11 @@ pub fn detect_language_servers_for_trust_with_dir(
                     && let Some(cmd) = resolve_executable_in_dir(gbin, bin)
                 {
                     resolved_kinds.insert(entry.server_kind);
-                    detected.push(DetectedServer {
-                        kind: entry.server_kind,
-                        server_id: Some(entry.id.clone()),
-                        name: entry.display_name.clone(),
-                        command: cmd,
-                        args: entry.args.clone(),
-                        source: ServerDiscoverySource::GoBin,
-                        initialization_options: non_empty_init_options(
-                            &entry.initialization_options,
-                        ),
-                        env: BTreeMap::new(),
-                    });
+                    detected.push(detected_from_registry_entry(
+                        entry,
+                        cmd,
+                        ServerDiscoverySource::GoBin,
+                    ));
                     break;
                 }
                 if let Some(ref cbin) = cargo_bin
@@ -497,18 +516,11 @@ pub fn detect_language_servers_for_trust_with_dir(
                     && let Some(cmd) = resolve_executable_in_dir(cbin, bin)
                 {
                     resolved_kinds.insert(entry.server_kind);
-                    detected.push(DetectedServer {
-                        kind: entry.server_kind,
-                        server_id: Some(entry.id.clone()),
-                        name: entry.display_name.clone(),
-                        command: cmd,
-                        args: entry.args.clone(),
-                        source: ServerDiscoverySource::Rustup,
-                        initialization_options: non_empty_init_options(
-                            &entry.initialization_options,
-                        ),
-                        env: BTreeMap::new(),
-                    });
+                    detected.push(detected_from_registry_entry(
+                        entry,
+                        cmd,
+                        ServerDiscoverySource::Rustup,
+                    ));
                     break;
                 }
             }
@@ -564,16 +576,11 @@ pub fn detect_language_servers_with_env_and_trust(
             }
             if let Some(cmd) = resolve_executable_in_dir(&local_bin, candidate.binary) {
                 resolved_kinds.insert(candidate.kind);
-                detected.push(DetectedServer {
-                    kind: candidate.kind,
-                    server_id: None,
-                    name: candidate.display_name.to_owned(),
-                    command: cmd,
-                    args: candidate.args.iter().map(|s| (*s).to_owned()).collect(),
-                    source: ServerDiscoverySource::WorkspaceNodeModules,
-                    initialization_options: registry_init_options_for_kind(candidate.kind),
-                    env: BTreeMap::new(),
-                });
+                detected.push(detected_from_candidate(
+                    candidate,
+                    cmd,
+                    ServerDiscoverySource::WorkspaceNodeModules,
+                ));
             }
         }
     }
@@ -587,16 +594,11 @@ pub fn detect_language_servers_with_env_and_trust(
                 }
                 if let Some(cmd) = resolve_executable_in_dir(&venv_bin, candidate.binary) {
                     resolved_kinds.insert(candidate.kind);
-                    detected.push(DetectedServer {
-                        kind: candidate.kind,
-                        server_id: None,
-                        name: candidate.display_name.to_owned(),
-                        command: cmd,
-                        args: candidate.args.iter().map(|s| (*s).to_owned()).collect(),
-                        source: ServerDiscoverySource::WorkspaceVenv,
-                        initialization_options: registry_init_options_for_kind(candidate.kind),
-                        env: BTreeMap::new(),
-                    });
+                    detected.push(detected_from_candidate(
+                        candidate,
+                        cmd,
+                        ServerDiscoverySource::WorkspaceVenv,
+                    ));
                 }
             }
         }
@@ -608,25 +610,21 @@ pub fn detect_language_servers_with_env_and_trust(
             if resolved_kinds.contains(&candidate.kind) {
                 continue;
             }
-            if let Some(cmd) = find_in_path_env(paths, candidate.binary) {
+            if let Some(cmd) = crate::preflight::find_verified_executable_in_path(
+                candidate.kind,
+                paths,
+                candidate.binary,
+                workspace_root,
+            ) {
                 resolved_kinds.insert(candidate.kind);
-                let mut args: Vec<String> =
-                    candidate.args.iter().map(|s| (*s).to_owned()).collect();
+                let mut srv =
+                    detected_from_candidate(candidate, cmd, ServerDiscoverySource::SystemPath);
                 if candidate.kind == LspServerKind::Java {
                     let data_dir = crate::java_env::compute_jdtls_data_dir(workspace_root, None);
-                    args.push("-data".to_owned());
-                    args.push(data_dir.to_string_lossy().into_owned());
+                    srv.args.push("-data".to_owned());
+                    srv.args.push(data_dir.to_string_lossy().into_owned());
                 }
-                detected.push(DetectedServer {
-                    kind: candidate.kind,
-                    server_id: None,
-                    name: candidate.display_name.to_owned(),
-                    command: cmd,
-                    args,
-                    source: ServerDiscoverySource::SystemPath,
-                    initialization_options: registry_init_options_for_kind(candidate.kind),
-                    env: BTreeMap::new(),
-                });
+                detected.push(srv);
             }
         }
     }
@@ -634,20 +632,22 @@ pub fn detect_language_servers_with_env_and_trust(
     // Pass 3: Fallback to CARGO_HOME/bin/rust-analyzer (rustup component).
     if !resolved_kinds.contains(&LspServerKind::RustAnalyzer)
         && let Some(cargo_dir) = cargo_home
+        && let Some(cmd) = crate::preflight::resolve_verified_rust_analyzer_in_cargo_home(
+            cargo_dir,
+            path_env,
+            workspace_root,
+        )
     {
-        let cargo_bin = cargo_dir.join("bin");
-        if let Some(cmd) = resolve_executable_in_dir(&cargo_bin, "rust-analyzer") {
-            detected.push(DetectedServer {
-                kind: LspServerKind::RustAnalyzer,
-                server_id: Some("rust-analyzer".to_owned()),
-                name: "rust-analyzer".to_owned(),
-                command: cmd,
-                args: Vec::new(),
-                source: ServerDiscoverySource::Rustup,
-                initialization_options: registry_init_options_for_kind(LspServerKind::RustAnalyzer),
-                env: BTreeMap::new(),
-            });
-        }
+        detected.push(DetectedServer {
+            kind: LspServerKind::RustAnalyzer,
+            server_id: Some("rust-analyzer".to_owned()),
+            name: "rust-analyzer".to_owned(),
+            command: cmd,
+            args: Vec::new(),
+            source: ServerDiscoverySource::Rustup,
+            initialization_options: registry_init_options_for_kind(LspServerKind::RustAnalyzer),
+            env: BTreeMap::new(),
+        });
     }
 
     detected
