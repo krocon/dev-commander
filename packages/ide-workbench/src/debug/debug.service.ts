@@ -3084,6 +3084,8 @@ export class DebugService {
   private async applySnapshot(snapshot: DebugSessionSnapshot): Promise<void> {
     if (snapshot.state !== 'terminated') {
       this.upsertSession(snapshot);
+    } else {
+      this.removeSessionFromTree(snapshot.sessionId);
     }
     this.sessionId.set(snapshot.sessionId);
     this.sessionState.set(snapshot.state);
@@ -3099,7 +3101,6 @@ export class DebugService {
     if (snapshot.exceptionFilters.length > 0) {
       this.hydrateExceptionFilters(snapshot.exceptionFilters);
     }
-
     if (snapshot.state === 'paused' && snapshot.scopes.length > 0) {
       await this.loadScopeVariables(snapshot.sessionId, snapshot.scopes);
       if (snapshot.inlineValues.length === 0 && snapshot.activeFile && snapshot.activeLine) {
@@ -3121,7 +3122,6 @@ export class DebugService {
       this.inlineValues.set([]);
       await this.refreshWatches();
     }
-
     await this.pullBackendConsoleEntries(snapshot.sessionId);
   }
 

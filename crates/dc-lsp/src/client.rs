@@ -457,6 +457,22 @@ impl LspClient {
         ropes: Arc<DocumentRopeStore>,
     ) -> DcResult<Self> {
         crate::preflight::verify_server_preflight(server, Some(workspace_root))?;
+        Self::spawn_with_ropes_verified(
+            server,
+            workspace_root,
+            restart_count,
+            workspace_trusted,
+            ropes,
+        )
+    }
+
+    fn spawn_with_ropes_verified(
+        server: &DetectedServer,
+        workspace_root: &Path,
+        restart_count: u32,
+        workspace_trusted: bool,
+        ropes: Arc<DocumentRopeStore>,
+    ) -> DcResult<Self> {
         let launch_args = crate::angular_launch::prepare_server_launch_args(
             server,
             workspace_root,
@@ -3504,56 +3520,15 @@ impl LspOrchestrator {
             }
         }
 
-        // Check IDE-managed installs + project_root + workspace folders
-        let lsp_servers_dir = self.lsp_servers_dir();
-        let mut detected = crate::discovery::detect_language_servers_for_trust_with_dir(
-            project_root,
+        // Discover + pre-flight verify ONLY the requested server kind off the Tokio async pool.
+        let detected = crate::preflight::discover_and_verify_server_for_start(
+            project_root.to_path_buf(),
+            self.workspace_folders(),
+            kind,
             workspace_trusted,
-            lsp_servers_dir.as_deref(),
+            self.lsp_servers_dir(),
         )
-        .into_iter()
-        .find(|s| s.kind == kind);
-        if detected.is_none() {
-            for folder in self.workspace_folders() {
-                if folder != project_root {
-                    detected = crate::discovery::detect_language_servers_for_trust_with_dir(
-                        &folder,
-                        workspace_trusted,
-                        lsp_servers_dir.as_deref(),
-                    )
-                    .into_iter()
-                    .find(|s| s.kind == kind);
-                    if detected.is_some() {
-                        break;
-                    }
-                }
-            }
-        }
-
-        let detected = detected.ok_or_else(|| {
-            DcError::new(
-                DcErrorCode::NotFound,
-                format!(
-                    "language server '{}' not found (install: {})",
-                    kind.display_name(),
-                    kind.install_hint()
-                ),
-            )
-        })?;
-
-        if !workspace_trusted
-            && matches!(
-                detected.source,
-                crate::discovery::ServerDiscoverySource::WorkspaceNodeModules
-                    | crate::discovery::ServerDiscoverySource::WorkspaceVenv
-            )
-        {
-            return Err(DcError::with_path(
-                DcErrorCode::PermissionDenied,
-                "Refusing to spawn workspace-local language server in Restricted Mode",
-                &detected.command,
-            ));
-        }
+        .await?;
 
         let restart_count = {
             let guard = match self.restart_counts.read() {
@@ -3574,7 +3549,7 @@ impl LspOrchestrator {
             );
         }
 
-        let client = Arc::new(LspClient::spawn_with_ropes(
+        let client = Arc::new(LspClient::spawn_with_ropes_verified(
             &detected,
             project_root,
             restart_count,
@@ -3637,7 +3612,12 @@ impl LspOrchestrator {
         }
 
         let detected = spec.to_detected_server();
-        let client = Arc::new(LspClient::spawn_with_ropes(
+        crate::preflight::verify_server_preflight_async(
+            detected.clone(),
+            project_root.to_path_buf(),
+        )
+        .await?;
+        let client = Arc::new(LspClient::spawn_with_ropes_verified(
             &detected,
             project_root,
             0,

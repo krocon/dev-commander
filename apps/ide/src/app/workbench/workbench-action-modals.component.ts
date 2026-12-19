@@ -32,7 +32,13 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         }
       </div>
       <div dcModalFooter class="folder-modal-actions">
-        <button #unsavedCancelBtn type="button" class="icon-btn" (click)="wb.cancelCloseWindow()">
+        <button
+          #unsavedCancelBtn
+          type="button"
+          class="icon-btn"
+          data-autofocus="true"
+          (click)="wb.cancelCloseWindow()"
+        >
           Cancel
         </button>
         <button type="button" class="icon-btn" (click)="wb.discardChangesAndCloseWindow()">
@@ -201,6 +207,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
       [title]="wb.i18n.t('clone.confirmCloseOnboarding.title')"
       width="480px"
       [lightDismiss]="false"
+      [ariaDescribedBy]="'dc-clone-confirm-onboarding-desc'"
       (closed)="wb.cloneService.cancelCloseOnboarding()"
     >
       <div class="conflict-modal-body" data-testid="clone-confirm-close-onboarding-dialog">

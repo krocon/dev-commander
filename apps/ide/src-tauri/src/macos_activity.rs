@@ -75,7 +75,9 @@ struct ActivityState {
     session_active: bool,
     shutdown: bool,
     os_token: Option<platform::OsActivityToken>,
+    #[cfg(test)]
     begin_calls: u64,
+    #[cfg(test)]
     end_calls: u64,
 }
 
@@ -86,7 +88,9 @@ impl ActivityState {
             session_active: false,
             shutdown: false,
             os_token: None,
+            #[cfg(test)]
             begin_calls: 0,
+            #[cfg(test)]
             end_calls: 0,
         }
     }
@@ -103,14 +107,20 @@ impl ActivityState {
                 reason
             };
             self.os_token = Some(platform::begin_activity(effective_reason));
-            self.begin_calls += 1;
+            #[cfg(test)]
+            {
+                self.begin_calls += 1;
+            }
         }
     }
 
     fn end_os_activity_if_held(&mut self) {
         if let Some(token) = self.os_token.take() {
             platform::end_activity(token);
-            self.end_calls += 1;
+            #[cfg(test)]
+            {
+                self.end_calls += 1;
+            }
         }
     }
 }

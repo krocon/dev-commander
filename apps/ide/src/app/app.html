@@ -299,7 +299,9 @@
           (dblclick)="wb.layoutService.resizeBottomDock(230)"
           (keydown)="wb.onDockSashKeydown($event, 'bottom')"
         ></div>
-        @defer (when wb.layoutService.bottomDock().open) {
+      }
+      @defer (when wb.layoutService.bottomDock().open; prefetch on idle) {
+        @if (wb.layoutService.bottomDock().open) {
           <dc-workbench-bottom-dock />
         }
       }
@@ -314,7 +316,7 @@
 @defer (when wb.hasAnyModalOpen(); prefetch on idle) {
   <dc-workbench-modals-host />
 }
-@defer (when wb.contextMenu.menu().open) {
+@defer (when wb.contextMenu.menu().open; prefetch on idle) {
   <dc-context-menu />
 }
 <dc-toast-host />

@@ -21,28 +21,65 @@ export const LAZY_STYLESHEETS = new InjectionToken<Readonly<Record<string, strin
 export class LazyStylesheetLoader {
   private readonly doc = inject(DOCUMENT);
   private readonly manifest = inject(LAZY_STYLESHEETS);
-  private readonly loaded = new Set<string>();
+  private readonly promises = new Map<string, Promise<void>>();
 
-  ensure(key: string): void {
-    if (this.loaded.has(key)) {
-      return;
+  ensure(key: string): Promise<void> {
+    const cached = this.promises.get(key);
+    if (cached) {
+      return cached;
     }
     const href = this.manifest[key];
     if (!href) {
-      return;
+      return Promise.resolve();
     }
-    this.loaded.add(key);
     if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) {
-      return;
+      const resolved = Promise.resolve();
+      this.promises.set(key, resolved);
+      return resolved;
     }
     const head = this.doc.head;
-    if (!head || head.querySelector(`link[data-dc-lazy-style="${key}"]`)) {
-      return;
+    if (!head) {
+      return Promise.resolve();
     }
+    const existing = head.querySelector<HTMLLinkElement>(`link[data-dc-lazy-style="${key}"]`);
+    if (existing) {
+      if (existing.sheet) {
+        const resolved = Promise.resolve();
+        this.promises.set(key, resolved);
+        return resolved;
+      }
+      return this.trackLoad(key, existing);
+    }
+
     const link = this.doc.createElement('link');
     link.rel = 'stylesheet';
     link.href = href;
     link.setAttribute('data-dc-lazy-style', key);
+    const pending = this.trackLoad(key, link);
     head.appendChild(link);
+    return pending;
+  }
+
+  private trackLoad(key: string, link: HTMLLinkElement): Promise<void> {
+    const promise = new Promise<void>((resolve) => {
+      const cleanup = (): void => {
+        link.removeEventListener('load', onLoad);
+        link.removeEventListener('error', onError);
+      };
+      const onLoad = (): void => {
+        cleanup();
+        resolve();
+      };
+      const onError = (): void => {
+        cleanup();
+        link.remove();
+        this.promises.delete(key);
+        resolve();
+      };
+      link.addEventListener('load', onLoad, { once: true });
+      link.addEventListener('error', onError, { once: true });
+    });
+    this.promises.set(key, promise);
+    return promise;
   }
 }

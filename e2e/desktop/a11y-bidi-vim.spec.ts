@@ -217,8 +217,17 @@ test.describe('Prompt 022: Real Desktop Accessibility, Bidi/Trojan-Source, Tab W
       // Toggle back off so Tab works normally afterward
       await sendEditorKey(app, 'M', { ctrlKey: true, shiftKey: true }, 100);
 
-      // Accessibility Help Dialog (Alt+F1) -> opens native <dialog>
-      await sendEditorKey(app, 'F1', { altKey: true }, 120);
+      // Accessibility Help Dialog (Alt+F1) -> mounts @defer chunk and opens native <dialog>
+      await sendEditorKey(app, 'F1', { altKey: true }, 0);
+      await app.waitFor(
+        `
+          const helpDialog = document.querySelector('#dc-editor-a11y-help-dialog');
+          return Boolean(helpDialog && (helpDialog.open || helpDialog.hasAttribute('open')));
+        `,
+        {},
+        5_000,
+        50,
+      );
       const helpDialogOpen = await app.evalAsync<boolean>(
         `
           const helpDialog = document.querySelector('#dc-editor-a11y-help-dialog');
@@ -229,7 +238,15 @@ test.describe('Prompt 022: Real Desktop Accessibility, Bidi/Trojan-Source, Tab W
           return isOpen;
         `,
       );
-      await sleep(80);
+      await app.waitFor(
+        `
+          const helpDialog = document.querySelector('#dc-editor-a11y-help-dialog');
+          return !helpDialog || (!helpDialog.open && !helpDialog.hasAttribute('open'));
+        `,
+        {},
+        5_000,
+        50,
+      );
 
       // Toggle Screen Reader Mode from Status Bar pill
       await app.evalAsync(

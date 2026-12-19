@@ -1,6 +1,7 @@
 import {
   DOCUMENT,
   Component,
+  DestroyRef,
   ElementRef,
   effect,
   inject,
@@ -23,6 +24,8 @@ let modalIdSeq = 0;
       [style.max-width]="maxWidth() || null"
       [style.height]="height() || null"
       [attr.aria-labelledby]="titleId"
+      [attr.aria-describedby]="ariaDescribedBy()"
+      [attr.role]="alertDialog() ? 'alertdialog' : null"
       [attr.closedby]="lightDismiss() ? 'any' : 'closerequest'"
       (cancel)="onCancel($event)"
       (keydown)="onKeydown($event)"
@@ -172,6 +175,8 @@ export class ModalDialogComponent {
   readonly height = input<string | null>(null);
   readonly lightDismiss = input<boolean>(true);
   readonly bodyScrollable = input<boolean>(true);
+  readonly ariaDescribedBy = input<string | null>(null);
+  readonly alertDialog = input<boolean>(false);
   /**
    * Asked before `Escape`, the close button or a backdrop click closes the dialog; returning
    * `false` keeps it open (the owner then asks, e.g. while a clone runs).
@@ -181,10 +186,12 @@ export class ModalDialogComponent {
 
   readonly titleId = `dc-modal-title-${++modalIdSeq}`;
   private readonly document = inject(DOCUMENT);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly dialogRef = viewChild<ElementRef<HTMLDialogElement>>('dialogEl');
   private pressedOutside = false;
   private previouslyFocused: HTMLElement | null = null;
   private suppressNextNativeClose = false;
+  private openedWithoutRestore = false;
 
   constructor() {
     effect(() => {
@@ -197,12 +204,16 @@ export class ModalDialogComponent {
         if (!dialog.open) {
           const active = this.document.activeElement;
           this.previouslyFocused = active instanceof HTMLElement ? active : null;
+          this.openedWithoutRestore = true;
           if (typeof dialog.showModal === 'function') {
             dialog.showModal();
           } else {
             dialog.setAttribute('open', '');
           }
           queueMicrotask(() => {
+            if (!this.openedWithoutRestore) {
+              return;
+            }
             const autoTarget = dialog.querySelector<HTMLElement>('[autofocus], [data-autofocus]');
             if (autoTarget && typeof autoTarget.focus === 'function') {
               autoTarget.focus();
@@ -216,6 +227,21 @@ export class ModalDialogComponent {
         } else {
           dialog.removeAttribute('open');
         }
+        this.restoreFocus();
+      }
+    });
+
+    this.destroyRef.onDestroy(() => {
+      const dialog = this.dialogRef()?.nativeElement;
+      if (dialog && (dialog.open || dialog.hasAttribute('open'))) {
+        if (typeof dialog.close === 'function') {
+          this.suppressNextNativeClose = true;
+          dialog.close();
+        } else {
+          dialog.removeAttribute('open');
+        }
+      }
+      if (this.openedWithoutRestore) {
         this.restoreFocus();
       }
     });
@@ -302,18 +328,16 @@ export class ModalDialogComponent {
 
   suppressFocusRestore(): void {
     this.previouslyFocused = null;
+    this.openedWithoutRestore = false;
   }
 
   private restoreFocus(): void {
+    this.openedWithoutRestore = false;
     const target = this.previouslyFocused;
     this.previouslyFocused = null;
     if (target && target.isConnected && typeof target.focus === 'function') {
       queueMicrotask(() => {
-        if (
-          typeof document !== 'undefined' &&
-          document.querySelector('dialog[open]') &&
-          !target.closest('dialog[open]')
-        ) {
+        if (this.document.querySelector('dialog[open]') && !target.closest('dialog[open]')) {
           return;
         }
         if (target.isConnected) {

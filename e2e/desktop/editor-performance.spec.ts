@@ -168,7 +168,15 @@ return true;
 `;
 
 const MEASURE_SCENARIO_SCRIPT = `
-const { fileName, expectedSnippet, keystrokes, scrollSteps, horizontalScroll, saveAfterEdit } = args;
+const {
+  fileName,
+  expectedSnippet,
+  keystrokes,
+  scrollSteps,
+  horizontalScroll,
+  saveAfterEdit,
+  expectLargeFileBanner,
+} = args;
 const yieldTick = () => new Promise((resolve) => {
   const ch = new MessageChannel();
   ch.port1.onmessage = () => resolve();
@@ -328,6 +336,12 @@ for (const l of window.__dcPerfLogs) {
   }
 }
 
+if (expectLargeFileBanner) {
+  await waitForCondition(
+    () => Boolean(document.querySelector('dc-editor-banners [data-large-file-tier]')),
+    5000,
+  );
+}
 const bannerEl = document.querySelector('dc-editor-banners [data-large-file-tier]');
 const tier = bannerEl ? bannerEl.getAttribute('data-large-file-tier') : 'standard';
 const hasFolds = Boolean(document.querySelector('dc-super-editor .se-fold-btn, dc-super-editor .se-fold-toggle'));
@@ -434,9 +448,40 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
 
       await app.evalAsync(INSTALL_IPC_HOOK_SCRIPT);
 
+      const runScenario = async (
+        params: {
+          readonly fileName: string;
+          readonly expectedSnippet: string;
+          readonly keystrokes: number;
+          readonly scrollSteps: number;
+          readonly horizontalScroll: boolean;
+          readonly saveAfterEdit: boolean;
+          readonly expectLargeFileBanner: boolean;
+        },
+        timeoutMs: number,
+      ): Promise<ScenarioMetrics & { saveMs: number }> => {
+        const metrics = await app!.evalAsync<ScenarioMetrics & { saveMs: number }>(
+          MEASURE_SCENARIO_SCRIPT,
+          params,
+          timeoutMs,
+        );
+        if (!params.expectLargeFileBanner) {
+          return metrics;
+        }
+        await app!.waitFor(
+          `return Boolean(document.querySelector('dc-editor-banners [data-large-file-tier]'));`,
+          {},
+          5_000,
+          50,
+        );
+        const tier = await app!.evalAsync<string>(
+          `return document.querySelector('dc-editor-banners [data-large-file-tier]')?.getAttribute('data-large-file-tier') || 'standard';`,
+        );
+        return { ...metrics, tier };
+      };
+
       // Scenario 1: 200-line TS (Standard tier)
-      const small = await app.evalAsync<ScenarioMetrics & { saveMs: number }>(
-        MEASURE_SCENARIO_SCRIPT,
+      const small = await runScenario(
         {
           fileName: 'small-200.ts',
           expectedSnippet: 'Auto-generated TypeScript',
@@ -444,13 +489,13 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
           scrollSteps: 8,
           horizontalScroll: false,
           saveAfterEdit: false,
+          expectLargeFileBanner: false,
         },
         60_000,
       );
 
       // Scenario 2: 20,000-line TS (Elevated tier — folding & brackets stay active!)
-      const medium = await app.evalAsync<ScenarioMetrics & { saveMs: number }>(
-        MEASURE_SCENARIO_SCRIPT,
+      const medium = await runScenario(
         {
           fileName: 'medium-20000.ts',
           expectedSnippet: 'Auto-generated TypeScript',
@@ -458,13 +503,13 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
           scrollSteps: 8,
           horizontalScroll: false,
           saveAfterEdit: false,
+          expectLargeFileBanner: true,
         },
         60_000,
       );
 
       // Scenario 3: Real 50 MB single-line file (Large + ultra-long-line horizontal virtualization!)
-      const singleLine = await app.evalAsync<ScenarioMetrics & { saveMs: number }>(
-        MEASURE_SCENARIO_SCRIPT,
+      const singleLine = await runScenario(
         {
           fileName: 'single-50mb.txt',
           expectedSnippet: '{"i":00000,"k":"0123456789abcdef"',
@@ -472,13 +517,13 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
           scrollSteps: 8,
           horizontalScroll: true,
           saveAfterEdit: false,
+          expectLargeFileBanner: true,
         },
         90_000,
       );
 
       // Scenario 4: Real 100 MB log file (Extreme tier — open, type, scroll, save to disk!)
-      const large = await app.evalAsync<ScenarioMetrics & { saveMs: number }>(
-        MEASURE_SCENARIO_SCRIPT,
+      const large = await runScenario(
         {
           fileName: 'large-100mb.log',
           expectedSnippet: '2026-12-09T',
@@ -486,6 +531,7 @@ test.describe('Prompt 021: Real Desktop Editor Performance, Latency Budget & Lar
           scrollSteps: 8,
           horizontalScroll: false,
           saveAfterEdit: true,
+          expectLargeFileBanner: true,
         },
         120_000,
       );

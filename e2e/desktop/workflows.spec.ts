@@ -917,7 +917,9 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         `
           if (!document.querySelector('dc-workbench-bottom-dock')) {
             const bottomToggle = document.querySelector('button[aria-label="Collapse or expand bottom panel"]');
-            if (bottomToggle) bottomToggle.click();
+            if (bottomToggle && bottomToggle.getAttribute('aria-expanded') === 'false') {
+              bottomToggle.click();
+            }
           }
         `,
       );

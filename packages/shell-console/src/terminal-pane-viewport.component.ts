@@ -266,6 +266,7 @@ export function classifyTerminalShortcut(
 export class TerminalPaneViewportComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly hostEl = inject(ElementRef<HTMLElement>);
+  private readonly lazyStylesheets = inject(LazyStylesheetLoader);
   private readonly xtermHost = viewChild<ElementRef<HTMLElement>>('xtermHost');
 
   readonly sessionId = input.required<string>();
@@ -308,7 +309,11 @@ export class TerminalPaneViewportComponent {
   private destroyed = false;
 
   constructor() {
-    inject(LazyStylesheetLoader).ensure('xterm');
+    void this.lazyStylesheets.ensure('xterm').then(() => {
+      if (!this.destroyed) {
+        this.fitAndSyncSize();
+      }
+    });
     afterNextRender(() => {
       if (this.destroyed) {
         return;

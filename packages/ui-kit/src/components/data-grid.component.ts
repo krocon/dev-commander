@@ -1,5 +1,6 @@
 import {
   Component,
+  DestroyRef,
   ElementRef,
   computed,
   effect,
@@ -65,7 +66,17 @@ export class DataGridComponent {
   });
 
   constructor() {
-    inject(LazyStylesheetLoader).ensure('guiexpert-table');
+    let destroyed = false;
+    inject(DestroyRef).onDestroy(() => {
+      destroyed = true;
+    });
+    void inject(LazyStylesheetLoader)
+      .ensure('guiexpert-table')
+      .then(() => {
+        if (!destroyed) {
+          this.tableApi()?.repaint();
+        }
+      });
     effect((onCleanup) => {
       const host = this.gridHost()?.nativeElement;
       // Re-run whenever table model or tableApi updates.

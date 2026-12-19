@@ -1,3 +1,4 @@
+import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   BUILTIN_THEMES,
@@ -5,6 +6,7 @@ import {
   LAZY_STYLESHEETS,
   LayoutService,
   LazyStylesheetLoader,
+  ModalDialogComponent,
   ThemeService,
   ToastService,
   wcagContrastRatio,
@@ -243,7 +245,7 @@ describe('UI-Kit Theme Engine & Workbench Primitives', () => {
     expect(toasts.toasts().length).toBe(0);
   });
 
-  it('injects configured lazy stylesheets once per key and ignores unconfigured keys', () => {
+  it('resolves lazy stylesheet promises on load, deduplicates calls, and retries after error', async () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [
@@ -259,18 +261,115 @@ describe('UI-Kit Theme Engine & Workbench Primitives', () => {
     const loader = TestBed.inject(LazyStylesheetLoader);
     const uaSpy = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 Chrome/130');
     try {
-      loader.ensure('guiexpert-table');
-      loader.ensure('guiexpert-table');
-      loader.ensure('unknown-key');
+      // Unknown keys resolve immediately without injecting a link.
+      await expect(loader.ensure('unknown-key')).resolves.toBeUndefined();
+      expect(document.head.querySelectorAll('link[data-dc-lazy-style]').length).toBe(0);
 
-      const links = document.head.querySelectorAll('link[data-dc-lazy-style]');
-      expect(links.length).toBe(1);
-      expect(links[0]?.getAttribute('rel')).toBe('stylesheet');
-      expect(links[0]?.getAttribute('href')).toBe('guiexpert-table.css');
-      expect(links[0]?.getAttribute('data-dc-lazy-style')).toBe('guiexpert-table');
+      // Concurrent ensure() calls share the same in-flight promise and inject one link.
+      let tableResolved = false;
+      const p1 = loader.ensure('guiexpert-table').then(() => {
+        tableResolved = true;
+      });
+      const p2 = loader.ensure('guiexpert-table');
+      const tableLinks = document.head.querySelectorAll<HTMLLinkElement>(
+        'link[data-dc-lazy-style="guiexpert-table"]',
+      );
+      expect(tableLinks.length).toBe(1);
+      expect(tableLinks[0]?.getAttribute('rel')).toBe('stylesheet');
+      expect(tableLinks[0]?.getAttribute('href')).toBe('guiexpert-table.css');
+      await Promise.resolve();
+      expect(tableResolved).toBe(false);
+
+      tableLinks[0]!.dispatchEvent(new Event('load'));
+      await Promise.all([p1, p2]);
+      expect(tableResolved).toBe(true);
+
+      // Failed stylesheet load removes the broken link and clears cache so retry succeeds.
+      const failPromise = loader.ensure('xterm');
+      const failedLink = document.head.querySelector<HTMLLinkElement>(
+        'link[data-dc-lazy-style="xterm"]',
+      );
+      expect(failedLink).not.toBeNull();
+      failedLink!.dispatchEvent(new Event('error'));
+      await failPromise;
+      expect(document.head.querySelector('link[data-dc-lazy-style="xterm"]')).toBeNull();
+
+      let retryResolved = false;
+      const retryPromise = loader.ensure('xterm').then(() => {
+        retryResolved = true;
+      });
+      const retryLink = document.head.querySelector<HTMLLinkElement>(
+        'link[data-dc-lazy-style="xterm"]',
+      );
+      expect(retryLink).not.toBeNull();
+      expect(retryLink).not.toBe(failedLink);
+      retryLink!.dispatchEvent(new Event('load'));
+      await retryPromise;
+      expect(retryResolved).toBe(true);
     } finally {
       uaSpy.mockRestore();
       document.head.querySelectorAll('link[data-dc-lazy-style]').forEach((el) => el.remove());
     }
+  });
+
+  it('ModalDialogComponent restores focus on @if-destroy while open and applies optional ARIA attributes', async () => {
+    @Component({
+      imports: [ModalDialogComponent],
+      template: `
+        <button type="button" id="modal-trigger-btn">Open</button>
+        @if (mounted()) {
+          <dc-modal-dialog
+            [open]="true"
+            title="Confirm Action"
+            [ariaDescribedBy]="describedBy()"
+            [alertDialog]="isAlert()"
+          >
+            <p id="modal-desc-text">Proceed?</p>
+            <div dcModalFooter>
+              <button type="button" id="modal-cancel-btn" data-autofocus="true">Cancel</button>
+            </div>
+          </dc-modal-dialog>
+        }
+      `,
+    })
+    class ModalDestroyHostComponent {
+      readonly mounted = signal(false);
+      readonly describedBy = signal<string | null>('modal-desc-text');
+      readonly isAlert = signal(false);
+    }
+
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({ imports: [ModalDestroyHostComponent] });
+    const fixture = TestBed.createComponent(ModalDestroyHostComponent);
+    fixture.detectChanges();
+
+    const hostEl = fixture.nativeElement as HTMLElement;
+    const triggerBtn = hostEl.querySelector<HTMLButtonElement>('#modal-trigger-btn')!;
+    triggerBtn.focus();
+    expect(document.activeElement).toBe(triggerBtn);
+
+    // Mount modal while open -> autofocuses Cancel, applies aria-describedby, keeps native <dialog> role.
+    fixture.componentInstance.mounted.set(true);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    const dialogEl = hostEl.querySelector<HTMLDialogElement>('dialog');
+    const cancelBtn = hostEl.querySelector<HTMLButtonElement>('#modal-cancel-btn');
+    expect(dialogEl?.getAttribute('aria-describedby')).toBe('modal-desc-text');
+    expect(dialogEl?.hasAttribute('role')).toBe(false);
+    expect(document.activeElement).toBe(cancelBtn);
+
+    // Enabling alertDialog sets role="alertdialog".
+    fixture.componentInstance.isAlert.set(true);
+    fixture.detectChanges();
+    expect(dialogEl?.getAttribute('role')).toBe('alertdialog');
+
+    // Destroying via @if while open restores focus to triggerBtn (instead of dropping to document.body).
+    fixture.componentInstance.mounted.set(false);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(hostEl.querySelector('dialog')).toBeNull();
+    expect(document.activeElement).toBe(triggerBtn);
   });
 });

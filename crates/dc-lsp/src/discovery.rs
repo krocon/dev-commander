@@ -154,168 +154,144 @@ struct ServerCandidate {
     check_venv: bool,
 }
 
-const SERVER_CANDIDATES: &[ServerCandidate] = &[
+const fn npm_cand(
+    kind: LspServerKind,
+    binary: &'static str,
+    display_name: &'static str,
+) -> ServerCandidate {
     ServerCandidate {
-        kind: LspServerKind::TypeScript,
-        binary: "vtsls",
-        display_name: "vtsls (TypeScript / JS)",
+        kind,
+        binary,
+        display_name,
         args: &["--stdio"],
         check_node_modules: true,
         check_venv: false,
-    },
+    }
+}
+
+const fn cand(
+    kind: LspServerKind,
+    binary: &'static str,
+    display_name: &'static str,
+    args: &'static [&'static str],
+    check_node_modules: bool,
+    check_venv: bool,
+) -> ServerCandidate {
     ServerCandidate {
-        kind: LspServerKind::TypeScript,
-        binary: "typescript-language-server",
-        display_name: "typescript-language-server",
-        args: &["--stdio"],
-        check_node_modules: true,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Eslint,
-        binary: "vscode-eslint-language-server",
-        display_name: "ESLint Language Server",
-        args: &["--stdio"],
-        check_node_modules: true,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Angular,
-        binary: "ngserver",
-        display_name: "Angular Language Server",
-        args: &["--stdio"],
-        check_node_modules: true,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Vue,
-        binary: "vue-language-server",
-        display_name: "Vue Language Server (Volar)",
-        args: &["--stdio"],
-        check_node_modules: true,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::RustAnalyzer,
-        binary: "rust-analyzer",
-        display_name: "rust-analyzer",
-        args: &[],
-        check_node_modules: false,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Java,
-        binary: "jdtls",
-        display_name: "Eclipse JDT Language Server (jdtls)",
-        args: &[],
-        check_node_modules: false,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Html,
-        binary: "vscode-html-language-server",
-        display_name: "HTML Language Server",
-        args: &["--stdio"],
-        check_node_modules: true,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Css,
-        binary: "vscode-css-language-server",
-        display_name: "CSS Language Server",
-        args: &["--stdio"],
-        check_node_modules: true,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Json,
-        binary: "vscode-json-language-server",
-        display_name: "JSON Language Server",
-        args: &["--stdio"],
-        check_node_modules: true,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Tailwind,
-        binary: "tailwindcss-language-server",
-        display_name: "Tailwind CSS Language Server",
-        args: &["--stdio"],
-        check_node_modules: true,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Svelte,
-        binary: "svelteserver",
-        display_name: "Svelte Language Server",
-        args: &["--stdio"],
-        check_node_modules: true,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Svelte,
-        binary: "svelte-language-server",
-        display_name: "Svelte Language Server",
-        args: &["--stdio"],
-        check_node_modules: true,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Sql,
-        binary: "sqls",
-        display_name: "sqls (SQL Language Server)",
-        args: &[],
-        check_node_modules: false,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Sql,
-        binary: "sql-language-server",
-        display_name: "sql-language-server",
-        args: &["up", "--method", "stdio"],
-        check_node_modules: true,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Sql,
-        binary: "postgres-language-server",
-        display_name: "postgres-language-server",
-        args: &["lsp-proxy"],
-        check_node_modules: true,
-        check_venv: false,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Python,
-        binary: "basedpyright-langserver",
-        display_name: "basedpyright (Python)",
-        args: &["--stdio"],
-        check_node_modules: true,
-        check_venv: true,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Python,
-        binary: "pyright-langserver",
-        display_name: "pyright (Python)",
-        args: &["--stdio"],
-        check_node_modules: true,
-        check_venv: true,
-    },
-    ServerCandidate {
-        kind: LspServerKind::Python,
-        binary: "pylsp",
-        display_name: "pylsp (Python)",
-        args: &[],
-        check_node_modules: false,
-        check_venv: true,
-    },
-    ServerCandidate {
-        kind: LspServerKind::PythonRuff,
-        binary: "ruff",
-        display_name: "Ruff (Python Linter)",
-        args: &["server"],
-        check_node_modules: false,
-        check_venv: true,
-    },
-];
+        kind,
+        binary,
+        display_name,
+        args,
+        check_node_modules,
+        check_venv,
+    }
+}
+
+const SERVER_CANDIDATES: &[ServerCandidate] = {
+    use LspServerKind as K;
+    &[
+        npm_cand(K::TypeScript, "vtsls", "vtsls (TypeScript / JS)"),
+        npm_cand(
+            K::TypeScript,
+            "typescript-language-server",
+            "typescript-language-server",
+        ),
+        npm_cand(
+            K::Eslint,
+            "vscode-eslint-language-server",
+            "ESLint Language Server",
+        ),
+        npm_cand(K::Angular, "ngserver", "Angular Language Server"),
+        npm_cand(K::Vue, "vue-language-server", "Vue Language Server (Volar)"),
+        cand(
+            K::RustAnalyzer,
+            "rust-analyzer",
+            "rust-analyzer",
+            &[],
+            false,
+            false,
+        ),
+        cand(
+            K::Java,
+            "jdtls",
+            "Eclipse JDT Language Server (jdtls)",
+            &[],
+            false,
+            false,
+        ),
+        npm_cand(
+            K::Html,
+            "vscode-html-language-server",
+            "HTML Language Server",
+        ),
+        npm_cand(K::Css, "vscode-css-language-server", "CSS Language Server"),
+        npm_cand(
+            K::Json,
+            "vscode-json-language-server",
+            "JSON Language Server",
+        ),
+        npm_cand(
+            K::Tailwind,
+            "tailwindcss-language-server",
+            "Tailwind CSS Language Server",
+        ),
+        npm_cand(K::Svelte, "svelteserver", "Svelte Language Server"),
+        npm_cand(
+            K::Svelte,
+            "svelte-language-server",
+            "Svelte Language Server",
+        ),
+        cand(
+            K::Sql,
+            "sqls",
+            "sqls (SQL Language Server)",
+            &[],
+            false,
+            false,
+        ),
+        cand(
+            K::Sql,
+            "sql-language-server",
+            "sql-language-server",
+            &["up", "--method", "stdio"],
+            true,
+            false,
+        ),
+        cand(
+            K::Sql,
+            "postgres-language-server",
+            "postgres-language-server",
+            &["lsp-proxy"],
+            true,
+            false,
+        ),
+        cand(
+            K::Python,
+            "basedpyright-langserver",
+            "basedpyright (Python)",
+            &["--stdio"],
+            true,
+            true,
+        ),
+        cand(
+            K::Python,
+            "pyright-langserver",
+            "pyright (Python)",
+            &["--stdio"],
+            true,
+            true,
+        ),
+        cand(K::Python, "pylsp", "pylsp (Python)", &[], false, true),
+        cand(
+            K::PythonRuff,
+            "ruff",
+            "Ruff (Python Linter)",
+            &["server"],
+            false,
+            true,
+        ),
+    ]
+};
 
 #[cfg(unix)]
 pub(crate) fn resolve_executable_in_dir(dir: &Path, binary: &str) -> Option<PathBuf> {
@@ -423,6 +399,32 @@ pub fn detect_language_servers_for_trust_with_dir(
     workspace_trusted: bool,
     lsp_servers_dir: Option<&Path>,
 ) -> Vec<DetectedServer> {
+    detect_servers_filtered(workspace_root, workspace_trusted, lsp_servers_dir, None)
+}
+
+/// Discovers a single requested [`LspServerKind`] without probing unrelated servers.
+pub(crate) fn detect_server_for_kind_with_dir(
+    workspace_root: &Path,
+    kind: LspServerKind,
+    workspace_trusted: bool,
+    lsp_servers_dir: Option<&Path>,
+) -> Option<DetectedServer> {
+    detect_servers_filtered(
+        workspace_root,
+        workspace_trusted,
+        lsp_servers_dir,
+        Some(kind),
+    )
+    .into_iter()
+    .next()
+}
+
+fn detect_servers_filtered(
+    workspace_root: &Path,
+    workspace_trusted: bool,
+    lsp_servers_dir: Option<&Path>,
+    only_kind: Option<LspServerKind>,
+) -> Vec<DetectedServer> {
     let path_env = std::env::var_os("PATH");
     let cargo_home = default_cargo_home();
     let mut detected = Vec::new();
@@ -434,6 +436,9 @@ pub fn detect_language_servers_for_trust_with_dir(
         && let Ok(entries) = crate::registry::lsp_registry_entries()
     {
         for entry in entries {
+            if only_kind.is_some_and(|k| k != entry.server_kind) {
+                continue;
+            }
             if let Some(installed) = lock.servers.get(&entry.id)
                 && installed.entrypoint.is_file()
             {
@@ -455,11 +460,16 @@ pub fn detect_language_servers_for_trust_with_dir(
         }
     }
 
-    let env_detected = detect_language_servers_with_env_and_trust(
+    if only_kind.is_some_and(|k| resolved_kinds.contains(&k)) {
+        return detected;
+    }
+
+    let env_detected = detect_with_env_filtered(
         workspace_root,
         path_env.as_deref(),
         cargo_home.as_deref(),
         workspace_trusted,
+        only_kind,
     );
     for srv in env_detected {
         if !resolved_kinds.contains(&srv.kind) {
@@ -468,13 +478,18 @@ pub fn detect_language_servers_for_trust_with_dir(
         }
     }
 
+    if only_kind.is_some_and(|k| resolved_kinds.contains(&k)) {
+        return detected;
+    }
+
     // Pass 2b: Registry-driven discovery across PATH, CARGO_HOME/bin, and GOPATH/bin for all
     // 30+ servers in `crates/dc-lsp/data/lsp-registry.json`.
     let go_bin = default_go_bin();
     let cargo_bin = cargo_home.as_ref().map(|c| c.join("bin"));
     if let Ok(entries) = crate::registry::lsp_registry_entries() {
         for entry in entries {
-            if resolved_kinds.contains(&entry.server_kind)
+            if only_kind.is_some_and(|k| k != entry.server_kind)
+                || resolved_kinds.contains(&entry.server_kind)
                 || entry.server_kind == LspServerKind::RustAnalyzer
             {
                 continue;
@@ -527,7 +542,9 @@ pub fn detect_language_servers_for_trust_with_dir(
         }
     }
 
-    if !detected.iter().any(|s| s.kind == LspServerKind::Java) {
+    if only_kind.is_none_or(|k| k == LspServerKind::Java)
+        && !detected.iter().any(|s| s.kind == LspServerKind::Java)
+    {
         let java_env = crate::java_env::detect_java_environment(workspace_root, workspace_trusted);
         if java_env.jdk_version_valid
             && let Some((cmd, args)) = crate::java_env::build_jdtls_launch_command(&java_env)
@@ -564,6 +581,22 @@ pub fn detect_language_servers_with_env_and_trust(
     cargo_home: Option<&Path>,
     workspace_trusted: bool,
 ) -> Vec<DetectedServer> {
+    detect_with_env_filtered(
+        workspace_root,
+        path_env,
+        cargo_home,
+        workspace_trusted,
+        None,
+    )
+}
+
+pub(crate) fn detect_with_env_filtered(
+    workspace_root: &Path,
+    path_env: Option<&OsStr>,
+    cargo_home: Option<&Path>,
+    workspace_trusted: bool,
+    only_kind: Option<LspServerKind>,
+) -> Vec<DetectedServer> {
     let mut detected = Vec::new();
     let mut resolved_kinds: HashSet<LspServerKind> = HashSet::new();
     let local_bin = workspace_root.join("node_modules").join(".bin");
@@ -571,7 +604,10 @@ pub fn detect_language_servers_with_env_and_trust(
     // Pass 1: Workspace-local node_modules/.bin ONLY when workspace is explicitly trusted.
     if workspace_trusted && local_bin.is_dir() {
         for candidate in SERVER_CANDIDATES {
-            if !candidate.check_node_modules || resolved_kinds.contains(&candidate.kind) {
+            if !candidate.check_node_modules
+                || only_kind.is_some_and(|k| k != candidate.kind)
+                || resolved_kinds.contains(&candidate.kind)
+            {
                 continue;
             }
             if let Some(cmd) = resolve_executable_in_dir(&local_bin, candidate.binary) {
@@ -586,10 +622,15 @@ pub fn detect_language_servers_with_env_and_trust(
     }
 
     // Pass 1b: Workspace-local Python virtualenv bin dirs ONLY when workspace is explicitly trusted.
-    if workspace_trusted {
+    if workspace_trusted
+        && only_kind.is_none_or(|k| matches!(k, LspServerKind::Python | LspServerKind::PythonRuff))
+    {
         for venv_bin in crate::python_env::workspace_venv_bin_dirs(workspace_root) {
             for candidate in SERVER_CANDIDATES {
-                if !candidate.check_venv || resolved_kinds.contains(&candidate.kind) {
+                if !candidate.check_venv
+                    || only_kind.is_some_and(|k| k != candidate.kind)
+                    || resolved_kinds.contains(&candidate.kind)
+                {
                     continue;
                 }
                 if let Some(cmd) = resolve_executable_in_dir(&venv_bin, candidate.binary) {
@@ -607,7 +648,9 @@ pub fn detect_language_servers_with_env_and_trust(
     // Pass 2: Global PATH entries.
     if let Some(paths) = path_env {
         for candidate in SERVER_CANDIDATES {
-            if resolved_kinds.contains(&candidate.kind) {
+            if only_kind.is_some_and(|k| k != candidate.kind)
+                || resolved_kinds.contains(&candidate.kind)
+            {
                 continue;
             }
             if let Some(cmd) = crate::preflight::find_verified_executable_in_path(
@@ -630,7 +673,8 @@ pub fn detect_language_servers_with_env_and_trust(
     }
 
     // Pass 3: Fallback to CARGO_HOME/bin/rust-analyzer (rustup component).
-    if !resolved_kinds.contains(&LspServerKind::RustAnalyzer)
+    if only_kind.is_none_or(|k| k == LspServerKind::RustAnalyzer)
+        && !resolved_kinds.contains(&LspServerKind::RustAnalyzer)
         && let Some(cargo_dir) = cargo_home
         && let Some(cmd) = crate::preflight::resolve_verified_rust_analyzer_in_cargo_home(
             cargo_dir,
@@ -696,6 +740,13 @@ pub struct DocumentServerPlan {
 }
 
 impl DocumentServerPlan {
+    fn only(primary: LspServerKind) -> Self {
+        Self {
+            primary,
+            supplementary: Vec::new(),
+        }
+    }
+
     /// Returns all server kinds in priority order (`[primary, supplementary...]`).
     #[must_use]
     pub fn all_kinds(&self) -> Vec<LspServerKind> {
@@ -731,14 +782,8 @@ pub fn server_kinds_for_language_id(language_id: &str) -> Option<DocumentServerP
             primary: LspServerKind::Vue,
             supplementary: vec![LspServerKind::Eslint, LspServerKind::Tailwind],
         },
-        "rust" | "rs" => DocumentServerPlan {
-            primary: LspServerKind::RustAnalyzer,
-            supplementary: Vec::new(),
-        },
-        "java" => DocumentServerPlan {
-            primary: LspServerKind::Java,
-            supplementary: Vec::new(),
-        },
+        "rust" | "rs" => DocumentServerPlan::only(LspServerKind::RustAnalyzer),
+        "java" => DocumentServerPlan::only(LspServerKind::Java),
         "html" | "htm" => DocumentServerPlan {
             primary: LspServerKind::Html,
             supplementary: vec![LspServerKind::Angular, LspServerKind::Tailwind],
@@ -747,86 +792,34 @@ pub fn server_kinds_for_language_id(language_id: &str) -> Option<DocumentServerP
             primary: LspServerKind::Css,
             supplementary: vec![LspServerKind::Tailwind],
         },
-        "json" | "jsonc" => DocumentServerPlan {
-            primary: LspServerKind::Json,
-            supplementary: Vec::new(),
-        },
+        "json" | "jsonc" => DocumentServerPlan::only(LspServerKind::Json),
         "svelte" => DocumentServerPlan {
             primary: LspServerKind::Svelte,
             supplementary: vec![LspServerKind::Eslint, LspServerKind::Tailwind],
         },
-        "sql" | "ddl" | "dml" => DocumentServerPlan {
-            primary: LspServerKind::Sql,
-            supplementary: Vec::new(),
-        },
+        "sql" | "ddl" | "dml" => DocumentServerPlan::only(LspServerKind::Sql),
         "python" | "py" | "pyi" | "pyw" => DocumentServerPlan {
             primary: LspServerKind::Python,
             supplementary: vec![LspServerKind::PythonRuff],
         },
-        "go" | "golang" => DocumentServerPlan {
-            primary: LspServerKind::Go,
-            supplementary: Vec::new(),
-        },
-        "c" | "cpp" | "c++" | "cxx" => DocumentServerPlan {
-            primary: LspServerKind::Clangd,
-            supplementary: Vec::new(),
-        },
-        "csharp" | "c_sharp" | "cs" => DocumentServerPlan {
-            primary: LspServerKind::CSharp,
-            supplementary: Vec::new(),
-        },
-        "php" => DocumentServerPlan {
-            primary: LspServerKind::Php,
-            supplementary: Vec::new(),
-        },
-        "ruby" | "rb" => DocumentServerPlan {
-            primary: LspServerKind::Ruby,
-            supplementary: Vec::new(),
-        },
-        "kotlin" | "kt" => DocumentServerPlan {
-            primary: LspServerKind::Kotlin,
-            supplementary: Vec::new(),
-        },
-        "swift" => DocumentServerPlan {
-            primary: LspServerKind::Swift,
-            supplementary: Vec::new(),
-        },
-        "bash" | "sh" | "shell" | "shellscript" | "zsh" => DocumentServerPlan {
-            primary: LspServerKind::Bash,
-            supplementary: Vec::new(),
-        },
-        "yaml" | "yml" => DocumentServerPlan {
-            primary: LspServerKind::Yaml,
-            supplementary: Vec::new(),
-        },
-        "toml" => DocumentServerPlan {
-            primary: LspServerKind::Toml,
-            supplementary: Vec::new(),
-        },
-        "dockerfile" | "containerfile" => DocumentServerPlan {
-            primary: LspServerKind::Dockerfile,
-            supplementary: Vec::new(),
-        },
-        "lua" => DocumentServerPlan {
-            primary: LspServerKind::Lua,
-            supplementary: Vec::new(),
-        },
-        "zig" => DocumentServerPlan {
-            primary: LspServerKind::Zig,
-            supplementary: Vec::new(),
-        },
-        "hcl" | "terraform" | "tf" => DocumentServerPlan {
-            primary: LspServerKind::Terraform,
-            supplementary: Vec::new(),
-        },
-        "graphql" | "gql" => DocumentServerPlan {
-            primary: LspServerKind::GraphQl,
-            supplementary: Vec::new(),
-        },
-        "protobuf" | "proto" => DocumentServerPlan {
-            primary: LspServerKind::Protobuf,
-            supplementary: Vec::new(),
-        },
+        "go" | "golang" => DocumentServerPlan::only(LspServerKind::Go),
+        "c" | "cpp" | "c++" | "cxx" => DocumentServerPlan::only(LspServerKind::Clangd),
+        "csharp" | "c_sharp" | "cs" => DocumentServerPlan::only(LspServerKind::CSharp),
+        "php" => DocumentServerPlan::only(LspServerKind::Php),
+        "ruby" | "rb" => DocumentServerPlan::only(LspServerKind::Ruby),
+        "kotlin" | "kt" => DocumentServerPlan::only(LspServerKind::Kotlin),
+        "swift" => DocumentServerPlan::only(LspServerKind::Swift),
+        "bash" | "sh" | "shell" | "shellscript" | "zsh" => {
+            DocumentServerPlan::only(LspServerKind::Bash)
+        }
+        "yaml" | "yml" => DocumentServerPlan::only(LspServerKind::Yaml),
+        "toml" => DocumentServerPlan::only(LspServerKind::Toml),
+        "dockerfile" | "containerfile" => DocumentServerPlan::only(LspServerKind::Dockerfile),
+        "lua" => DocumentServerPlan::only(LspServerKind::Lua),
+        "zig" => DocumentServerPlan::only(LspServerKind::Zig),
+        "hcl" | "terraform" | "tf" => DocumentServerPlan::only(LspServerKind::Terraform),
+        "graphql" | "gql" => DocumentServerPlan::only(LspServerKind::GraphQl),
+        "protobuf" | "proto" => DocumentServerPlan::only(LspServerKind::Protobuf),
         _ => return None,
     };
     Some(plan)

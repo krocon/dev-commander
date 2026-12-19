@@ -658,4 +658,94 @@ describe('Integrated Debugger DAP Frontend (Prompt 025)', () => {
     expect(svc.loading()).toBe(false);
     expect(svc.activeLine()).toBe(3);
   });
+
+  it('removes a session from sessions() when continue() returns a terminated snapshot', async () => {
+    const pausedSnap: DebugSessionSnapshot = {
+      sessionId: 'sess-term-1',
+      parentSessionId: null,
+      childSessionIds: [],
+      name: 'Node Terminate Check',
+      adapterKind: 'node',
+      state: 'paused',
+      activeThreadId: 1,
+      activeFrameId: 1,
+      stopReason: 'breakpoint',
+      activeFile: '/ws/src/app.ts',
+      activeLine: 10,
+      threads: [{ id: 1, name: 'Main', state: 'stopped' }],
+      stackFrames: [
+        {
+          id: 1,
+          name: 'main',
+          filePath: '/ws/src/app.ts',
+          sourceName: 'app.ts',
+          line: 10,
+          column: 1,
+          isLibrary: false,
+          isAsyncBoundary: false,
+        },
+      ],
+      scopes: [],
+      breakpoints: [],
+      breakpointsMuted: false,
+      exceptionFilters: [],
+      inlineValues: [],
+      capabilities: EMPTY_DAP_CAPABILITIES,
+    };
+
+    const api: DebugBackendApi = {
+      isBrowserFake: false,
+      detectAdapters: async () => [],
+      loadLaunchConfigs: async () => ({ entries: [], compounds: [] }),
+      startSession: async () => pausedSnap,
+      listSessions: async () => [pausedSnap],
+      getSessionSnapshot: async () => pausedSnap,
+      controlSession: async (_sid, action) =>
+        action === 'continue'
+          ? {
+              ...pausedSnap,
+              state: 'terminated',
+              stopReason: null,
+              activeThreadId: null,
+              activeFrameId: null,
+              activeFile: null,
+              activeLine: null,
+              threads: [],
+              stackFrames: [],
+              scopes: [],
+            }
+          : pausedSnap,
+      syncBreakpoints: async (_sid, _f, bps) => bps,
+      getScopes: async () => [],
+      getVariables: async () => [],
+      setVariable: async () => {
+        throw new Error('not called');
+      },
+      evaluate: async () => ({
+        expression: '',
+        result: '',
+        variablesReference: 0,
+        isError: false,
+      }),
+      getInlineValues: async () => [],
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: DEBUG_BACKEND_API, useValue: api },
+      ],
+    });
+    const svc = TestBed.inject(DebugService);
+    await svc.start({ name: 'Node Terminate Check', type: 'node', request: 'launch' });
+
+    expect(svc.sessions().has('sess-term-1')).toBe(true);
+    expect(svc.isPaused()).toBe(true);
+
+    await svc.continue();
+
+    expect(svc.sessionState()).toBe('terminated');
+    expect(svc.sessions().has('sess-term-1')).toBe(false);
+    expect(svc.sessions().size).toBe(0);
+  });
 });

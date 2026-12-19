@@ -142,6 +142,13 @@ pub fn is_rustup_proxied_lsp_binary(binary: &Path) -> bool {
 /// (such as `~/.cargo/bin/rust-analyzer` or `$CARGO_HOME/bin/rust-analyzer.exe`).
 #[must_use]
 pub fn is_likely_rustup_shim_path(binary: &Path) -> bool {
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    is_likely_rustup_shim_path_with_cargo_home(binary, cargo_home.as_deref())
+}
+
+fn is_likely_rustup_shim_path_with_cargo_home(binary: &Path, cargo_home: Option<&Path>) -> bool {
     if !is_rustup_proxied_lsp_binary(binary) {
         return false;
     }
@@ -155,8 +162,8 @@ pub fn is_likely_rustup_shim_path(binary: &Path) -> bool {
     if !parent_is_bin {
         return false;
     }
-    if let Some(cargo_home) = std::env::var_os("CARGO_HOME").filter(|v| !v.is_empty())
-        && PathBuf::from(cargo_home).join("bin") == parent
+    if let Some(cargo_home) = cargo_home
+        && paths_refer_to_same_dir(&cargo_home.join("bin"), parent)
     {
         return true;
     }
@@ -268,19 +275,65 @@ fn configure_command_platform(cmd: &mut Command) {
 #[cfg(not(windows))]
 fn configure_command_platform(_cmd: &mut Command) {}
 
-fn spawn_bounded_reader<R: Read + Send + 'static>(
-    mut stream: R,
-) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stream
-            .by_ref()
-            .take(MAX_PROBE_OUTPUT_BYTES)
-            .read_to_end(&mut buf);
-        // Drain any remaining bytes up to EOF only briefly if child is still writing?
-        // Stopping at MAX_PROBE_OUTPUT_BYTES keeps memory bounded.
-        buf
-    })
+struct BoundedPipeReader {
+    buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    done_rx: std::sync::mpsc::Receiver<()>,
+}
+
+impl BoundedPipeReader {
+    fn spawn<R: Read + Send + 'static>(mut stream: R) -> Self {
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let buf_clone = std::sync::Arc::clone(&buf);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            let mut total = 0usize;
+            let max = MAX_PROBE_OUTPUT_BYTES as usize;
+            while total < max {
+                let limit = (max - total).min(chunk.len());
+                match stream.read(&mut chunk[..limit]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let mut guard = match buf_clone.lock() {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        guard.extend_from_slice(&chunk[..n]);
+                        total += n;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        Self { buf, done_rx }
+    }
+
+    fn collect_bounded(self, wait_limit: Duration) -> Vec<u8> {
+        let _ = self.done_rx.recv_timeout(wait_limit);
+        match self.buf.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+}
+
+fn terminate_probe_child(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        let pid = child.id().to_string();
+        let mut kill_tree = Command::new("taskkill");
+        kill_tree
+            .args(["/F", "/T", "/PID", &pid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        configure_command_platform(&mut kill_tree);
+        let _ = kill_tree.status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Runs a fast `--version` pre-flight probe on `binary` with [`DEFAULT_PREFLIGHT_TIMEOUT`].
@@ -335,8 +388,8 @@ pub fn probe_server_binary_with_timeout(
         }
     };
 
-    let stdout_handle = child.stdout.take().map(spawn_bounded_reader);
-    let stderr_handle = child.stderr.take().map(spawn_bounded_reader);
+    let stdout_reader = child.stdout.take().map(BoundedPipeReader::spawn);
+    let stderr_reader = child.stderr.take().map(BoundedPipeReader::spawn);
 
     let deadline = Instant::now() + timeout;
     let mut poll_delay = Duration::from_millis(2);
@@ -354,8 +407,7 @@ pub fn probe_server_binary_with_timeout(
                 poll_delay = (poll_delay * 2).min(Duration::from_millis(25));
             }
             Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_probe_child(&mut child);
                 return PreFlightOutcome::Unavailable(PreFlightFailure {
                     kind: PreFlightFailureKind::SpawnError,
                     binary: binary.to_path_buf(),
@@ -368,11 +420,9 @@ pub fn probe_server_binary_with_timeout(
     };
 
     let Some(status) = status else {
-        // Bound wall time strictly: kill and reap the child process so no zombie/orphan remains.
-        // Reader threads are intentionally not joined unconditionally on timeout in case a
-        // grandchild inherited a pipe descriptor.
-        let _ = child.kill();
-        let _ = child.wait();
+        // Bound wall time strictly: kill the full process tree (Windows) and reap the child so no
+        // zombie/grandchild remains holding TempDir or pipe handles open.
+        terminate_probe_child(&mut child);
         return PreFlightOutcome::Unavailable(PreFlightFailure {
             kind: PreFlightFailureKind::TimedOut,
             binary: binary.to_path_buf(),
@@ -382,11 +432,15 @@ pub fn probe_server_binary_with_timeout(
         });
     };
 
-    let stdout_bytes = stdout_handle
-        .and_then(|h| h.join().ok())
+    // Never block indefinitely waiting for EOF in case a grandchild inherited stdout/stderr pipes.
+    let pipe_grace = deadline
+        .saturating_duration_since(Instant::now())
+        .clamp(Duration::from_millis(25), Duration::from_millis(150));
+    let stdout_bytes = stdout_reader
+        .map(|r| r.collect_bounded(pipe_grace))
         .unwrap_or_default();
-    let stderr_bytes = stderr_handle
-        .and_then(|h| h.join().ok())
+    let stderr_bytes = stderr_reader
+        .map(|r| r.collect_bounded(pipe_grace))
         .unwrap_or_default();
     let stdout = String::from_utf8_lossy(&stdout_bytes);
     let stderr = String::from_utf8_lossy(&stderr_bytes);
@@ -485,331 +539,122 @@ pub(crate) fn resolve_verified_rust_analyzer_in_cargo_home(
     }
 }
 
+/// Runs [`verify_server_preflight`] on Tokio's blocking pool when a probe is required, avoiding
+/// blocking async worker threads.
+pub(crate) async fn verify_server_preflight_async(
+    server: DetectedServer,
+    workspace_root: PathBuf,
+) -> DcResult<()> {
+    if !requires_preflight_probe(server.kind, &server.command) {
+        return Ok(());
+    }
+    tokio::task::spawn_blocking(move || verify_server_preflight(&server, Some(&workspace_root)))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+/// Discovers and verifies the target language server for `kind` off the Tokio async worker pool.
+///
+/// Only probes `kind` (never unrelated servers such as `rust-analyzer` when starting TypeScript),
+/// and avoids double-probing `SystemPath`/`Rustup` binaries already verified during discovery.
+pub(crate) async fn discover_and_verify_server_for_start(
+    project_root: PathBuf,
+    workspace_folders: Vec<PathBuf>,
+    kind: LspServerKind,
+    workspace_trusted: bool,
+    lsp_servers_dir: Option<PathBuf>,
+) -> DcResult<DetectedServer> {
+    tokio::task::spawn_blocking(move || {
+        let mut detected = crate::discovery::detect_server_for_kind_with_dir(
+            &project_root,
+            kind,
+            workspace_trusted,
+            lsp_servers_dir.as_deref(),
+        );
+        if detected.is_none() {
+            for folder in workspace_folders {
+                if folder != project_root {
+                    detected = crate::discovery::detect_server_for_kind_with_dir(
+                        &folder,
+                        kind,
+                        workspace_trusted,
+                        lsp_servers_dir.as_deref(),
+                    );
+                    if detected.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+        let detected = detected.ok_or_else(|| {
+            DcError::new(
+                DcErrorCode::NotFound,
+                format!(
+                    "language server '{}' not found (install: {})",
+                    kind.display_name(),
+                    kind.install_hint()
+                ),
+            )
+        })?;
+        if !workspace_trusted
+            && matches!(
+                detected.source,
+                crate::discovery::ServerDiscoverySource::WorkspaceNodeModules
+                    | crate::discovery::ServerDiscoverySource::WorkspaceVenv
+            )
+        {
+            return Err(DcError::with_path(
+                DcErrorCode::PermissionDenied,
+                "Refusing to spawn workspace-local language server in Restricted Mode",
+                &detected.command,
+            ));
+        }
+        if !matches!(
+            detected.source,
+            crate::discovery::ServerDiscoverySource::SystemPath
+                | crate::discovery::ServerDiscoverySource::Rustup
+        ) {
+            verify_server_preflight(&detected, Some(&project_root))?;
+        }
+        Ok(detected)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
 fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
-    if a == b {
+    if paths_equal_platform(a, b) {
         return true;
     }
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(ca), Ok(cb)) => ca == cb,
+        (Ok(ca), Ok(cb)) => paths_equal_platform(&ca, &cb),
         _ => false,
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::client::LspClient;
-    use crate::discovery::{ServerDiscoverySource, detect_language_servers_with_env};
-    use tempfile::TempDir;
-
-    #[cfg(unix)]
-    fn write_test_script(dir: &Path, name: &str, unix_body: &str, _windows_body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-
-        std::fs::create_dir_all(dir).expect("create bin dir");
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{unix_body}\n")).expect("write unix script");
-        let mut perms = std::fs::metadata(&path).expect("meta").permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&path, perms).expect("chmod +x");
-        path
-    }
-
-    #[cfg(windows)]
-    fn write_test_script(dir: &Path, name: &str, _unix_body: &str, windows_body: &str) -> PathBuf {
-        std::fs::create_dir_all(dir).expect("create bin dir");
-        let path = dir.join(format!("{name}.cmd"));
-        std::fs::write(&path, format!("@echo off\r\n{windows_body}\r\n"))
-            .expect("write windows cmd script");
-        path
-    }
-
-    #[test]
-    fn genuine_rust_analyzer_version_passes_preflight() {
-        let tmp = TempDir::new().expect("tempdir");
-        let bin = write_test_script(
-            tmp.path(),
-            "rust-analyzer",
-            "echo 'rust-analyzer 1.85.0 (4d91de4e48 2025-02-17)'\nexit 0",
-            "echo rust-analyzer 1.85.0 (4d91de4e48 2025-02-17)\r\nexit /b 0",
-        );
-
-        let outcome = probe_server_binary(
-            LspServerKind::RustAnalyzer,
-            &bin,
-            Some(tmp.path()),
-            &BTreeMap::new(),
-        );
-        assert!(
-            outcome.is_available(),
-            "expected available, got {outcome:?}"
-        );
-        match outcome {
-            PreFlightOutcome::Available { version } => {
-                assert!(
-                    version
-                        .as_deref()
-                        .is_some_and(|v| v.contains("rust-analyzer 1.85.0")),
-                    "unexpected version: {version:?}"
-                );
-            }
-            PreFlightOutcome::Unavailable(err) => panic!("unexpected failure: {err:?}"),
+#[cfg(any(windows, test))]
+fn windows_paths_equal_case_insensitive(a: &Path, b: &Path) -> bool {
+    let normalize = |p: &Path| -> String {
+        let replaced = p.to_string_lossy().replace('/', "\\");
+        let trimmed = replaced.trim_end_matches('\\');
+        if trimmed.ends_with(':') {
+            format!("{trimmed}\\").to_ascii_lowercase()
+        } else {
+            trimmed.to_ascii_lowercase()
         }
-    }
-
-    #[test]
-    fn rustup_unknown_binary_shim_fails_with_actionable_hint() {
-        let tmp = TempDir::new().expect("tempdir");
-        let cargo_bin = tmp.path().join(".cargo").join("bin");
-        let shim = write_test_script(
-            &cargo_bin,
-            "rust-analyzer",
-            "echo \"error: Unknown binary 'rust-analyzer' in official toolchain 'stable-aarch64-apple-darwin'.\" >&2\nexit 1",
-            "echo error: Unknown binary 'rust-analyzer' in official toolchain 'stable-x86_64-pc-windows-msvc'. 1>&2\r\nexit /b 1",
-        );
-
-        assert!(is_likely_rustup_shim_path(&shim));
-        let outcome = probe_server_binary(
-            LspServerKind::RustAnalyzer,
-            &shim,
-            Some(tmp.path()),
-            &BTreeMap::new(),
-        );
-        let failure = outcome.failure().expect("shim must fail pre-flight");
-        assert_eq!(failure.kind, PreFlightFailureKind::MissingRustupComponent);
-        assert_eq!(failure.install_hint, RUST_ANALYZER_INSTALL_HINT);
-        assert_eq!(failure.exit_code, Some(1));
-        assert!(failure.detail.contains("Unknown binary"));
-
-        let err = failure.to_dc_error(LspServerKind::RustAnalyzer);
-        assert_eq!(err.code, DcErrorCode::NotFound);
-        assert!(
-            err.message.contains("rustup component add rust-analyzer"),
-            "missing install hint in error: {}",
-            err.message
-        );
-    }
-
-    #[test]
-    fn rustup_not_installed_and_generic_nonzero_fail_with_actionable_hint() {
-        let tmp = TempDir::new().expect("tempdir");
-        let not_installed = write_test_script(
-            &tmp.path().join("shim1"),
-            "rust-analyzer",
-            "echo \"error: 'rust-analyzer' is not installed for the toolchain 'stable'.\" >&2\nexit 1",
-            "echo error: 'rust-analyzer' is not installed for the toolchain 'stable'. 1>&2\r\nexit /b 1",
-        );
-        let outcome1 = probe_server_binary(
-            LspServerKind::RustAnalyzer,
-            &not_installed,
-            Some(tmp.path()),
-            &BTreeMap::new(),
-        );
-        let failure1 = outcome1.failure().expect("not-installed shim must fail");
-        assert_eq!(failure1.kind, PreFlightFailureKind::MissingRustupComponent);
-        assert_eq!(failure1.install_hint, RUST_ANALYZER_INSTALL_HINT);
-
-        let generic_fail = write_test_script(
-            &tmp.path().join("shim2"),
-            "rust-analyzer",
-            "echo 'fatal: broken wrapper' >&2\nexit 127",
-            "echo fatal: broken wrapper 1>&2\r\nexit /b 127",
-        );
-        let outcome2 = probe_server_binary(
-            LspServerKind::RustAnalyzer,
-            &generic_fail,
-            Some(tmp.path()),
-            &BTreeMap::new(),
-        );
-        let failure2 = outcome2.failure().expect("non-zero binary must fail");
-        assert_eq!(failure2.kind, PreFlightFailureKind::NonZeroExit);
-        assert_eq!(failure2.exit_code, Some(127));
-        assert_eq!(failure2.install_hint, RUST_ANALYZER_INSTALL_HINT);
-        assert!(
-            failure2
-                .to_dc_error(LspServerKind::RustAnalyzer)
-                .message
-                .contains("rustup component add rust-analyzer")
-        );
-    }
-
-    #[test]
-    fn slow_hanging_binary_times_out_and_is_killed_cleanly() {
-        let tmp = TempDir::new().expect("tempdir");
-        let slow = write_test_script(
-            tmp.path(),
-            "rust-analyzer",
-            "exec sleep 30",
-            "ping -n 30 127.0.0.1 >nul",
-        );
-
-        let started = Instant::now();
-        let outcome = probe_server_binary_with_timeout(
-            LspServerKind::RustAnalyzer,
-            &slow,
-            Some(tmp.path()),
-            &BTreeMap::new(),
-            Duration::from_millis(150),
-        );
-        let elapsed = started.elapsed();
-
-        let failure = outcome.failure().expect("hanging binary must time out");
-        assert_eq!(failure.kind, PreFlightFailureKind::TimedOut);
-        assert_eq!(failure.install_hint, RUST_ANALYZER_INSTALL_HINT);
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "probe must return promptly after killing timed-out child, took {elapsed:?}"
-        );
-    }
-
-    #[test]
-    fn nonexistent_binary_fails_cleanly_as_spawn_error() {
-        let tmp = TempDir::new().expect("tempdir");
-        let missing = tmp.path().join("does-not-exist").join("rust-analyzer");
-
-        let outcome = probe_server_binary(
-            LspServerKind::RustAnalyzer,
-            &missing,
-            Some(tmp.path()),
-            &BTreeMap::new(),
-        );
-        let failure = outcome.failure().expect("missing binary must fail");
-        assert_eq!(failure.kind, PreFlightFailureKind::SpawnError);
-        assert_eq!(failure.install_hint, RUST_ANALYZER_INSTALL_HINT);
-        assert!(
-            failure
-                .to_dc_error(LspServerKind::RustAnalyzer)
-                .message
-                .contains("rustup component add rust-analyzer")
-        );
-    }
-
-    #[test]
-    fn classify_probe_output_handles_rustup_variants_without_false_positives() {
-        let bin = Path::new("/Users/dev/.cargo/bin/rust-analyzer");
-
-        let ok = classify_probe_output(
-            LspServerKind::RustAnalyzer,
-            bin,
-            Some(0),
-            true,
-            "rust-analyzer 0.3.2345-standalone (abc1234 2025-03-03)\n",
-            "",
-        );
-        assert!(ok.is_available());
-
-        for sample in [
-            "error: Unknown binary 'rust-analyzer' in official toolchain 'stable'.",
-            "error: 'rust-analyzer' is not installed for the toolchain 'stable'.",
-            "To install, run `rustup component add rust-analyzer`",
-            "error: the 'rust-analyzer' binary is not applicable to the toolchain",
-            "error: no default toolchain is configured",
-        ] {
-            let res =
-                classify_probe_output(LspServerKind::RustAnalyzer, bin, Some(1), false, "", sample);
-            let failure = res.failure().expect("rustup error must fail");
-            assert_eq!(
-                failure.kind,
-                PreFlightFailureKind::MissingRustupComponent,
-                "failed to classify: {sample}"
-            );
-            assert_eq!(failure.install_hint, RUST_ANALYZER_INSTALL_HINT);
-        }
-    }
-
-    #[test]
-    fn discovery_skips_broken_rustup_shim_and_falls_back_to_working_binary() {
-        let tmp = TempDir::new().expect("tempdir");
-        let workspace = tmp.path().join("rust-project");
-        std::fs::create_dir_all(&workspace).expect("create workspace");
-
-        let cargo_home = tmp.path().join("cargo-home");
-        let cargo_bin = cargo_home.join("bin");
-        let _broken_shim = write_test_script(
-            &cargo_bin,
-            "rust-analyzer",
-            "echo \"error: Unknown binary 'rust-analyzer' in official toolchain 'stable'.\" >&2\nexit 1",
-            "echo error: Unknown binary 'rust-analyzer' in official toolchain 'stable'. 1>&2\r\nexit /b 1",
-        );
-
-        // Case 1: Only broken rustup shim exists in PATH and CARGO_HOME/bin -> NOT detected!
-        let only_shim_path = std::env::join_paths([cargo_bin.as_path()]).expect("join paths");
-        let detected_none = detect_language_servers_with_env(
-            &workspace,
-            Some(only_shim_path.as_os_str()),
-            Some(&cargo_home),
-        );
-        assert!(
-            detected_none
-                .iter()
-                .all(|s| s.kind != LspServerKind::RustAnalyzer),
-            "broken rustup shim in PATH must not be reported as available: {detected_none:?}"
-        );
-
-        // Case 1b: Broken rustup shim exists ONLY in CARGO_HOME/bin (empty PATH) -> NOT detected!
-        let detected_cargo_only =
-            detect_language_servers_with_env(&workspace, None, Some(&cargo_home));
-        assert!(
-            detected_cargo_only
-                .iter()
-                .all(|s| s.kind != LspServerKind::RustAnalyzer),
-            "broken rustup shim in CARGO_HOME/bin must not be reported as available: {detected_cargo_only:?}"
-        );
-
-        // Case 2: Broken rustup shim precedes a genuine binary in PATH -> genuine binary wins!
-        let homebrew_bin = tmp.path().join("homebrew-bin");
-        let working_ra = write_test_script(
-            &homebrew_bin,
-            "rust-analyzer",
-            "echo 'rust-analyzer 1.85.0'\nexit 0",
-            "echo rust-analyzer 1.85.0\r\nexit /b 0",
-        );
-        let combined_path =
-            std::env::join_paths([cargo_bin.as_path(), homebrew_bin.as_path()]).expect("join");
-        let detected_fallback = detect_language_servers_with_env(
-            &workspace,
-            Some(combined_path.as_os_str()),
-            Some(&cargo_home),
-        );
-        let ra = detected_fallback
-            .iter()
-            .find(|s| s.kind == LspServerKind::RustAnalyzer)
-            .expect("working rust-analyzer after broken shim must be detected");
-        assert_eq!(ra.command, working_ra);
-        assert_eq!(ra.source, ServerDiscoverySource::SystemPath);
-    }
-
-    #[test]
-    fn lsp_client_spawn_fails_fast_on_broken_rustup_shim() {
-        let tmp = TempDir::new().expect("tempdir");
-        let cargo_bin = tmp.path().join(".cargo").join("bin");
-        let shim = write_test_script(
-            &cargo_bin,
-            "rust-analyzer",
-            "echo \"error: Unknown binary 'rust-analyzer' in official toolchain 'stable'.\" >&2\nexit 1",
-            "echo error: Unknown binary 'rust-analyzer' in official toolchain 'stable'. 1>&2\r\nexit /b 1",
-        );
-
-        let server = DetectedServer {
-            kind: LspServerKind::RustAnalyzer,
-            server_id: Some("rust-analyzer".to_owned()),
-            name: "rust-analyzer".to_owned(),
-            command: shim,
-            args: Vec::new(),
-            source: ServerDiscoverySource::Rustup,
-            initialization_options: None,
-            env: BTreeMap::new(),
-        };
-
-        let err = match LspClient::spawn(&server, tmp.path(), 0) {
-            Ok(_) => panic!("broken rustup shim must fail fast before spawning LSP transport"),
-            Err(err) => err,
-        };
-        assert_eq!(err.code, DcErrorCode::NotFound);
-        assert!(
-            err.message.contains("rustup component add rust-analyzer"),
-            "error must contain actionable rustup install command, got: {}",
-            err.message
-        );
-    }
+    };
+    normalize(a) == normalize(b)
 }
+
+#[cfg(windows)]
+fn paths_equal_platform(a: &Path, b: &Path) -> bool {
+    a == b || windows_paths_equal_case_insensitive(a, b)
+}
+
+#[cfg(not(windows))]
+fn paths_equal_platform(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+#[cfg(test)]
+mod tests;
