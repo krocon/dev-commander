@@ -434,4 +434,179 @@ test.describe('Real Desktop E2E: Compare with Clipboard (Prompt 036)', () => {
       }
     }
   });
+
+  test('Prompt 037: apply to editor, 1-step undo, disk-reload staleness, Jump to Source, and read-only lock', async () => {
+    test.setTimeout(240_000);
+    const clip = systemClipboardTool();
+    test.skip(
+      clip === null,
+      'No system clipboard tool on this host (Linux without xclip/wl-clipboard); CI installs xclip.',
+    );
+    const tool = clip!;
+    const saved = tool.read();
+    let fixture: TempFixtureWorkspace | null = null;
+    let app: DesktopAppSession | null = null;
+    try {
+      fixture = createTempFixtureWorkspace('dc-desktop-e2e-037-');
+      const root = fixture.rootDir;
+      const bPath = path.join(root, 'src/b.ts');
+      const originalB = [...FILLER, ...BLOCK_IN_B, '// trailer'].join('\n') + '\n';
+      fs.writeFileSync(path.join(root, 'src/a.ts'), BLOCK.join('\n') + '\n', 'utf8');
+      fs.writeFileSync(bPath, originalB, 'utf8');
+      tool.write('placeholder before prompt 037 copy');
+
+      app = await launchDesktopApp({ workspaceRoot: root });
+      await app.waitFor(
+        `${MENU_HELPERS}
+         if (findRow(args.a)) return true;
+         const src = findRow(args.src);
+         if (src && src.getAttribute('aria-expanded') !== 'true') src.click();
+         return false;`,
+        { a: path.join(root, 'src/a.ts'), src: path.join(root, 'src') },
+        20_000,
+        250,
+      );
+
+      // 1. Copy block from a.ts, select differing block in b.ts, open Compare with Clipboard.
+      await openInEditor(app, root, 'src/a.ts');
+      await editorKey(app, 'a', { mod: true });
+      await editorKey(app, 'c', { mod: true });
+      const copied = BLOCK.join('\n') + '\n';
+      const reachedSystem = await expect
+        .poll(() => tool.read().replace(/\r\n/g, '\n'), { timeout: 5_000 })
+        .toBe(copied)
+        .then(() => true)
+        .catch(() => false);
+      if (!reachedSystem) {
+        expect(process.platform, 'editor copy must reach the system clipboard on macOS').not.toBe(
+          'darwin',
+        );
+        tool.write(copied);
+      }
+
+      const bId = await openInEditor(app, root, 'src/b.ts');
+      await selectLines(app, bId, B_START_LINE, B_START_LINE + BLOCK_IN_B.length);
+      await clickEditorContextMenuEntry(app, 'Compare with Clipboard');
+      let state = await waitForDialog(app, 'Difference 1 of 2');
+      expect(state.status).toBe('2 differences · Difference 1 of 2');
+
+      // 2. Click >> on the first difference, click Apply to Editor -> buffer updated, tab dirty,
+      //    file on disk STILL unchanged (no silent save).
+      await app.evalAsync(
+        `document.querySelector('[data-testid="compare-clipboard-dialog"] [data-testid="fc-apply-hunk-right"]')?.click();`,
+      );
+      await app.waitFor(
+        `const btn = document.querySelector('[data-testid="ccd-apply-btn"]');
+         return !!btn && !btn.disabled && !!document.querySelector('[data-testid="fc-right-modified"]');`,
+      );
+      await app.evalAsync(`document.querySelector('[data-testid="ccd-apply-btn"]')?.click();`);
+      state = await waitForDialog(app, 'Changes applied to editor');
+      expect(state.status).toContain('1 difference');
+
+      const afterApply = await app.evalAsync<{ readonly text: string; readonly dirty: boolean }>(
+        `const text = await window.__TAURI_INTERNALS__.invoke('editor_get_text', { bufferId: args.id });
+         const buf = (await window.__TAURI_INTERNALS__.invoke('editor_list_buffers')).find((b) => b.id === args.id);
+         return { text, dirty: !!buf?.dirty };`,
+        { id: bId },
+      );
+      expect(afterApply.dirty).toBe(true);
+      expect(afterApply.text).toContain(BLOCK[2]);
+      expect(afterApply.text).not.toContain(BLOCK_IN_B[2]);
+      // Disk file must remain untouched until the user explicitly saves.
+      expect(fs.readFileSync(bPath, 'utf8')).toBe(originalB);
+
+      // 3. Close dialog, press Cmd/Ctrl+Z in editor -> original text restored in ONE undo.
+      await closeDialog(app);
+      await editorKey(app, 'z', { mod: true });
+      await app.waitFor(
+        `const text = await window.__TAURI_INTERNALS__.invoke('editor_get_text', { bufferId: args.id });
+         return text === args.expected;`,
+        { id: bId, expected: originalB },
+        10_000,
+        200,
+      );
+
+      // 4. Open whole-file comparison, modify file on disk while dialog is open -> stale banner
+      //    appears, Apply to Editor stays disabled, no text is overwritten.
+      await editorKey(app, 'ArrowLeft');
+      await app.waitFor(
+        `const s = await window.__TAURI_INTERNALS__.invoke('editor_get_selected_text', { bufferId: args.id });
+         return s.wholeLine;`,
+        { id: bId },
+      );
+      await clickEditorContextMenuEntry(app, 'Compare with Clipboard');
+      await waitForDialog(app, 'differences');
+
+      const externalDisk = originalB.replace('// trailer', '// trailer updated on disk');
+      fs.writeFileSync(bPath, externalDisk, 'utf8');
+      await app.waitFor(
+        `const banner = document.querySelector('[data-testid="ccd-stale-banner"]');
+         const btn = document.querySelector('[data-testid="ccd-apply-btn"]');
+         return !!banner && !!btn && btn.disabled;`,
+        {},
+        20_000,
+        250,
+      );
+      const diskTextInBuffer = await app.evalAsync<string>(
+        `return await window.__TAURI_INTERNALS__.invoke('editor_get_text', { bufferId: args.id });`,
+        { id: bId },
+      );
+      expect(diskTextInBuffer).toBe(externalDisk);
+      await closeDialog(app);
+
+      // 5. Jump to Source (F4) -> closes dialog and places caret on the expected document line.
+      await selectLines(app, bId, B_START_LINE, B_START_LINE + BLOCK_IN_B.length);
+      await clickEditorContextMenuEntry(app, 'Compare with Clipboard');
+      await waitForDialog(app, 'Difference 1 of 2');
+      await app.evalAsync(
+        `document.querySelector('[data-testid="compare-clipboard-dialog"] dc-file-compare')
+           .dispatchEvent(new KeyboardEvent('keydown', { key: 'F4', bubbles: true, cancelable: true }));`,
+      );
+      await app.waitFor(
+        `return !document.querySelector('[data-testid="compare-clipboard-dialog"]');`,
+      );
+      const caretLine = await app.evalAsync<number>(
+        `const frame = await window.__TAURI_INTERNALS__.invoke('editor_get_frame', {
+           bufferId: args.id,
+           window: { firstLine: 1, visibleRows: 200 },
+         });
+         return frame.caret.line;`,
+        { id: bId },
+      );
+      expect(caretLine).toBe(B_START_LINE + 2);
+
+      // 6. Read-only buffer -> apply locked with visible reason.
+      await app.evalAsync(`document.querySelector('dc-super-editor button.se-lock-btn')?.click();`);
+      await app.waitFor(
+        `const b = (await window.__TAURI_INTERNALS__.invoke('editor_list_buffers')).find((x) => x.id === args.id);
+         return !!b?.readOnly;`,
+        { id: bId },
+      );
+      await clickEditorContextMenuEntry(app, 'Compare with Clipboard');
+      await waitForDialog(app, 'differences');
+      const lockState = await app.evalAsync<{
+        readonly banner: string;
+        readonly applyDisabled: boolean;
+        readonly hunkButtons: number;
+      }>(
+        `return {
+           banner: (document.querySelector('[data-testid="ccd-lock-banner"]')?.textContent || '').trim(),
+           applyDisabled: !!document.querySelector('[data-testid="ccd-apply-btn"]')?.disabled,
+           hunkButtons: document.querySelectorAll('[data-testid="fc-apply-hunk-right"]').length,
+         };`,
+      );
+      expect(lockState.banner).toContain('read-only');
+      expect(lockState.applyDisabled).toBe(true);
+      expect(lockState.hunkButtons).toBe(0);
+      await closeDialog(app);
+    } finally {
+      await app?.close();
+      fixture?.cleanup();
+      try {
+        tool.write(saved);
+      } catch {
+        // Restoring is best effort; the run itself already passed or failed.
+      }
+    }
+  });
 });

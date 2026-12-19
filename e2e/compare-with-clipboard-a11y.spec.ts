@@ -49,15 +49,59 @@ for (const themeId of ['islands-light', 'islands-dark']) {
       page.locator('dialog:has([data-testid="compare-clipboard-dialog"]) .dc-modal-title'),
     ).toContainText('Clipboard vs ');
     await expect(page.locator('[data-testid="fc-left-title"]')).toHaveText('From clipboard');
+    await expect(page.locator('[data-testid="fc-sync-scroll-btn"]')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(page.locator('[data-testid="fc-jump-to-source-btn"]')).toBeVisible();
+    await expect(page.locator('[data-testid="ccd-apply-btn"]')).toBeDisabled();
+
+    const modalRoot = 'dialog:has([data-testid="compare-clipboard-dialog"])';
     const results = await new AxeBuilder({ page })
-      .include(DIALOG)
+      .include(modalRoot)
       .withTags(['wcag2a', 'wcag2aa'])
       .analyze();
     const severe = results.violations.filter(
       (v) => v.impact === 'critical' || v.impact === 'serious',
     );
     expect(severe, JSON.stringify(severe, null, 2)).toEqual([]);
-    // Escape closes the dialog and gives the focus back to the editor.
+
+    // Prompt 037: apply hunk >> -> Close triggers discard confirmation modal (axe + focus on Cancel).
+    await page.locator('[data-testid="fc-apply-hunk-right"]').first().click();
+    await expect(page.locator('[data-testid="ccd-apply-btn"]')).toBeEnabled();
+    await page.locator('[data-testid="ccd-close-btn"]').click();
+    const discardModal = 'dialog:has([data-testid="ccd-discard-dialog"])';
+    await expect(page.locator(discardModal)).toBeVisible();
+    await expect(page.locator('[data-testid="ccd-discard-cancel"]')).toBeFocused();
+    const discardAxe = await new AxeBuilder({ page })
+      .include(discardModal)
+      .withTags(['wcag2a', 'wcag2aa'])
+      .analyze();
+    const discardSevere = discardAxe.violations.filter(
+      (v) => v.impact === 'critical' || v.impact === 'serious',
+    );
+    expect(discardSevere, JSON.stringify(discardSevere, null, 2)).toEqual([]);
+    await page.locator('[data-testid="ccd-discard-confirm"]').click();
+    await expect(page.locator(DIALOG)).toHaveCount(0);
+
+    // Prompt 037: read-only lock banner has no axe violations in light/dark themes.
+    await page.locator('dc-super-editor button.se-lock-btn').first().click();
+    await runFromPalette(
+      page,
+      'Open Search Everywhere / Command Palette',
+      'Compare with Clipboard',
+    );
+    await expect(page.locator('[data-testid="ccd-lock-banner"]')).toBeVisible();
+    const lockAxe = await new AxeBuilder({ page })
+      .include(modalRoot)
+      .withTags(['wcag2a', 'wcag2aa'])
+      .analyze();
+    const lockSevere = lockAxe.violations.filter(
+      (v) => v.impact === 'critical' || v.impact === 'serious',
+    );
+    expect(lockSevere, JSON.stringify(lockSevere, null, 2)).toEqual([]);
+
+    // Escape closes the clean dialog and gives the focus back to the editor.
     await page.keyboard.press('Escape');
     await expect(page.locator(DIALOG)).toHaveCount(0);
     await expect(page.locator('dc-super-editor textarea.se-ime-capture').first()).toBeFocused();
