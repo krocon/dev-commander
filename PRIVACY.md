@@ -1,6 +1,6 @@
 # Privacy Policy - Dev Commander
 
-**Effective Date:** 2026-12-09
+**Effective Date:** 2026-12-19
 **Applies to:** Dev Commander Desktop IDE, Standalone Apps (`Super-Editor`, `File-Compare`, `Git-Browser`, `Shell Console`), and `dc` CLI (`https://github.com/krocon/dev-commander`).
 
 ---
@@ -25,6 +25,7 @@ Dev Commander only opens outbound network connections for features you explicitl
 | **AI Providers & Cloud FIM** | Only providers you explicitly configure (Anthropic, OpenAI, Google Gemini, or local Ollama on `127.0.0.1`) | Yes: opt-in per provider; `.dcaiignore` and secret redaction apply before sending context. |
 | **LSP / Debug Adapter / Open VSX Installs** | Pinned upstream release URLs (GitHub / Open VSX) with SHA-256 verification | Yes: only triggered on explicit user install confirmation. |
 | **Git / HTTP Client / SQL / Docker / Kubernetes / SSH** | Only hosts and endpoints you explicitly configure in your project | Yes: gated by Workspace Trust (Restricted Mode). |
+| **Git Hosting Accounts & Repository Browser** (optional) | Only providers/hosts you explicitly connect (`https://api.github.com`, `https://api.<tenant>.ghe.com`, or your configured `https://` GitHub Enterprise / GitLab server; `http://` restricted to loopback) | Yes: gated by Workspace Trust (blocked in Restricted Mode and remote sessions). Personal Access Tokens are stored strictly in the OS keyring (`dev.devcommander.vcs-tokens`); `gh`/`glab` CLI tokens are retrieved on demand and never persisted; account metadata (`vcs-accounts.json`) holds no tokens and is excluded from Settings Sync/Export; tokens are never written to URLs, `argv`, `.git/config`, or logs; no external avatar images are loaded in the WebView. |
 
 ---
 
@@ -37,7 +38,7 @@ Before writing or exporting any crash report, Dev Commander automatically scrubs
 1. **User home directories** (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`) -> `<HOME>`
 2. **Workspace root paths** -> `<WORKSPACE>`
 3. **OS usernames** -> `<USER>`
-4. **Secrets, API keys, tokens, passwords, and private key blocks** (`sk-...`, `ghp_...`, `AKIA...`, `Bearer ...`, `password=...`, PEM blocks) -> `[REDACTED]`
+4. **Secrets, API keys, tokens, passwords, and private key blocks** (`sk-...`, `ghp_...`, `gho_...`, `ghu_...`, `ghs_...`, `github_pat_...`, `glpat-...`, `AKIA...`, `Authorization: Bearer/Basic/token ...`, `password=...`, PEM blocks) -> `[REDACTED]`
 5. **Source-code snippets and fenced code blocks** -> `[CODE_REDACTED]`
 
 ### Preview, Export & Optional Opt-In Submission
