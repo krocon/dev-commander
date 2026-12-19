@@ -326,6 +326,8 @@ describe('Super-Editor Wave 2: Mouse Selection, VS Code Editing, IntelliSense & 
       fixture.detectChanges();
       await new Promise((resolve) => setTimeout(resolve, 10));
       fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
 
       const comp = fixture.componentInstance;
       const bufId = comp.activeBufferId();
@@ -344,6 +346,8 @@ describe('Super-Editor Wave 2: Mouse Selection, VS Code Editing, IntelliSense & 
       comp.onEditorKeydown(cmdF);
       expect(cmdF.defaultPrevented).toBe(true);
       await new Promise((resolve) => setTimeout(resolve, 10));
+      fixture.detectChanges();
+      await fixture.whenStable();
       fixture.detectChanges();
 
       expect(comp.findOpen()).toBe(true);
@@ -472,6 +476,8 @@ describe('Super-Editor Wave 2: Mouse Selection, VS Code Editing, IntelliSense & 
     fixture.detectChanges();
     await new Promise((resolve) => setTimeout(resolve, 25));
     fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
 
     const comp = fixture.componentInstance;
     const host = fixture.nativeElement as HTMLElement;
@@ -504,6 +510,8 @@ describe('Super-Editor Wave 2: Mouse Selection, VS Code Editing, IntelliSense & 
     ) as HTMLButtonElement | null;
     expect(previewOnlyBtn).toBeTruthy();
     previewOnlyBtn?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
     fixture.detectChanges();
     expect(comp.markdownViewMode()).toBe('preview');
     expect(host.querySelector('.se-viewport')).toBeFalsy();
@@ -545,6 +553,8 @@ describe('Super-Editor Wave 2: Mouse Selection, VS Code Editing, IntelliSense & 
     ]);
     fixture.detectChanges();
     await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+    await fixture.whenStable();
     fixture.detectChanges();
 
     const host = fixture.nativeElement as HTMLElement;

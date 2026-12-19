@@ -1,7 +1,6 @@
 import type { WorkspaceSearchOptions as RustWorkspaceSearchOptions } from '@dev-commander/tauri-adapters/ipc-types';
 import {
   BookmarkEntry,
-  BrowserWorkspaceBackendFake,
   DeleteResult,
   DirectoryMark,
   FileContextSnippet,
@@ -437,7 +436,15 @@ export class TauriWorkspacePackagesBackend implements WorkspacePackagesApi {
  */
 
 export function createWorkspaceBackend(): WorkspaceBackendApi {
-  return isDesktopRuntime() ? new TauriWorkspaceBackend() : new BrowserWorkspaceBackendFake();
+  return isDesktopRuntime()
+    ? new TauriWorkspaceBackend()
+    : createLazyBackendProxy<WorkspaceBackendApi>(
+        () =>
+          import('@dev-commander/ide-workbench/project-explorer-in-memory').then(
+            (m) => new m.BrowserWorkspaceBackendFake(),
+          ),
+        { isBrowserFake: true },
+      );
 }
 
 export function createWorkspaceSearchBackend(): WorkspaceSearchApi {

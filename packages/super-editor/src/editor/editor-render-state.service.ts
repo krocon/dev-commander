@@ -6,7 +6,7 @@ import {
   evaluateLargeFileProfileClient,
 } from '../editor-backend.models';
 import { charColToVisualColMeasured } from '../editor-font-metrics';
-import { analyzeHtmlTagTree, renderMarkdownGfm } from '../structured-modes';
+import { analyzeHtmlTagTree } from '../html-tag-tree.helper';
 import { measureMonospaceCharWidth } from '../editor-hit-test';
 import {
   EditorCodeLens,
@@ -320,13 +320,6 @@ export class EditorRenderStateService {
     if (buf.language === 'markdown') return true;
     const target = (buf.path ?? buf.title ?? '').toLowerCase();
     return target.endsWith('.md') || target.endsWith('.markdown') || target.endsWith('.mdx');
-  });
-
-  readonly markdownPreviewHtml = computed(() => {
-    if (!this.isMarkdownActiveBuffer()) {
-      return '';
-    }
-    return renderMarkdownGfm(this.se.activeBufferFullText()).html;
   });
 
   readonly fileTypePickerBuffer = computed(() => {

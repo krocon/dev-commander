@@ -16,9 +16,9 @@ import {
   ContextMenuService,
   DcIconName,
   KeyboardDispatcherService,
-  ModalDialogComponent,
   SplitPaneComponent,
 } from '@dev-commander/ui-kit';
+import { ModalDialogComponent } from '@dev-commander/ui-kit/modal-dialog';
 import {
   ClientCompletionFrecencyScorer,
   CompletionCaseSensitivity,
@@ -100,7 +100,7 @@ import { EditorSvgPreviewComponent } from './editor-svg-preview.component';
 import type { SvgPreviewMode } from './editor-svg-preview.component';
 import { FoldRange, LineNumberMode } from './ide-features';
 import { ImageAssetLoader, PreviewImageLoader } from './preview-images';
-import { DcSafeHtmlDirective } from './safe-html.directive';
+import { EditorMarkdownPreviewComponent } from './editor-markdown-preview.component';
 import { registerSuperEditorEffects } from './editor/editor-effects.helper';
 import {
   ClosedTabRecord,
@@ -142,8 +142,8 @@ export type { MarkdownPreviewMode };
     EditorFloatingOverlaysComponent,
     EditorClipboardPopupComponent,
     EditorImageViewerComponent,
+    EditorMarkdownPreviewComponent,
     EditorSvgPreviewComponent,
-    DcSafeHtmlDirective,
     EditorFileTypePickerComponent,
     EditorEncodingPickerComponent,
     EditorBannersComponent,
@@ -647,7 +647,6 @@ export class SuperEditorComponent {
   readonly activeImageByteSizeLabel = this.render.activeImageByteSizeLabel;
   readonly isSvgActiveBuffer = this.render.isSvgActiveBuffer;
   readonly isMarkdownActiveBuffer = this.render.isMarkdownActiveBuffer;
-  readonly markdownPreviewHtml = this.render.markdownPreviewHtml;
   readonly fileTypePickerBuffer = this.render.fileTypePickerBuffer;
   readonly activeBufferHasFileTypeOverride = this.render.activeBufferHasFileTypeOverride;
   readonly secondaryBufferIsMoved = this.render.secondaryBufferIsMoved;

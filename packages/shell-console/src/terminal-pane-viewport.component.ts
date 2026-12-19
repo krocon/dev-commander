@@ -11,7 +11,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { DcIconComponent } from '@dev-commander/ui-kit';
+import { DcIconComponent, LazyStylesheetLoader } from '@dev-commander/ui-kit';
 import { FitAddon } from '@xterm/addon-fit';
 import { ISearchOptions, SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -308,6 +308,7 @@ export class TerminalPaneViewportComponent {
   private destroyed = false;
 
   constructor() {
+    inject(LazyStylesheetLoader).ensure('xterm');
     afterNextRender(() => {
       if (this.destroyed) {
         return;

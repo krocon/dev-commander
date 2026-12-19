@@ -1,5 +1,13 @@
 import { DOCUMENT } from '@angular/common';
-import { Component, ElementRef, inject, input, output, viewChild } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  afterNextRender,
+  inject,
+  input,
+  output,
+  viewChild,
+} from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import type { SearchOptions } from './editor-backend.models';
 
@@ -233,6 +241,12 @@ export class EditorFindBarComponent {
   private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly document = inject(DOCUMENT);
   private readonly findInput = viewChild<ElementRef<HTMLInputElement>>('findInput');
+
+  constructor() {
+    afterNextRender(() => {
+      this.focusInput(this.query());
+    });
+  }
 
   focusInput(expectedValue?: string): void {
     const el = this.findInput()?.nativeElement;

@@ -55,6 +55,7 @@ import {
   I18nService,
   KEYMAP_PERSISTENCE,
   KeymapPersistenceAdapter,
+  LAZY_STYLESHEETS,
   LAYOUT_PERSISTENCE,
   LayoutPersistenceAdapter,
   ThemeService,
@@ -87,6 +88,13 @@ function lazyBackend<T extends object>(
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
+    {
+      provide: LAZY_STYLESHEETS,
+      useValue: {
+        'guiexpert-table': 'guiexpert-table.css',
+        xterm: 'xterm.css',
+      },
+    },
     provideAppInitializer(async () => {
       // Instantiate and await SettingsStoreService hydration + lazy i18n catalog loading
       // during bootstrap so saved themes, keymaps, and active UI language apply before paint.

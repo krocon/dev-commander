@@ -43,19 +43,6 @@
   background: var(--ed-bg);
 }
 
-.se-md-preview-pane {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--dc-scrollbar-thumb) transparent;
-  padding: 20px 28px 36px;
-  background: var(--ed-bg);
-  color: var(--ed-text);
-  font: 14px/1.65 var(--dc-font-ui);
-}
-
 .se-workspace {
   position: relative;
   flex: 1 1 auto;

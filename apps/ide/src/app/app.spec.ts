@@ -95,10 +95,12 @@ describe('App', () => {
     expect(app.statusIndentLabel()).toBe('4 spaces');
   });
 
-  it('hides and restores the bottom tool window via header button, toolbar toggle, status pill, and action shortcut', () => {
+  it('hides and restores the bottom tool window via header button, toolbar toggle, status pill, and action shortcut', async () => {
     const fixture = TestBed.createComponent(App);
     const app = fixture.componentInstance;
     app.layoutService.resetLayout();
+    fixture.detectChanges();
+    await fixture.whenStable();
     fixture.detectChanges();
 
     const host = fixture.nativeElement as HTMLElement;
@@ -131,6 +133,8 @@ describe('App', () => {
     expect(statusToggle?.getAttribute('aria-expanded')).toBe('false');
     statusToggle?.click();
     fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
 
     expect(app.layoutService.bottomDock().open).toBe(true);
     expect(host.querySelector('.bottom-island')).toBeTruthy();
@@ -162,6 +166,8 @@ describe('App', () => {
     expect(app.layoutService.bottomDock().open).toBe(false);
     expect(stripeBottomToggle?.getAttribute('aria-expanded')).toBe('false');
     stripeBottomToggle?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
     fixture.detectChanges();
     expect(app.layoutService.bottomDock().open).toBe(true);
     expect(host.querySelector('.center-column > .workspace-upper')).toBeTruthy();

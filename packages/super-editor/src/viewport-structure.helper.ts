@@ -1,5 +1,5 @@
 import { ViewportFrame } from './editor-backend.models';
-import { analyzeHtmlTagTree } from './structured-modes';
+import { analyzeHtmlTagTree } from './html-tag-tree.helper';
 
 /** Hard cap for the lines answered by one request; mirrors `dc_editor_core::MAX_TAG_DEPTH_LINES`. */
 export const MAX_TAG_DEPTH_LINES = 1_024;

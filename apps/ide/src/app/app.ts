@@ -19,7 +19,8 @@ import {
   SuperEditorComponent,
   ViewportFrame,
 } from '@dev-commander/super-editor/core';
-import { BreadcrumbSegment, DcIconComponent } from '@dev-commander/ui-kit';
+import { BreadcrumbSegment, DcIconComponent, ToastHostComponent } from '@dev-commander/ui-kit';
+import { ContextMenuComponent } from '@dev-commander/ui-kit/context-menu';
 import {
   EditorWorkspacePanelKind,
   IdeWorkbenchController,
@@ -41,8 +42,10 @@ export type { EditorWorkspacePanelKind };
 @Component({
   selector: 'dc-root',
   imports: [
+    ContextMenuComponent,
     DcIconComponent,
     SuperEditorComponent,
+    ToastHostComponent,
     WorkbenchBottomDockComponent,
     WorkbenchEditorBannersComponent,
     WorkbenchEditorPanelTabComponent,

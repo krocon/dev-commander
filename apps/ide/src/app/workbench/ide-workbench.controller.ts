@@ -690,6 +690,46 @@ export class IdeWorkbenchController {
     await m.runSyncImportFile(this);
   }
 
+  readonly hasAnyModalOpen = computed(
+    () =>
+      this.inlineAiOpen() ||
+      this.trustPrompt.pendingRoot() !== null ||
+      this.lspService.pendingApplyEdit() !== null ||
+      this.aiAssistantService.pendingIdeMcpApproval() !== null ||
+      this.aiAssistantService.pendingMcpElicitation() !== null ||
+      this.unsavedCloseModalOpen() ||
+      this.externalFileConflict() !== null ||
+      this.folderModalOpen() ||
+      this.saveAsModalOpen() ||
+      this.renameFileModalOpen() ||
+      this.pendingCreateIgnoreFile() !== null ||
+      this.cloneService.confirmCloseOnboardingOpen() ||
+      this.settingsOpen() ||
+      this.onboardingOpen() ||
+      this.updateDialogOpen() ||
+      this.remoteFolderPickerOpen() ||
+      this.remoteReconnectDialogOpen() ||
+      this.extensionHostService.pendingInstallApproval() !== null ||
+      this.generatorOpen() ||
+      this.commandPaletteOpen() ||
+      this.quickNavOpen() ||
+      this.switcherOpen() ||
+      this.recentLocationsOpen() ||
+      this.copyPathDialogOpen() ||
+      this.createGistDialogOpen() ||
+      this.gitActions.rollbackRequest() !== null ||
+      this.gitActions.compareRequest() !== null ||
+      this.gitActions.syncRequest() !== null ||
+      this.cloneService.request() !== null ||
+      this.clipboardCompare.request() !== null ||
+      this.historyLabelDialogOpen() ||
+      this.localHistoryDialogOpen() ||
+      this.osFileDropActive() ||
+      (this.productivityService.viewModes().screencastMode &&
+        this.productivityService.screencastEvents().length > 0) ||
+      this.branchPopupOpen(),
+  );
+
   onExtensionStatusBarClick(item: ExtensionStatusBarItemDto): void {
     if (item.commandId) {
       void this.extensionHostService.executeCommand(item.commandId);

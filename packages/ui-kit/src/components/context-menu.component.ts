@@ -2,8 +2,6 @@ import {
   Component,
   DestroyRef,
   ElementRef,
-  Injectable,
-  computed,
   effect,
   inject,
   signal,
@@ -12,40 +10,27 @@ import {
 import { DcIconComponent } from '../icons/icon.component';
 import { DcIconName, isValidIconName } from '../icons/icon-registry';
 import { isPointerEventInside, onGlobalPointerDown } from '../runtime/global-pointer-down';
+import {
+  CONTEXT_MENU_VIEWPORT_MARGIN as VIEWPORT_MARGIN,
+  ContextMenuItem,
+  ContextMenuService,
+  DEFAULT_CONTEXT_MENU_WIDTH as DEFAULT_MENU_WIDTH,
+  computeSubmenuPosition,
+  estimateContextMenuHeight as estimateMenuHeight,
+  getContextMenuViewportBounds as getViewportBounds,
+} from './context-menu.service';
 
-export interface ContextMenuItem {
-  readonly id: string;
-  readonly label: string;
-  readonly shortcut?: string;
-  readonly icon?: DcIconName | string;
-  readonly disabled?: boolean;
-  readonly danger?: boolean;
-  readonly separatorBefore?: boolean;
-  readonly checked?: boolean;
-  readonly badge?: string;
-  readonly children?: readonly ContextMenuItem[];
-  readonly action?: () => void;
-}
-
-export interface ContextMenuState {
-  readonly open: boolean;
-  readonly x: number;
-  readonly y: number;
-  readonly label: string;
-  readonly items: readonly ContextMenuItem[];
-}
-
-export interface MenuViewportBounds {
-  readonly width: number;
-  readonly height: number;
-}
-
-export interface MenuPositionResult {
-  readonly x: number;
-  readonly y: number;
-  readonly flippedX: boolean;
-  readonly flippedY: boolean;
-}
+export {
+  ContextMenuService,
+  computeContextMenuPosition,
+  computeSubmenuPosition,
+} from './context-menu.service';
+export type {
+  ContextMenuItem,
+  ContextMenuState,
+  MenuPositionResult,
+  MenuViewportBounds,
+} from './context-menu.service';
 
 interface MenuPanelLevel {
   readonly level: number;
@@ -58,96 +43,8 @@ interface MenuPanelLevel {
   readonly openSubmenuItemId: string | null;
 }
 
-const DEFAULT_MENU_WIDTH = 280;
-const VIEWPORT_MARGIN = 8;
 const HOVER_OPEN_DELAY_MS = 110;
 const HOVER_CLOSE_DELAY_MS = 180;
-
-function estimateMenuHeight(items: readonly ContextMenuItem[]): number {
-  let height = 10;
-  for (const item of items) {
-    if (item.separatorBefore) {
-      height += 9;
-    }
-    height += 28;
-  }
-  return Math.max(40, height);
-}
-
-function getViewportBounds(): MenuViewportBounds {
-  if (typeof window === 'undefined') {
-    return { width: 1280, height: 800 };
-  }
-  return {
-    width: Math.max(320, window.innerWidth || 1280),
-    height: Math.max(240, window.innerHeight || 800),
-  };
-}
-
-export function computeContextMenuPosition(
-  anchorX: number,
-  anchorY: number,
-  menuWidth: number,
-  menuHeight: number,
-  viewport: MenuViewportBounds,
-): MenuPositionResult {
-  let x = anchorX;
-  let y = anchorY;
-  let flippedX = false;
-  let flippedY = false;
-
-  if (x + menuWidth > viewport.width - VIEWPORT_MARGIN) {
-    x = Math.min(anchorX - menuWidth, viewport.width - menuWidth - VIEWPORT_MARGIN);
-    flippedX = true;
-  }
-  if (y + menuHeight > viewport.height - VIEWPORT_MARGIN) {
-    y = Math.min(anchorY - menuHeight, viewport.height - menuHeight - VIEWPORT_MARGIN);
-    flippedY = true;
-  }
-
-  return {
-    x: Math.max(VIEWPORT_MARGIN, x),
-    y: Math.max(VIEWPORT_MARGIN, y),
-    flippedX,
-    flippedY,
-  };
-}
-
-export function computeSubmenuPosition(
-  parentRect: {
-    readonly left: number;
-    readonly right: number;
-    readonly top: number;
-    readonly bottom: number;
-  },
-  submenuWidth: number,
-  submenuHeight: number,
-  viewport: MenuViewportBounds,
-): MenuPositionResult {
-  let x = parentRect.right - 2;
-  let y = parentRect.top - 4;
-  let flippedX = false;
-  let flippedY = false;
-
-  if (x + submenuWidth > viewport.width - VIEWPORT_MARGIN) {
-    x = parentRect.left - submenuWidth + 2;
-    flippedX = true;
-  }
-  if (y + submenuHeight > viewport.height - VIEWPORT_MARGIN) {
-    y = Math.min(
-      parentRect.bottom - submenuHeight + 4,
-      viewport.height - submenuHeight - VIEWPORT_MARGIN,
-    );
-    flippedY = true;
-  }
-
-  return {
-    x: Math.max(VIEWPORT_MARGIN, x),
-    y: Math.max(VIEWPORT_MARGIN, y),
-    flippedX,
-    flippedY,
-  };
-}
 
 function firstEnabledIndex(items: readonly ContextMenuItem[]): number {
   const idx = items.findIndex((item) => !item.disabled);
@@ -161,36 +58,6 @@ function lastEnabledIndex(items: readonly ContextMenuItem[]): number {
     }
   }
   return 0;
-}
-
-@Injectable({ providedIn: 'root' })
-export class ContextMenuService {
-  private readonly state = signal<ContextMenuState>({
-    open: false,
-    x: 0,
-    y: 0,
-    label: 'Context Menu',
-    items: [],
-  });
-
-  readonly menu = computed(() => this.state());
-
-  openAt(x: number, y: number, items: readonly ContextMenuItem[], label = 'Context Menu'): void {
-    const viewport = getViewportBounds();
-    const estHeight = Math.min(estimateMenuHeight(items), viewport.height - VIEWPORT_MARGIN * 2);
-    const pos = computeContextMenuPosition(x, y, DEFAULT_MENU_WIDTH, estHeight, viewport);
-    this.state.set({
-      open: true,
-      x: pos.x,
-      y: pos.y,
-      label,
-      items,
-    });
-  }
-
-  close(): void {
-    this.state.update((prev) => (prev.open ? { ...prev, open: false } : prev));
-  }
 }
 
 @Component({

@@ -238,7 +238,9 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
           <span>{{ wb.inlineCompletionStatusBarLabel() }}</span>
         </button>
         @if (wb.inlineCompletionPopoverOpen()) {
-          <dc-workbench-inline-completion-popover />
+          @defer (when wb.inlineCompletionPopoverOpen()) {
+            <dc-workbench-inline-completion-popover />
+          }
         }
         @if (!wb.showWelcomeScreen()) {
           @if (wb.activeBufferIsImage()) {

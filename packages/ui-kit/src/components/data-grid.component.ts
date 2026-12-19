@@ -1,6 +1,16 @@
-import { Component, ElementRef, computed, effect, input, model, viewChild } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  input,
+  model,
+  viewChild,
+} from '@angular/core';
 import { TableSignalComponent } from '@guiexpert/angular-table';
 import { TableApi, TableModelIf, TableOptions } from '@guiexpert/table';
+import { LazyStylesheetLoader } from '../runtime/lazy-stylesheet';
 
 @Component({
   selector: 'dc-data-grid',
@@ -55,6 +65,7 @@ export class DataGridComponent {
   });
 
   constructor() {
+    inject(LazyStylesheetLoader).ensure('guiexpert-table');
     effect((onCleanup) => {
       const host = this.gridHost()?.nativeElement;
       // Re-run whenever table model or tableApi updates.

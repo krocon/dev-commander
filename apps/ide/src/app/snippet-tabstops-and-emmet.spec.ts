@@ -166,6 +166,8 @@ describe('Prompt 003: Snippet Tabstops, Mirrored Editing, Choices, Live Template
     );
     await flushMicrotasks();
     fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
 
     expect(comp.activeSnippetChoices()).toEqual(['const', 'let', 'var']);
     expect(fixture.nativeElement.querySelector('.ov-snippet-choices')).not.toBeNull();

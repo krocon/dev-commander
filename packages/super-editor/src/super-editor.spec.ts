@@ -117,6 +117,8 @@ describe('Super-Editor Package (@dev-commander/super-editor)', () => {
       await fixture.whenStable();
       await new Promise((resolve) => setTimeout(resolve, 0));
       fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
 
       const comp = fixture.componentInstance;
       expect(comp.buffers().length).toBe(2);
@@ -167,6 +169,8 @@ describe('Super-Editor Package (@dev-commander/super-editor)', () => {
       await fixture.whenStable();
       await new Promise((resolve) => setTimeout(resolve, 0));
       fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
 
       const comp = fixture.componentInstance;
       const bufId = comp.activeBufferId();
@@ -186,6 +190,8 @@ describe('Super-Editor Package (@dev-commander/super-editor)', () => {
       );
       await fixture.whenStable();
       await new Promise((resolve) => setTimeout(resolve, 0));
+      fixture.detectChanges();
+      await fixture.whenStable();
       fixture.detectChanges();
 
       expect(comp.findOpen()).toBe(true);

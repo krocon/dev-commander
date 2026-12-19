@@ -300,6 +300,7 @@ describe('Prompt 022: Editor Accessibility, Bidi/Text Correctness, Font Metrics,
       // Popup ARIA: completion listbox + aria-activedescendant
       await editor.triggerCompletions();
       fixture.detectChanges();
+      await fixture.whenStable();
       await waitMs(110);
       fixture.detectChanges();
       const textarea = fixture.nativeElement.querySelector(
@@ -325,6 +326,8 @@ describe('Prompt 022: Editor Accessibility, Bidi/Text Correctness, Font Metrics,
         signatures: [{ label: 'log(msg: string)', parameters: ['msg: string'] }],
       });
       await editor.openPeekDefinition('definition');
+      fixture.detectChanges();
+      await fixture.whenStable();
       fixture.detectChanges();
 
       expect(fixture.nativeElement.querySelector('.se-hover-card')?.getAttribute('role')).toBe(

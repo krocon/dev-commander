@@ -25,22 +25,24 @@
 
   <!-- Inline Find & Replace Bar -->
   @if (findOpen() && !isImageActiveBuffer()) {
-    <dc-editor-find-bar
-      #findBar
-      [query]="searchQuery()"
-      [replaceText]="replaceText()"
-      [replaceOpen]="replaceOpen()"
-      [options]="searchOptions()"
-      [matchSummary]="matchSummary()"
-      (queryChange)="onSearchQueryValue($event)"
-      (replaceTextChange)="replaceText.set($event)"
-      (replaceToggled)="replaceOpen.set(!replaceOpen())"
-      (optionToggled)="toggleSearchOption($event)"
-      (navigateMatch)="navigateMatch($event)"
-      (replaceCurrent)="replaceCurrentMatch()"
-      (replaceAll)="replaceAllMatches()"
-      (closed)="closeFind()"
-    />
+    @defer (when findOpen() && !isImageActiveBuffer()) {
+      <dc-editor-find-bar
+        #findBar
+        [query]="searchQuery()"
+        [replaceText]="replaceText()"
+        [replaceOpen]="replaceOpen()"
+        [options]="searchOptions()"
+        [matchSummary]="matchSummary()"
+        (queryChange)="onSearchQueryValue($event)"
+        (replaceTextChange)="replaceText.set($event)"
+        (replaceToggled)="replaceOpen.set(!replaceOpen())"
+        (optionToggled)="toggleSearchOption($event)"
+        (navigateMatch)="navigateMatch($event)"
+        (replaceCurrent)="replaceCurrentMatch()"
+        (replaceAll)="replaceAllMatches()"
+        (closed)="closeFind()"
+      />
+    }
   }
 
   <!-- Sticky Scroll Scope Header Bar (Prompt 022) -->
@@ -102,13 +104,13 @@
       </dc-split-pane>
     } @else if (isMarkdownActiveBuffer() && markdownViewMode() === 'preview') {
       <div class="se-pane se-pane-primary">
-        <article
-          class="se-md-preview-pane"
-          aria-label="Markdown live preview"
-          [dcSafeHtml]="markdownPreviewHtml()"
-          [dcSafeHtmlBasePath]="activeBuffer()?.path ?? null"
-          [dcSafeHtmlImageLoader]="previewImageLoader"
-        ></article>
+        @defer (when isMarkdownActiveBuffer()) {
+          <dc-editor-markdown-preview
+            [source]="activeBufferFullText()"
+            [basePath]="activeBuffer()?.path ?? null"
+            [imageLoader]="previewImageLoader"
+          />
+        }
       </div>
     } @else if (isMarkdownActiveBuffer() && markdownViewMode() === 'split') {
       <dc-split-pane
@@ -120,13 +122,13 @@
           <dc-editor-primary-pane />
         </div>
         <div dcSplitSecond class="se-pane se-pane-secondary">
-          <article
-            class="se-md-preview-pane"
-            aria-label="Markdown live preview"
-            [dcSafeHtml]="markdownPreviewHtml()"
-            [dcSafeHtmlBasePath]="activeBuffer()?.path ?? null"
-            [dcSafeHtmlImageLoader]="previewImageLoader"
-          ></article>
+          @defer (when isMarkdownActiveBuffer()) {
+            <dc-editor-markdown-preview
+              [source]="activeBufferFullText()"
+              [basePath]="activeBuffer()?.path ?? null"
+              [imageLoader]="previewImageLoader"
+            />
+          }
         </div>
       </dc-split-pane>
     } @else if (splitEnabled()) {
@@ -156,7 +158,9 @@
           class="se-pane se-pane-secondary"
           [class.se-pane-dimmed]="dimInactivePane() && activePane() === 'primary'"
         >
-          <dc-editor-secondary-pane #secondaryPane />
+          @defer (when splitEnabled()) {
+            <dc-editor-secondary-pane #secondaryPane />
+          }
         </div>
       </dc-split-pane>
     } @else {
@@ -167,68 +171,76 @@
 
     <!-- Floating Editor Overlays (Caret/Mouse Anchored with Viewport Edge-Flipping) -->
     @if (completionOpen() && completionItems().length > 0) {
-      <dc-editor-completion-popup
-        [items]="completionItems()"
-        [activeIndex]="completionIndex()"
-        [showDocs]="completionDocsVisible()"
-        [smartMode]="completionSmartMode()"
-        [expectedTypeLabel]="completionExpectedTypeLabel()"
-        [smartFallbackMessage]="completionSmartFallbackMessage()"
-        [anchorLeft]="imeLeftPx()"
-        [anchorTop]="imeTopPx()"
-        [lineHeightPx]="lineHeightPx()"
-        [containerWidth]="viewportWidthPx()"
-        [containerHeight]="viewportHeightPx()"
-        (activeIndexChange)="onCompletionIndexChange($event)"
-        (accepted)="acceptCompletion($event, 'insert')"
-        (toggleDocs)="toggleCompletionDocs()"
-      />
+      @defer (when completionOpen() && completionItems().length > 0) {
+        <dc-editor-completion-popup
+          [items]="completionItems()"
+          [activeIndex]="completionIndex()"
+          [showDocs]="completionDocsVisible()"
+          [smartMode]="completionSmartMode()"
+          [expectedTypeLabel]="completionExpectedTypeLabel()"
+          [smartFallbackMessage]="completionSmartFallbackMessage()"
+          [anchorLeft]="imeLeftPx()"
+          [anchorTop]="imeTopPx()"
+          [lineHeightPx]="lineHeightPx()"
+          [containerWidth]="viewportWidthPx()"
+          [containerHeight]="viewportHeightPx()"
+          (activeIndexChange)="onCompletionIndexChange($event)"
+          (accepted)="acceptCompletion($event, 'insert')"
+          (toggleDocs)="toggleCompletionDocs()"
+        />
+      }
     }
 
     @if (activeSnippetChoices().length > 0 && !completionOpen()) {
-      <dc-editor-snippet-choices-popup
-        [open]="true"
-        [choices]="activeSnippetChoices()"
-        [selectedIndex]="snippetChoiceIndex()"
-        [anchorLeft]="imeLeftPx()"
-        [anchorTop]="imeTopPx()"
-        [lineHeightPx]="lineHeightPx()"
-        [containerWidth]="viewportWidthPx()"
-        [containerHeight]="viewportHeightPx()"
-        (choiceSelected)="acceptSnippetChoice($event)"
-      />
+      @defer (when activeSnippetChoices().length > 0 && !completionOpen()) {
+        <dc-editor-snippet-choices-popup
+          [open]="true"
+          [choices]="activeSnippetChoices()"
+          [selectedIndex]="snippetChoiceIndex()"
+          [anchorLeft]="imeLeftPx()"
+          [anchorTop]="imeTopPx()"
+          [lineHeightPx]="lineHeightPx()"
+          [containerWidth]="viewportWidthPx()"
+          [containerHeight]="viewportHeightPx()"
+          (choiceSelected)="acceptSnippetChoice($event)"
+        />
+      }
     }
 
     @if (signatureHelp() || hoverCard() || codeActionsOpen() || inlineRenameOpen()) {
-      <dc-editor-floating-overlays
-        [signatureHelp]="signatureHelp()"
-        [hoverCard]="hoverCard()"
-        [codeActionsOpen]="codeActionsOpen()"
-        [codeActions]="activeCodeActions()"
-        [inlineRenameOpen]="inlineRenameOpen()"
-        [inlineRenameDraft]="inlineRenameDraft()"
-        [anchorLeft]="imeLeftPx()"
-        [anchorTop]="imeTopPx()"
-        [hoverAnchorLeft]="hoverAnchorLeftPx()"
-        [hoverAnchorTop]="hoverAnchorTopPx()"
-        [lineHeightPx]="lineHeightPx()"
-        [containerWidth]="viewportWidthPx()"
-        [containerHeight]="viewportHeightPx()"
-        (signatureClosed)="signatureHelp.set(null)"
-        (hoverClosed)="hoverCard.set(null)"
-        (peekRequested)="
-          openPeekDefinition(
-            'definition',
-            hoverCard() ? { line: hoverCard()!.lineNumber, column: hoverCard()!.column } : undefined
-          )
-        "
-        (renameRequested)="openInlineRename()"
-        (codeActionSelected)="applyCodeAction($event)"
-        (codeActionsClosed)="closeCodeActions()"
-        (renameDraftChange)="inlineRenameDraft.set($event)"
-        (renameCommitted)="commitInlineRename()"
-        (renameCanceled)="cancelInlineRename()"
-      />
+      @defer (when signatureHelp() || hoverCard() || codeActionsOpen() || inlineRenameOpen()) {
+        <dc-editor-floating-overlays
+          [signatureHelp]="signatureHelp()"
+          [hoverCard]="hoverCard()"
+          [codeActionsOpen]="codeActionsOpen()"
+          [codeActions]="activeCodeActions()"
+          [inlineRenameOpen]="inlineRenameOpen()"
+          [inlineRenameDraft]="inlineRenameDraft()"
+          [anchorLeft]="imeLeftPx()"
+          [anchorTop]="imeTopPx()"
+          [hoverAnchorLeft]="hoverAnchorLeftPx()"
+          [hoverAnchorTop]="hoverAnchorTopPx()"
+          [lineHeightPx]="lineHeightPx()"
+          [containerWidth]="viewportWidthPx()"
+          [containerHeight]="viewportHeightPx()"
+          (signatureClosed)="signatureHelp.set(null)"
+          (hoverClosed)="hoverCard.set(null)"
+          (peekRequested)="
+            openPeekDefinition(
+              'definition',
+              hoverCard()
+                ? { line: hoverCard()!.lineNumber, column: hoverCard()!.column }
+                : undefined
+            )
+          "
+          (renameRequested)="openInlineRename()"
+          (codeActionSelected)="applyCodeAction($event)"
+          (codeActionsClosed)="closeCodeActions()"
+          (renameDraftChange)="inlineRenameDraft.set($event)"
+          (renameCommitted)="commitInlineRename()"
+          (renameCanceled)="cancelInlineRename()"
+        />
+      }
     }
 
     @if (activeColorPicker(); as colorReq) {
@@ -329,55 +341,62 @@
 
   <!-- Clickable Status Strip (hidden when host IDE provides a unified status bar) -->
   @if (showStatusBar()) {
-    <dc-editor-status-strip />
+    @defer (when showStatusBar()) {
+      <dc-editor-status-strip />
+    }
   }
 
-  <dc-modal-dialog
-    [open]="pendingDirtyCloseIds().length > 0"
-    title="Unsaved Changes"
-    width="440px"
-    [lightDismiss]="false"
-    (closed)="cancelPendingDirtyClose()"
-  >
-    <div class="se-dirty-modal-body">
-      @if (pendingDirtyCloseBuffers().length === 1) {
-        <p class="se-dirty-modal-desc">
-          Save changes to <strong>{{ pendingDirtyCloseBuffers()[0].title }}</strong> before closing?
-        </p>
-      } @else {
-        <p class="se-dirty-modal-desc">
-          You have {{ pendingDirtyCloseBuffers().length }} unsaved tabs. Save changes before
-          closing?
-        </p>
-        <ul class="se-dirty-modal-list">
-          @for (buf of pendingDirtyCloseBuffers(); track buf.id) {
-            <li>{{ buf.path || buf.title }}</li>
+  @if (pendingDirtyCloseIds().length > 0) {
+    @defer (when pendingDirtyCloseIds().length > 0) {
+      <dc-modal-dialog
+        [open]="pendingDirtyCloseIds().length > 0"
+        title="Unsaved Changes"
+        width="440px"
+        [lightDismiss]="false"
+        (closed)="cancelPendingDirtyClose()"
+      >
+        <div class="se-dirty-modal-body">
+          @if (pendingDirtyCloseBuffers().length === 1) {
+            <p class="se-dirty-modal-desc">
+              Save changes to <strong>{{ pendingDirtyCloseBuffers()[0].title }}</strong> before
+              closing?
+            </p>
+          } @else {
+            <p class="se-dirty-modal-desc">
+              You have {{ pendingDirtyCloseBuffers().length }} unsaved tabs. Save changes before
+              closing?
+            </p>
+            <ul class="se-dirty-modal-list">
+              @for (buf of pendingDirtyCloseBuffers(); track buf.id) {
+                <li>{{ buf.path || buf.title }}</li>
+              }
+            </ul>
           }
-        </ul>
-      }
-      <p class="se-dirty-modal-hint">Your changes will be lost if you close without saving.</p>
-    </div>
-    <div dcModalFooter class="se-dirty-modal-footer">
-      <button type="button" class="se-dirty-btn danger" (click)="discardPendingDirtyClose()">
-        Discard
-      </button>
-      <div class="se-dirty-modal-footer-right">
-        <button
-          type="button"
-          class="se-dirty-btn"
-          data-autofocus="true"
-          (click)="cancelPendingDirtyClose()"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="se-dirty-btn primary"
-          (click)="saveAndClosePendingDirtyClose()"
-        >
-          Save &amp; Close
-        </button>
-      </div>
-    </div>
-  </dc-modal-dialog>
+          <p class="se-dirty-modal-hint">Your changes will be lost if you close without saving.</p>
+        </div>
+        <div dcModalFooter class="se-dirty-modal-footer">
+          <button type="button" class="se-dirty-btn danger" (click)="discardPendingDirtyClose()">
+            Discard
+          </button>
+          <div class="se-dirty-modal-footer-right">
+            <button
+              type="button"
+              class="se-dirty-btn"
+              data-autofocus="true"
+              (click)="cancelPendingDirtyClose()"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="se-dirty-btn primary"
+              (click)="saveAndClosePendingDirtyClose()"
+            >
+              Save &amp; Close
+            </button>
+          </div>
+        </div>
+      </dc-modal-dialog>
+    }
+  }
 </div>

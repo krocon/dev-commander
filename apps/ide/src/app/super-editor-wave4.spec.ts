@@ -282,6 +282,8 @@ describe('Prompt 049: Super-Editor Rust Rope IPC & VS Code Usability', () => {
     // Open Split View -> secondary pane has editable textarea & updates shared buffer
     await comp.toggleSplitView();
     fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
     const secIme = fixture.nativeElement.querySelector(
       '#se-secondary-viewport textarea.se-ime-capture',
     ) as HTMLTextAreaElement | null;

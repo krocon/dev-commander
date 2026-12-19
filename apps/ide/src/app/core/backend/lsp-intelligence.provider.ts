@@ -35,7 +35,6 @@ import {
 } from '@dev-commander/ide-workbench/lsp-service';
 import {
   ClientCompletionFrecencyScorer,
-  DefaultEditorIntelligenceProvider,
   EditorCodeActionItem,
   EditorCodeLens,
   EditorCompletionItem,
@@ -64,6 +63,7 @@ import {
   HippieCompletionResult,
   IndentStyle,
   LanguageId,
+  LazyDefaultEditorIntelligenceProvider,
   LiveTemplateRegistryService,
   StatementCompletionEdit,
   buildEmmetCompletionItems,
@@ -88,7 +88,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
   private readonly settingsStore = inject(SettingsStoreService, { optional: true });
   private readonly liveTemplates = inject(LiveTemplateRegistryService);
   private readonly workspaceFileReader = createWorkspaceFileReader(this.ideBackend);
-  private readonly fallback = new DefaultEditorIntelligenceProvider(this.workspaceFileReader);
+  private readonly fallback = new LazyDefaultEditorIntelligenceProvider(this.workspaceFileReader);
   private readonly localFrecency = new ClientCompletionFrecencyScorer();
   private readonly inlayCache = new Map<string, readonly EditorInlayHint[]>();
   private readonly inlayRefresh = new DebouncedTextRefresh();

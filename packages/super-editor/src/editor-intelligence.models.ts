@@ -1,5 +1,8 @@
 import { InjectionToken } from '@angular/core';
-import { DefaultEditorIntelligenceProvider } from './editor-intelligence.default';
+import {
+  computeClientCodeLenses,
+  computeClientInlayHints,
+} from './editor-inline-decorations.helper';
 import type {
   EditorPosition,
   EncodingKind,
@@ -707,10 +710,88 @@ export function camelFuzzyMatch(query: string, candidate: string): number {
   return qi === qLow.length ? score : 0;
 }
 
+/**
+ * Lazy wrapper around `DefaultEditorIntelligenceProvider` that keeps synchronous
+ * inlay-hint and code-lens heuristics zero-latency while deferring the full
+ * fallback completion/hover/symbol-resolution chunk until first async request.
+ */
+export class LazyDefaultEditorIntelligenceProvider implements EditorIntelligenceProvider {
+  private instancePromise: Promise<EditorIntelligenceProvider> | null = null;
+
+  constructor(private readonly readFile?: (filePath: string) => Promise<string | null>) {}
+
+  private load(): Promise<EditorIntelligenceProvider> {
+    if (!this.instancePromise) {
+      this.instancePromise = import('./editor-intelligence.default').then(
+        (m) => new m.DefaultEditorIntelligenceProvider(this.readFile),
+      );
+    }
+    return this.instancePromise;
+  }
+
+  async provideCompletions(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+    prefix: string,
+    filePath?: string,
+  ): Promise<readonly EditorCompletionItem[]> {
+    return (await this.load()).provideCompletions(text, language, pos, prefix, filePath);
+  }
+
+  async provideHover(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+    filePath?: string,
+  ): Promise<EditorHoverCard | null> {
+    return (await this.load()).provideHover(text, language, pos, filePath);
+  }
+
+  async provideSignatureHelp(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+    filePath?: string,
+  ): Promise<EditorSignatureHelp | null> {
+    return (await this.load()).provideSignatureHelp(text, language, pos, filePath);
+  }
+
+  async provideCodeActions(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+    filePath?: string,
+  ): Promise<readonly EditorCodeActionItem[]> {
+    return (await this.load()).provideCodeActions(text, language, pos, filePath);
+  }
+
+  async providePeekLocations(
+    text: string,
+    filePath: string,
+    pos: EditorPosition,
+    mode?: EditorPeekMode,
+  ): Promise<readonly EditorPeekLocation[]> {
+    return (await this.load()).providePeekLocations(text, filePath, pos, mode);
+  }
+
+  provideInlayHints(text: string, language: LanguageId): readonly EditorInlayHint[] {
+    return computeClientInlayHints(text, language);
+  }
+
+  provideCodeLenses(text: string, language: LanguageId): readonly EditorCodeLens[] {
+    return computeClientCodeLenses(text, language);
+  }
+
+  provideGhostCompletion(): string | null {
+    return null;
+  }
+}
+
 export const EDITOR_INTELLIGENCE_PROVIDER = new InjectionToken<EditorIntelligenceProvider>(
   'DC_EDITOR_INTELLIGENCE_PROVIDER',
   {
     providedIn: 'root',
-    factory: () => new DefaultEditorIntelligenceProvider(),
+    factory: () => new LazyDefaultEditorIntelligenceProvider(),
   },
 );

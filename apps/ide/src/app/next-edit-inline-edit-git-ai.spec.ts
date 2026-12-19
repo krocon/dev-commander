@@ -479,6 +479,8 @@ describe('Prompt 017: Next-Edit, Streamed Inline-Edit (Rope Anchors), AI Git & T
     // Open popover -> verify explicit opt-in card with privacy notice (NOT silently enabled!)
     wb.inlineCompletionPopoverOpen.set(true);
     fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
 
     const onboarding = (fixture.nativeElement as HTMLElement).querySelector(
       '[data-testid="cloud-completion-onboarding"]',

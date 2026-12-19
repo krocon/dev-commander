@@ -450,12 +450,14 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
             }
 
             @if (se.peekLocations().length > 0 && se.peekAnchorLine() === line.lineNumber) {
-              <dc-editor-peek-zone
-                [title]="se.peekTitle()"
-                [locations]="se.peekLocations()"
-                (openLocation)="se.onPeekOpenLocation($event)"
-                (closed)="se.peekLocations.set([])"
-              />
+              @defer (when se.peekLocations().length > 0) {
+                <dc-editor-peek-zone
+                  [title]="se.peekTitle()"
+                  [locations]="se.peekLocations()"
+                  (openLocation)="se.onPeekOpenLocation($event)"
+                  (closed)="se.peekLocations.set([])"
+                />
+              }
             }
 
             @if (se.inlineEditAnchor(); as ieAnchor) {
@@ -491,12 +493,14 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
           }
 
           @if (se.peekLocations().length > 0 && !se.isPeekAnchorVisible()) {
-            <dc-editor-peek-zone
-              [title]="se.peekTitle()"
-              [locations]="se.peekLocations()"
-              (openLocation)="se.onPeekOpenLocation($event)"
-              (closed)="se.peekLocations.set([])"
-            />
+            @defer (when se.peekLocations().length > 0) {
+              <dc-editor-peek-zone
+                [title]="se.peekTitle()"
+                [locations]="se.peekLocations()"
+                (openLocation)="se.onPeekOpenLocation($event)"
+                (closed)="se.peekLocations.set([])"
+              />
+            }
           }
         </div>
 

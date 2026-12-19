@@ -12,6 +12,7 @@ export type {
   InlineEditMentionChip,
   InlineEditMentionOption,
 } from './editor-inline-edit-zone.component';
+export * from './editor-inline-decorations.helper';
 export * from './editor-intelligence.default';
 export * from './editor-intelligence.models';
 export * from './emmet-completion.helper';

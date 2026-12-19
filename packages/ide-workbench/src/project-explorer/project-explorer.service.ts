@@ -1,9 +1,9 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { isRasterImagePath, isUnsupportedBinaryPath } from '@dev-commander/super-editor/core';
+import { createLazyBackendProxy } from '@dev-commander/ui-kit';
 import { SettingsStoreService } from '../settings/settings-store.service';
 import { GitStatusLookup, GitWorkingTreeStore } from './project-explorer-git-index';
 import { ExplorerFsRefresher } from './project-explorer-fs-refresh';
-import { BrowserWorkspaceBackendFake } from './project-explorer.in-memory';
 import {
   DeleteResult,
   DirectoryMark,
@@ -395,7 +395,10 @@ export interface FakeHistoryEntry {
 @Injectable({ providedIn: 'root' })
 export class ProjectExplorerService {
   private readonly injectedBackend = inject(WORKSPACE_BACKEND_API, { optional: true });
-  private readonly fallbackBackend = new BrowserWorkspaceBackendFake();
+  private readonly fallbackBackend = createLazyBackendProxy<WorkspaceBackendApi>(
+    () => import('./project-explorer.in-memory').then((m) => new m.BrowserWorkspaceBackendFake()),
+    { isBrowserFake: true },
+  );
   private readonly settingsStore = inject(SettingsStoreService, { optional: true });
 
   private get backend(): WorkspaceBackendApi {

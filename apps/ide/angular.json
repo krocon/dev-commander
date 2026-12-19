@@ -32,8 +32,16 @@
               }
             ],
             "styles": [
-              "node_modules/@guiexpert/table/css/main.css",
-              "node_modules/@xterm/xterm/css/xterm.css",
+              {
+                "input": "node_modules/@guiexpert/table/css/main.css",
+                "bundleName": "guiexpert-table",
+                "inject": false
+              },
+              {
+                "input": "node_modules/@xterm/xterm/css/xterm.css",
+                "bundleName": "xterm",
+                "inject": false
+              },
               "../../packages/ui-kit/styles/themes.css",
               "src/styles.css"
             ]

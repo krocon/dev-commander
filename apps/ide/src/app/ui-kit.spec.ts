@@ -2,7 +2,9 @@ import { TestBed } from '@angular/core/testing';
 import {
   BUILTIN_THEMES,
   ContextMenuService,
+  LAZY_STYLESHEETS,
   LayoutService,
+  LazyStylesheetLoader,
   ThemeService,
   ToastService,
   wcagContrastRatio,
@@ -239,5 +241,36 @@ describe('UI-Kit Theme Engine & Workbench Primitives', () => {
     expect(toasts.toasts().some((t) => t.id === id)).toBe(true);
     toasts.dismiss(id);
     expect(toasts.toasts().length).toBe(0);
+  });
+
+  it('injects configured lazy stylesheets once per key and ignores unconfigured keys', () => {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: LAZY_STYLESHEETS,
+          useValue: {
+            'guiexpert-table': 'guiexpert-table.css',
+            xterm: 'xterm.css',
+          },
+        },
+      ],
+    });
+    const loader = TestBed.inject(LazyStylesheetLoader);
+    const uaSpy = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 Chrome/130');
+    try {
+      loader.ensure('guiexpert-table');
+      loader.ensure('guiexpert-table');
+      loader.ensure('unknown-key');
+
+      const links = document.head.querySelectorAll('link[data-dc-lazy-style]');
+      expect(links.length).toBe(1);
+      expect(links[0]?.getAttribute('rel')).toBe('stylesheet');
+      expect(links[0]?.getAttribute('href')).toBe('guiexpert-table.css');
+      expect(links[0]?.getAttribute('data-dc-lazy-style')).toBe('guiexpert-table');
+    } finally {
+      uaSpy.mockRestore();
+      document.head.querySelectorAll('link[data-dc-lazy-style]').forEach((el) => el.remove());
+    }
   });
 });

@@ -115,7 +115,13 @@ export class EditorViewportSyncService {
     const list = await this.se.backend.listBuffers();
     this.se.buffers.set(list);
     const first = list[0];
-    if (first) await this.se.buffersSvc.selectBuffer(first.id);
+    if (first && !this.se.destroyed) {
+      try {
+        await this.se.buffersSvc.selectBuffer(first.id);
+      } catch {
+        // Buffer may have been closed concurrently (e.g. Close Project during bootstrap).
+      }
+    }
     if (
       !this.se.destroyed &&
       typeof document !== 'undefined' &&

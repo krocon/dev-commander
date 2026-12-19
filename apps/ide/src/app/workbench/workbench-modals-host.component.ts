@@ -21,7 +21,6 @@ import {
   CreateGistDialogComponent,
   LocalHistoryLabelDialogComponent,
 } from '@dev-commander/ide-workbench/tab-actions';
-import { ContextMenuComponent, ToastHostComponent } from '@dev-commander/ui-kit';
 import { CommandPaletteComponent } from '@dev-commander/ui-kit/command-palette';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 import { WorkbenchActionModalsComponent } from './workbench-action-modals.component';
@@ -38,7 +37,6 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
   selector: 'dc-workbench-modals-host',
   imports: [
     CommandPaletteComponent,
-    ContextMenuComponent,
     CopyPathDialogComponent,
     CreateGistDialogComponent,
     ExtensionInstallDialogComponent,
@@ -53,7 +51,6 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     RecentLocationsComponent,
     SettingsDialogComponent,
     SwitcherModalComponent,
-    ToastHostComponent,
     UpdateReleaseDialogComponent,
     WorkbenchActionModalsComponent,
     WorkbenchBranchPopupComponent,
@@ -338,9 +335,6 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
         <dc-workbench-branch-popup [triggerEl]="wb.branchPopupTrigger()" />
       }
     }
-
-    <dc-context-menu />
-    <dc-toast-host />
   `,
 })
 export class WorkbenchModalsHostComponent {
