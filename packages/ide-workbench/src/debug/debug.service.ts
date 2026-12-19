@@ -1969,14 +1969,12 @@ export class DebugService {
           this.upsertSession(item);
         }
       }
-      // Never clobber a child session that already paused while the root `startSession` RPC
-      // was completing (common with `vscode-js-debug` `startDebugging` child sessions).
+      // Never clobber a child session paused during root startSession (e.g. vscode-js-debug).
       const currentSid = this.sessionId();
       const currentSession = currentSid ? this.sessions().get(currentSid) : null;
       const childAlreadyPaused =
-        currentSid !== null &&
-        currentSid !== snapshot.sessionId &&
-        (this.sessionState() === 'paused' || currentSession?.state === 'paused');
+        currentSession?.parentSessionId === snapshot.sessionId &&
+        (this.sessionState() === 'paused' || currentSession.state === 'paused');
       if (!childAlreadyPaused) {
         const pausedChild = [...this.sessions().values()].find(
           (s) => s.parentSessionId === snapshot.sessionId && s.state === 'paused',
@@ -3084,7 +3082,9 @@ export class DebugService {
   }
 
   private async applySnapshot(snapshot: DebugSessionSnapshot): Promise<void> {
-    this.upsertSession(snapshot);
+    if (snapshot.state !== 'terminated') {
+      this.upsertSession(snapshot);
+    }
     this.sessionId.set(snapshot.sessionId);
     this.sessionState.set(snapshot.state);
     this.stopReason.set(snapshot.stopReason ?? null);

@@ -1231,9 +1231,10 @@ export class TestRunnerService {
     const targetFiles = Array.from(
       new Set(failedTests.map((t) => t.filePath).filter((p): p is string => Boolean(p))),
     );
+    const frameworks = new Set(failedTests.map((t) => t.framework));
     return this.executeRun({
       scope: 'failedOnly',
-      framework: failedTests[0]?.framework ?? null,
+      framework: frameworks.size === 1 ? (failedTests[0]?.framework ?? null) : null,
       testIds: failedTests.map((t) => t.id),
       targetFiles,
       collectCoverage: false,

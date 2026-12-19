@@ -69,7 +69,7 @@ export function formatSvgSource(raw: string): string {
   if (!trimmed) {
     return '';
   }
-  const normalized = trimmed.replace(/>\s+</g, '>\n<');
+  const normalized = trimmed.replace(/>\s*</g, '>\n<');
   const lines = normalized.split('\n');
   let depth = 0;
   const formatted: string[] = [];

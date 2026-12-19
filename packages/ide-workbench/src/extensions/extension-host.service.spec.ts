@@ -130,7 +130,9 @@ describe('ExtensionHostService (Prompt 027)', () => {
     expect(toasts.toasts().some((t) => t.title === 'TODO Linter Ready')).toBe(true);
 
     expect(catalog.execute('referenceTodo.scanSummary')).toBe(true);
-    expect(executeSpy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+    });
 
     // Entering Restricted Mode or uninstalling removes commands immediately from Command Palette.
     currentSnapshot = { ...EMPTY_EXTENSION_HOST_SNAPSHOT, restrictedMode: true };

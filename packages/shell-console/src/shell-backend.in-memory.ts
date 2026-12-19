@@ -254,7 +254,15 @@ export class InMemoryShellBackend implements ShellBackendApi {
         } else if (session.escapeBuffer === '\x1b[B') {
           session.escapeBuffer = '';
           this.recallHistory(session, 1);
-        } else if (session.escapeBuffer.length >= 3 || (ch >= '@' && ch <= '~')) {
+        } else if (session.escapeBuffer === '\x1b[' || session.escapeBuffer === '\x1bO') {
+          // CSI / SS3 introducer: keep buffering until the sequence final byte arrives.
+        } else if (
+          (session.escapeBuffer.startsWith('\x1b[') &&
+            session.escapeBuffer.length >= 3 &&
+            ((ch >= '@' && ch <= '~') || session.escapeBuffer.length >= 16)) ||
+          (!session.escapeBuffer.startsWith('\x1b[') &&
+            (session.escapeBuffer.length >= 3 || (ch >= '@' && ch <= '~')))
+        ) {
           session.escapeBuffer = '';
         }
         i += 1;

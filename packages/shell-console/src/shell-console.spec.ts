@@ -196,7 +196,7 @@ describe('ShellConsoleComponent Wave-3 & Wave-4 Features (Prompts 038, 044, 050)
     await comp.runCommandInActiveTab('fail');
     fixture.detectChanges();
     const chip = fixture.nativeElement.querySelector(
-      '.shell-ai-fix-chip',
+      '.shell-error-chip-bar .shell-ai-fix-chip',
     ) as HTMLButtonElement | null;
     expect(chip).toBeTruthy();
     expect(chip?.textContent).toContain('Explain / Fix Error with AI');

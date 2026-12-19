@@ -16,6 +16,7 @@ import {
   InMemoryEditorBackend,
   SuperEditorComponent,
   buildSvgDataUri,
+  evaluateLargeFileProfileClient,
   formatSvgSource,
   inspectSvgSource,
   optimizeSvgSource,
@@ -131,14 +132,18 @@ describe('Wave-3 UI-Kit & Super-Editor Features (Prompts 034, 035, 037, 039, 044
       history.clear();
 
       let runCount = 0;
-      catalog.register({
-        id: 'wave3.demoAction',
-        title: 'Run Wave-3 Demo',
-        category: 'Demo',
-        run: () => {
+      catalog.registerAction(
+        {
+          id: 'wave3.demoAction',
+          title: 'Run Wave-3 Demo',
+          category: 'Tools',
+          when: 'global',
+          shortcuts: {},
+        },
+        () => {
           runCount += 1;
         },
-      });
+      );
 
       const fixture = TestBed.createComponent(CommandPaletteComponent);
       fixture.componentRef.setInput('open', true);
@@ -308,10 +313,24 @@ describe('Wave-3 UI-Kit & Super-Editor Features (Prompts 034, 035, 037, 039, 044
       await comp.applyEncodingChange({ encoding: 'shiftJis', mode: 'save' });
       expect(comp.encodingLabel()).toBe('Shift-JIS');
 
-      // Large-file guardrail toggle
-      comp.largeFileMode.set(true);
+      // Large-file guardrail toggle via authoritative LargeFileProfile + deferred banner
+      const baseFrame = comp.primaryFrame();
+      expect(baseFrame).toBeTruthy();
+      comp.primaryFrame.set({
+        ...baseFrame!,
+        totalLines: 500_000,
+        totalBytes: 25_000_000,
+        largeFileProfile: evaluateLargeFileProfileClient(25_000_000, 500_000, 80),
+      });
       fixture.detectChanges();
-      expect(fixture.nativeElement.textContent).toContain('Large-file guardrail active');
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(comp.largeFileMode()).toBe(true);
+      const largeBanner = fixture.nativeElement.querySelector(
+        '[aria-label="Large file guardrail active"]',
+      ) as HTMLElement | null;
+      expect(largeBanner).toBeTruthy();
+      expect(largeBanner?.textContent).toContain('Large file mode active');
       comp.reenableLargeFileFeatures();
       expect(comp.largeFileMode()).toBe(false);
     });

@@ -134,7 +134,7 @@ describe('Super-Editor Package (@dev-commander/super-editor)', () => {
       await comp.cycleLineEnding();
       expect(comp.lineEndingLabel()).toBe('CRLF');
       await comp.toggleIndentStyle();
-      expect(comp.indentLabel()).toBe('Tabs: 2');
+      expect(comp.indentLabel()).toBe('Tab Size: 2');
 
       // Find bar search
       await comp.openFind(true);
