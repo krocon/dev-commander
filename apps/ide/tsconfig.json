@@ -68,6 +68,12 @@
       "@dev-commander/ui-kit/command-palette": [
         "../../packages/ui-kit/src/components/command-palette.component.ts"
       ],
+      "@dev-commander/ui-kit/context-menu": [
+        "../../packages/ui-kit/src/components/context-menu.component.ts"
+      ],
+      "@dev-commander/ui-kit/modal-dialog": [
+        "../../packages/ui-kit/src/components/modal-dialog.component.ts"
+      ],
       "@dev-commander/super-editor/jsdoc": [
         "../../packages/super-editor/src/jsdoc.helper.ts"
       ],
