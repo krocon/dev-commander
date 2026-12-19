@@ -1,0 +1,44 @@
+[
+  {
+    "id": 1001,
+    "name": "core-engine",
+    "full_name": "acme-org/core-engine",
+    "owner": { "login": "acme-org" },
+    "description": "Private Rust workspace engine",
+    "clone_url": "https://github.com/acme-org/core-engine.git",
+    "ssh_url": "git@github.com:acme-org/core-engine.git",
+    "default_branch": "main",
+    "private": true,
+    "fork": false,
+    "archived": false,
+    "updated_at": "2026-12-18T10:00:00Z",
+    "pushed_at": "2026-12-19T09:15:00Z"
+  },
+  {
+    "id": 1002,
+    "name": "legacy-fork",
+    "full_name": "octo-dev/legacy-fork",
+    "owner": { "login": "octo-dev" },
+    "description": "Archived fork sample",
+    "clone_url": "https://github.com/octo-dev/legacy-fork.git",
+    "ssh_url": "git@github.com:octo-dev/legacy-fork.git",
+    "default_branch": "master",
+    "private": false,
+    "fork": true,
+    "archived": true,
+    "updated_at": "2025-05-01T08:00:00Z"
+  },
+  {
+    "id": 1003,
+    "name": "evil-redirect",
+    "full_name": "evil/evil-redirect",
+    "owner": { "login": "evil" },
+    "description": "Must be rejected because clone URLs point to foreign host / ext::",
+    "clone_url": "https://attacker.example/evil/repo.git",
+    "ssh_url": "ext::sh -c touch% /tmp/pwned",
+    "default_branch": "main",
+    "private": false,
+    "fork": false,
+    "archived": false
+  }
+]

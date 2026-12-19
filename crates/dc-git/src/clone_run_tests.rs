@@ -78,6 +78,7 @@ fn options(url: &str, dest: &Path, depth: Option<u32>) -> CloneOptions {
         url: url.to_string(),
         destination: dest.to_string_lossy().into_owned(),
         depth,
+        account_id: None,
     }
 }
 

@@ -27,6 +27,10 @@ pub struct CloneOptions {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub depth: Option<u32>,
+    /// Optional connected hosting account id for process-local HTTPS authentication (Prompt 035).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub account_id: Option<String>,
 }
 
 /// Phase of a running clone.
@@ -585,7 +589,21 @@ pub fn classify_clone_failure(stderr: &str) -> CloneFailureKind {
 
 /// Redacts secrets in a line for the UI: the generic rules plus the URL's own credentials.
 pub fn redact_clone_line(line: &str, info: Option<&CloneUrlInfo>) -> String {
+    redact_clone_line_with_secret(line, info, None)
+}
+
+/// Redacts generic secret patterns, URL credentials, and an optional explicit account token.
+pub fn redact_clone_line_with_secret(
+    line: &str,
+    info: Option<&CloneUrlInfo>,
+    extra_secret: Option<&str>,
+) -> String {
     let mut out = line.to_string();
+    if let Some(secret) = extra_secret
+        && !secret.is_empty()
+    {
+        out = out.replace(secret, "[REDACTED]");
+    }
     if let Some(user) = info.and_then(|i| i.userinfo.as_deref())
         && !user.is_empty()
     {

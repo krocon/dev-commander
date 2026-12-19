@@ -17,9 +17,10 @@ use serde::{Deserialize, Serialize};
 use crate::clone::{
     CloneDestinationProblem, CloneDestinationState, CloneFailureKind, CloneOptions,
     CloneProgressEvent, CloneProgressPhase, CloneUrlInfo, classify_clone_failure,
-    inspect_clone_destination, parse_clone_progress_line, redact_clone_line,
+    inspect_clone_destination, parse_clone_progress_line, redact_clone_line_with_secret,
     resolve_clone_destination, user_home_dir, validate_clone_depth, validate_clone_url,
 };
+use crate::hosting::{CloneHttpCredentials, apply_process_local_git_credentials, clone_url_origin};
 use crate::repo::{GitRepo, apply_hardened_git_args};
 
 /// Non-progress stderr lines kept for an error message.
@@ -398,6 +399,7 @@ fn spawn_line_reader(mut stderr: impl Read + Send + 'static) -> mpsc::Receiver<S
 /// Turns stderr lines into throttled progress events and keeps the last non-progress lines.
 struct ProgressTracker<'a, F: FnMut(CloneProgressEvent)> {
     info: &'a CloneUrlInfo,
+    extra_secret: Option<&'a str>,
     on_progress: F,
     phase: CloneProgressPhase,
     percent: Option<u8>,
@@ -407,7 +409,8 @@ struct ProgressTracker<'a, F: FnMut(CloneProgressEvent)> {
 
 impl<F: FnMut(CloneProgressEvent)> ProgressTracker<'_, F> {
     fn line(&mut self, raw: &str) {
-        let redacted = redact_clone_line(raw.trim(), Some(self.info));
+        let redacted =
+            redact_clone_line_with_secret(raw.trim(), Some(self.info), self.extra_secret);
         if redacted.is_empty() {
             return;
         }
@@ -446,14 +449,65 @@ impl<F: FnMut(CloneProgressEvent)> ProgressTracker<'_, F> {
     }
 }
 
+/// Builds the hardened `git clone` command with optional process-local host-scoped credentials.
+/// Returns `(command, auth_applied)`. Tokens NEVER appear in `argv` or `.git/config`.
+pub fn build_clone_command(
+    url: &str,
+    dest_str: &str,
+    depth: Option<u32>,
+    auth: Option<&CloneHttpCredentials>,
+) -> (Command, bool) {
+    let depth_str = depth.map(|d| d.to_string());
+    let mut args = vec!["clone", "--progress"];
+    if let Some(depth_val) = depth_str.as_deref() {
+        args.extend(["--depth", depth_val]);
+    }
+    args.extend(["--", url, dest_str]);
+    let mut cmd = Command::new("git");
+    apply_hardened_git_args(&mut cmd, &args);
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let auth_applied =
+        auth.is_some_and(|creds| apply_process_local_git_credentials(&mut cmd, creds, url));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    (cmd, auth_applied)
+}
+
 impl GitRepo {
-    /// Clones `options.url` into `options.destination` (Prompt 034 2.B.3).
+    /// Clones `options.url` into `options.destination` without extra account credentials.
+    pub fn clone_with_options<F>(
+        options: &CloneOptions,
+        cancel: &AtomicBool,
+        on_progress: F,
+    ) -> DcResult<Self>
+    where
+        F: FnMut(CloneProgressEvent),
+    {
+        Self::clone_with_auth_options(options, None, cancel, on_progress)
+    }
+
+    /// Clones `options.url` into `options.destination` with optional process-local host-scoped
+    /// HTTP(S) credentials (Prompt 035 Section 2.A.4).
     ///
     /// Validates URL, depth and target before Git starts, claims the target folder, streams
     /// redacted progress, stops the whole process tree when `cancel` is set and removes what
     /// this call created on cancellation or failure. Never touches a folder that had content.
-    pub fn clone_with_options<F>(
+    pub fn clone_with_auth_options<F>(
         options: &CloneOptions,
+        auth: Option<&CloneHttpCredentials>,
         cancel: &AtomicBool,
         on_progress: F,
     ) -> DcResult<Self>
@@ -517,30 +571,8 @@ impl GitRepo {
         }
 
         let dest_str = target.destination.to_string_lossy().into_owned();
-        let depth = options.depth.map(|d| d.to_string());
-        let mut args = vec!["clone", "--progress"];
-        if let Some(depth) = depth.as_deref() {
-            args.extend(["--depth", depth]);
-        }
-        args.extend(["--", info.url.as_str(), dest_str.as_str()]);
-        let mut cmd = Command::new("git");
-        apply_hardened_git_args(&mut cmd, &args);
-        cmd.env("GIT_TERMINAL_PROMPT", "0")
-            .env("GCM_INTERACTIVE", "never")
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
+        let (mut cmd, auth_applied) =
+            build_clone_command(info.url.as_str(), dest_str.as_str(), options.depth, auth);
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(err) if err.kind() == ErrorKind::NotFound => {
@@ -556,6 +588,7 @@ impl GitRepo {
         let lines = spawn_line_reader(stderr);
         let mut tracker = ProgressTracker {
             info: &info,
+            extra_secret: auth.map(|c| c.token.as_str()),
             on_progress,
             phase: CloneProgressPhase::Connecting,
             percent: None,
@@ -614,7 +647,17 @@ impl GitRepo {
             } else {
                 tail
             };
-            return Err(with_leftover(kind.to_error(&detail), leftover));
+            let mut err = kind.to_error(&detail);
+            if kind == CloneFailureKind::AuthenticationFailed {
+                err.params.insert(
+                    "authUsed".to_string(),
+                    if auth_applied { "true" } else { "false" }.to_string(),
+                );
+                if let Some((_, host)) = clone_url_origin(&info.url) {
+                    err.params.insert("host".to_string(), host);
+                }
+            }
+            return Err(with_leftover(err, leftover));
         }
         if !target.destination.join(".git").exists() {
             let leftover = cleanup.run();

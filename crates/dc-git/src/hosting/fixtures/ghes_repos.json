@@ -1,0 +1,16 @@
+[
+  {
+    "id": 2001,
+    "name": "payments-api",
+    "full_name": "corp/payments-api",
+    "owner": { "login": "corp" },
+    "description": "Enterprise service on self-hosted GHES",
+    "clone_url": "https://git.corp.example/corp/payments-api.git",
+    "ssh_url": "git@git.corp.example:corp/payments-api.git",
+    "default_branch": "main",
+    "private": true,
+    "fork": false,
+    "archived": false,
+    "pushed_at": "2026-12-19T14:30:00Z"
+  }
+]

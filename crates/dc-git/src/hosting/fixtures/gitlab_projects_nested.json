@@ -1,0 +1,36 @@
+[
+  {
+    "id": 3001,
+    "name": "Billing Worker",
+    "path": "billing-worker",
+    "path_with_namespace": "acme/platform/finance/billing-worker",
+    "namespace": {
+      "full_path": "acme/platform/finance"
+    },
+    "description": "Nested GitLab subgroup project",
+    "http_url_to_repo": "https://gitlab.com/acme/platform/finance/billing-worker.git",
+    "ssh_url_to_repo": "git@gitlab.com:acme/platform/finance/billing-worker.git",
+    "default_branch": "main",
+    "visibility": "private",
+    "forked_from_project": null,
+    "archived": false,
+    "last_activity_at": "2026-12-19T11:20:00Z"
+  },
+  {
+    "id": 3002,
+    "name": "Public Docs",
+    "path": "public-docs",
+    "path_with_namespace": "acme/public-docs",
+    "namespace": {
+      "full_path": "acme"
+    },
+    "description": "Forked public documentation",
+    "http_url_to_repo": "https://gitlab.com/acme/public-docs.git",
+    "ssh_url_to_repo": "git@gitlab.com:acme/public-docs.git",
+    "default_branch": "main",
+    "visibility": "public",
+    "forked_from_project": { "id": 99 },
+    "archived": true,
+    "last_activity_at": "2026-11-10T09:00:00Z"
+  }
+]

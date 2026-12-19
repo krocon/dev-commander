@@ -12,6 +12,7 @@ pub mod clone_target;
 mod clone_tests;
 pub mod gist;
 pub mod graph;
+pub mod hosting;
 pub mod hosting_links;
 pub mod models;
 pub mod pr;
@@ -38,7 +39,7 @@ pub use clone::{
 };
 pub use clone_run::{
     CLONE_URL_HISTORY_FILE_NAME, CloneRegistration, CloneRegistry, MAX_CLONE_URL_HISTORY,
-    clear_clone_url_history, load_clone_url_history, record_clone_url,
+    build_clone_command, clear_clone_url_history, load_clone_url_history, record_clone_url,
     resolve_clone_target_or_error,
 };
 pub use gist::{
@@ -46,6 +47,18 @@ pub use gist::{
     build_gist_cli_command, execute_create_gist, validate_gist_request,
 };
 pub use graph::{GRAPH_COLOR_PALETTE_SIZE, assign_commit_lanes, build_commit_graph_rows};
+pub use hosting::{
+    CliRunner, CloneHttpCredentials, HostingApi, HostingFailureKind, HostingUser,
+    NormalizedServerUrl, RemoteRepositoryPage, RemoteRepositorySummary, ReqwestHostingApi,
+    SystemCliRunner, VCS_ACCOUNTS_FILE_NAME, VCS_KEYRING_CONFIG, VCS_KEYRING_SERVICE_NAME,
+    VcsAccount, VcsAccountState, VcsAuthSource, VcsHostingProvider, account_id_for,
+    add_cli_account, add_token_account, apply_process_local_git_credentials,
+    build_git_credential_env, clone_url_origin, credentials_match_url, discover_cli_accounts,
+    discover_cli_accounts_with, fetch_cli_token, fetch_cli_token_with, is_strict_loopback_host,
+    keyring_key_for_account, list_accounts, list_repositories_for_account, normalize_server_url,
+    remove_account, resolve_clone_credentials_for_account, revalidate_account, save_accounts,
+    token_creation_url_for_account, vcs_os_keyring_store,
+};
 pub use models::{
     BlameLine, BranchKind, BranchRef, BranchTreeNode, ChangedFileEntry, CommitDetail, CommitEntry,
     CommitFilter, CommitGraphRow, FileAtRevisionResult, FileStatusKind, GitOperationKind,
@@ -439,6 +452,7 @@ mod tests {
             url: remote_url.clone(),
             destination: clone_dest.to_string_lossy().into_owned(),
             depth: None,
+            account_id: None,
         };
         let never = std::sync::atomic::AtomicBool::new(false);
         let cloned = GitRepo::clone_with_options(&options, &never, |event| {

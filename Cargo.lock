@@ -1267,13 +1267,18 @@ dependencies = [
 name = "dc-git"
 version = "1.3.1"
 dependencies = [
+ "base64 0.22.1",
  "dc-core",
  "libc",
  "regex",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "ts-rs",
+ "url",
 ]
 
 [[package]]
