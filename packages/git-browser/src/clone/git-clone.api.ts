@@ -37,6 +37,8 @@ export interface CloneOptions {
   readonly destination: string;
   /** Shallow clone (`--depth n`), omitted for a full clone. */
   readonly depth?: number | null;
+  /** Optional connected VCS hosting account ID used for process-local HTTPS credentials. */
+  readonly accountId?: string | null;
 }
 
 export interface CloneProgressEvent {

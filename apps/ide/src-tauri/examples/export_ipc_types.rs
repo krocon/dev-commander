@@ -21,6 +21,7 @@ use ts_rs::{Config, TS, TypeVisitor};
 include!("../src/command_manifest.rs");
 
 mod ipc_export_editor;
+mod ipc_export_git;
 
 struct TypeCollector {
     cfg: Config,
@@ -116,27 +117,7 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_diff::MergeResult>();
     c.register::<dc_diff::DirDiffEntry>();
 
-    // 4. Git-Browser
-    c.register::<dc_git::GitStatusSummary>();
-    c.register::<dc_git::RollbackResult>();
-    c.register::<dc_git::FileAtRevisionResult>();
-    c.register::<dc_git::ChangedFileEntry>();
-    c.register::<dc_git::PushPreview>();
-    c.register::<dc_git::GitRepoContextSummary>();
-    c.register::<dc_git::RemoteWebLink>();
-    c.register::<dc_git::CloneOptions>();
-    c.register::<dc_git::CloneProgressEvent>();
-    c.register::<dc_git::CloneTargetValidation>();
-    c.register::<dc_git::CloneFailureKind>();
-    c.register::<dc_git::GitOperationKind>();
-    c.register::<dc_git::CommitGraphRow>();
-    c.register::<dc_git::BranchRef>();
-    c.register::<dc_git::WorktreeInfo>();
-    c.register::<dc_git::CreateGistRequest>();
-    c.register::<dc_git::CreateGistResult>();
-    c.register::<dc_git::PullRequestProvider>();
-    c.register::<dc_git::CreatePullRequestRequest>();
-    c.register::<dc_git::CreatePullRequestResult>();
+    ipc_export_git::register_types(&mut c); // 4. Git-Browser & VCS Hosting
 
     // 5. Shell Console
     c.register::<dc_shell::ShellProfile>();
@@ -2317,6 +2298,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         "git": {
             "status": ser(&git_status)?,
         },
+        "gitHosting": ipc_export_git::hosting_fixtures()?,
         "shell": {
             "profile": ser(&shell_profile)?,
             "sessionInfo": ser(&shell_session)?,
@@ -2779,7 +2761,7 @@ fn run() -> Result<(), String> {
                WorkspaceState,\n\
                WorkspaceTask,\n\
                WorkspaceTrustState,\n\
-               WorktreeDeletionReport, StructuredTestRunReport, TestRunnerDescriptor, ExtensionHostSnapshot, StaticRegistryIndex, VsixCompatibilityReport, SettingsSyncConfig, SyncRunOutcome, OnboardingStateDto, OnboardingImportPreview,\n\
+               WorktreeDeletionReport, StructuredTestRunReport, TestRunnerDescriptor, ExtensionHostSnapshot, StaticRegistryIndex, VsixCompatibilityReport, SettingsSyncConfig, SyncRunOutcome, OnboardingStateDto, OnboardingImportPreview, VcsAccount, RemoteRepositoryPage,\n\
              }} from './ipc-types';\n\n\
              export interface RustIpcContractFixtures {{\n\
                ideBackend: {{\n\
@@ -2793,6 +2775,7 @@ fn run() -> Result<(), String> {
                editor: {{ bufferSummary: BufferSummaryDto; viewportFrame: ViewportFrame; derivedEvent: EditorDerivedEvent; textContextLimits: TextContextLimits; textContext: TextContextSlice; compare: {{ source: CompareSource; applyResult: CompareApplyResult; clipboardText: ClipboardText; clipboardEmpty: ClipboardText }}; stickyLines: StickyLine[]; tagDepths: TagLineDepths; vimKeyResponse: VimKeyResponse; spellIssue: SpellIssue }};\n\
                diff: {{ fullDiffResult: FullDiffResult; mergeResult: MergeResult }};\n\
                git: {{ status: GitStatusSummary }};\n\
+               gitHosting: {{ account: VcsAccount; repoPage: RemoteRepositoryPage }};\n\
                shell: {{ profile: ShellProfile; sessionInfo: ShellSessionInfo }};\n\
                workspace: {{ state: WorkspaceState }};\n\
                workspaceSearch: {{ hit: WorkspaceSearchHit }};\n\

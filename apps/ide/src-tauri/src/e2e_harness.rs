@@ -33,6 +33,7 @@ const ENV_WORKSPACE_ROOT: &str = "DC_DESKTOP_E2E_WORKSPACE_ROOT";
 const ENV_OPENED_URLS_FILE: &str = "DC_DESKTOP_E2E_OPENED_URLS_FILE";
 const ENV_CLONE_AUTHORIZE: &str = "DC_DESKTOP_E2E_CLONE_AUTHORIZE";
 const ENV_CLONE_PICK_DIRECTORY: &str = "DC_DESKTOP_E2E_CLONE_PICK_DIRECTORY";
+const ENV_SECRET_STORE_FILE: &str = "DC_DESKTOP_E2E_SECRET_STORE_FILE";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,6 +149,22 @@ pub(crate) fn clone_pick_directory_answer() -> Option<String> {
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+}
+
+/// Isolated file-backed VCS secret store for Desktop E2E tests (`DC_DESKTOP_E2E_SECRET_STORE_FILE`).
+///
+/// Refuses to activate unless `DC_DESKTOP_E2E_CONFIG_DIR` is also set so automated tests can never
+/// mix a test secret file with the user's real OS configuration directory.
+pub(crate) fn vcs_secret_store_override() -> Option<PathBuf> {
+    let has_isolated_cfg = std::env::var_os(ENV_CONFIG_DIR)
+        .filter(|v| !v.is_empty())
+        .is_some();
+    if !has_isolated_cfg {
+        return None;
+    }
+    std::env::var_os(ENV_SECRET_STORE_FILE)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Workspace the desktop driver wants opened, taken from `DC_DESKTOP_E2E_WORKSPACE_ROOT`.

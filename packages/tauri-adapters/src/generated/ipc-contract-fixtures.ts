@@ -176,6 +176,8 @@ import type {
   SyncRunOutcome,
   OnboardingStateDto,
   OnboardingImportPreview,
+  VcsAccount,
+  RemoteRepositoryPage,
 } from './ipc-types';
 
 export interface RustIpcContractFixtures {
@@ -206,6 +208,7 @@ export interface RustIpcContractFixtures {
   };
   diff: { fullDiffResult: FullDiffResult; mergeResult: MergeResult };
   git: { status: GitStatusSummary };
+  gitHosting: { account: VcsAccount; repoPage: RemoteRepositoryPage };
   shell: { profile: ShellProfile; sessionInfo: ShellSessionInfo };
   workspace: { state: WorkspaceState };
   workspaceSearch: { hit: WorkspaceSearchHit };
@@ -1057,6 +1060,38 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
         },
       ],
       hasConflicts: false,
+    },
+  },
+  gitHosting: {
+    account: {
+      id: 'github:github.com:octocat',
+      provider: 'github',
+      host: 'github.com',
+      apiBaseUrl: 'https://api.github.com',
+      username: 'octocat',
+      displayName: 'The Octocat',
+      authSource: 'token',
+      state: 'ok',
+    },
+    repoPage: {
+      items: [
+        {
+          id: '1001',
+          accountId: 'github:github.com:octocat',
+          owner: 'octocat',
+          name: 'dev-commander',
+          fullName: 'octocat/dev-commander',
+          description: 'Cross-platform IDE',
+          cloneUrlHttps: 'https://github.com/octocat/dev-commander.git',
+          cloneUrlSsh: 'git@github.com:octocat/dev-commander.git',
+          defaultBranch: 'main',
+          isPrivate: true,
+          isFork: false,
+          isArchived: false,
+          updatedAt: '2026-12-19T12:00:00Z',
+        },
+      ],
+      nextCursor: '2',
     },
   },
   shell: {

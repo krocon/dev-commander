@@ -5,10 +5,11 @@ import type {
   CloneTargetValidation,
   GitCloneApi,
 } from '@dev-commander/git-browser/backend';
+import { TauriGitHostingBackend } from './git-hosting';
 import { createIpcChannel, invokeCommand } from './ipc';
 
 /** `git_clone_*` commands (Prompt 034); base class of `TauriGitBackend`. */
-export class TauriGitCloneBackend implements GitCloneApi {
+export class TauriGitCloneBackend extends TauriGitHostingBackend implements GitCloneApi {
   startClone(
     options: CloneOptions,
     cloneId: string,
@@ -16,7 +17,12 @@ export class TauriGitCloneBackend implements GitCloneApi {
   ): Promise<string> {
     const channel = createIpcChannel<CloneProgressEvent>(onProgress);
     return invokeCommand<string>('git_clone_start', {
-      options: { url: options.url, destination: options.destination, depth: options.depth ?? null },
+      options: {
+        url: options.url,
+        destination: options.destination,
+        depth: options.depth ?? null,
+        accountId: options.accountId ?? null,
+      },
       cloneId,
       onProgress: channel,
     });

@@ -135,6 +135,28 @@ function main() {
     }
 
     const tsContent = fs.readFileSync(COMMITTED_TS, 'utf8');
+    const hostingResponseTypes = [
+      'VcsAccount',
+      'RemoteRepositorySummary',
+      'RemoteRepositoryPage',
+      'CloneTargetValidation',
+      'CloneProgressEvent',
+    ];
+    for (const typeName of hostingResponseTypes) {
+      const match = new RegExp(`export interface ${typeName}\\s*\\{([\\s\\S]*?)\\n\\}`, 'm').exec(
+        tsContent,
+      );
+      if (!match) {
+        console.error(`IPC security check FAILED: missing ${typeName} in ipc-types.ts`);
+        process.exit(1);
+      }
+      if (/\b(token|password|secret|apiKey|accessToken|authHeader)\??\s*:/i.test(match[1])) {
+        console.error(
+          `IPC security check FAILED: ${typeName} in ipc-types.ts must not expose a token/secret field`,
+        );
+        process.exit(1);
+      }
+    }
     const typeCount = (tsContent.match(/^export (?:type|interface) /gm) ?? []).length;
     console.log(
       `IPC type drift check PASSED: ${typeCount} generated Rust->TS types and 27 domain contract fixtures are up to date.`,

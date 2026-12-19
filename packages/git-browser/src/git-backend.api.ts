@@ -1,6 +1,8 @@
 import type { GitCloneApi } from './clone/git-clone.api';
+import type { GitHostingApi } from './clone/git-hosting.api';
 
 export type * from './clone/git-clone.api';
+export type * from './clone/git-hosting.api';
 export type BranchKind = 'local' | 'remote' | 'tag';
 
 export interface BranchRef {
@@ -419,7 +421,7 @@ export interface GitRemoteWebLink {
   readonly upstreamBranch?: string | null;
 }
 
-export interface GitBackendApi extends GitCloneApi {
+export interface GitBackendApi extends GitCloneApi, GitHostingApi {
   readonly isDesktopLive?: boolean;
   getStatus(repoPath: string): Promise<GitStatusSummary>;
   logCommits(repoPath: string, filter: CommitFilter): Promise<readonly CommitGraphRow[]>;

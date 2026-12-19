@@ -68,14 +68,18 @@ fn bare_remote(root: &Path) -> PathBuf {
 }
 
 async fn start(url: &Path, dest: &Path, id: &str) -> dc_core::DcResult<String> {
+    let app = tauri::test::mock_app();
+    app.manage(BackendState::default());
     git_clone_start(
         CloneOptions {
             url: url.to_string_lossy().into_owned(),
             destination: dest.to_string_lossy().into_owned(),
             depth: None,
+            account_id: None,
         },
         id.to_string(),
         Channel::new(|_| Ok(())),
+        app.state::<BackendState>(),
     )
     .await
 }

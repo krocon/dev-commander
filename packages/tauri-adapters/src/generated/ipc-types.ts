@@ -330,6 +330,13 @@ export const IDE_IPC_COMMANDS = [
   'git_clone_revoke_parent',
   'git_clone_url_history',
   'git_clone_clear_url_history',
+  'git_hosting_list_accounts',
+  'git_hosting_discover_cli_accounts',
+  'git_hosting_add_token_account',
+  'git_hosting_add_cli_account',
+  'git_hosting_remove_account',
+  'git_hosting_revalidate_account',
+  'git_hosting_list_repositories',
   'git_reset',
   'git_rebase',
   'git_cherry_pick',
@@ -1717,6 +1724,10 @@ export interface CloneOptions {
    * `Some(n)` with `n >= 1`: shallow clone (`--depth n`).
    */
   depth?: number | null;
+  /**
+   * Optional connected hosting account id for process-local HTTPS authentication (Prompt 035).
+   */
+  accountId?: string | null;
 }
 
 export interface CloneProgressEvent {
@@ -3584,6 +3595,16 @@ export interface HistorySnapshot {
   sha256: string;
   byteLen: number;
 }
+
+export type HostingFailureKind =
+  | 'unauthorized'
+  | 'insufficientScope'
+  | 'ssoRequired'
+  | 'rateLimited'
+  | 'notFound'
+  | 'network'
+  | 'invalidServerUrl'
+  | 'other';
 
 export interface HttpAssertionResult {
   expression: string;
@@ -6006,6 +6027,31 @@ export interface RemoteReconnectResult {
   upgradedFromVersion?: string | null;
 }
 
+export interface RemoteRepositoryPage {
+  items: RemoteRepositorySummary[];
+  nextCursor?: string | null;
+  /**
+   * Unix timestamp in seconds when the API rate limit resets, if reported by the server.
+   */
+  rateLimitResetAt?: number | null;
+}
+
+export interface RemoteRepositorySummary {
+  id: string;
+  accountId: string;
+  owner: string;
+  name: string;
+  fullName: string;
+  description?: string | null;
+  cloneUrlHttps?: string | null;
+  cloneUrlSsh?: string | null;
+  defaultBranch?: string | null;
+  isPrivate: boolean;
+  isFork: boolean;
+  isArchived: boolean;
+  updatedAt?: string | null;
+}
+
 export type RemoteTargetKind = 'local' | 'ssh' | 'devContainer' | 'wsl' | 'directStdio';
 
 export type RemoteTargetSpec =
@@ -7094,6 +7140,26 @@ export interface UserRuleEntry {
 }
 
 export type ValidationSeverity = 'error' | 'warning';
+
+export interface VcsAccount {
+  id: string;
+  provider: VcsHostingProvider;
+  /**
+   * Normalized `host` or `host:port` (default ports `:443`/`:80` stripped).
+   */
+  host: string;
+  apiBaseUrl: string;
+  username: string;
+  displayName?: string | null;
+  authSource: VcsAuthSource;
+  state: VcsAccountState;
+}
+
+export type VcsAccountState = 'ok' | 'tokenInvalid' | 'cliUnavailable' | 'unreachable';
+
+export type VcsAuthSource = 'cli' | 'token';
+
+export type VcsHostingProvider = 'github' | 'githubEnterprise' | 'gitlab';
 
 export interface ViewportFrame {
   totalLines: number;

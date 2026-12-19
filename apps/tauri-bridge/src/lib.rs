@@ -17,6 +17,9 @@ pub mod git;
 /// Clone Repository: clone engine commands with clone destination grants (Prompt 034).
 #[cfg(feature = "git")]
 pub mod git_clone;
+/// VCS Hosting Accounts & Repository Browser commands (Prompt 035).
+#[cfg(feature = "git")]
+pub mod git_hosting;
 /// Multi-path Git staging and rollback commands.
 #[cfg(feature = "git")]
 pub mod git_paths;
@@ -48,6 +51,7 @@ use std::sync::atomic::AtomicU64;
 pub struct StandaloneBridgeState {
     pub has_unsaved_changes: AtomicBool,
     pub allow_close: AtomicBool,
+    pub active_workspace_root: std::sync::RwLock<Option<PathBuf>>,
     #[cfg(feature = "editor")]
     pub editors: Arc<dc_editor_core::EditorSessionStore>,
     #[cfg(feature = "editor")]
@@ -67,6 +71,7 @@ impl Default for StandaloneBridgeState {
         Self {
             has_unsaved_changes: AtomicBool::new(false),
             allow_close: AtomicBool::new(false),
+            active_workspace_root: std::sync::RwLock::new(None),
             #[cfg(feature = "editor")]
             editors: Arc::new(dc_editor_core::EditorSessionStore::new()),
             #[cfg(feature = "editor")]
@@ -88,6 +93,21 @@ impl StandaloneBridgeState {
     pub fn next_buffer_id(&self) -> String {
         let id = self.next_editor_id.fetch_add(1, Ordering::Relaxed);
         format!("buf-{id}")
+    }
+
+    pub fn active_workspace_root(&self) -> Option<PathBuf> {
+        self.active_workspace_root
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn set_active_workspace_root(&self, root: Option<PathBuf>) {
+        let mut slot = self
+            .active_workspace_root
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = root;
     }
 
     pub fn has_any_unsaved_changes(&self) -> bool {
@@ -173,6 +193,24 @@ pub fn require_trusted_workspace(target: &Path) -> DcResult<()> {
 /// Read-only Workspace Trust check for discovery commands that degrade gracefully in Restricted Mode.
 pub fn is_workspace_trusted(target: &Path) -> bool {
     require_trusted_workspace(target).is_ok()
+}
+
+/// Trust guard for Welcome-screen / global hosting account commands in standalone apps:
+/// allows when no workspace is open; when a workspace is open, strictly enforces Workspace Trust
+/// and blocks `remote://` roots.
+pub fn require_welcome_or_trusted_local_workspace(state: &StandaloneBridgeState) -> DcResult<()> {
+    if let Some(active) = state.active_workspace_root() {
+        if active.to_string_lossy().starts_with("remote://") {
+            return Err(DcError::localized(
+                DcErrorCode::PermissionDenied,
+                "errors.restrictedMode",
+                std::collections::BTreeMap::new(),
+                "Trusted remote workspace cannot authorize local hosting account access.",
+            ));
+        }
+        require_trusted_workspace(&active)?;
+    }
+    Ok(())
 }
 
 /// Builds a native cross-platform File/Edit/View/Window menu bar for standalone apps.

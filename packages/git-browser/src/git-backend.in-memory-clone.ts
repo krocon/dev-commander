@@ -7,6 +7,7 @@ import type {
   GitCloneApi,
 } from './clone/git-clone.api';
 import { stripUrlCredentials } from './clone/clone-repository.models';
+import { InMemoryGitHostingBackend } from './git-backend.in-memory-hosting';
 
 const PHASES: readonly CloneProgressPhase[] = [
   'connecting',
@@ -46,7 +47,7 @@ function errorWith(messageKey: string, message: string): Error {
  * in the desktop app, where `TauriGitCloneBackend` runs the real clone engine. Folders below
  * `/workspace` count as released; `existingFolders` holds folders that already have content.
  */
-export class InMemoryGitCloneBackend implements GitCloneApi {
+export class InMemoryGitCloneBackend extends InMemoryGitHostingBackend implements GitCloneApi {
   /** Simulated delay between two progress phases (ms). */
   cloneStepMs = 30;
   readonly existingFolders = new Set<string>(['/workspace/dev-commander']);

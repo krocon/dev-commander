@@ -12,10 +12,10 @@ use dc_git::{
     ResolvedCloneTarget,
 };
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-use crate::trust_store_dir;
+use crate::{StandaloneBridgeState, require_welcome_or_trusted_local_workspace, trust_store_dir};
 
 /// Clones running in this app.
 pub static CLONE_REGISTRY: CloneRegistry = CloneRegistry::new();
@@ -41,17 +41,47 @@ pub async fn git_clone_start(
     options: CloneOptions,
     clone_id: String,
     on_progress: Channel<CloneProgressEvent>,
+    state: State<'_, StandaloneBridgeState>,
 ) -> DcResult<String> {
+    let uses_account = options
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|id| !id.is_empty());
+    if uses_account {
+        require_welcome_or_trusted_local_workspace(&state)?;
+    }
+    let store = crate::git_hosting::vcs_secret_store();
     tokio::task::spawn_blocking(move || {
         let target = require_authorized_clone_destination(&options.destination)?;
+        let auth = if let Some(account_id) = options
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(dc_git::resolve_clone_credentials_for_account(
+                &trust_store_dir(),
+                store.as_ref(),
+                &dc_git::SystemCliRunner,
+                account_id,
+            )?)
+        } else {
+            None
+        };
         let registration = CLONE_REGISTRY.register(&clone_id)?;
         let options = CloneOptions {
             destination: target.destination.to_string_lossy().into_owned(),
             ..options
         };
-        let repo = GitRepo::clone_with_options(&options, registration.flag(), |event| {
-            let _ = on_progress.send(event);
-        })?;
+        let repo = GitRepo::clone_with_auth_options(
+            &options,
+            auth.as_ref(),
+            registration.flag(),
+            |event| {
+                let _ = on_progress.send(event);
+            },
+        )?;
         if let Ok(info) = dc_git::validate_clone_url(&options.url) {
             let _ = dc_git::record_clone_url(&trust_store_dir(), &info.display_url);
         }
@@ -262,14 +292,18 @@ mod tests {
         let _guard = TestTrustDirGuard::new(cfg.path());
         let base = TempDir::new().expect("base");
         let dest = base.path().join("repo");
+        let app = tauri::test::mock_app();
+        app.manage(StandaloneBridgeState::default());
         let err = git_clone_start(
             CloneOptions {
                 url: "/does/not/matter.git".to_string(),
                 destination: dest.to_string_lossy().into_owned(),
                 depth: None,
+                account_id: None,
             },
             "bridge-1".to_string(),
             Channel::new(|_| Ok(())),
+            app.state::<StandaloneBridgeState>(),
         )
         .await
         .expect_err("not released");

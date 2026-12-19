@@ -15,10 +15,12 @@ pub const MAX_SERVER_URL_LEN: usize = 512;
 
 /// Supported Git hosting providers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
-#[serde(rename_all = "camelCase")]
 pub enum VcsHostingProvider {
+    #[serde(rename = "github")]
     GitHub,
+    #[serde(rename = "githubEnterprise")]
     GitHubEnterprise,
+    #[serde(rename = "gitlab")]
     GitLab,
 }
 

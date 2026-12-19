@@ -33,6 +33,9 @@ mod git_clone_commands;
 #[cfg(test)]
 mod git_clone_trust_tests;
 mod git_commands;
+mod git_hosting_commands;
+#[cfg(test)]
+mod git_hosting_trust_tests;
 #[cfg(test)]
 mod git_revision_trust_tests;
 mod git_sync_commands;
@@ -485,6 +488,13 @@ pub fn run() {
             git_clone_commands::git_clone_revoke_parent,
             git_clone_commands::git_clone_url_history,
             git_clone_commands::git_clone_clear_url_history,
+            git_hosting_commands::git_hosting_list_accounts,
+            git_hosting_commands::git_hosting_discover_cli_accounts,
+            git_hosting_commands::git_hosting_add_token_account,
+            git_hosting_commands::git_hosting_add_cli_account,
+            git_hosting_commands::git_hosting_remove_account,
+            git_hosting_commands::git_hosting_revalidate_account,
+            git_hosting_commands::git_hosting_list_repositories,
             git_commands::git_reset,
             git_commands::git_rebase,
             git_commands::git_cherry_pick,
