@@ -26,15 +26,22 @@ interface ActiveCompareTarget {
 }
 
 function parseReadOnlyReason(value: string | null): CompareClipboardReadOnlyReason | null {
-  if (
-    value === 'manualToggle' ||
-    value === 'osPermission' ||
-    value === 'libraryPath' ||
-    value === 'binaryAsset'
-  ) {
-    return value;
+  switch (value) {
+    case 'manualToggle':
+    case 'manual toggle':
+      return 'manualToggle';
+    case 'osPermission':
+    case 'OS read-only file':
+      return 'osPermission';
+    case 'libraryPath':
+    case 'library/vendor path':
+      return 'libraryPath';
+    case 'binaryAsset':
+    case 'binary image asset':
+      return 'binaryAsset';
+    default:
+      return null;
   }
-  return null;
 }
 
 function normalizeTextToCompareEol(text: string, eol: CompareClipboardEol): string {
@@ -264,7 +271,11 @@ export class WorkbenchClipboardCompareService {
         case 'documentChanged':
           return { kind: 'conflict' };
         case 'readOnly':
-          return { kind: 'readOnly', readOnlyReason: parseReadOnlyReason(parsed.reason) };
+          return {
+            kind: 'readOnly',
+            readOnlyReason:
+              parseReadOnlyReason(parsed.reasonCode ?? null) ?? parseReadOnlyReason(parsed.reason),
+          };
         case 'notFound':
           return { kind: 'closed' };
         case 'noPermission':
@@ -294,6 +305,24 @@ export class WorkbenchClipboardCompareService {
       end: fresh.end,
       revision: fresh.revision,
     };
+    if (
+      editor.splitEnabled() &&
+      (editor.secondaryBufferId() === target.bufferId ||
+        (editor.secondaryBufferId() === null && editor.activeBufferId() === target.bufferId))
+    ) {
+      await editor.viewportSyncSvc.refreshSecondaryFrame();
+      const secFrame = editor.secondaryFrame();
+      if (secFrame) {
+        editor.viewportSyncSvc.syncBufferSummaryFromFrame(target.bufferId, secFrame);
+      }
+    }
+    if (editor.activeBufferId() === target.bufferId) {
+      await editor.buffersSvc.refreshPrimaryFrame();
+      const priFrame = editor.primaryFrame();
+      if (priFrame) {
+        editor.viewportSyncSvc.syncBufferSummaryFromFrame(target.bufferId, priFrame);
+      }
+    }
     return {
       ...req,
       selection: !fresh.wholeDocument,
@@ -325,10 +354,10 @@ export class WorkbenchClipboardCompareService {
     this.request.set(null);
     this.activeTarget = null;
     if (editor && target) {
-      const jumped = await editor.jumpToCompareSource(target.bufferId, evt.line, target.viewId);
-      if (jumped && evt.stale) {
+      const jumpedLine = await editor.jumpToCompareSource(target.bufferId, evt.line, target.viewId);
+      if (jumpedLine !== null && evt.stale) {
         this.wb.toastService.show(
-          this.wb.i18n.t('compareClipboard.stale.jumpNote', { line: evt.line }),
+          this.wb.i18n.t('compareClipboard.stale.jumpNote', { line: jumpedLine }),
           { severity: 'info', durationMs: 4000 },
         );
       }

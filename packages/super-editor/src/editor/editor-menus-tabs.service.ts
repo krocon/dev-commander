@@ -353,35 +353,63 @@ export class EditorMenusTabsService {
   /**
    * Prompt 037: jumps to 1-based document `line` in `bufferId`, activating the tab or split
    * pane as needed, clamping past EOF safely, scrolling into view, and focusing the editor.
+   * Returns the clamped 1-based target line number, or `null` when the buffer is no longer open.
    */
   async jumpToCompareSource(
     bufferId: string,
     line: number,
     viewId: EditorViewId = 'primary',
-  ): Promise<boolean> {
+  ): Promise<number | null> {
     const buf = this.se.buffers().find((b) => b.id === bufferId);
     if (!buf) {
-      return false;
+      return null;
     }
-    const clampedLine = Math.max(1, Math.min(Math.max(1, buf.lineCount), Math.trunc(line)));
-    if (
+    const useSecondary =
       viewId === 'secondary' &&
       this.se.splitEnabled() &&
-      this.se.pointerSvc.bufferIdForPane('secondary') === bufferId
-    ) {
+      this.se.pointerSvc.bufferIdForPane('secondary') === bufferId;
+    const currentFrame = useSecondary
+      ? this.se.secondaryFrame()
+      : this.se.activeBufferId() === bufferId
+        ? this.se.primaryFrame()
+        : null;
+    const knownLineCount = Math.max(1, currentFrame?.totalLines ?? buf.lineCount);
+    const clampedLine = Math.max(1, Math.min(knownLineCount, Math.trunc(line)));
+    if (useSecondary) {
       const visible = this.se.render.effectiveVisibleRows();
       const firstLine = Math.max(1, clampedLine - Math.floor(visible / 3));
       this.se.secondaryFirstLine.set(firstLine);
       await this.se.backend.setCaret(bufferId, { line: clampedLine, column: 1 }, 'secondary');
       await this.se.viewportSyncSvc.refreshSecondaryFrame();
+      const frame = this.se.secondaryFrame();
+      if (frame) {
+        this.se.viewportSyncSvc.syncBufferSummaryFromFrame(bufferId, frame);
+      }
+      const actualLine = frame
+        ? Math.max(1, Math.min(Math.max(1, frame.totalLines), frame.caret.line))
+        : clampedLine;
+      if (actualLine !== clampedLine) {
+        this.se.secondaryFirstLine.set(Math.max(1, actualLine - Math.floor(visible / 3)));
+        await this.se.viewportSyncSvc.refreshSecondaryFrame();
+      }
       queueMicrotask(() => this.se.pointerSvc.focusImeInput('secondary'));
-      return true;
+      return actualLine;
     }
     if (this.se.activeBufferId() !== bufferId) {
       await this.se.buffersSvc.selectBuffer(bufferId);
     }
     await this.se.buffersSvc.goToPosition(clampedLine, 1);
-    return true;
+    const frame = this.se.primaryFrame();
+    if (frame) {
+      this.se.viewportSyncSvc.syncBufferSummaryFromFrame(bufferId, frame);
+    }
+    const actualLine = frame
+      ? Math.max(1, Math.min(Math.max(1, frame.totalLines), frame.caret.line))
+      : clampedLine;
+    if (actualLine !== clampedLine) {
+      await this.se.buffersSvc.goToPosition(actualLine, 1);
+    }
+    return actualLine;
   }
 
   async syncFromBackendState(): Promise<void> {

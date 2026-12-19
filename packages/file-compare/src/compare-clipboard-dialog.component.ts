@@ -444,7 +444,11 @@ export class CompareClipboardDialogComponent {
           });
           fc.resetWorkingCopy(res.text);
           this.conflictStale.set(false);
-          this.appliedAnnouncement.set(this.i18n.t('compareClipboard.applied'));
+          this.appliedAnnouncement.set(
+            this.i18n.t(
+              res.changed ? 'compareClipboard.applied' : 'compareClipboard.noChangesApplied',
+            ),
+          );
           return;
         }
         case 'conflict':

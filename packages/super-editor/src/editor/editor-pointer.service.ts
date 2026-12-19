@@ -159,6 +159,7 @@ export class EditorPointerService {
   }
 
   onImeBlur(pane: EditorViewId = 'primary'): void {
+    this.focusedByPointerDown = false;
     if (pane === 'secondary') {
       this.se.secondaryFocused.set(false);
     } else {
@@ -643,7 +644,7 @@ export class EditorPointerService {
       }
     }
 
-    if (prevMode === 'moveText' && prevAnchor) {
+    if (event.type !== 'pointercancel' && prevMode === 'moveText' && prevAnchor) {
       const id = this.bufferIdForPane(activeDragPane);
       const target = this.hitTestViewport(event, activeDragPane);
       if (id && target) {

@@ -439,13 +439,17 @@ describe('Compare with Clipboard (Prompt 036)', () => {
       await backend.undo(buf.id);
       expect(await backend.getBufferText(buf.id)).toBe('one\ntwo\nthree\nfour\n');
 
-      // Read-only buffer rejects apply without modifying text.
+      // Read-only buffer rejects apply without modifying text and includes canonical reasonCode (W2).
       const currentRev = (await backend.getCompareSource(buf.id)).revision;
       await backend.setReadOnly(buf.id, true);
       const roErr = await backend
         .applyCompareResult(buf.id, src.start, src.end, 'blocked\n', currentRev)
         .catch((e: unknown) => e);
-      expect(parseCompareApplyError(roErr)).toMatchObject({ kind: 'readOnly' });
+      expect(parseCompareApplyError(roErr)).toMatchObject({
+        kind: 'readOnly',
+        reason: 'manualToggle',
+        reasonCode: 'manualToggle',
+      });
       expect(await backend.getBufferText(buf.id)).toBe('one\ntwo\nthree\nfour\n');
 
       // Reload bumps revision monotonically so open comparisons detect staleness.
@@ -677,6 +681,43 @@ describe('Compare with Clipboard (Prompt 036)', () => {
       );
 
       // Collapsed selection at the end of the mirror also applies immediately.
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      textarea.dispatchEvent(new Event('select'));
+      await vi.waitFor(() => expect(setCaret).toHaveBeenCalledTimes(2));
+    });
+
+    it('resets focusedByPointerDown on blur and pointercancel so aborted pointerdown never leaves focus echo stuck (G4)', async () => {
+      const { fixture, backend, textarea } = await focusedTextareaWithSelection();
+      const viewport = (fixture.nativeElement as HTMLElement).querySelector(
+        '.se-viewport',
+      ) as HTMLElement;
+
+      // 1. Blur textarea, then trigger pointerdown without pointerup/click (aborted gesture) -> blur resets flag.
+      textarea.blur();
+      textarea.dispatchEvent(new FocusEvent('blur'));
+      viewport.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+      textarea.blur();
+      textarea.dispatchEvent(new FocusEvent('blur'));
+
+      // Refocus textarea, then mousedown inside the already-focused editor must clear focus echo.
+      textarea.focus();
+      textarea.dispatchEvent(new FocusEvent('focus'));
+      viewport.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+
+      const setCaret = vi.spyOn(backend, 'setCaret');
+      textarea.setSelectionRange(0, 0);
+      textarea.dispatchEvent(new Event('select'));
+      await vi.waitFor(() => expect(setCaret).toHaveBeenCalledTimes(1));
+
+      // 2. Also verify pointercancel clears focusedByPointerDown without leaving it stuck.
+      textarea.blur();
+      textarea.dispatchEvent(new FocusEvent('blur'));
+      viewport.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+      viewport.dispatchEvent(new MouseEvent('pointercancel', { bubbles: true, button: 0 }));
+      textarea.focus();
+      textarea.dispatchEvent(new FocusEvent('focus'));
+      viewport.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+
       textarea.setSelectionRange(textarea.value.length, textarea.value.length);
       textarea.dispatchEvent(new Event('select'));
       await vi.waitFor(() => expect(setCaret).toHaveBeenCalledTimes(2));

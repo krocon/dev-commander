@@ -48,6 +48,17 @@ pub enum ReadOnlyReason {
 }
 
 impl ReadOnlyReason {
+    /// Returns the canonical camelCase code matching the serde/TypeScript representation.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ManualToggle => "manualToggle",
+            Self::OsPermission => "osPermission",
+            Self::LibraryPath => "libraryPath",
+            Self::BinaryAsset => "binaryAsset",
+        }
+    }
+
     /// Returns a human-readable ASCII label suitable for status bars and errors.
     #[must_use]
     pub const fn label(self) -> &'static str {

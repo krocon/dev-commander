@@ -154,7 +154,7 @@ describe('CompareClipboardDialogComponent (Prompt 037)', () => {
       value: { writeText: clipWrite, readText: vi.fn() },
     });
 
-    const { fixture, root, appliedTexts } = await openDialog();
+    const { fixture, root, appliedTexts, closedCount } = await openDialog();
     const applyBtn = () => root.querySelector<HTMLButtonElement>('[data-testid="ccd-apply-btn"]')!;
 
     // Initially clean: Apply to Editor is disabled, no Modified badge, left side strictly read-only.
@@ -203,7 +203,7 @@ describe('CompareClipboardDialogComponent (Prompt 037)', () => {
     await settle(fixture);
     expect(applyBtn().disabled).toBe(false);
 
-    // Inline edit on right side + Escape cancels only the inline input (dialog stays open).
+    // Inline edit on right side + Escape cancels only the inline input (dialog stays open, W3: preventDefault).
     const editLineBtn = root.querySelector<HTMLButtonElement>(
       'button[aria-label="Edit right line 3"]',
     )!;
@@ -213,12 +213,17 @@ describe('CompareClipboardDialogComponent (Prompt 037)', () => {
     expect(input).not.toBeNull();
     input.value = '    <dd>Svelte</dd>';
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
-    );
+    const escEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(escEvent);
     await settle(fixture);
+    expect(escEvent.defaultPrevented).toBe(true);
     expect(root.querySelector('input.dc-fc-inline-input')).toBeNull();
     expect(root.querySelector('[data-testid="compare-clipboard-dialog"]')).not.toBeNull();
+    expect(closedCount()).toBe(0);
 
     // Commit inline edit with Enter.
     root.querySelector<HTMLButtonElement>('button[aria-label="Edit right line 3"]')!.click();
@@ -585,5 +590,110 @@ describe('CompareClipboardDialogComponent (Prompt 037)', () => {
     await settle(fixture, 2);
     expect(leftPane.scrollTop).toBe(rightPane.scrollTop);
     expect(leftPane.scrollTop).toBeGreaterThan(0);
+  });
+
+  it('K1: left and right diff panes virtualize independently when syncScrolling is false on >100 lines', async () => {
+    TestBed.configureTestingModule({
+      imports: [FileCompareComponent],
+      providers: [{ provide: DIFF_BACKEND_API, useValue: new InMemoryDiffBackend() }],
+    });
+    const fixture = TestBed.createComponent(FileCompareComponent);
+    const leftLines = Array.from({ length: 160 }, (_, i) => `left-row-${i + 1}`);
+    const rightLines = Array.from({ length: 160 }, (_, i) => `right-row-${i + 1}`);
+    fixture.componentRef.setInput('leftContent', leftLines.join('\n') + '\n');
+    fixture.componentRef.setInput('rightContent', rightLines.join('\n') + '\n');
+    await settle(fixture);
+
+    const root = fixture.nativeElement as HTMLElement;
+    const syncBtn = root.querySelector<HTMLButtonElement>('[data-testid="fc-sync-scroll-btn"]')!;
+    syncBtn.click();
+    await settle(fixture, 2);
+    expect(syncBtn.getAttribute('aria-pressed')).toBe('false');
+
+    const panes = root.querySelectorAll<HTMLDivElement>('.dc-fc-sbs-body .dc-fc-pane');
+    const leftPane = panes[0];
+    const rightPane = panes[1];
+    const leftSlice = () => leftPane.querySelector<HTMLDivElement>('.dc-fc-vslice')!;
+    const rightSlice = () => rightPane.querySelector<HTMLDivElement>('.dc-fc-vslice')!;
+    const paneNums = (pane: HTMLElement) =>
+      Array.from(pane.querySelectorAll('.dc-fc-row .dc-fc-lnum')).map((el) =>
+        (el.textContent ?? '').trim(),
+      );
+
+    // 1. Scroll left pane down -> left transform & rendered rows advance, right pane stays at top.
+    leftPane.scrollTop = 2200;
+    leftPane.dispatchEvent(new Event('scroll'));
+    await settle(fixture, 2);
+    expect(leftSlice().style.transform).not.toBe('translateY(0px)');
+    expect(paneNums(leftPane)).toContain('100');
+    expect(paneNums(leftPane)).not.toContain('1');
+    expect(rightSlice().style.transform).toBe('translateY(0px)');
+    expect(paneNums(rightPane)).toContain('1');
+
+    // 2. Scroll left back to top and scroll right pane down -> right advances, left stays at top with rows intact.
+    leftPane.scrollTop = 0;
+    leftPane.dispatchEvent(new Event('scroll'));
+    rightPane.scrollTop = 2200;
+    rightPane.dispatchEvent(new Event('scroll'));
+    await settle(fixture, 2);
+    expect(rightSlice().style.transform).not.toBe('translateY(0px)');
+    expect(paneNums(rightPane)).toContain('100');
+    expect(leftSlice().style.transform).toBe('translateY(0px)');
+    expect(paneNums(leftPane)).toContain('1');
+    expect(paneNums(leftPane).length).toBeGreaterThan(0);
+
+    // W3: left inline-edit Escape also calls preventDefault() so a hosting <dialog> does not cancel.
+    const leftEditBtn = leftPane.querySelector<HTMLButtonElement>(
+      'button[aria-label="Edit left line 1"]',
+    )!;
+    leftEditBtn.click();
+    await settle(fixture, 2);
+    const leftInput = leftPane.querySelector<HTMLInputElement>('input.dc-fc-inline-input')!;
+    expect(leftInput).not.toBeNull();
+    const leftEsc = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    leftInput.dispatchEvent(leftEsc);
+    await settle(fixture, 2);
+    expect(leftEsc.defaultPrevented).toBe(true);
+    expect(leftPane.querySelector('input.dc-fc-inline-input')).toBeNull();
+  });
+
+  it('G5: announces no-op status and clears dirty state when Apply returns changed: false (EN & DE)', async () => {
+    for (const [locale, expectedStatus, forbiddenStatus] of [
+      ['en', 'No changes applied', 'Changes applied to editor'],
+      ['de', 'Keine Änderungen übernommen', 'Änderungen in den Editor übernommen'],
+    ] as const) {
+      TestBed.resetTestingModule();
+      const { fixture, root, text } = await openDialog({
+        locale,
+        applyHandler: async () => ({
+          kind: 'applied',
+          changed: false,
+          text: EDITOR_TEXT,
+          revision: 3,
+          end: { line: 565, column: 9 },
+          lineCount: 6,
+          byteLen: EDITOR_TEXT.length,
+          eol: 'lf',
+        }),
+      });
+
+      root.querySelector<HTMLButtonElement>('[data-testid="fc-apply-hunk-right"]')!.click();
+      await settle(fixture);
+      expect(root.querySelector('[data-testid="fc-right-modified"]')).not.toBeNull();
+
+      root.querySelector<HTMLButtonElement>('[data-testid="ccd-apply-btn"]')!.click();
+      await settle(fixture);
+
+      expect(root.querySelector('[data-testid="fc-right-modified"]')).toBeNull();
+      expect(root.querySelector<HTMLButtonElement>('[data-testid="ccd-apply-btn"]')!.disabled).toBe(
+        true,
+      );
+      expect(text('[data-testid="ccd-status"]')).toContain(expectedStatus);
+      expect(text('[data-testid="ccd-status"]')).not.toContain(forbiddenStatus);
+    }
   });
 });

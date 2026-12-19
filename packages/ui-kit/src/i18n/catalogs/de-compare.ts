@@ -59,6 +59,7 @@ export const DE_COMPARE_CATALOG: I18nCatalog = {
   'compareClipboard.applyToEditor': 'In den Editor übernehmen',
   'compareClipboard.applying': 'Wird übernommen …',
   'compareClipboard.applied': 'Änderungen in den Editor übernommen',
+  'compareClipboard.noChangesApplied': 'Keine Änderungen übernommen',
   'compareClipboard.modified': 'Geändert',
   'compareClipboard.applyHunkToRight':
     'Block {index} aus der Zwischenablage in den Editor übernehmen',

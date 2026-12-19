@@ -32,6 +32,17 @@ async function runFromPalette(page: Page, paletteButton: string, query: string):
   await expect(page.locator('[data-testid="ccd-status"]')).not.toHaveText(/Computing|berechnet/);
 }
 
+async function expectNoSevereAxeViolations(page: Page, selector: string): Promise<void> {
+  const results = await new AxeBuilder({ page })
+    .include(selector)
+    .withTags(['wcag2a', 'wcag2aa'])
+    .analyze();
+  const severe = results.violations.filter(
+    (v) => v.impact === 'critical' || v.impact === 'serious',
+  );
+  expect(severe, JSON.stringify(severe, null, 2)).toEqual([]);
+}
+
 for (const themeId of ['islands-light', 'islands-dark']) {
   test(`Compare with Clipboard dialog has no serious axe violations (${themeId})`, async ({
     page,
@@ -57,14 +68,7 @@ for (const themeId of ['islands-light', 'islands-dark']) {
     await expect(page.locator('[data-testid="ccd-apply-btn"]')).toBeDisabled();
 
     const modalRoot = 'dialog:has([data-testid="compare-clipboard-dialog"])';
-    const results = await new AxeBuilder({ page })
-      .include(modalRoot)
-      .withTags(['wcag2a', 'wcag2aa'])
-      .analyze();
-    const severe = results.violations.filter(
-      (v) => v.impact === 'critical' || v.impact === 'serious',
-    );
-    expect(severe, JSON.stringify(severe, null, 2)).toEqual([]);
+    await expectNoSevereAxeViolations(page, modalRoot);
 
     // Prompt 037: apply hunk >> -> Close triggers discard confirmation modal (axe + focus on Cancel).
     await page.locator('[data-testid="fc-apply-hunk-right"]').first().click();
@@ -73,33 +77,113 @@ for (const themeId of ['islands-light', 'islands-dark']) {
     const discardModal = 'dialog:has([data-testid="ccd-discard-dialog"])';
     await expect(page.locator(discardModal)).toBeVisible();
     await expect(page.locator('[data-testid="ccd-discard-cancel"]')).toBeFocused();
-    const discardAxe = await new AxeBuilder({ page })
-      .include(discardModal)
-      .withTags(['wcag2a', 'wcag2aa'])
-      .analyze();
-    const discardSevere = discardAxe.violations.filter(
-      (v) => v.impact === 'critical' || v.impact === 'serious',
+    await expectNoSevereAxeViolations(page, discardModal);
+    await page.locator('[data-testid="ccd-discard-confirm"]').click();
+    await expect(page.locator(DIALOG)).toHaveCount(0);
+
+    // Prompt 037 (G3): stale banner with role="status" and Refresh button (whole-document reload).
+    await runFromPalette(
+      page,
+      'Open Search Everywhere / Command Palette',
+      'Compare with Clipboard',
     );
-    expect(discardSevere, JSON.stringify(discardSevere, null, 2)).toEqual([]);
+    await page.evaluate(async () => {
+      const ng = (window as unknown as { ng?: { getComponent(el: Element): unknown } }).ng;
+      const editorEl = document.querySelector('dc-super-editor');
+      if (!ng || !editorEl) {
+        throw new Error('Angular dev helper or dc-super-editor not available');
+      }
+      const editor = ng.getComponent(editorEl) as {
+        activeBufferId(): string | null;
+        backend: { reloadBuffer(id: string, text: string): Promise<unknown> };
+        buffersSvc: { refreshPrimaryFrame(): Promise<void> };
+      };
+      const id = editor.activeBufferId();
+      if (!id) throw new Error('No active buffer');
+      await editor.backend.reloadBuffer(id, '// reloaded on disk\nexport const v = 2;\n');
+      await editor.buffersSvc.refreshPrimaryFrame();
+    });
+    const staleBanner = page.locator('[data-testid="ccd-stale-banner"]');
+    await expect(staleBanner).toBeVisible();
+    await expect(staleBanner).toHaveAttribute('role', 'status');
+    await expect(page.locator('[data-testid="ccd-refresh-btn"]')).toBeVisible();
+    await expect(page.locator('[data-testid="ccd-apply-btn"]')).toBeDisabled();
+    await expectNoSevereAxeViolations(page, modalRoot);
+    await page.locator('[data-testid="ccd-refresh-btn"]').click();
+    await expect(staleBanner).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(page.locator(DIALOG)).toHaveCount(0);
+
+    // Prompt 037 (G3): stale banner with role="alert" and Close button (selection conflict on Apply).
+    await page.evaluate(async () => {
+      const ng = (window as unknown as { ng?: { getComponent(el: Element): unknown } }).ng;
+      const editorEl = document.querySelector('dc-super-editor');
+      if (!ng || !editorEl) {
+        throw new Error('Angular dev helper or dc-super-editor not available');
+      }
+      const editor = ng.getComponent(editorEl) as {
+        activeBufferId(): string | null;
+        backend: {
+          setSelection(
+            id: string,
+            anchor: { line: number; column: number },
+            head: { line: number; column: number },
+          ): Promise<unknown>;
+        };
+        buffersSvc: { refreshPrimaryFrame(): Promise<void> };
+      };
+      const id = editor.activeBufferId();
+      if (!id) throw new Error('No active buffer');
+      await editor.backend.setSelection(id, { line: 1, column: 1 }, { line: 2, column: 1 });
+      await editor.buffersSvc.refreshPrimaryFrame();
+    });
+    await runFromPalette(
+      page,
+      'Open Search Everywhere / Command Palette',
+      'Compare with Clipboard',
+    );
+    await page.locator('[data-testid="fc-apply-hunk-right"]').first().click();
+    await expect(page.locator('[data-testid="ccd-apply-btn"]')).toBeEnabled();
+    await page.evaluate(async () => {
+      const ng = (window as unknown as { ng?: { getComponent(el: Element): unknown } }).ng;
+      const editorEl = document.querySelector('dc-super-editor');
+      if (!ng || !editorEl) {
+        throw new Error('Angular dev helper or dc-super-editor not available');
+      }
+      const editor = ng.getComponent(editorEl) as {
+        activeBufferId(): string | null;
+        backend: { reloadBuffer(id: string, text: string): Promise<unknown> };
+      };
+      const id = editor.activeBufferId();
+      if (!id) throw new Error('No active buffer');
+      await editor.backend.reloadBuffer(id, '// concurrent backend edit\nexport const v = 3;\n');
+    });
+    await page.locator('[data-testid="ccd-apply-btn"]').click();
+    await expect(staleBanner).toBeVisible();
+    await expect(staleBanner).toHaveAttribute('role', 'alert');
+    await expect(page.locator('[data-testid="ccd-stale-close-btn"]')).toBeVisible();
+    await expect(page.locator('[data-testid="ccd-refresh-btn"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="ccd-apply-btn"]')).toBeDisabled();
+    await expectNoSevereAxeViolations(page, modalRoot);
+    await page.locator('[data-testid="ccd-stale-close-btn"]').click();
+    await expect(page.locator(discardModal)).toBeVisible();
     await page.locator('[data-testid="ccd-discard-confirm"]').click();
     await expect(page.locator(DIALOG)).toHaveCount(0);
 
     // Prompt 037: read-only lock banner has no axe violations in light/dark themes.
-    await page.locator('dc-super-editor button.se-lock-btn').first().click();
+    await page.locator('dc-super-editor .se-tab.active').first().click({ button: 'right' });
+    await page
+      .locator('[role="menuitem"], [role="menuitemcheckbox"]')
+      .filter({ hasText: 'Make File Read-Only' })
+      .first()
+      .click();
     await runFromPalette(
       page,
       'Open Search Everywhere / Command Palette',
       'Compare with Clipboard',
     );
     await expect(page.locator('[data-testid="ccd-lock-banner"]')).toBeVisible();
-    const lockAxe = await new AxeBuilder({ page })
-      .include(modalRoot)
-      .withTags(['wcag2a', 'wcag2aa'])
-      .analyze();
-    const lockSevere = lockAxe.violations.filter(
-      (v) => v.impact === 'critical' || v.impact === 'serious',
-    );
-    expect(lockSevere, JSON.stringify(lockSevere, null, 2)).toEqual([]);
+    await expectNoSevereAxeViolations(page, modalRoot);
 
     // Escape closes the clean dialog and gives the focus back to the editor.
     await page.keyboard.press('Escape');

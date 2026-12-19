@@ -56,6 +56,7 @@ export const EN_COMPARE_CATALOG: I18nCatalog = {
   'compareClipboard.applyToEditor': 'Apply to Editor',
   'compareClipboard.applying': 'Applying...',
   'compareClipboard.applied': 'Changes applied to editor',
+  'compareClipboard.noChangesApplied': 'No changes applied',
   'compareClipboard.modified': 'Modified',
   'compareClipboard.applyHunkToRight': 'Apply block {index} from clipboard to editor',
   'compareClipboard.jumpToSource': 'Jump to Source (F4)',

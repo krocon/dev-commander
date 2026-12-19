@@ -39,6 +39,7 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
           (pointerdown)="se.onViewportPointerDown($event, 'primary')"
           (pointermove)="se.onViewportPointerMove($event, 'primary')"
           (pointerup)="se.onViewportPointerUp($event, 'primary')"
+          (pointercancel)="se.onViewportPointerUp($event, 'primary')"
           (pointerleave)="se.onViewportPointerLeave()"
           (contextmenu)="se.onEditorContextMenu($event)"
         >

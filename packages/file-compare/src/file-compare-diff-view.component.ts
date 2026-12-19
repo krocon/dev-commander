@@ -199,9 +199,9 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
             >
               <div
                 class="dc-fc-vslice"
-                [style.transform]="'translateY(' + fc.rightVirtualOffsetTopPx() + 'px)'"
+                [style.transform]="'translateY(' + fc.virtualOffsetTopPx() + 'px)'"
               >
-                @for (item of fc.visibleRightSideBySideRows(); track item.index) {
+                @for (item of fc.visibleSideBySideRows(); track item.index) {
                   @if (item.skipCount !== null) {
                     <div class="dc-fc-row dc-fc-skip-row" [style.height.px]="fc.rowHeightPx">
                       <span class="dc-fc-lnum">...</span>
@@ -234,7 +234,11 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
                               [value]="fc.editingCell()?.draft ?? ''"
                               (input)="fc.updateInlineDraft($event)"
                               (keydown.enter)="fc.commitInlineEdit()"
-                              (keydown.escape)="$event.stopPropagation(); fc.cancelInlineEdit()"
+                              (keydown.escape)="
+                                $event.preventDefault();
+                                $event.stopPropagation();
+                                fc.cancelInlineEdit()
+                              "
                               (blur)="fc.commitInlineEdit()"
                             />
                           } @else if (fc.leftReadOnly()) {
@@ -440,7 +444,11 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
                               [value]="fc.editingCell()?.draft ?? ''"
                               (input)="fc.updateInlineDraft($event)"
                               (keydown.enter)="fc.commitInlineEdit()"
-                              (keydown.escape)="$event.stopPropagation(); fc.cancelInlineEdit()"
+                              (keydown.escape)="
+                                $event.preventDefault();
+                                $event.stopPropagation();
+                                fc.cancelInlineEdit()
+                              "
                               (blur)="fc.commitInlineEdit()"
                             />
                           } @else if (fc.rightReadOnly()) {

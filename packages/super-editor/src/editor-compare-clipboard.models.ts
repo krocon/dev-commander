@@ -56,7 +56,11 @@ export interface EditorCompareApplyResult {
 /** Structured classification of errors from `editor_apply_compare_result`. */
 export type CompareApplyErrorKind =
   | { readonly kind: 'documentChanged'; readonly expected?: number; readonly actual?: number }
-  | { readonly kind: 'readOnly'; readonly reason: string | null }
+  | {
+      readonly kind: 'readOnly';
+      readonly reason: string | null;
+      readonly reasonCode?: string | null;
+    }
   | { readonly kind: 'notFound' }
   | { readonly kind: 'noPermission'; readonly message: string }
   | { readonly kind: 'failed'; readonly message: string };
@@ -296,8 +300,9 @@ export function parseCompareApplyError(err: unknown): CompareApplyErrorKind {
       };
     }
     if (key === 'errors.compare.readOnly') {
+      const reasonCode = typeof params['reasonCode'] === 'string' ? params['reasonCode'] : null;
       const reason = typeof params['reason'] === 'string' ? params['reason'] : null;
-      return { kind: 'readOnly', reason };
+      return { kind: 'readOnly', reason: reasonCode ?? reason, reasonCode };
     }
     if (rec.code === 'notFound') {
       return { kind: 'notFound' };

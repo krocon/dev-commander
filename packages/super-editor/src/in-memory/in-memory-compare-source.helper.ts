@@ -163,7 +163,7 @@ export async function applyCompareResultInMemory(
       throw new CompareApplyError(
         'permissionDenied',
         'errors.compare.readOnly',
-        { reason: 'manual toggle' },
+        { reason: 'manual toggle', reasonCode: 'manualToggle' },
         'Cannot apply changes to a read-only buffer (manual toggle).',
       );
     }

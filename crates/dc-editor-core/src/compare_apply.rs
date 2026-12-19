@@ -199,6 +199,9 @@ fn read_only_compare_error(reason: Option<ReadOnlyReason>) -> DcError {
     let mut params = BTreeMap::new();
     let label = reason.map(ReadOnlyReason::label).unwrap_or("read-only");
     params.insert("reason".to_string(), label.to_string());
+    if let Some(r) = reason {
+        params.insert("reasonCode".to_string(), r.code().to_string());
+    }
     DcError::localized(
         DcErrorCode::PermissionDenied,
         "errors.compare.readOnly",
@@ -521,6 +524,10 @@ mod tests {
             assert_eq!(
                 err.params.get("reason").map(String::as_str),
                 Some(reason.label())
+            );
+            assert_eq!(
+                err.params.get("reasonCode").map(String::as_str),
+                Some(reason.code())
             );
             assert_eq!(s.text(), "keep me\n");
             assert_eq!(s.document().revision(), snap.revision);

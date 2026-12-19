@@ -4,6 +4,7 @@ import { CompareClipboardDialogComponent } from '@dev-commander/file-compare';
 import { GIT_BACKEND_API, GitBackendApi } from '@dev-commander/git-browser/backend';
 import { ProjectExplorerService } from '@dev-commander/ide-workbench';
 import {
+  CompareApplyError,
   CompareWithClipboardOutcome,
   EDITOR_BACKEND_API,
   EDITOR_SYSTEM_CLIPBOARD,
@@ -442,6 +443,171 @@ describe('Prompt 036 - Compare with Clipboard host', () => {
     await ide.settle();
     expect(dlgEl.querySelector('[data-testid="ccd-lock-banner"]')?.textContent).toContain(
       'closed in the editor',
+    );
+  });
+
+  it('W1: Refresh after backend revision conflict updates editor liveFrame so stale banner clears and Apply succeeds with N+1', async () => {
+    const ide = await bootIde();
+    const wb = ide.app.wb;
+    const editor = wb.editorRef()!;
+    await editor.openFileAt('/tmp/project/conflict-refresh.ts', 1, 1, 'alpha\nbeta\ngamma\n');
+    await ide.settle();
+    const id = editor.activeBufferId() as string;
+    const revN = editor.primaryFrame()?.documentRevision ?? 0;
+    clipboard = {
+      kind: 'text',
+      text: 'alpha\nCLIPBOARD_LINE\ngamma\n',
+      byteLen: 27,
+      lineCount: 3,
+      eol: 'lf',
+    };
+
+    await wb.actionCatalog.execute('editor.compareWithClipboard');
+    await vi.waitFor(() => expect(ide.dialog()).not.toBeNull());
+    await ide.settle();
+
+    // Mutate backend to revision N+1 WITHOUT updating editor.primaryFrame() (simulating race).
+    await ide.editorBackend.reloadBuffer(id, 'alpha\nexternal_v2\ngamma\n');
+    expect(editor.primaryFrame()?.documentRevision).toBe(revN);
+
+    const dlgEl = ide.dialog().nativeElement as HTMLElement;
+    dlgEl.querySelector<HTMLButtonElement>('[data-testid="fc-apply-hunk-right"]')!.click();
+    await ide.settle();
+
+    // Apply fails with conflict -> role="alert" stale banner appears while liveFrame is still at N.
+    dlgEl.querySelector<HTMLButtonElement>('[data-testid="ccd-apply-btn"]')!.click();
+    await ide.settle();
+    expect(dlgEl.querySelector('[data-testid="ccd-stale-banner"]')?.getAttribute('role')).toBe(
+      'alert',
+    );
+    expect(editor.primaryFrame()?.documentRevision).toBe(revN);
+
+    // Click Refresh (confirm discard) -> liveFrame refreshes to N+1 and stale banner clears!
+    dlgEl.querySelector<HTMLButtonElement>('[data-testid="ccd-refresh-btn"]')!.click();
+    await ide.settle();
+    dlgEl.querySelector<HTMLButtonElement>('[data-testid="ccd-discard-confirm"]')!.click();
+    await ide.settle();
+    expect(editor.primaryFrame()?.documentRevision).toBe(revN + 1);
+    expect(wb.clipboardCompare.liveRevision()).toBe(revN + 1);
+    expect(dlgEl.querySelector('[data-testid="ccd-stale-banner"]')).toBeNull();
+
+    // Subsequent Apply to Editor succeeds against revision N+1 and writes to the editor.
+    dlgEl.querySelector<HTMLButtonElement>('[data-testid="fc-apply-hunk-right"]')!.click();
+    await ide.settle();
+    const applyBtn = dlgEl.querySelector<HTMLButtonElement>('[data-testid="ccd-apply-btn"]')!;
+    expect(applyBtn.disabled).toBe(false);
+    applyBtn.click();
+    await ide.settle();
+    expect(await ide.editorBackend.getBufferText(id)).toBe('alpha\nCLIPBOARD_LINE\ngamma\n');
+    expect(editor.primaryFrame()?.documentRevision).toBe(revN + 2);
+    expect(dlgEl.querySelector('[data-testid="ccd-stale-banner"]')).toBeNull();
+  });
+
+  it('W2: preserves specific readOnlyReason from errors.compare.readOnly on apply error', async () => {
+    const cases: readonly {
+      readonly params: Readonly<Record<string, string>>;
+      readonly expectedBanner: string;
+    }[] = [
+      {
+        params: { reason: 'OS read-only file', reasonCode: 'osPermission' },
+        expectedBanner: 'the file is read-only on disk',
+      },
+      {
+        params: { reason: 'library/vendor path', reasonCode: 'libraryPath' },
+        expectedBanner: 'library files are read-only',
+      },
+      {
+        params: { reason: 'binary image asset', reasonCode: 'binaryAsset' },
+        expectedBanner: 'binary assets are read-only',
+      },
+      {
+        params: { reason: 'manual toggle', reasonCode: 'manualToggle' },
+        expectedBanner: 'the buffer is locked as read-only',
+      },
+      {
+        // Label-only payload without reasonCode still resolves to the exact specific reason.
+        params: { reason: 'OS read-only file' },
+        expectedBanner: 'the file is read-only on disk',
+      },
+    ];
+
+    for (const item of cases) {
+      TestBed.resetTestingModule();
+      const ide = await bootIde();
+      const wb = ide.app.wb;
+      const editor = wb.editorRef()!;
+      await editor.openFileAt('/tmp/project/ro-apply.ts', 1, 1, 'old\n');
+      await ide.settle();
+      clipboard = { kind: 'text', text: 'new\n', byteLen: 4, lineCount: 1, eol: 'lf' };
+
+      await wb.actionCatalog.execute('editor.compareWithClipboard');
+      await vi.waitFor(() => expect(ide.dialog()).not.toBeNull());
+      await ide.settle();
+
+      vi.spyOn(ide.editorBackend, 'applyCompareResult').mockRejectedValueOnce(
+        new CompareApplyError(
+          'permissionDenied',
+          'errors.compare.readOnly',
+          item.params,
+          `Cannot apply changes to a read-only buffer (${item.params['reason']}).`,
+        ),
+      );
+
+      const dlgEl = ide.dialog().nativeElement as HTMLElement;
+      dlgEl.querySelector<HTMLButtonElement>('[data-testid="fc-apply-hunk-right"]')!.click();
+      await ide.settle();
+      dlgEl.querySelector<HTMLButtonElement>('[data-testid="ccd-apply-btn"]')!.click();
+      await ide.settle();
+
+      const banner = dlgEl.querySelector('[data-testid="ccd-lock-banner"]');
+      expect(banner?.textContent).toContain(item.expectedBanner);
+    }
+  });
+
+  it('G1: stale Jump to Source reports the clamped target line when the file shrank externally', async () => {
+    const ide = await bootIde();
+    const wb = ide.app.wb;
+    const editor = wb.editorRef()!;
+    const twentyLines = Array.from({ length: 20 }, (_, i) => `line-${i + 1}`).join('\n');
+    const clipLines = Array.from({ length: 20 }, (_, i) =>
+      i === 17 ? 'LINE-18-CHANGED' : `line-${i + 1}`,
+    ).join('\n');
+    await editor.openFileAt('/tmp/project/shrank.ts', 1, 1, twentyLines);
+    await ide.settle();
+    const id = editor.activeBufferId() as string;
+    clipboard = {
+      kind: 'text',
+      text: clipLines,
+      byteLen: clipLines.length,
+      lineCount: 20,
+      eol: 'lf',
+    };
+
+    await wb.actionCatalog.execute('editor.compareWithClipboard');
+    await vi.waitFor(() => expect(ide.dialog()).not.toBeNull());
+    await ide.settle();
+
+    // File shrinks externally from 20 lines down to 3 lines while comparison dialog is open.
+    await ide.editorBackend.reloadBuffer(id, 'short-1\nshort-2\nshort-3');
+    await editor.buffersSvc.refreshPrimaryFrame();
+    await ide.settle();
+    ide.toasts.mockClear();
+
+    const dlgEl = ide.dialog().nativeElement as HTMLElement;
+    expect(dlgEl.querySelector('[data-testid="ccd-stale-banner"]')).not.toBeNull();
+
+    // Active hunk is on line 18, which is now past EOF (3) -> Jump to Source clamps to line 3.
+    const fcHost = dlgEl.querySelector('dc-file-compare') as HTMLElement;
+    fcHost.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'F4', bubbles: true, cancelable: true }),
+    );
+    await ide.settle();
+
+    expect(ide.dialog()).toBeNull();
+    expect(editor.primaryFrame()?.caret.line).toBe(3);
+    expect(ide.toasts).toHaveBeenCalledWith(
+      'The comparison was outdated; jumped to line 3.',
+      expect.objectContaining({ severity: 'info' }),
     );
   });
 });

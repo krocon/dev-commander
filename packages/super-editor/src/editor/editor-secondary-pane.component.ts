@@ -74,6 +74,7 @@ import { SUPER_EDITOR_HOST } from './editor-host.token';
             (pointerdown)="se.onViewportPointerDown($event, 'secondary')"
             (pointermove)="se.onViewportPointerMove($event, 'secondary')"
             (pointerup)="se.onViewportPointerUp($event, 'secondary')"
+            (pointercancel)="se.onViewportPointerUp($event, 'secondary')"
           >
             <textarea
               #secondaryImeInput
