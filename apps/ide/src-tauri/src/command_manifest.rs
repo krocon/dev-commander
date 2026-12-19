@@ -91,6 +91,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "editor_get_recent_edits",
     "editor_get_text_context",
     "editor_compare_source",
+    "editor_apply_compare_result",
     "editor_subscribe_derived",
     "editor_unsubscribe_derived",
     "editor_vim_set_enabled",

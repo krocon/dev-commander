@@ -54,6 +54,7 @@ export async function gatherCompareWithClipboard(
   return {
     kind: 'ready',
     bufferId: target.buffer.id,
+    viewId: target.viewId,
     fileName: target.buffer.title,
     filePath: target.buffer.path,
     language: target.buffer.language,

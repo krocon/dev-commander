@@ -37,7 +37,9 @@ import type {
   TextContextLimits,
   TextContextSlice,
   CompareSource,
+  CompareApplyResult,
   ClipboardText,
+  ReadOnlyReason,
   ViewportFrame,
   VimKeyResponse,
   CdpStreamMessage,
@@ -191,7 +193,12 @@ export interface RustIpcContractFixtures {
     derivedEvent: EditorDerivedEvent;
     textContextLimits: TextContextLimits;
     textContext: TextContextSlice;
-    compare: { source: CompareSource; clipboardText: ClipboardText; clipboardEmpty: ClipboardText };
+    compare: {
+      source: CompareSource;
+      applyResult: CompareApplyResult;
+      clipboardText: ClipboardText;
+      clipboardEmpty: ClipboardText;
+    };
     stickyLines: StickyLine[];
     tagDepths: TagLineDepths;
     vimKeyResponse: VimKeyResponse;
@@ -656,7 +663,108 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
         eol: 'crlf',
         mixedEolOnLoad: false,
         lineNumbersExact: true,
+        singleRange: true,
+        readOnly: false,
         revision: 0,
+      },
+      applyResult: {
+        frame: {
+          totalLines: 4,
+          totalBytes: 10,
+          totalVisibleLines: 4,
+          maxLineCols: 3,
+          firstLine: 1,
+          firstCol: 0,
+          lineEnding: 'crlf',
+          encoding: 'utf8',
+          dirty: true,
+          documentRevision: 1,
+          readOnly: false,
+          language: 'plainText',
+          indentStyle: {
+            useTabs: false,
+            size: 2,
+          },
+          tabSize: 2,
+          caret: {
+            line: 4,
+            column: 1,
+          },
+          carets: [
+            {
+              anchor: {
+                line: 2,
+                column: 1,
+              },
+              head: {
+                line: 4,
+                column: 1,
+              },
+            },
+          ],
+          lines: [
+            {
+              lineNumber: 1,
+              text: 'one',
+              displayWidth: 3,
+              rawLength: 3,
+              hasRtl: false,
+            },
+            {
+              lineNumber: 2,
+              text: 'two',
+              displayWidth: 3,
+              rawLength: 3,
+              hasRtl: false,
+            },
+            {
+              lineNumber: 3,
+              text: '3',
+              displayWidth: 1,
+              rawLength: 1,
+              hasRtl: false,
+            },
+            {
+              lineNumber: 4,
+              text: '',
+              displayWidth: 0,
+              rawLength: 0,
+              hasRtl: false,
+            },
+          ],
+          spans: [[], [], [], []],
+          decorations: [],
+          colors: [],
+          foldedLineStarts: [],
+          viewportBrackets: [],
+          largeFileProfile: {
+            tier: 'standard',
+            active: false,
+            byteLen: 10,
+            lineCount: 4,
+            maxLineChars: 5,
+            asyncTreesitter: false,
+            disableTreesitter: false,
+            disableFullTextSync: false,
+            disableLspSync: false,
+            disableSemanticTokens: false,
+            disableFolding: false,
+            disableBrackets: false,
+            disableMinimap: false,
+            disableWordWrap: false,
+            disableLiveLinting: false,
+            viewportFoldsOnly: false,
+          },
+        },
+        end: {
+          line: 4,
+          column: 1,
+        },
+        revision: 1,
+        changed: true,
+        lineCount: 2,
+        byteLen: 8,
+        eol: 'crlf',
       },
       clipboardText: {
         kind: 'text',

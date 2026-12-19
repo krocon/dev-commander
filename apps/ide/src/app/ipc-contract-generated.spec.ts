@@ -30,6 +30,7 @@ import {
   type BackupGenerationEntry,
   type BreakpointSpec,
   type ClipboardText,
+  type CompareApplyResult,
   type CompareSource,
   type BufferSummaryDto,
   type CdpStreamMessage,
@@ -1876,6 +1877,8 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
       eol: 'crlf',
       mixedEolOnLoad: false,
       lineNumbersExact: true,
+      singleRange: true,
+      readOnly: false,
       revision: 0,
     });
 
@@ -1890,5 +1893,49 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(Object.keys(payloads['clipboard_read_text'] ?? {})).toEqual([]);
     clipboardAnswer = empty;
     expect(await clipboard.readSystemText()).toEqual({ kind: 'empty' });
+  });
+
+  it('41. Prompt 037: editor_apply_compare_result sends expected payload and deserializes real Rust fixture', async () => {
+    const applyResult = RUST_IPC_CONTRACT_FIXTURES.editor.compare
+      .applyResult satisfies CompareApplyResult;
+    const payloads: Record<string, Record<string, unknown> | undefined> = {};
+    mockTauri((cmd, args) => {
+      payloads[cmd] = args;
+      if (cmd === 'editor_apply_compare_result') return applyResult;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const res = await new TauriEditorBackend().applyCompareResult(
+      'buf-7',
+      { line: 2, column: 1 },
+      { line: 4, column: 1 },
+      'two\n3\n',
+      0,
+      'secondary',
+    );
+    expect(payloads['editor_apply_compare_result']).toEqual({
+      bufferId: 'buf-7',
+      viewId: 'secondary',
+      start: { line: 2, column: 1 },
+      end: { line: 4, column: 1 },
+      text: 'two\n3\n',
+      expectedRevision: 0,
+      window: {
+        firstLine: 1,
+        visibleRows: 60,
+        firstCol: 0,
+        visibleCols: 240,
+        viewId: 'secondary',
+      },
+    });
+    expect(res.changed).toBe(true);
+    expect(res.revision).toBe(1);
+    expect(res.end).toEqual({ line: 4, column: 1 });
+    expect(res.eol).toBe('crlf');
+    expect(res.lineCount).toBe(2);
+    expect(res.byteLen).toBe(8);
+    expect(res.frame.dirty).toBe(true);
+    expect(res.frame.documentRevision).toBe(1);
+    expect(res.frame.lines.map((l) => l.text)).toEqual(['one', 'two', '3', '']);
   });
 });

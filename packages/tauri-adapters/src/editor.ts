@@ -7,6 +7,7 @@ import {
   DecorationItem,
   EditOperation,
   EditorBackendApi,
+  EditorCompareApplyResult,
   EditorCompareSource,
   EditorDerivedEvent,
   EditorPosition,
@@ -325,6 +326,25 @@ export class TauriEditorBackend implements EditorBackendApi {
     viewId: EditorViewId = 'primary',
   ): Promise<EditorCompareSource> {
     return invokeCommand<EditorCompareSource>('editor_compare_source', { bufferId, viewId });
+  }
+
+  async applyCompareResult(
+    bufferId: string,
+    start: EditorPosition,
+    end: EditorPosition,
+    text: string,
+    expectedRevision: number,
+    viewId: EditorViewId = 'primary',
+  ): Promise<EditorCompareApplyResult> {
+    return invokeCommand<EditorCompareApplyResult>('editor_apply_compare_result', {
+      bufferId,
+      viewId,
+      start,
+      end,
+      text,
+      expectedRevision,
+      window: this.getWindow(bufferId, viewId),
+    });
   }
 
   async cutSelection(

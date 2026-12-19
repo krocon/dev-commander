@@ -8,7 +8,11 @@ import {
   toCodePoints,
   transformTextCase,
 } from './editor-hit-test';
-import type { EditorCompareSource } from './editor-compare-clipboard.models';
+import type {
+  EditorCompareApplyResult,
+  EditorCompareSource,
+  EditorReadOnlyReason,
+} from './editor-compare-clipboard.models';
 import { computeFoldRangesClient, FoldRange, StickyLine, StructureSymbol } from './ide-features';
 import {
   ImageAssetData,
@@ -367,6 +371,7 @@ export interface ViewportFrame {
   dirty: boolean;
   documentRevision?: number;
   readOnly?: boolean;
+  readOnlyReason?: EditorReadOnlyReason | null;
   language: LanguageId;
   languagePackId?: string | null;
   indentStyle: IndentStyle;
@@ -637,6 +642,18 @@ export interface EditorBackendApi {
    * (`errors.compare.tooLarge` / `errors.compare.tooManyLines`) without building the text.
    */
   getCompareSource(bufferId: string, viewId?: EditorViewId): Promise<EditorCompareSource>;
+  /**
+   * `Compare with Clipboard` (Prompt 037): conditionally replaces `[start, end)` with `text`
+   * only if writable and `revision === expectedRevision` (single undo step, minimal line edit).
+   */
+  applyCompareResult(
+    bufferId: string,
+    start: EditorPosition,
+    end: EditorPosition,
+    text: string,
+    expectedRevision: number,
+    viewId?: EditorViewId,
+  ): Promise<EditorCompareApplyResult>;
   cutSelection(
     bufferId: string,
     viewId?: EditorViewId,

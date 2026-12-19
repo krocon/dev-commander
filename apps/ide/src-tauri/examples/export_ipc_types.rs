@@ -2664,7 +2664,7 @@ fn run() -> Result<(), String> {
                BreakpointSpec,\n\
                BufferSummaryDto,\n\
                EditorDerivedEvent,\n\
-               SpellIssue, StickyLine, TagLineDepths, TextContextLimits, TextContextSlice, CompareSource, ClipboardText,\n\
+               SpellIssue, StickyLine, TagLineDepths, TextContextLimits, TextContextSlice, CompareSource, CompareApplyResult, ClipboardText, ReadOnlyReason,\n\
                ViewportFrame,\n\
                VimKeyResponse,\n\
                CdpStreamMessage,\n\
@@ -2790,7 +2790,7 @@ fn run() -> Result<(), String> {
                  safeDeleteReport: SafeDeleteReport;\n\
                  createGistResult: CreateGistResult;\n\
                }};\n\
-               editor: {{ bufferSummary: BufferSummaryDto; viewportFrame: ViewportFrame; derivedEvent: EditorDerivedEvent; textContextLimits: TextContextLimits; textContext: TextContextSlice; compare: {{ source: CompareSource; clipboardText: ClipboardText; clipboardEmpty: ClipboardText }}; stickyLines: StickyLine[]; tagDepths: TagLineDepths; vimKeyResponse: VimKeyResponse; spellIssue: SpellIssue }};\n\
+               editor: {{ bufferSummary: BufferSummaryDto; viewportFrame: ViewportFrame; derivedEvent: EditorDerivedEvent; textContextLimits: TextContextLimits; textContext: TextContextSlice; compare: {{ source: CompareSource; applyResult: CompareApplyResult; clipboardText: ClipboardText; clipboardEmpty: ClipboardText }}; stickyLines: StickyLine[]; tagDepths: TagLineDepths; vimKeyResponse: VimKeyResponse; spellIssue: SpellIssue }};\n\
                diff: {{ fullDiffResult: FullDiffResult; mergeResult: MergeResult }};\n\
                git: {{ status: GitStatusSummary }};\n\
                shell: {{ profile: ShellProfile; sessionInfo: ShellSessionInfo }};\n\

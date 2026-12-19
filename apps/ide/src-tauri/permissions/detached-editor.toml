@@ -49,6 +49,7 @@ permissions = [
   "allow-editor-get-text",
   "allow-editor-get-text-context",
   "allow-editor-compare-source",
+  "allow-editor-apply-compare-result",
   "allow-clipboard-read-text",
   "allow-editor-apply-edit",
   "allow-editor-apply-multi-edit",
@@ -119,4 +120,5 @@ permissions = [
   "allow-git-gutter-diff-hunks",
   "allow-git-blame-file",
   "allow-diff-compute",
+  "allow-diff-apply-hunk-to-right",
 ]

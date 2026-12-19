@@ -503,6 +503,7 @@ export function buildFrameInMemory(
     dirty: buf.text !== buf.savedText,
     documentRevision: buf.revision,
     readOnly: buf.readOnly,
+    readOnlyReason: buf.readOnly ? 'manualToggle' : null,
     language: buf.language,
     indentStyle: { ...buf.indentStyle },
     tabSize: buf.tabSize,

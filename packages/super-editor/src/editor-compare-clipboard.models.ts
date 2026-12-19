@@ -1,10 +1,10 @@
 import { InjectionToken } from '@angular/core';
-import type { EditorPosition, LanguageId } from './editor-backend.models';
+import type { EditorPosition, LanguageId, ViewportFrame } from './editor-backend.models';
 
 /**
- * `Compare with Clipboard` (Prompt 036): shared contract between the editor, the clipboard
- * reader and the host. Mirrors the Rust types in `dc-editor-core::compare_source`
- * (`CompareEol`, `CompareSource`, `ClipboardText`).
+ * `Compare with Clipboard` (Prompts 036 & 037): shared contract between the editor, the clipboard
+ * reader and the host. Mirrors the Rust types in `dc-editor-core::{compare_source, compare_apply}`
+ * (`CompareEol`, `CompareSource`, `CompareApplyResult`, `ClipboardText`, `ReadOnlyReason`).
  */
 
 /** Largest text (UTF-8 bytes) one side of a clipboard comparison may have (Rust: same value). */
@@ -13,6 +13,9 @@ export const MAX_COMPARE_TEXT_BYTES = 1024 * 1024;
 export const MAX_COMPARE_LINES = 20_000;
 
 export type CompareEol = 'lf' | 'crlf' | 'cr' | 'mixed' | 'none';
+
+/** Reason a buffer is read-only (`dc_editor_core::ReadOnlyReason`). */
+export type EditorReadOnlyReason = 'manualToggle' | 'osPermission' | 'libraryPath' | 'binaryAsset';
 
 /** Atomic snapshot of the editor side (`editor_compare_source`). */
 export interface EditorCompareSource {
@@ -30,8 +33,33 @@ export interface EditorCompareSource {
   readonly mixedEolOnLoad: boolean;
   /** The compared lines are consecutive document lines (numbering from `startLine` is exact). */
   readonly lineNumbersExact: boolean;
+  /** `true` for whole document or one contiguous selection (safe to write back). */
+  readonly singleRange?: boolean;
+  /** Read-only state at snapshot time. */
+  readonly readOnly?: boolean;
+  /** Detailed read-only reason when `readOnly` is true. */
+  readonly readOnlyReason?: EditorReadOnlyReason | null;
   readonly revision: number;
 }
+
+/** Result of `editor_apply_compare_result` (Prompt 037). */
+export interface EditorCompareApplyResult {
+  readonly frame: ViewportFrame;
+  readonly end: EditorPosition;
+  readonly revision: number;
+  readonly changed: boolean;
+  readonly lineCount: number;
+  readonly byteLen: number;
+  readonly eol: CompareEol;
+}
+
+/** Structured classification of errors from `editor_apply_compare_result`. */
+export type CompareApplyErrorKind =
+  | { readonly kind: 'documentChanged'; readonly expected?: number; readonly actual?: number }
+  | { readonly kind: 'readOnly'; readonly reason: string | null }
+  | { readonly kind: 'notFound' }
+  | { readonly kind: 'noPermission'; readonly message: string }
+  | { readonly kind: 'failed'; readonly message: string };
 
 /** One honest result of reading the system clipboard: never a fallback to the internal ring. */
 export type SystemClipboardRead =
@@ -76,6 +104,7 @@ export type CompareWithClipboardOutcome =
   | {
       readonly kind: 'ready';
       readonly bufferId: string;
+      readonly viewId?: 'primary' | 'secondary';
       readonly fileName: string;
       readonly filePath: string | null;
       readonly language: LanguageId;
@@ -210,6 +239,85 @@ export function describeCompareError(err: unknown): string {
     if (typeof message === 'string') return message;
   }
   return String(err);
+}
+
+/** Structured error thrown by the in-memory backend matching Rust `DcError` shape. */
+export class CompareApplyError extends Error {
+  readonly code: string;
+  readonly messageKey: string;
+  readonly params: Readonly<Record<string, string>>;
+
+  constructor(
+    code: string,
+    messageKey: string,
+    params: Readonly<Record<string, string>>,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'CompareApplyError';
+    this.code = code;
+    this.messageKey = messageKey;
+    this.params = params;
+  }
+}
+
+/** Classifies a backend error returned by `editor_apply_compare_result`. */
+export function parseCompareApplyError(err: unknown): CompareApplyErrorKind {
+  let value: unknown = err;
+  if (typeof value === 'string') {
+    const raw = value;
+    try {
+      value = JSON.parse(raw) as unknown;
+    } catch {
+      const lower = raw.toLowerCase();
+      if (lower.includes('not allowed by acl') || lower.includes('permission')) {
+        return { kind: 'noPermission', message: raw };
+      }
+      return { kind: 'failed', message: raw };
+    }
+  }
+  if (typeof value === 'object' && value !== null) {
+    const rec = value as {
+      readonly code?: unknown;
+      readonly messageKey?: unknown;
+      readonly params?: Readonly<Record<string, unknown>>;
+      readonly message?: unknown;
+      readonly cause?: unknown;
+    };
+    const key = rec.messageKey;
+    const params = rec.params ?? {};
+    if (key === 'errors.compare.documentChanged') {
+      const expected = Number(params['expected']);
+      const actual = Number(params['actual']);
+      return {
+        kind: 'documentChanged',
+        expected: Number.isFinite(expected) ? expected : undefined,
+        actual: Number.isFinite(actual) ? actual : undefined,
+      };
+    }
+    if (key === 'errors.compare.readOnly') {
+      const reason = typeof params['reason'] === 'string' ? params['reason'] : null;
+      return { kind: 'readOnly', reason };
+    }
+    if (rec.code === 'notFound') {
+      return { kind: 'notFound' };
+    }
+    if (rec.cause && rec.cause !== value) {
+      const nested = parseCompareApplyError(rec.cause);
+      if (nested.kind !== 'failed') return nested;
+    }
+    const msg = describeCompareError(value);
+    const lower = msg.toLowerCase();
+    if (
+      rec.code === 'permissionDenied' ||
+      lower.includes('not allowed by acl') ||
+      lower.includes('permission denied')
+    ) {
+      return { kind: 'noPermission', message: msg };
+    }
+    return { kind: 'failed', message: msg };
+  }
+  return { kind: 'failed', message: describeCompareError(err) };
 }
 
 /** `navigator.clipboard.readText()` mapped to the three honest states (web mode, Vitest). */

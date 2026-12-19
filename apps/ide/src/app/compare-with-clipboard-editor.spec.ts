@@ -11,6 +11,7 @@ import {
   SystemClipboardRead,
   countCompareLines,
   detectCompareEol,
+  parseCompareApplyError,
   parseCompareLimitError,
   EDITOR_BACKEND_API,
   EditorClipboardService,
@@ -33,6 +34,9 @@ const SOURCE: EditorCompareSource = {
   eol: 'lf',
   mixedEolOnLoad: false,
   lineNumbersExact: true,
+  singleRange: true,
+  readOnly: false,
+  readOnlyReason: null,
   revision: 4,
 };
 
@@ -92,6 +96,7 @@ describe('Compare with Clipboard (Prompt 036)', () => {
       expect(outcome).toEqual({
         kind: 'ready',
         bufferId: 'buf-1',
+        viewId: 'primary',
         fileName: 'b.ts',
         filePath: '/repo/src/b.ts',
         language: 'typeScript',
@@ -366,6 +371,89 @@ describe('Compare with Clipboard (Prompt 036)', () => {
       });
       const err = await backend.getCompareSource(buf.id).catch((e: unknown) => e);
       expect(parseCompareLimitError(err)).toMatchObject({ side: 'editor', unit: 'lines' });
+    });
+
+    it('reports singleRange=false for multiple carets and propagates readOnly state', async () => {
+      const backend = new InMemoryEditorBackend();
+      const buf = await backend.createBuffer({ title: 'r.ts', text: 'one\ntwo\nthree\n' });
+      expect((await backend.getCompareSource(buf.id)).singleRange).toBe(true);
+      expect((await backend.getCompareSource(buf.id)).readOnly).toBe(false);
+
+      await backend.setSelection(buf.id, { line: 1, column: 1 }, { line: 1, column: 4 });
+      await backend.addCaret(buf.id, { line: 3, column: 1 });
+      expect((await backend.getCompareSource(buf.id)).singleRange).toBe(false);
+
+      await backend.setReadOnly(buf.id, true);
+      const ro = await backend.getCompareSource(buf.id);
+      expect(ro.readOnly).toBe(true);
+      expect(ro.readOnlyReason).toBe('manualToggle');
+    });
+  });
+
+  describe('InMemoryEditorBackend.applyCompareResult (Prompt 037)', () => {
+    it('applies with matching revision, preserves EOL, supports 1-step undo and rejects conflicts/read-only', async () => {
+      const backend = new InMemoryEditorBackend();
+      const buf = await backend.createBuffer({
+        title: 'apply.ts',
+        text: 'one\r\ntwo\r\nthree\r\nfour\r\n',
+      });
+      await backend.setSelection(buf.id, { line: 2, column: 1 }, { line: 4, column: 1 });
+      const src = await backend.getCompareSource(buf.id);
+
+      // Matching revision with LF input into CRLF buffer: normalized to CRLF.
+      const res1 = await backend.applyCompareResult(
+        buf.id,
+        src.start,
+        src.end,
+        'two\nTHREE\nEXTRA\n',
+        src.revision,
+      );
+      expect(res1.changed).toBe(true);
+      expect(res1.revision).toBe(src.revision + 1);
+      expect(res1.eol).toBe('crlf');
+      expect(res1.end).toEqual({ line: 5, column: 1 });
+      expect(res1.frame.dirty).toBe(true);
+      expect(res1.frame.lineEnding).toBe('crlf');
+      expect(await backend.getBufferText(buf.id)).toBe('one\ntwo\nTHREE\nEXTRA\nfour\n');
+      expect((await backend.getCompareSource(buf.id)).text).toBe('two\r\nTHREE\r\nEXTRA\r\n');
+
+      // Stale expectedRevision fails cleanly without mutating the document.
+      const conflictErr = await backend
+        .applyCompareResult(buf.id, src.start, res1.end, 'stale\n', src.revision)
+        .catch((e: unknown) => e);
+      expect(parseCompareApplyError(conflictErr)).toMatchObject({ kind: 'documentChanged' });
+      expect(await backend.getBufferText(buf.id)).toBe('one\ntwo\nTHREE\nEXTRA\nfour\n');
+
+      // No-op (identical after EOL normalization) leaves revision unchanged.
+      const noop = await backend.applyCompareResult(
+        buf.id,
+        src.start,
+        res1.end,
+        'two\nTHREE\nEXTRA\n',
+        res1.revision,
+      );
+      expect(noop.changed).toBe(false);
+      expect(noop.revision).toBe(res1.revision);
+
+      // Single undo restores the original buffer text.
+      await backend.undo(buf.id);
+      expect(await backend.getBufferText(buf.id)).toBe('one\ntwo\nthree\nfour\n');
+
+      // Read-only buffer rejects apply without modifying text.
+      const currentRev = (await backend.getCompareSource(buf.id)).revision;
+      await backend.setReadOnly(buf.id, true);
+      const roErr = await backend
+        .applyCompareResult(buf.id, src.start, src.end, 'blocked\n', currentRev)
+        .catch((e: unknown) => e);
+      expect(parseCompareApplyError(roErr)).toMatchObject({ kind: 'readOnly' });
+      expect(await backend.getBufferText(buf.id)).toBe('one\ntwo\nthree\nfour\n');
+
+      // Reload bumps revision monotonically so open comparisons detect staleness.
+      await backend.setReadOnly(buf.id, false);
+      const beforeReload = (await backend.getCompareSource(buf.id)).revision;
+      await backend.reloadBuffer(buf.id, 'disk\r\nupdate\r\n');
+      const afterReload = (await backend.getCompareSource(buf.id)).revision;
+      expect(afterReload).toBeGreaterThan(beforeReload);
     });
   });
 

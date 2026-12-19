@@ -90,6 +90,7 @@ export const IDE_IPC_COMMANDS = [
   'editor_get_recent_edits',
   'editor_get_text_context',
   'editor_compare_source',
+  'editor_apply_compare_result',
   'editor_subscribe_derived',
   'editor_unsubscribe_derived',
   'editor_vim_set_enabled',
@@ -1992,6 +1993,16 @@ export interface CommitGraphRow {
   activeLanes: number[];
 }
 
+export interface CompareApplyResult {
+  frame: ViewportFrame;
+  end: EditorPosition;
+  revision: number;
+  changed: boolean;
+  lineCount: number;
+  byteLen: number;
+  eol: CompareEol;
+}
+
 export type CompareEol = 'lf' | 'crlf' | 'cr' | 'mixed' | 'none';
 
 export interface CompareSource {
@@ -2033,6 +2044,19 @@ export interface CompareSource {
    * them from `start_line` (false for several selections on non-adjacent lines).
    */
   lineNumbersExact: boolean;
+  /**
+   * `true` when the compared text comes from one contiguous range `[start, end)` (whole
+   * document or single selection) and can be written back safely (Prompt 037).
+   */
+  singleRange: boolean;
+  /**
+   * Buffer read-only state at snapshot time (Prompt 037).
+   */
+  readOnly: boolean;
+  /**
+   * Detailed read-only reason when `read_only` is true (Prompt 037).
+   */
+  readOnlyReason?: ReadOnlyReason | null;
   /**
    * `Document::revision()` at snapshot time (base for applying changes later, Prompt 037).
    */
@@ -5819,6 +5843,8 @@ export interface QueryResult {
   affectedRows: number;
 }
 
+export type ReadOnlyReason = 'manualToggle' | 'osPermission' | 'libraryPath' | 'binaryAsset';
+
 export interface RecentEditEntry {
   version: number;
   startLine: number;
@@ -7081,6 +7107,7 @@ export interface ViewportFrame {
   dirty: boolean;
   documentRevision: number;
   readOnly: boolean;
+  readOnlyReason?: ReadOnlyReason | null;
   language: LanguageId;
   languagePackId?: string | null;
   indentStyle: IndentStyle;

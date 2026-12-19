@@ -245,6 +245,7 @@ pub fn run() {
             editor_commands::editor_get_recent_edits,
             editor_commands::editor_get_text_context,
             editor_compare_commands::editor_compare_source,
+            editor_compare_commands::editor_apply_compare_result,
             editor_commands::editor_subscribe_derived,
             editor_commands::editor_unsubscribe_derived,
             editor_commands::editor_vim_set_enabled,

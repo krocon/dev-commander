@@ -359,7 +359,11 @@ pub(crate) fn schedule_derived_and_reparse(
     });
 }
 
-fn record_window(hub: &EditorDerivedHub, buffer_id: &str, window: Option<&FrameWindowArgs>) {
+pub(crate) fn record_window(
+    hub: &EditorDerivedHub,
+    buffer_id: &str,
+    window: Option<&FrameWindowArgs>,
+) {
     if let Some(w) = window {
         let (fl, vr, fc, vc, _) = w.resolve();
         hub.update_window(buffer_id, fl, vr, fc, vc);
@@ -880,7 +884,7 @@ pub(crate) fn title_for_path(path: &std::path::Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-fn frame_for_window(
+pub(crate) fn frame_for_window(
     session: &mut EditorSession,
     window: Option<&FrameWindowArgs>,
 ) -> ViewportFrame {
@@ -1255,15 +1259,7 @@ pub async fn editor_reload_buffer(
             .unwrap_or_else(|| buffer_id.clone());
         editors.with_session(&buffer_id, |session| {
             if let Some(text) = disk_text {
-                let path = session.document().path().map(PathBuf::from);
-                let lang = session.language();
-                let mut doc = Document::from_text(&text);
-                if let Some(p) = path {
-                    doc = doc.with_path(p);
-                }
-                let mut fresh = EditorSession::from_document(doc);
-                fresh.set_language(lang);
-                *session = fresh;
+                session.reload_from_text(&text);
             } else {
                 let enc = session.encoding();
                 session.reopen_with_encoding(enc)?;

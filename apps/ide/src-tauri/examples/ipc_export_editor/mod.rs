@@ -5,12 +5,13 @@
 
 use super::TypeCollector;
 use dc_editor_core::{
-    AstNodeKind, BracketColorSpan, ClipboardText, CompareEol, CompareSource, Document,
-    EditorDerivedEvent, EditorPosition, EditorSession, EditorSessionStore, EnclosingBlockRange,
-    FoldKind, FoldRange, LargeFileProfile, LargeFileTier, MatchingBracketPair, RecentEditEntry,
-    SearchMatch, SpellIssue, SsrMatch, StickyLine, TagLineDepths, TextContextLimits,
-    TextContextSlice, TextSafetyFinding, TextSafetyIssueKind, ViewportFrame, VimHostAction,
-    VimKeyInput, VimKeyResponse, VimMode, VimStatusDto, buffer_sticky_lines, buffer_tag_depths,
+    AstNodeKind, BracketColorSpan, ClipboardText, CompareApplyResult, CompareEol, CompareSource,
+    Document, EditorDerivedEvent, EditorPosition, EditorSession, EditorSessionStore,
+    EnclosingBlockRange, FoldKind, FoldRange, LargeFileProfile, LargeFileTier, MatchingBracketPair,
+    ReadOnlyReason, RecentEditEntry, SearchMatch, SpellIssue, SsrMatch, StickyLine, TagLineDepths,
+    TextContextLimits, TextContextSlice, TextSafetyFinding, TextSafetyIssueKind, ViewportFrame,
+    VimHostAction, VimKeyInput, VimKeyResponse, VimMode, VimStatusDto, buffer_sticky_lines,
+    buffer_tag_depths,
 };
 use dev_commander_ide_lib::ipc_dtos::BufferSummaryDto;
 
@@ -20,8 +21,10 @@ pub(super) fn register_types(c: &mut TypeCollector) {
     c.register::<RecentEditEntry>();
     c.register::<TextContextLimits>();
     c.register::<TextContextSlice>();
+    c.register::<ReadOnlyReason>();
     c.register::<CompareEol>();
     c.register::<CompareSource>();
+    c.register::<CompareApplyResult>();
     c.register::<ClipboardText>();
     c.register::<AstNodeKind>();
     c.register::<StickyLine>();
@@ -71,10 +74,23 @@ pub(super) fn compare_fixtures() -> Result<serde_json::Value, String> {
     let source = session
         .compare_source()
         .map_err(|err| format!("compare fixture: {err:?}"))?;
+    let apply_outcome = session
+        .apply_compare_result(source.start, source.end, "two\r\n3\r\n", source.revision)
+        .map_err(|err| format!("compare apply fixture: {err:?}"))?;
+    let apply_result = CompareApplyResult {
+        frame: session.viewport_frame(1, 20, 0, 120),
+        end: apply_outcome.end,
+        revision: apply_outcome.revision,
+        changed: apply_outcome.changed,
+        line_count: apply_outcome.line_count,
+        byte_len: apply_outcome.byte_len,
+        eol: apply_outcome.eol,
+    };
     let clipboard = dc_editor_core::classify_clipboard_text("two\r\n3\r\n".to_string())
         .map_err(|err| format!("clipboard fixture: {err:?}"))?;
     serde_json::to_value(serde_json::json!({
         "source": source,
+        "applyResult": apply_result,
         "clipboardText": clipboard,
         "clipboardEmpty": ClipboardText::Empty,
     }))

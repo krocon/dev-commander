@@ -1,6 +1,13 @@
 import { codePointLength } from '../editor-hit-test';
-import type { EditorCompareSource } from '../editor-compare-clipboard.models';
-import { getCompareSourceInMemory } from './in-memory-compare-source.helper';
+import type {
+  EditorCompareApplyResult,
+  EditorCompareSource,
+} from '../editor-compare-clipboard.models';
+import {
+  applyCompareResultInMemory,
+  getCompareSourceInMemory,
+  reloadBufferInMemory,
+} from './in-memory-compare-source.helper';
 import {
   computeFoldRangesClient,
   computeStickyLinesClient,
@@ -334,27 +341,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   }
 
   async reloadBuffer(bufferId: string, diskText: string): Promise<BufferSummary> {
-    const buf = this.requireBuffer(bufferId);
-    const normalized = diskText.replace(/\r\n/g, '\n');
-    buf.text = normalized;
-    buf.savedText = normalized;
-    buf.lineEnding = diskText.includes('\r\n') ? 'crlf' : 'lf';
-    const lines = normalized.split('\n');
-    const maxLine = Math.max(1, lines.length);
-    const clampPos = (pos: EditorPosition): EditorPosition => {
-      const line = Math.max(1, Math.min(maxLine, pos.line));
-      const lineLen = (lines[line - 1] ?? '').length;
-      const column = Math.max(1, Math.min(lineLen + 1, pos.column));
-      return { line, column };
-    };
-    buf.carets = buf.carets.map((c) => ({
-      anchor: clampPos(c.anchor),
-      head: clampPos(c.head),
-    }));
-    if (buf.carets.length === 0) {
-      buf.carets = [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }];
-    }
-    return this.toSummary(buf);
+    return reloadBufferInMemory(this, bufferId, diskText);
   }
 
   async getBufferText(bufferId: string): Promise<string> {
@@ -487,6 +474,16 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   }
   getCompareSource(bufferId: string, viewId?: EditorViewId): Promise<EditorCompareSource> {
     return getCompareSourceInMemory(this, bufferId, viewId);
+  }
+  applyCompareResult(
+    bufferId: string,
+    start: EditorPosition,
+    end: EditorPosition,
+    text: string,
+    expectedRevision: number,
+    viewId?: EditorViewId,
+  ): Promise<EditorCompareApplyResult> {
+    return applyCompareResultInMemory(this, bufferId, start, end, text, expectedRevision, viewId);
   }
   cutSelection(
     bufferId: string,
