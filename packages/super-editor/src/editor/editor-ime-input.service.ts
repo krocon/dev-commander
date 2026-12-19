@@ -106,11 +106,11 @@ export class EditorImeInputService {
 
   /**
    * Set when the focus came back and the mirror was refilled; cleared by the next keystroke,
-   * text input or genuine selection. While set, a `select` that only puts a collapsed caret at
-   * the start or the end of the mirror is the engine's own focus echo (WebKitGTK restores the
-   * selection of the blurred, emptied textarea), never a user selection. State, not time: an
-   * echo arriving after a stall is still recognized, and a real selection right after the focus
-   * is still applied (Prompt 036, Abnahme Runde 2).
+   * text input, pointer click inside the editor, or genuine selection. While set, a `select`
+   * that only puts a collapsed caret at the start or the end of the mirror is the engine's own
+   * focus echo (WebKitGTK restores the selection of the blurred, emptied textarea), never a user
+   * selection. State, not time: an echo arriving after a stall is still recognized, and a real
+   * selection right after the focus is still applied (Prompt 036, Abnahme Runde 2 & G1).
    */
   private focusEchoPending = false;
 
@@ -120,6 +120,11 @@ export class EditorImeInputService {
     if (frame) {
       this.syncTextareaFromFrame(pane, frame);
     }
+  }
+
+  /** Ends the post-focus echo guard (for example after a mouse click inside the editor). */
+  clearFocusEcho(): void {
+    this.focusEchoPending = false;
   }
 
   /** `true` for the focus echo described at `focusEchoPending`. */

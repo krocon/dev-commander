@@ -10,9 +10,30 @@ import { SuperEditorHost } from './editor-host.token';
 @Injectable()
 export class EditorPointerService {
   private se!: SuperEditorHost;
+  /** True while a pointerdown that just focused a blurred textarea has not completed yet. */
+  private focusedByPointerDown = false;
 
   attach(host: SuperEditorHost): void {
     this.se = host;
+  }
+
+  private isImeFocused(pane: EditorViewId): boolean {
+    if (typeof document === 'undefined') return false;
+    const el =
+      pane === 'secondary'
+        ? this.se.secondaryImeInput()?.nativeElement
+        : this.se.imeInput()?.nativeElement;
+    return !!el && document.activeElement === el;
+  }
+
+  private focusImeFromPointerDown(pane: EditorViewId): void {
+    if (this.isImeFocused(pane)) {
+      this.se.imeInputSvc.clearFocusEcho();
+      this.focusImeInput(pane);
+      return;
+    }
+    this.focusedByPointerDown = true;
+    this.focusImeInput(pane);
   }
 
   bufferIdForPane(pane: EditorViewId): string | null {
@@ -185,19 +206,24 @@ export class EditorPointerService {
     if (event.button !== 0 && event.button !== 1 && !isCtrlNav) return;
     if (this.isInteractiveTarget(event.target)) return;
     event.preventDefault();
+    if (!this.focusedByPointerDown && this.isImeFocused(pane)) {
+      this.se.imeInputSvc.clearFocusEcho();
+    }
     this.focusImeInput(pane);
   }
 
   onViewportClick(event: MouseEvent, pane: EditorViewId = 'primary'): void {
     if (event.button !== 0) return;
     if (this.isInteractiveTarget(event.target)) return;
+    this.focusedByPointerDown = false;
+    this.se.imeInputSvc.clearFocusEcho();
     this.focusImeInput(pane);
   }
 
   onViewportPointerDown(event: PointerEvent, pane: EditorViewId = 'primary'): void {
     if (event.button !== 0 && event.button !== 1) return;
     if (this.isInteractiveTarget(event.target)) return;
-    this.focusImeInput(pane);
+    this.focusImeFromPointerDown(pane);
     this.clearHoverTimer();
     const target = event.target instanceof Element ? event.target : null;
     if (target && !target.closest('.se-row, .se-codelens-row, .ov-peek, .se-hunk-peek')) {
@@ -232,7 +258,7 @@ export class EditorPointerService {
       );
       return;
     }
-    this.focusImeInput(pane);
+    this.focusImeFromPointerDown(pane);
     const id = this.bufferIdForPane(pane);
     if (!id) return;
     this.captureViewportPointer(pane, event.pointerId);
@@ -260,7 +286,7 @@ export class EditorPointerService {
       (event.button === 0 || event.button === 2);
     if (event.button !== 0 && event.button !== 1 && !isCtrlNavClick) return;
     event.stopPropagation();
-    this.focusImeInput(pane);
+    this.focusImeFromPointerDown(pane);
     this.clearHoverTimer();
     this.se.completionOpen.set(false);
     this.se.codeActionsOpen.set(false);
@@ -593,6 +619,10 @@ export class EditorPointerService {
   }
 
   onViewportPointerUp(event: PointerEvent, pane: EditorViewId = 'primary'): void {
+    if (this.focusedByPointerDown) {
+      this.focusedByPointerDown = false;
+      this.se.imeInputSvc.clearFocusEcho();
+    }
     const prevMode = this.se.dragMode;
     const prevAnchor = this.se.dragAnchor;
     const activeDragPane = this.se.dragPane;

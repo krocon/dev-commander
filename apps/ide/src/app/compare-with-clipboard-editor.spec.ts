@@ -566,6 +566,34 @@ describe('Compare with Clipboard (Prompt 036)', () => {
       expect((await backend.getSelectedText(id)).text).toBe('beta\ngamma\n');
     });
 
+    it('clears the focus echo guard on a mouse click inside the editor (G1)', async () => {
+      const { fixture, backend, textarea } = await focusedTextareaWithSelection();
+      const viewport = (fixture.nativeElement as HTMLElement).querySelector(
+        '.se-viewport',
+      ) as HTMLElement;
+      expect(viewport).toBeTruthy();
+
+      // Mouse click inside the already-focused editor ends the post-focus echo guard.
+      viewport.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+      viewport.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
+      const setCaret = vi.spyOn(backend, 'setCaret');
+
+      // Assistive/DOM collapsed selection at start (0) must now be applied immediately, not ignored.
+      textarea.setSelectionRange(0, 0);
+      textarea.dispatchEvent(new Event('select'));
+      await vi.waitFor(() => expect(setCaret).toHaveBeenCalledTimes(1));
+      expect(setCaret).toHaveBeenLastCalledWith(
+        expect.any(String),
+        { line: 1, column: 1 },
+        'primary',
+      );
+
+      // Collapsed selection at the end of the mirror also applies immediately.
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      textarea.dispatchEvent(new Event('select'));
+      await vi.waitFor(() => expect(setCaret).toHaveBeenCalledTimes(2));
+    });
+
     it('discards a stale result when the action is triggered again', async () => {
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
