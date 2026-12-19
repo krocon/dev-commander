@@ -679,11 +679,19 @@ mod tests {
     #[test]
     fn sync_drops_the_machine_specific_clone_directory_and_keeps_other_vcs_settings() {
         let mut doc = serde_json::json!({
-            "versionControl": { "defaultCloneDirectory": "/home/me/src", "signCommits": true }
+            "versionControl": {
+                "defaultCloneDirectory": "/home/me/src",
+                "defaultCloneProtocol": "ssh",
+                "signCommits": true
+            }
         });
         let mut audit = SyncSecretStripReport::default();
         sanitize_ide_settings_doc(&mut doc, &mut audit);
         assert!(doc["versionControl"].get("defaultCloneDirectory").is_none());
+        assert_eq!(
+            doc["versionControl"]["defaultCloneProtocol"],
+            serde_json::json!("ssh")
+        );
         assert_eq!(
             doc["versionControl"]["signCommits"],
             serde_json::json!(true)

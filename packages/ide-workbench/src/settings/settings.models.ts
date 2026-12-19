@@ -246,6 +246,8 @@ export const VCS_FILE_STATUS_COLORS: readonly VcsFileStatusColorDescriptor[] = [
   },
 ];
 
+export type CloneProtocolPreference = 'https' | 'ssh';
+
 export interface VersionControlSettings {
   readonly autoFetchMinutes: number;
   readonly defaultDiffMode: 'sideBySide' | 'unified';
@@ -255,6 +257,8 @@ export interface VersionControlSettings {
   readonly fileStatusColors: FileStatusColorOverrides;
   /** Base folder of `Clone Repository`; empty = automatic (machine-specific, never synced). */
   readonly defaultCloneDirectory: string;
+  /** Preferred protocol when selecting a repository from a connected hosting account. */
+  readonly defaultCloneProtocol: CloneProtocolPreference;
 }
 
 export interface DirectoriesSettings {
@@ -503,6 +507,7 @@ export const DEFAULT_VERSION_CONTROL_SETTINGS: VersionControlSettings = {
   enableFileStatusColors: true,
   fileStatusColors: {},
   defaultCloneDirectory: '',
+  defaultCloneProtocol: 'https',
 };
 
 export const DEFAULT_DIRECTORIES_SETTINGS: DirectoriesSettings = {

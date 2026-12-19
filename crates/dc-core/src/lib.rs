@@ -23,6 +23,7 @@ pub mod refactor;
 pub mod remote_trust;
 pub mod scratches;
 pub mod search;
+pub mod secret_store;
 pub mod security;
 pub mod settings;
 pub mod settings_sync;
@@ -145,6 +146,11 @@ pub use search::{
     ReplacePreviewItem, ReplaceSummary, SearchScope, WorkspaceFileEntry, WorkspaceSearchHit,
     WorkspaceSearchOptions, WorkspaceSearchStats, list_workspace_files, preview_replace_in_files,
     replace_in_files, search_workspace,
+};
+pub use secret_store::{
+    FileTestSecretStore, InMemoryKeyringStore, OsKeyringConfig, SecretStore, ServiceKeyringStore,
+    build_macos_security_add_stdin, encode_hex_lower, validate_keyring_account,
+    validate_secret_value,
 };
 pub use security::{
     DependencyAuditReport, DependencyVulnerability, SecretFinding, TrustCapability, TrustDecision,

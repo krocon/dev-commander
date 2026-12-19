@@ -377,8 +377,22 @@ fn re_aws() -> Option<&'static Regex> {
 
 fn re_github() -> Option<&'static Regex> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b").ok())
+    RE.get_or_init(|| {
+        Regex::new(r"\b(?:gh[pous]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b").ok()
+    })
+    .as_ref()
+}
+fn re_gitlab() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\bglpat-[A-Za-z0-9_-]{12,}\b").ok())
         .as_ref()
+}
+fn re_auth_header() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?i)\b(Authorization\s*:\s*(?:Bearer|Basic|token)\s+)([^\s"'<>]+)"#).ok()
+    })
+    .as_ref()
 }
 
 fn re_anthropic() -> Option<&'static Regex> {
@@ -459,6 +473,12 @@ const SPECIFIC_SECRET_RULES: &[SecretRule] = &[
         description: "GitHub Personal Access Token detected",
         severity: VulnerabilitySeverity::Critical,
         regex: re_github,
+    },
+    SecretRule {
+        id: "gitlab-pat",
+        description: "GitLab Personal Access Token detected",
+        severity: VulnerabilitySeverity::Critical,
+        regex: re_gitlab,
     },
     SecretRule {
         id: "anthropic-api-key",
@@ -626,6 +646,9 @@ pub fn redact_secrets_in_text(text: &str) -> String {
             .into_owned();
     }
 
+    if let Some(re) = re_auth_header() {
+        out = re.replace_all(&out, "${1}[REDACTED]").into_owned();
+    }
     for rule in SPECIFIC_SECRET_RULES {
         if rule.id == "pem-private-key" {
             continue;
