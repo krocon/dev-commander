@@ -204,15 +204,48 @@ test.describe('Prompt 034 - Clone Repository (real desktop build)', () => {
       expect(app.workspaceRoot).toBe('');
       expect(norm(app.configDir)).toContain('dc-e2e-cfg-');
 
-      // ===== 0. First start without a workspace: the setup wizard opens on its own. The native
-      // menu `Git > Clone...` (a shortcut works the same) closes it instead of stacking a second
-      // modal on top: one modal at a time.
+      // ===== 0. First start without a workspace: the setup wizard opens on its own. Restpunkt 034:
+      // `Git > Clone...` from the native menu asks before closing the wizard so user inputs are
+      // not lost silently. Cancel keeps the wizard open; Confirm closes it and opens Clone.
       await app.waitFor(
         `return !!document.querySelector('dialog[open][data-testid="dc-onboarding-dialog"]');`,
         {},
         15_000,
       );
-      await openFromNativeMenu(app);
+      const confirmDeadline = Date.now() + 20_000;
+      while (Date.now() < confirmDeadline) {
+        await emitMenuAction(app, 'git.clone');
+        const prompted = await app
+          .waitFor(
+            `return !!document.querySelector('dialog[open] [data-testid="clone-confirm-close-onboarding-cancel"]');`,
+            {},
+            2_000,
+          )
+          .then(() => true)
+          .catch(() => false);
+        if (prompted) break;
+      }
+      // Wizard stays open while confirmation is shown, and Cancel leaves it open without opening Clone.
+      await app.evalAsync(`${DIALOG_HELPERS} q('clone-confirm-close-onboarding-cancel').click();`);
+      await app.waitFor(
+        `return !!document.querySelector('dialog[open][data-testid="dc-onboarding-dialog"]') && !document.querySelector('[data-testid="clone-confirm-close-onboarding-dialog"]');`,
+        {},
+        10_000,
+      );
+      expect(
+        await app.evalAsync<boolean>(
+          `return !!document.querySelector('[data-testid="clone-repository-dialog"]');`,
+        ),
+      ).toBe(false);
+      // Confirming closes the wizard and opens only Clone Repository (one modal at a time).
+      await emitMenuAction(app, 'git.clone');
+      await app.waitFor(
+        `return !!document.querySelector('dialog[open] [data-testid="clone-confirm-close-onboarding-confirm"]');`,
+        {},
+        10_000,
+      );
+      await app.evalAsync(`${DIALOG_HELPERS} q('clone-confirm-close-onboarding-confirm').click();`);
+      await waitDialogOpen(app);
       const modals = await app.evalAsync<string[]>(
         `return Array.from(document.querySelectorAll('dialog[open]')).map((d) => d.getAttribute('data-testid') || d.className);`,
       );

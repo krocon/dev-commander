@@ -134,4 +134,11 @@ export const EN_CLONE_CATALOG: I18nCatalog = {
   'errors.clone.grant.tooBroad':
     'A filesystem or drive root cannot be released for cloning; choose a subfolder.',
   'errors.clone.destination.symlink': 'The destination is a symbolic link.',
+
+  // Restpunkt 034: Protect open Onboarding Wizard when opening Clone Repository.
+  'clone.confirmCloseOnboarding.title': 'Close Setup Wizard?',
+  'clone.confirmCloseOnboarding.message':
+    'The setup wizard is still open. Closing it to open Clone Repository will discard unsaved inputs in the wizard (such as your keymap choice or API key draft). You can reopen the wizard later.',
+  'clone.confirmCloseOnboarding.cancel': 'Cancel',
+  'clone.confirmCloseOnboarding.confirm': 'Close Setup & Clone',
 };

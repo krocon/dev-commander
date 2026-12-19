@@ -16,6 +16,8 @@ export interface CloneDialogRequest {
 export class WorkbenchCloneService {
   private wb!: WorkbenchHost;
   readonly request = signal<CloneDialogRequest | null>(null);
+  /** Restpunkt 034: confirmation guard before closing an open Onboarding Wizard. */
+  readonly confirmCloseOnboardingOpen = signal<boolean>(false);
 
   attach(host: WorkbenchHost): void {
     this.wb = host;
@@ -26,11 +28,26 @@ export class WorkbenchCloneService {
   }
 
   /**
-   * One modal at a time: the first-run setup wizard opens on its own on the Welcome screen, and
-   * `git.clone` can still arrive from the native menu or a shortcut. The user's explicit choice
-   * wins; the wizard closes (it is not marked completed and comes back on the next start).
+   * Opens Clone Repository directly when the Onboarding Wizard is closed. If the wizard is open,
+   * asks for explicit confirmation instead of silently closing it and discarding user inputs.
    */
   open(): void {
+    if (this.request() !== null) {
+      return;
+    }
+    if (this.wb.onboardingOpen()) {
+      this.confirmCloseOnboardingOpen.set(true);
+      return;
+    }
+    this.request.set({ hasProject: this.wb.explorerService.openProjects().length > 0 });
+  }
+
+  cancelCloseOnboarding(): void {
+    this.confirmCloseOnboardingOpen.set(false);
+  }
+
+  confirmCloseOnboardingAndOpen(): void {
+    this.confirmCloseOnboardingOpen.set(false);
     if (this.wb.onboardingOpen()) {
       this.wb.onboardingOpen.set(false);
     }
@@ -38,6 +55,7 @@ export class WorkbenchCloneService {
   }
 
   close(): void {
+    this.confirmCloseOnboardingOpen.set(false);
     this.request.set(null);
   }
 }

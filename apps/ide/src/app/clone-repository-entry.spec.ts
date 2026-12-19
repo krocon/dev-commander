@@ -3,6 +3,7 @@ import { By } from '@angular/platform-browser';
 import { CloneRepositoryDialogComponent } from '@dev-commander/git-browser';
 import { GIT_BACKEND_API, GitBackendApi } from '@dev-commander/git-browser/backend';
 import { ProjectExplorerService } from '@dev-commander/ide-workbench';
+import { OnboardingWizardComponent } from '@dev-commander/ide-workbench/onboarding';
 import { EDITOR_BACKEND_API, InMemoryEditorBackend } from '@dev-commander/super-editor';
 import { ContextMenuItem } from '@dev-commander/ui-kit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -189,13 +190,108 @@ describe('Prompt 034 - Clone Repository entry points and completion', () => {
     expect(ide.app.wb.activeProjectRoot()).toBe(root);
   });
 
-  it('one modal at a time: Clone closes the first-run wizard instead of stacking on it', async () => {
+  it('Restpunkt 034: opening Clone when Onboarding is closed opens Clone directly without confirmation', async () => {
+    const ide = await bootIde();
+    expect(ide.app.wb.onboardingOpen()).toBe(false);
+    await ide.app.wb.actionCatalog.execute('git.clone');
+    await ide.settle();
+    expect(ide.app.wb.cloneService.confirmCloseOnboardingOpen()).toBe(false);
+    expect(ide.app.wb.cloneService.request()).toEqual({ hasProject: true });
+    expect(ide.dialog()).not.toBeNull();
+  });
+
+  it('Restpunkt 034: opening Clone while Onboarding is open asks first; Cancel and Escape keep wizard & inputs intact; Confirm closes wizard and opens Clone', async () => {
     const ide = await bootIde();
     ide.app.wb.onboardingOpen.set(true);
     await ide.settle();
+
+    const wizardDe = ide.fixture.debugElement.query(By.directive(OnboardingWizardComponent));
+    expect(wizardDe).not.toBeNull();
+    const wizard = wizardDe.componentInstance as OnboardingWizardComponent;
+    // Simulate in-progress user inputs inside the Onboarding Wizard.
+    wizard.goToStep(3);
+    wizard.customEditorDir.set('/Users/dev/.config/Code');
+    wizard.selectedKeymapPreset.set('vscode');
+    wizard.apiKeyDraft.set('sk-draft-not-saved-yet');
+    await ide.settle();
+
+    // Triggering git.clone must NOT silently close Onboarding or open Clone.
     await ide.app.wb.actionCatalog.execute('git.clone');
     await ide.settle();
+
+    expect(ide.app.wb.onboardingOpen()).toBe(true);
+    expect(ide.app.wb.cloneService.confirmCloseOnboardingOpen()).toBe(true);
+    expect(ide.app.wb.cloneService.request()).toBeNull();
+    expect(ide.dialog()).toBeNull();
+
+    const hostEl = ide.fixture.nativeElement as HTMLElement;
+    const cancelBtn = hostEl.querySelector<HTMLButtonElement>(
+      '[data-testid="clone-confirm-close-onboarding-cancel"]',
+    );
+    const confirmBtn = hostEl.querySelector<HTMLButtonElement>(
+      '[data-testid="clone-confirm-close-onboarding-confirm"]',
+    );
+    const messageEl = hostEl.querySelector<HTMLElement>(
+      '[data-testid="clone-confirm-close-onboarding-message"]',
+    );
+    expect(cancelBtn).not.toBeNull();
+    expect(confirmBtn).not.toBeNull();
+    expect(messageEl?.textContent).toContain('setup wizard');
+    // Default focus lands on Cancel (safe action) and carries aria-describedby for screen readers.
+    expect(document.activeElement).toBe(cancelBtn);
+    expect(cancelBtn?.getAttribute('aria-describedby')).toBe('dc-clone-confirm-onboarding-desc');
+
+    // 1. Clicking Cancel keeps Onboarding open with all user inputs intact and does not open Clone.
+    cancelBtn!.click();
+    await ide.settle();
+    expect(ide.app.wb.cloneService.confirmCloseOnboardingOpen()).toBe(false);
+    expect(ide.app.wb.onboardingOpen()).toBe(true);
+    expect(ide.app.wb.cloneService.request()).toBeNull();
+    expect(ide.dialog()).toBeNull();
+    const wizardAfterCancel = ide.fixture.debugElement.query(
+      By.directive(OnboardingWizardComponent),
+    )?.componentInstance as OnboardingWizardComponent | undefined;
+    expect(wizardAfterCancel).toBe(wizard);
+    expect(wizardAfterCancel?.step()).toBe(3);
+    expect(wizardAfterCancel?.customEditorDir()).toBe('/Users/dev/.config/Code');
+    expect(wizardAfterCancel?.selectedKeymapPreset()).toBe('vscode');
+    expect(wizardAfterCancel?.apiKeyDraft()).toBe('sk-draft-not-saved-yet');
+
+    // 2. Pressing Escape (native <dialog> cancel event) also cancels without closing Onboarding.
+    await ide.app.wb.actionCatalog.execute('git.clone');
+    await ide.settle();
+    expect(ide.app.wb.cloneService.confirmCloseOnboardingOpen()).toBe(true);
+    const confirmDialogEl = hostEl
+      .querySelector('[data-testid="clone-confirm-close-onboarding-dialog"]')
+      ?.closest('dialog');
+    expect(confirmDialogEl).not.toBeNull();
+    confirmDialogEl!.dispatchEvent(new Event('cancel', { cancelable: true }));
+    await ide.settle();
+    expect(ide.app.wb.cloneService.confirmCloseOnboardingOpen()).toBe(false);
+    expect(ide.app.wb.onboardingOpen()).toBe(true);
+    expect(ide.app.wb.cloneService.request()).toBeNull();
+    expect(wizard.apiKeyDraft()).toBe('sk-draft-not-saved-yet');
+
+    // 3. German localization uses genuine German umlauts in the confirmation dialog.
+    await ide.app.wb.i18n.setLocale('de');
+    await ide.app.wb.actionCatalog.execute('git.clone');
+    await ide.settle();
+    const deConfirmBtn = hostEl.querySelector<HTMLButtonElement>(
+      '[data-testid="clone-confirm-close-onboarding-confirm"]',
+    );
+    const deMessage = hostEl.querySelector<HTMLElement>(
+      '[data-testid="clone-confirm-close-onboarding-message"]',
+    );
+    expect(deConfirmBtn?.textContent).toContain('schließen');
+    expect(deMessage?.textContent).toContain('geöffnet');
+    expect(deMessage?.textContent).toContain('Öffnen');
+
+    // 4. Confirming closes Onboarding (without marking completed) and opens Clone Repository.
+    deConfirmBtn!.click();
+    await ide.settle();
+    expect(ide.app.wb.cloneService.confirmCloseOnboardingOpen()).toBe(false);
     expect(ide.app.wb.onboardingOpen()).toBe(false);
+    expect(ide.app.wb.themeService.preferences().onboardingCompleted).toBe(false);
     expect(ide.app.wb.cloneService.request()).not.toBeNull();
     expect(ide.dialog()).not.toBeNull();
   });

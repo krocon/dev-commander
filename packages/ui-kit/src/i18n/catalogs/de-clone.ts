@@ -141,4 +141,11 @@ export const DE_CLONE_CATALOG: I18nCatalog = {
   'errors.clone.grant.tooBroad':
     'Ein Dateisystem- oder Laufwerksstamm kann nicht für das Klonen freigegeben werden; wählen Sie einen Unterordner.',
   'errors.clone.destination.symlink': 'Das Ziel ist ein symbolischer Link.',
+
+  // Restpunkt 034: Offenen Einrichtungsassistenten beim Öffnen von „Repository klonen“ schützen.
+  'clone.confirmCloseOnboarding.title': 'Einrichtungsassistent schließen?',
+  'clone.confirmCloseOnboarding.message':
+    'Der Einrichtungsassistent ist noch geöffnet. Wenn Sie ihn zum Öffnen von „Repository klonen“ schließen, gehen ungespeicherte Eingaben im Assistenten verloren (z. B. Keymap-Auswahl oder API-Key-Entwurf). Sie können den Assistenten später erneut öffnen.',
+  'clone.confirmCloseOnboarding.cancel': 'Abbrechen',
+  'clone.confirmCloseOnboarding.confirm': 'Assistent schließen & klonen',
 };

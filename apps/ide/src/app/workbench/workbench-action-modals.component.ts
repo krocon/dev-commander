@@ -195,6 +195,45 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         </button>
       </div>
     </dc-modal-dialog>
+
+    <dc-modal-dialog
+      [open]="wb.cloneService.confirmCloseOnboardingOpen()"
+      [title]="wb.i18n.t('clone.confirmCloseOnboarding.title')"
+      width="480px"
+      [lightDismiss]="false"
+      (closed)="wb.cloneService.cancelCloseOnboarding()"
+    >
+      <div class="conflict-modal-body" data-testid="clone-confirm-close-onboarding-dialog">
+        <p
+          id="dc-clone-confirm-onboarding-desc"
+          class="conflict-modal-desc"
+          data-testid="clone-confirm-close-onboarding-message"
+        >
+          {{ wb.i18n.t('clone.confirmCloseOnboarding.message') }}
+        </p>
+      </div>
+      <div dcModalFooter class="folder-modal-actions">
+        <button
+          type="button"
+          class="icon-btn"
+          data-autofocus="true"
+          data-testid="clone-confirm-close-onboarding-cancel"
+          aria-describedby="dc-clone-confirm-onboarding-desc"
+          (click)="wb.cloneService.cancelCloseOnboarding()"
+        >
+          {{ wb.i18n.t('clone.confirmCloseOnboarding.cancel') }}
+        </button>
+        <button
+          type="button"
+          class="icon-btn run-btn"
+          data-testid="clone-confirm-close-onboarding-confirm"
+          aria-describedby="dc-clone-confirm-onboarding-desc"
+          (click)="wb.cloneService.confirmCloseOnboardingAndOpen()"
+        >
+          {{ wb.i18n.t('clone.confirmCloseOnboarding.confirm') }}
+        </button>
+      </div>
+    </dc-modal-dialog>
   `,
 })
 export class WorkbenchActionModalsComponent {

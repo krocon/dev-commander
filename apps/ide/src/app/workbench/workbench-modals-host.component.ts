@@ -352,7 +352,8 @@ export class WorkbenchModalsHostComponent {
       this.wb.folderModalOpen() ||
       this.wb.saveAsModalOpen() ||
       this.wb.renameFileModalOpen() ||
-      this.wb.pendingCreateIgnoreFile() !== null,
+      this.wb.pendingCreateIgnoreFile() !== null ||
+      this.wb.cloneService.confirmCloseOnboardingOpen(),
   );
   readonly hasTransientOverlay = computed(
     () =>

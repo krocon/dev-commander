@@ -309,7 +309,11 @@ export class ModalDialogComponent {
     this.previouslyFocused = null;
     if (target && target.isConnected && typeof target.focus === 'function') {
       queueMicrotask(() => {
-        if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) {
+        if (
+          typeof document !== 'undefined' &&
+          document.querySelector('dialog[open]') &&
+          !target.closest('dialog[open]')
+        ) {
           return;
         }
         if (target.isConnected) {
