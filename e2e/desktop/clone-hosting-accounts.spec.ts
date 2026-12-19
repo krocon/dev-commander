@@ -338,6 +338,25 @@ test.describe('Prompt 035 - Clone Hosting Accounts & Repository Browser (real de
         { baseUrl: server.baseUrl },
       );
       await app.waitFor(
+        `${DOM_HELPERS} return !!q('hosting-generate-token-link') && !q('hosting-generate-token-link').disabled;`,
+        {},
+        5_000,
+      );
+      await app.evalAsync(`${DOM_HELPERS} q('hosting-generate-token-link').click();`);
+      const expectedTokenUrl = `${server.baseUrl}/settings/tokens/new?scopes=repo&description=Dev%20Commander`;
+      const tokenUrlDeadline = Date.now() + 10_000;
+      let recordedTokenUrls = '';
+      while (Date.now() < tokenUrlDeadline) {
+        if (fs.existsSync(urlsFile)) {
+          recordedTokenUrls = fs.readFileSync(urlsFile, 'utf8');
+          if (recordedTokenUrls.includes(expectedTokenUrl)) {
+            break;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(recordedTokenUrls).toContain(expectedTokenUrl);
+      await app.waitFor(
         `${DOM_HELPERS} return !!q('hosting-login-submit') && !q('hosting-login-submit').disabled;`,
         {},
         5_000,

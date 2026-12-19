@@ -167,7 +167,7 @@ pub(crate) fn validate_external_url(url: &str) -> DcResult<String> {
 
 #[tauri::command]
 pub async fn open_external_url(url: String, state: State<'_, BackendState>) -> DcResult<()> {
-    require_trusted_workspace_or_active(None, &state)?;
+    crate::sync_onboarding_commands::require_welcome_or_trusted_local_workspace(None, &state)?;
     let validated = validate_external_url(&url)?;
     // Desktop E2E only (debug harness, never in release builds): record instead of launching.
     #[cfg(all(debug_assertions, feature = "desktop-e2e"))]

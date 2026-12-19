@@ -1,7 +1,9 @@
 //! Common Tauri commands shared by every standalone Dev Commander desktop app
 //! (appearance/themes, window title, dirty-close guard, native OS file dialogs).
 
-use crate::{StandaloneBridgeState, app_config_dir, join_err, require_trusted_workspace_or_active};
+use crate::{
+    StandaloneBridgeState, app_config_dir, join_err, require_welcome_or_trusted_local_workspace,
+};
 use dc_core::{
     AppearanceSettings, DcError, DcErrorCode, DcResult, ThemeDescriptor, builtin_themes,
 };
@@ -248,13 +250,15 @@ fn open_url_native(url: &str) -> DcResult<()> {
         .map_err(|err| DcError::new(DcErrorCode::IoError, format!("Failed to open URL: {err}")))
 }
 
-/// Opens a validated `http://` or `https://` URL in the OS default browser (trusted workspaces only).
+/// Opens a validated `http://` or `https://` URL in the OS default browser (allowed on Welcome
+/// screen with no open workspace or in a trusted local workspace; blocked in Restricted Mode and
+/// remote sessions).
 #[tauri::command]
 pub async fn open_external_url(
     url: String,
     state: State<'_, StandaloneBridgeState>,
 ) -> DcResult<()> {
-    require_trusted_workspace_or_active(&state)?;
+    require_welcome_or_trusted_local_workspace(&state)?;
     let validated = validate_external_url(&url)?;
     tokio::task::spawn_blocking(move || open_url_native(&validated))
         .await
@@ -304,5 +308,16 @@ mod tests {
         .await
         .expect_err("untrusted must fail");
         assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+        // Welcome screen (no active repo) passes the trust guard and reaches URL validation.
+        app.state::<StandaloneBridgeState>()
+            .set_active_workspace_root(None);
+        let welcome_err = open_external_url(
+            "javascript:alert(1)".to_string(),
+            app.state::<StandaloneBridgeState>(),
+        )
+        .await
+        .expect_err("invalid scheme still rejected on welcome");
+        assert_eq!(welcome_err.code, DcErrorCode::InvalidInput);
     }
 }

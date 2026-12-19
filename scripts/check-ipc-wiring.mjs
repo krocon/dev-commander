@@ -734,6 +734,7 @@ function main() {
   const WELCOME_SAFE_ONBOARDING_COMMANDS = new Set([
     'onboarding_apply_editor_import',
     'onboarding_save_provider_key',
+    'open_external_url',
     'git_hosting_list_accounts',
     'git_hosting_discover_cli_accounts',
     'git_hosting_add_token_account',
