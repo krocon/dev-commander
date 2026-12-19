@@ -118,7 +118,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           [initialPage]="wb.settingsInitialPage()"
           [workspaceRoot]="wb.activeProjectRoot()"
           [restrictedMode]="
-            Boolean(wb.activeProjectRoot()) &&
+            !!wb.activeProjectRoot() &&
             (wb.securityService.restrictedMode() || wb.remoteStatusBarLabel() !== 'Local')
           "
           (applied)="wb.onSettingsApplied($event)"

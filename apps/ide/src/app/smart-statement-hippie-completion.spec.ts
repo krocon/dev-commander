@@ -113,6 +113,8 @@ describe('Prompt 004: Smart Type-Matching, Complete Statement, Hippie & Path Com
     await comp.triggerSmartCompletions();
     await flushMicrotasks();
     fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
 
     expect(comp.completionOpen()).toBe(true);
     expect(comp.completionSmartMode()).toBe(true);
@@ -131,6 +133,8 @@ describe('Prompt 004: Smart Type-Matching, Complete Statement, Hippie & Path Com
     // 2nd Ctrl+Shift+Space: broadens to include all suggestions while keeping matches prioritized
     await comp.triggerSmartCompletions();
     await flushMicrotasks();
+    fixture.detectChanges();
+    await fixture.whenStable();
     fixture.detectChanges();
 
     expect(comp.completionItems()).toHaveLength(4);
