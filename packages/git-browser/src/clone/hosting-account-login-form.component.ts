@@ -75,7 +75,7 @@ let loginFormSeq = 0;
           </div>
         }
 
-        <form class="dc-hosting-form" (submit)="submitToken($event)">
+        <form class="dc-hosting-form" novalidate (submit)="submitToken($event)">
           <strong class="dc-hosting-title">{{ i18n.t('clone.hosting.loginWithToken') }}</strong>
 
           <div class="dc-hosting-form-grid">
@@ -104,7 +104,10 @@ let loginFormSeq = 0;
                 i18n.t('clone.hosting.serverLabel')
               }}</label>
               <input
-                type="url"
+                type="text"
+                inputmode="url"
+                autocapitalize="none"
+                autocorrect="off"
                 class="dc-clone-input"
                 spellcheck="false"
                 data-testid="hosting-server-input"

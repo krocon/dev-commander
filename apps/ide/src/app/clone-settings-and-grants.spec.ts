@@ -158,6 +158,13 @@ describe('Prompt 034 - clone settings and Security Center grants', () => {
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('[data-testid="hosting-accounts-manager"]')).not.toBeNull();
     expect(root.textContent).toContain('alice');
+    // Visible provider name AND host are shown for cloud accounts too (not icon-only)
+    expect(
+      root.querySelector('[data-testid="hosting-account-provider"]')?.textContent?.trim(),
+    ).toBe('GitHub');
+    expect(root.querySelector('[data-testid="hosting-account-host"]')?.textContent?.trim()).toBe(
+      'github.com',
+    );
     expect(root.querySelectorAll('img')).toHaveLength(0);
 
     // Revalidate updates status from tokenInvalid to ok

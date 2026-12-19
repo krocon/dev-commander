@@ -320,6 +320,11 @@ test.describe('Prompt 035 - Clone Hosting Accounts & Repository Browser (real de
 
       // Step 1a: Open Clone Repository -> GitHub Enterprise shows No accounts -> Wrong token shows clear error & creates no account
       await openCloneDialog(app);
+      await app.waitFor(
+        `${DOM_HELPERS} return q('clone-source-empty-githubEnterprise')?.textContent?.trim() === 'No accounts';`,
+        {},
+        10_000,
+      );
       await app.evalAsync(`${DOM_HELPERS} q('clone-source-githubEnterprise').click();`);
       await app.waitFor(
         `${DOM_HELPERS} return !!q('hosting-login-form');`,
@@ -363,9 +368,11 @@ test.describe('Prompt 035 - Clone Hosting Accounts & Repository Browser (real de
       );
       await app.evalAsync(`${DOM_HELPERS} q('hosting-login-submit').click();`);
 
-      // Step 2: Repository list appears -> filter via search -> select repo -> start clone
+      // Step 2: Repository list appears -> filter via search -> verify docs-handbook hidden -> select repo -> start clone
       await app.waitFor(
-        `${DOM_HELPERS} return !!q('hosting-repo-browser') && q('hosting-repo-browser').textContent.includes('private-alpha');`,
+        `${DOM_HELPERS}
+         const txt = q('hosting-repo-browser')?.textContent || '';
+         return txt.includes('private-alpha') && txt.includes('docs-handbook');`,
         {},
         15_000,
       );
@@ -374,16 +381,26 @@ test.describe('Prompt 035 - Clone Hosting Accounts & Repository Browser (real de
         {},
       );
       await app.waitFor(
-        `${DOM_HELPERS} return q('clone-confirm') && !q('clone-confirm').disabled && q('clone-destination-input').value.endsWith('private-alpha');`,
+        `${DOM_HELPERS}
+         const txt = q('hosting-repo-browser')?.textContent || '';
+         return txt.includes('private-alpha') && !txt.includes('docs-handbook')
+           && q('clone-confirm') && !q('clone-confirm').disabled
+           && q('clone-destination-input').value.endsWith('private-alpha');`,
         {},
         15_000,
       );
       await app.evalAsync(`${DOM_HELPERS} q('clone-confirm').click();`);
 
-      // Step 3: Wait for clone completion -> verify repo exists AND zero token in .git/config or remote
+      // Step 3: Wait for clone completion -> verify repo exists, opens in IDE, AND zero token in .git/config or remote
       const clonedDir = path.join(cloneBase, 'private-alpha');
       await app.waitFor(
         `return !document.querySelector('dialog[open] [data-testid="clone-repository-dialog"]');`,
+        {},
+        30_000,
+      );
+      await app.waitFor(
+        `const t = document.querySelector('dc-project-explorer')?.textContent || '';
+         return t.includes('README.md') && t.includes('package.json');`,
         {},
         30_000,
       );

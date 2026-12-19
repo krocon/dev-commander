@@ -1,5 +1,11 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { CloneRepositoryDialogComponent } from '@dev-commander/git-browser';
+import {
+  CloneRepositoryDialogComponent,
+  HostingRepoBrowserComponent,
+  accountServerUrlForLogin,
+  extractServerOriginFromCloneUrl,
+} from '@dev-commander/git-browser';
+import { By } from '@angular/platform-browser';
 import {
   CloneOptions,
   CloneProgressEvent,
@@ -265,18 +271,50 @@ describe('Prompt 035 - Clone Repository Hosting Accounts & Repository Browser', 
     expect(subrows[1].textContent).toContain('git.corp.example / corp-bob');
     expect(subrows[1].textContent).toContain('Token expired or invalid');
 
-    // ArrowDown moves from Repository URL to GitHub
+    // ArrowDown moves through sidebar tabs and retains focus on the sidebar tab even after timers flush!
     const urlTab = q<HTMLButtonElement>(fixture, 'clone-source-repositoryUrl')!;
+    urlTab.focus();
     urlTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await sleep(40);
     await settle(fixture);
-    expect(q(fixture, 'clone-source-github')?.getAttribute('aria-selected')).toBe('true');
+    const ghTab = q<HTMLButtonElement>(fixture, 'clone-source-github')!;
+    expect(ghTab.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(ghTab);
 
-    // Clicking a specific account subrow filters to that account
+    // Second ArrowDown moves to the alice account subrow and keeps focus there!
+    ghTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await sleep(40);
+    await settle(fixture);
+    const firstSubrow = qAll<HTMLButtonElement>(fixture, 'clone-account-subrow')[0];
+    expect(firstSubrow.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(firstSubrow);
+
+    // ArrowUp moves back to GitHub tab, End to GitLab, Home back to Repository URL
+    firstSubrow.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    await sleep(40);
+    await settle(fixture);
+    expect(document.activeElement).toBe(ghTab);
+
+    ghTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    await sleep(40);
+    await settle(fixture);
+    expect(document.activeElement).toBe(q<HTMLButtonElement>(fixture, 'clone-source-gitlab'));
+
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
+    );
+    await sleep(40);
+    await settle(fixture);
+    expect(document.activeElement).toBe(urlTab);
+
+    // Clicking a specific account subrow filters to that account and shows provider + host via shared manager
     subrows[1].click();
     await settle(fixture);
+    expect(q(fixture, 'hosting-accounts-manager')).not.toBeNull();
     expect(q(fixture, 'hosting-active-account-label')?.textContent).toContain(
       'git.corp.example / corp-bob',
     );
+    expect(q(fixture, 'hosting-account-provider')?.textContent?.trim()).toBe('GitHub Enterprise');
     expect(q(fixture, 'hosting-account-problem')).not.toBeNull();
   });
 
@@ -425,18 +463,74 @@ describe('Prompt 035 - Clone Repository Hosting Accounts & Repository Browser', 
     await settle(fixture);
     expect(backend.listHostingRepositories).toHaveBeenCalledWith(acc.id, null, '2');
 
+    // Assert Private, Fork, and Archived badges in both the GuiExpert table model/renderer and DOM
+    const browserCmp = fixture.debugElement.query(By.directive(HostingRepoBrowserComponent))
+      .componentInstance as HostingRepoBrowserComponent;
+    const bodyModel = browserCmp.tableModel().getBodyModel();
+    expect(bodyModel.getRowCount()).toBe(3);
+    expect(bodyModel.getValueAt(0, 1)).toBe('Private, Fork');
+    expect(bodyModel.getValueAt(1, 1)).toBe('Archived');
+    const statusRenderer = browserCmp.tableModel().getColumnDef(1)?.rendererMap?.body;
+    expect(statusRenderer).toBeDefined();
+    type RenderDomService = Parameters<NonNullable<typeof statusRenderer>['render']>[6];
+    const stubDom = {} as RenderDomService;
+    const cell0 = document.createElement('div');
+    statusRenderer!.render(cell0, 0, 1, 'body', bodyModel, bodyModel.getValueAt(0, 1), stubDom);
+    expect(
+      Array.from(cell0.querySelectorAll('.dc-hosting-badge')).map((n) => n.textContent),
+    ).toEqual(['Private', 'Fork']);
+    const cell1 = document.createElement('div');
+    statusRenderer!.render(cell1, 1, 1, 'body', bodyModel, bodyModel.getValueAt(1, 1), stubDom);
+    expect(
+      Array.from(cell1.querySelectorAll('.dc-hosting-badge')).map((n) => n.textContent),
+    ).toEqual(['Archived']);
+    // Live DOM badge strip for selected row (r1 has Private + Fork)
+    expect(q(fixture, 'hosting-selected-repo-badges')?.textContent).toContain('Private');
+    expect(q(fixture, 'hosting-selected-repo-badges')?.textContent).toContain('Fork');
+
+    // Assert aria-live="polite" status region announces loaded repository count
+    const liveRegion = q(fixture, 'hosting-repos-live')!;
+    expect(liveRegion.getAttribute('aria-live')).toBe('polite');
+    expect(liveRegion.getAttribute('aria-atomic')).toBe('true');
+    expect(liveRegion.textContent).toContain('Loaded 3 repositories.');
+
     // Manually editing Clone into is preserved when selecting another repo!
     const destInput = q<HTMLInputElement>(fixture, 'clone-destination-input')!;
     typeInput(destInput, '/clones/custom-folder');
     await sleep(300);
     await settle(fixture);
 
-    // ArrowDown selects second repo -> URL changes, custom destination stays intact!
+    // ArrowDown, End, Home, PageDown, PageUp, ArrowUp keyboard navigation
     const browserEl = q(fixture, 'hosting-repo-browser')!;
     browserEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     await settle(fixture);
     expect(fixture.componentInstance.state.url()).toBe('https://github.com/alice/archive-lib.git');
+    expect(q(fixture, 'hosting-selected-repo-badges')?.textContent).toContain('Archived');
     expect(destInput.value).toBe('/clones/custom-folder');
+
+    browserEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    await settle(fixture);
+    expect(fixture.componentInstance.state.url()).toBe(
+      'https://github.com/alice/extra-service.git',
+    );
+
+    browserEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    await settle(fixture);
+    expect(fixture.componentInstance.state.url()).toBe('https://github.com/alice/archive-lib.git');
+
+    browserEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    await settle(fixture);
+    expect(fixture.componentInstance.state.url()).toBe('https://github.com/alice/web-app.git');
+
+    browserEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
+    await settle(fixture);
+    expect(fixture.componentInstance.state.url()).toBe(
+      'https://github.com/alice/extra-service.git',
+    );
+
+    browserEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }));
+    await settle(fixture);
+    expect(fixture.componentInstance.state.url()).toBe('https://github.com/alice/web-app.git');
 
     // Out-of-order search: stale response for "old" resolves AFTER newer response for "archive"
     let resolveOld!: (p: RemoteRepositoryPage) => void;
@@ -455,11 +549,36 @@ describe('Prompt 035 - Clone Repository Hosting Accounts & Repository Browser', 
     await settle(fixture);
     resolveOld({ items: [r1], nextCursor: null, rateLimitResetAt: null });
     await settle(fixture);
-    // Newer response won; stale response was discarded!
+    // Newer response won; stale response was discarded and live region announces search match!
     expect(fixture.componentInstance.state.url()).toBe('https://github.com/alice/archive-lib.git');
+    expect(q(fixture, 'hosting-repos-live')?.textContent).toContain(
+      '1 repository matches "archive".',
+    );
 
     // Pressing Enter in browser triggers clone with the accountId!
     browserEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await settle(fixture);
+    expect(backend.startClone).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: 'https://github.com/alice/archive-lib.git',
+        destination: '/clones/custom-folder',
+        accountId: acc.id,
+      }),
+      expect.any(String),
+      expect.any(Function),
+    );
+
+    // Double-click on a repository row selects that row and triggers clone!
+    fixture.componentInstance.state.phase.set('editing');
+    backend.startClone.mockClear();
+    await settle(fixture);
+    q<HTMLButtonElement>(fixture, 'hosting-protocol-https')!.click();
+    await settle(fixture);
+    q<HTMLButtonElement>(fixture, 'hosting-load-more')!.click();
+    await settle(fixture);
+    const remountedBrowser = fixture.debugElement.query(By.directive(HostingRepoBrowserComponent))
+      .componentInstance as HostingRepoBrowserComponent;
+    remountedBrowser.grid.onMouseClicked({ areaIdent: 'body', rowIndex: 1, clickCount: 2 });
     await settle(fixture);
     expect(backend.startClone).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -566,5 +685,199 @@ describe('Prompt 035 - Clone Repository Hosting Accounts & Repository Browser', 
     expect(q(fixture, 'hosting-login-form')).toBeNull();
     expect(q(fixture, 'hosting-repo-browser')).toBeNull();
     expect(q<HTMLButtonElement>(fixture, 'clone-confirm')!.disabled).toBe(true);
+  });
+
+  it('renders emptyRepos, emptySearch (even when server returns []), list error, rate-limit reset time, and aria-live announcements', async () => {
+    const acc: VcsAccount = {
+      id: 'github:github.com:alice',
+      provider: 'github',
+      host: 'github.com',
+      apiBaseUrl: 'https://api.github.com',
+      username: 'alice',
+      authSource: 'token',
+      state: 'ok',
+    };
+    const backend = createHostingBackend({
+      accounts: [acc],
+      reposByAccount: { [acc.id]: [] },
+    });
+    const fixture = await mountDialog(backend);
+
+    q<HTMLButtonElement>(fixture, 'clone-source-github')!.click();
+    await settle(fixture);
+
+    // 1. Account has 0 repositories -> emptyRepos
+    expect(q(fixture, 'hosting-repos-empty')?.textContent).toContain(
+      'No repositories found for this account.',
+    );
+    expect(q(fixture, 'hosting-repos-live')?.textContent).toContain(
+      'No repositories found for this account.',
+    );
+
+    // 2. Non-empty search query returning [] from server -> emptySearch (NOT emptyRepos!)
+    const searchInput = q<HTMLInputElement>(fixture, 'hosting-repo-search')!;
+    typeInput(searchInput, 'missing-repo');
+    await sleep(280);
+    await settle(fixture);
+    expect(q(fixture, 'hosting-repos-empty')).toBeNull();
+    expect(q(fixture, 'hosting-repos-empty-search')?.textContent).toContain(
+      'No repositories match "missing-repo".',
+    );
+    expect(q(fixture, 'hosting-repos-live')?.textContent).toContain(
+      'No repositories match "missing-repo".',
+    );
+
+    // 3. List error (unauthorized) -> shows error banner with Retry & Log In Again + announces error
+    backend.listHostingRepositories.mockRejectedValueOnce(
+      Object.assign(new Error('Unauthorized'), {
+        messageKey: 'errors.hosting.unauthorized',
+        params: {},
+      }),
+    );
+    q<HTMLButtonElement>(fixture, 'hosting-refresh-btn')!.click();
+    await settle(fixture);
+    expect(q(fixture, 'hosting-repos-error')?.textContent).toContain('Authentication failed');
+    expect(q(fixture, 'hosting-repos-retry')).not.toBeNull();
+    expect(q(fixture, 'hosting-error-relogin')).not.toBeNull();
+    expect(q(fixture, 'hosting-repos-live')?.textContent).toContain('Authentication failed');
+
+    // 4. List rate-limited error -> displays formatted reset time
+    backend.listHostingRepositories.mockRejectedValueOnce(
+      Object.assign(new Error('Rate limited'), {
+        messageKey: 'errors.hosting.rateLimited',
+        params: { resetAt: '1800000000' },
+      }),
+    );
+    q<HTMLButtonElement>(fixture, 'hosting-repos-retry')!.click();
+    await settle(fixture);
+    expect(q(fixture, 'hosting-repos-error')?.textContent).toContain(
+      'Rate limit reached. Try again after',
+    );
+  });
+
+  it('allows scheme-less hostnames in login form without HTML5 blocking and preserves scheme/base-path on relogin and connect-for-host', async () => {
+    // Pure URL derivation unit assertions
+    expect(
+      accountServerUrlForLogin({
+        id: 'gitlab:git.corp.example:u',
+        provider: 'gitlab',
+        host: 'git.corp.example',
+        apiBaseUrl: 'https://git.corp.example/gitlab/api/v4',
+        username: 'u',
+        authSource: 'token',
+        state: 'tokenInvalid',
+      }),
+    ).toBe('https://git.corp.example/gitlab');
+    expect(
+      accountServerUrlForLogin({
+        id: 'githubEnterprise:127.0.0.1:45678:u',
+        provider: 'githubEnterprise',
+        host: '127.0.0.1:45678',
+        apiBaseUrl: 'http://127.0.0.1:45678/api/v3',
+        username: 'u',
+        authSource: 'token',
+        state: 'tokenInvalid',
+      }),
+    ).toBe('http://127.0.0.1:45678');
+    expect(extractServerOriginFromCloneUrl('http://127.0.0.1:8080/org/repo.git')).toBe(
+      'http://127.0.0.1:8080',
+    );
+
+    const ghesLoopback: VcsAccount = {
+      id: 'githubEnterprise:127.0.0.1:45678:local-dev',
+      provider: 'githubEnterprise',
+      host: '127.0.0.1:45678',
+      apiBaseUrl: 'http://127.0.0.1:45678/api/v3',
+      username: 'local-dev',
+      authSource: 'token',
+      state: 'tokenInvalid',
+    };
+    const glBasePath: VcsAccount = {
+      id: 'gitlab:git.corp.example:gl-dev',
+      provider: 'gitlab',
+      host: 'git.corp.example',
+      apiBaseUrl: 'https://git.corp.example/gitlab/api/v4',
+      username: 'gl-dev',
+      authSource: 'token',
+      state: 'tokenInvalid',
+    };
+    const backend = createHostingBackend({
+      accounts: [ghesLoopback, glBasePath],
+      reposByAccount: {
+        [ghesLoopback.id]: [],
+        [glBasePath.id]: [],
+      },
+    });
+    const fixture = await mountDialog(backend);
+
+    // 1. Re-login on loopback GHES preserves http://127.0.0.1:45678
+    q<HTMLButtonElement>(fixture, 'clone-source-githubEnterprise')!.click();
+    await settle(fixture);
+    q<HTMLButtonElement>(fixture, 'hosting-relogin-btn')!.click();
+    await settle(fixture);
+    expect(q<HTMLInputElement>(fixture, 'hosting-server-input')?.value).toBe(
+      'http://127.0.0.1:45678',
+    );
+
+    // 2. Re-login on self-hosted GitLab with base path preserves https://git.corp.example/gitlab
+    q<HTMLButtonElement>(fixture, 'clone-source-gitlab')!.click();
+    await settle(fixture);
+    q<HTMLButtonElement>(fixture, 'hosting-relogin-btn')!.click();
+    await settle(fixture);
+    const serverInput = q<HTMLInputElement>(fixture, 'hosting-server-input')!;
+    expect(serverInput.value).toBe('https://git.corp.example/gitlab');
+    expect(serverInput.closest('form')?.hasAttribute('novalidate')).toBe(true);
+    expect(serverInput.type).toBe('text');
+
+    // 3. Scheme-less hostname submits cleanly via <form> without browser tooltip blocking
+    typeInput(serverInput, 'gitlab.corp.example');
+    typeInput(q<HTMLInputElement>(fixture, 'hosting-token-input')!, 'glpat-valid-scheme-less');
+    fixture.detectChanges();
+    q<HTMLButtonElement>(fixture, 'hosting-login-submit')!.click();
+    await settle(fixture);
+    expect(backend.addTokenHostingAccount).toHaveBeenCalledWith(
+      'gitlab',
+      'gitlab.corp.example',
+      'glpat-valid-scheme-less',
+    );
+
+    // 4. Invalid server URL shows localized errors.hosting.invalidServerUrl alert
+    backend.addTokenHostingAccount.mockRejectedValueOnce(
+      Object.assign(new Error('Invalid server URL'), {
+        messageKey: 'errors.hosting.invalidServerUrl',
+        params: {},
+      }),
+    );
+    q<HTMLButtonElement>(fixture, 'hosting-add-account-btn')!.click();
+    await settle(fixture);
+    typeInput(q<HTMLInputElement>(fixture, 'hosting-server-input')!, 'ftp://bad.example');
+    typeInput(q<HTMLInputElement>(fixture, 'hosting-token-input')!, 'glpat-invalid-url');
+    fixture.detectChanges();
+    q<HTMLButtonElement>(fixture, 'hosting-login-submit')!.click();
+    await settle(fixture);
+    expect(q(fixture, 'hosting-login-error')?.textContent).toContain('Invalid server URL');
+
+    // 5. Connect Account... after failed loopback http:// clone preserves http://127.0.0.1:8080
+    q<HTMLButtonElement>(fixture, 'clone-source-repositoryUrl')!.click();
+    await settle(fixture);
+    backend.startClone.mockRejectedValueOnce(
+      Object.assign(new Error('Auth failed'), {
+        messageKey: 'errors.clone.authenticationFailed',
+        params: { detail: '401', authUsed: 'false', host: '127.0.0.1:8080' },
+      }),
+    );
+    typeInput(
+      q<HTMLInputElement>(fixture, 'clone-url-input')!,
+      'http://127.0.0.1:8080/org/app.git',
+    );
+    await sleep(300);
+    await settle(fixture);
+    q<HTMLButtonElement>(fixture, 'clone-confirm')!.click();
+    await settle(fixture);
+    q<HTMLButtonElement>(fixture, 'clone-error-connect-account')!.click();
+    await settle(fixture);
+    expect(q<HTMLInputElement>(fixture, 'hosting-server-input')?.value).toBe(
+      'http://127.0.0.1:8080',
+    );
   });
 });

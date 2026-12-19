@@ -120,9 +120,18 @@
 
 .dc-hosting-identity {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.dc-hosting-meta {
+  font-size: 12px;
+  color: var(--dc-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dc-hosting-avatar {

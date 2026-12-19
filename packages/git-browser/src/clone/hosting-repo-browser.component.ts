@@ -13,7 +13,11 @@ import {
 } from '@angular/core';
 import { DataGridComponent, DcIconComponent, I18nService } from '@dev-commander/ui-kit';
 import {
+  AreaIdent,
+  AreaModelIf,
+  CellRendererIf,
   ColumnDef,
+  RendererCleanupFnType,
   TableFactory,
   TableModelIf,
   px110,
@@ -28,15 +32,11 @@ import {
   formatGitTimestamp,
 } from '../git-picker-grid.helper';
 import type { RemoteRepositorySummary, VcsAccount, VcsHostingProvider } from './git-hosting.api';
+import { HostingAccountsManagerComponent } from './hosting-accounts-manager.component';
 import {
-  ACCOUNT_STATE_LABEL_KEYS,
-  AUTH_SOURCE_LABEL_KEYS,
   HostingErrorInfo,
-  accountDisplayLabel,
-  accountInitials,
   formatRateLimitResetTime,
   hostingErrorInfo,
-  hostingProviderLabelKey,
 } from './hosting-accounts.models';
 
 export interface SelectedHostedRepository {
@@ -55,16 +55,54 @@ interface RepoGridRow {
 
 const SEARCH_DEBOUNCE_MS = 250;
 
+/** Renders comma-separated repository status labels (`Private`, `Fork`, `Archived`) as styled badges. */
+class RepoStatusBadgeCellRenderer implements CellRendererIf {
+  render(
+    cellDiv: HTMLDivElement,
+    _rowIndex: number,
+    _columnIndex: number,
+    _areaIdent: AreaIdent,
+    _areaModel: AreaModelIf,
+    cellValue: unknown,
+  ): RendererCleanupFnType | undefined {
+    const raw = typeof cellValue === 'string' ? cellValue.trim() : '';
+    if (!raw) {
+      cellDiv.replaceChildren();
+      return undefined;
+    }
+    const wrap = document.createElement('div');
+    wrap.style.display = 'flex';
+    wrap.style.alignItems = 'center';
+    wrap.style.gap = '4px';
+    wrap.style.height = '100%';
+    wrap.style.paddingLeft = '6px';
+    for (const label of raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)) {
+      const badge = document.createElement('span');
+      badge.textContent = label;
+      badge.className = 'dc-hosting-badge';
+      wrap.appendChild(badge);
+    }
+    cellDiv.replaceChildren(wrap);
+    return undefined;
+  }
+}
+
+const STATUS_BADGE_RENDERER = new RepoStatusBadgeCellRenderer();
+
 /**
  * Hosting repository browser inside `Clone Repository` (Prompt 035).
  *
- * Renders connected account controls, debounced search + instant client filter, `HTTPS | SSH`
- * toggle, and a GuiExpert Table (`<dc-data-grid>`) with keyboard navigation, pagination, and
- * explicit loading / empty / error / rate-limit states.
+ * Reuses `HostingAccountsManagerComponent` (`mode="compact"`) for account controls, provides
+ * debounced search + instant client filter, `HTTPS | SSH` toggle, accessible `aria-live="polite"`
+ * status announcements, and a GuiExpert Table (`<dc-data-grid>`) with keyboard navigation,
+ * pagination, and explicit loading / empty / error / rate-limit states.
  */
 @Component({
   selector: 'dc-hosting-repo-browser',
-  imports: [DataGridComponent, DcIconComponent],
+  imports: [DataGridComponent, DcIconComponent, HostingAccountsManagerComponent],
   styleUrls: [
     './clone-repository-dialog.component.css',
     './clone-fields.css',
@@ -76,101 +114,19 @@ const SEARCH_DEBOUNCE_MS = 250;
       data-testid="hosting-repo-browser"
       (keydown)="onContainerKeydown($event)"
     >
-      <div class="dc-hosting-header">
-        <div class="dc-hosting-identity">
-          @if (activeAccount(); as acc) {
-            <span class="dc-hosting-avatar" aria-hidden="true">{{ initialsOf(acc) }}</span>
-            <span class="dc-hosting-identity-name" data-testid="hosting-active-account-label">
-              {{ labelOf(acc) }}
-            </span>
-            <span class="dc-hosting-badge">
-              {{ i18n.t(authSourceKey(acc)) }}
-            </span>
-            @if (acc.state !== 'ok') {
-              <span
-                class="dc-hosting-badge dc-hosting-badge-warn"
-                data-testid="hosting-account-problem"
-              >
-                <dc-icon name="warning" [size]="12" tone="warning" />
-                <span>{{ i18n.t(accountStateKey(acc)) }}</span>
-              </span>
-            }
-          } @else {
-            <span class="dc-hosting-identity-name" data-testid="hosting-active-account-label">
-              {{ i18n.t('clone.hosting.allAccounts', { provider: providerLabel() }) }}
-            </span>
-          }
-        </div>
-
-        <div class="dc-hosting-btn-row">
-          @if (activeAccount(); as acc) {
-            @if (acc.state !== 'ok') {
-              <button
-                type="button"
-                class="dc-clone-btn dc-hosting-btn-sm"
-                data-testid="hosting-relogin-btn"
-                [disabled]="busy()"
-                (click)="reloginRequested.emit(acc)"
-              >
-                {{ i18n.t('clone.hosting.logInAgain') }}
-              </button>
-            }
-          }
-          <button
-            type="button"
-            class="dc-clone-btn dc-hosting-btn-sm"
-            data-testid="hosting-refresh-btn"
-            [disabled]="loading() || busy()"
-            (click)="refresh()"
-          >
-            {{ i18n.t('clone.hosting.refresh') }}
-          </button>
-          <button
-            type="button"
-            class="dc-clone-btn dc-hosting-btn-sm"
-            data-testid="hosting-add-account-btn"
-            [disabled]="busy()"
-            (click)="addAccountRequested.emit()"
-          >
-            {{ i18n.t('clone.hosting.addAccount') }}
-          </button>
-          @if (activeAccount(); as acc) {
-            <button
-              type="button"
-              class="dc-clone-btn dc-hosting-btn-sm"
-              data-testid="hosting-remove-account-btn"
-              [disabled]="busy()"
-              (click)="confirmRemoveId.set(acc.id)"
-            >
-              {{ i18n.t('clone.hosting.removeAccount') }}
-            </button>
-          }
-        </div>
-      </div>
-
-      @if (confirmRemoveAccount(); as target) {
-        <div class="dc-clone-confirm" role="alert" data-testid="hosting-remove-confirm">
-          <p>{{ i18n.t('clone.hosting.removeConfirm', { label: labelOf(target) }) }}</p>
-          <div class="dc-clone-actions">
-            <button
-              type="button"
-              class="dc-clone-btn dc-clone-btn-danger dc-hosting-btn-sm"
-              data-testid="hosting-remove-confirm-btn"
-              (click)="confirmRemove(target)"
-            >
-              {{ i18n.t('clone.hosting.removeConfirmBtn') }}
-            </button>
-            <button
-              type="button"
-              class="dc-clone-btn dc-hosting-btn-sm"
-              data-testid="hosting-remove-cancel-btn"
-              (click)="confirmRemoveId.set(null)"
-            >
-              {{ i18n.t('common.cancel') }}
-            </button>
-          </div>
-        </div>
-      }
+      <dc-hosting-accounts-manager
+        mode="compact"
+        [provider]="provider()"
+        [externalAccounts]="accounts()"
+        [selectedAccountId]="selectedAccountId()"
+        [busy]="busy()"
+        [refreshDisabled]="loading()"
+        (refreshRequested)="refresh()"
+        (addAccountRequested)="addAccountRequested.emit()"
+        (reloginRequested)="reloginRequested.emit($event)"
+        (accountUpdated)="accountUpdated.emit($event)"
+        (accountRemoved)="accountRemoved.emit($event)"
+      />
 
       <div class="dc-hosting-toolbar">
         <search class="dc-hosting-search">
@@ -217,6 +173,16 @@ const SEARCH_DEBOUNCE_MS = 250;
         </div>
       </div>
 
+      <div
+        class="dc-clone-sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="hosting-repos-live"
+      >
+        {{ statusAnnouncement() }}
+      </div>
+
       <div #gridWrap class="dc-hosting-grid-wrap">
         @if (loading() && items().length === 0) {
           <div class="dc-hosting-state" role="status" data-testid="hosting-repos-loading">
@@ -252,13 +218,13 @@ const SEARCH_DEBOUNCE_MS = 250;
               }
             </div>
           </div>
+        } @else if (filteredRows().length === 0 && query().trim().length > 0) {
+          <div class="dc-hosting-state" data-testid="hosting-repos-empty-search">
+            <span>{{ i18n.t('clone.hosting.emptySearch', { query: query().trim() }) }}</span>
+          </div>
         } @else if (items().length === 0) {
           <div class="dc-hosting-state" data-testid="hosting-repos-empty">
             <span>{{ i18n.t('clone.hosting.emptyRepos') }}</span>
-          </div>
-        } @else if (filteredRows().length === 0) {
-          <div class="dc-hosting-state" data-testid="hosting-repos-empty-search">
-            <span>{{ i18n.t('clone.hosting.emptySearch', { query: query().trim() }) }}</span>
           </div>
         } @else {
           <dc-data-grid
@@ -269,6 +235,14 @@ const SEARCH_DEBOUNCE_MS = 250;
           />
         }
       </div>
+
+      @if (selectedRepoBadges().length > 0) {
+        <div class="dc-hosting-identity" data-testid="hosting-selected-repo-badges">
+          @for (badge of selectedRepoBadges(); track badge) {
+            <span class="dc-hosting-badge">{{ badge }}</span>
+          }
+        </div>
+      }
 
       @if (sshWarningVisible()) {
         <p class="dc-clone-msg dc-clone-msg-warning" data-testid="hosting-ssh-unavailable">
@@ -308,6 +282,7 @@ export class HostingRepoBrowserComponent implements OnDestroy {
   readonly cloneRequested = output<void>();
   readonly addAccountRequested = output<void>();
   readonly reloginRequested = output<VcsAccount>();
+  readonly accountUpdated = output<VcsAccount>();
   readonly accountRemoved = output<string>();
 
   readonly query = signal('');
@@ -315,8 +290,8 @@ export class HostingRepoBrowserComponent implements OnDestroy {
   readonly items = signal<readonly RemoteRepositorySummary[]>([]);
   readonly loading = signal(false);
   readonly loadingMore = signal(false);
+  readonly hasLoadedOnce = signal(false);
   readonly error = signal<HostingErrorInfo | null>(null);
-  readonly confirmRemoveId = signal<string | null>(null);
   /** Next cursor per account ID for pagination across one or all accounts of this provider. */
   private readonly cursorsByAccount = signal<Readonly<Record<string, string | null>>>({});
 
@@ -326,8 +301,6 @@ export class HostingRepoBrowserComponent implements OnDestroy {
 
   private readonly searchInputEl = viewChild<ElementRef<HTMLInputElement>>('searchInput');
   private readonly gridWrapEl = viewChild<ElementRef<HTMLElement>>('gridWrap');
-
-  readonly providerLabel = computed(() => this.i18n.t(hostingProviderLabelKey(this.provider())));
 
   readonly activeAccounts = computed<readonly VcsAccount[]>(() => {
     const filterId = this.selectedAccountId();
@@ -342,11 +315,6 @@ export class HostingRepoBrowserComponent implements OnDestroy {
   readonly activeAccount = computed<VcsAccount | null>(() => {
     const active = this.activeAccounts();
     return active.length === 1 ? active[0] : null;
-  });
-
-  readonly confirmRemoveAccount = computed<VcsAccount | null>(() => {
-    const id = this.confirmRemoveId();
-    return id ? (this.accounts().find((a) => a.id === id) ?? null) : null;
   });
 
   readonly hasMore = computed(() =>
@@ -378,10 +346,43 @@ export class HostingRepoBrowserComponent implements OnDestroy {
     });
   });
 
+  readonly statusAnnouncement = computed<string>(() => {
+    if (this.loading()) {
+      return this.i18n.t('clone.hosting.loadingRepos');
+    }
+    const err = this.error();
+    if (err) {
+      return this.formatError(err);
+    }
+    if (!this.hasLoadedOnce()) {
+      return '';
+    }
+    const trimmedQuery = this.query().trim();
+    const count = this.filteredRows().length;
+    if (trimmedQuery.length > 0) {
+      if (count === 0) {
+        return this.i18n.t('clone.hosting.emptySearch', { query: trimmedQuery });
+      }
+      return count === 1
+        ? this.i18n.t('clone.hosting.liveSearchMatchOne', { query: trimmedQuery })
+        : this.i18n.t('clone.hosting.liveSearchMatches', {
+            count: String(count),
+            query: trimmedQuery,
+          });
+    }
+    if (count === 0) {
+      return this.i18n.t('clone.hosting.emptyRepos');
+    }
+    return count === 1
+      ? this.i18n.t('clone.hosting.liveLoadedOne')
+      : this.i18n.t('clone.hosting.liveLoadedCount', { count: String(count) });
+  });
+
   readonly grid = new GitPickerGrid<RepoGridRow>(
     this.filteredRows,
-    () => {
+    (row) => {
       if (!this.busy()) {
+        this.emitSelection(row.repo, this.protocol());
         this.cloneRequested.emit();
       }
     },
@@ -400,6 +401,7 @@ export class HostingRepoBrowserComponent implements OnDestroy {
         property: 'status',
         headerLabel: this.i18n.t('clone.hosting.col.visibility'),
         width: px110,
+        bodyRenderer: STATUS_BADGE_RENDERER,
       }),
       ColumnDef.create({
         property: 'description',
@@ -417,6 +419,17 @@ export class HostingRepoBrowserComponent implements OnDestroy {
       defaultRowHeights: GIT_PICKER_ROW_HEIGHTS,
       columnDefs,
     });
+  });
+
+  readonly selectedRepoBadges = computed<readonly string[]>(() => {
+    const row = this.grid.selected();
+    if (!row || !row.status) {
+      return [];
+    }
+    return row.status
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
   });
 
   readonly sshWarningVisible = computed(() => {
@@ -441,12 +454,12 @@ export class HostingRepoBrowserComponent implements OnDestroy {
       const targets = this.activeAccounts();
       const targetKey = targets.map((a) => a.id).join('|');
       untracked(() => {
-        this.confirmRemoveId.set(null);
         if (targetKey) {
           void this.fetchPage(this.query().trim() || null, false);
         } else {
           this.items.set([]);
           this.cursorsByAccount.set({});
+          this.hasLoadedOnce.set(false);
         }
       });
     });
@@ -499,22 +512,6 @@ export class HostingRepoBrowserComponent implements OnDestroy {
     this.searchInputEl()?.nativeElement.focus();
   }
 
-  labelOf(account: VcsAccount): string {
-    return accountDisplayLabel(account);
-  }
-
-  initialsOf(account: VcsAccount): string {
-    return accountInitials(account);
-  }
-
-  authSourceKey(account: VcsAccount): string {
-    return AUTH_SOURCE_LABEL_KEYS[account.authSource];
-  }
-
-  accountStateKey(account: VcsAccount): string {
-    return ACCOUNT_STATE_LABEL_KEYS[account.state];
-  }
-
   onQueryInput(event: Event): void {
     const val = (event.target as HTMLInputElement).value;
     this.query.set(val);
@@ -547,16 +544,6 @@ export class HostingRepoBrowserComponent implements OnDestroy {
       return;
     }
     await this.fetchPage(this.query().trim() || null, true);
-  }
-
-  async confirmRemove(account: VcsAccount): Promise<void> {
-    this.confirmRemoveId.set(null);
-    try {
-      await this.backend.removeHostingAccount(account.id);
-      this.accountRemoved.emit(account.id);
-    } catch (err) {
-      this.error.set(hostingErrorInfo(err));
-    }
   }
 
   needsReloginError(err: HostingErrorInfo): boolean {
@@ -657,6 +644,7 @@ export class HostingRepoBrowserComponent implements OnDestroy {
       }
     }
 
+    this.hasLoadedOnce.set(true);
     this.loading.set(false);
     this.loadingMore.set(false);
   }

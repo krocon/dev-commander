@@ -239,6 +239,10 @@ export class InMemoryGitHostingBackend implements GitHostingApi {
     query?: string | null,
     cursor?: string | null,
   ): Promise<RemoteRepositoryPage> {
+    const account = this.accounts.find((a) => a.id === accountId);
+    if (account?.host.toLowerCase().endsWith('.invalid')) {
+      return Promise.reject(hostingErr('errors.hosting.network', 'Could not reach hosting server'));
+    }
     const all = this.repositoriesByAccount.get(accountId) ?? [];
     const needle = (query ?? '').trim().toLowerCase();
     const filtered = needle

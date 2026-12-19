@@ -36,7 +36,9 @@ import {
 import {
   ACCOUNT_STATE_LABEL_KEYS,
   accountDisplayLabel,
+  accountServerUrlForLogin,
   extractHttpsHostFromCloneUrl,
+  extractServerOriginFromCloneUrl,
   guessProviderForHost,
   hostingErrorInfo,
   hostingProviderToSourceId,
@@ -197,9 +199,10 @@ let dialogSeq = 0;
                 [defaultProtocol]="defaultCloneProtocol()"
                 [busy]="state.busy()"
                 (repositorySelected)="onHostedRepoSelected($event)"
-                (cloneRequested)="startClone()"
+                (cloneRequested)="onHostedCloneRequested()"
                 (addAccountRequested)="openAddAccountForProvider()"
                 (reloginRequested)="openReloginForAccount($event)"
+                (accountUpdated)="onHostingAccountUpdated($event)"
                 (accountRemoved)="onHostingAccountRemoved($event)"
               />
               <dc-clone-target-fields
@@ -592,14 +595,16 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
     return this.i18n.t('clone.source.accountWarningAria', { status });
   }
 
-  selectSource(sourceId: string, accountId: string | null): void {
+  selectSource(sourceId: string, accountId: string | null, focusPanel = true): void {
     this.activeSource.set(sourceId);
     this.selectedAccountFilterId.set(accountId);
     this.addAccountMode.set(false);
     this.addAccountInitialServer.set(null);
     if (sourceIdToHostingProvider(sourceId) !== null) {
       void this.ensureCliDiscovered();
-      setTimeout(() => this.repoBrowser()?.focusSearch(), 0);
+      if (focusPanel) {
+        setTimeout(() => this.repoBrowser()?.focusSearch(), 0);
+      }
     }
   }
 
@@ -622,7 +627,7 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
     }
     event.preventDefault();
     const next = tabs[nextIdx];
-    this.selectSource(next.sourceId, next.accountId);
+    this.selectSource(next.sourceId, next.accountId, false);
     const nextId = next.accountId
       ? this.accountTabId(next.accountId)
       : this.providerTabId(next.sourceId);
@@ -650,6 +655,13 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
     this.state.selectHostedRepository(sel.url, sel.accountId);
   }
 
+  async onHostedCloneRequested(): Promise<void> {
+    if (this.state.validating()) {
+      await this.state.validateNow();
+    }
+    await this.startClone();
+  }
+
   openAddAccountForProvider(): void {
     this.addAccountInitialServer.set(null);
     this.addAccountMode.set(true);
@@ -657,9 +669,7 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
   }
 
   openReloginForAccount(account: VcsAccount): void {
-    this.addAccountInitialServer.set(
-      account.provider === 'github' ? null : `https://${account.host}`,
-    );
+    this.addAccountInitialServer.set(accountServerUrlForLogin(account));
     this.addAccountMode.set(true);
     void this.ensureCliDiscovered();
   }
@@ -668,7 +678,16 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
     const provider = guessProviderForHost(host);
     this.activeSource.set(hostingProviderToSourceId(provider));
     this.selectedAccountFilterId.set(null);
-    this.addAccountInitialServer.set(provider === 'github' ? null : `https://${host}`);
+    let initialServer: string | null = null;
+    if (provider !== 'github') {
+      const enteredOrigin = extractServerOriginFromCloneUrl(this.state.url());
+      if (enteredOrigin && extractHttpsHostFromCloneUrl(enteredOrigin) === host.toLowerCase()) {
+        initialServer = enteredOrigin;
+      } else {
+        initialServer = `https://${host}`;
+      }
+    }
+    this.addAccountInitialServer.set(initialServer);
     this.addAccountMode.set(true);
     void this.ensureCliDiscovered();
   }
@@ -685,6 +704,10 @@ export class CloneRepositoryDialogComponent implements OnInit, OnDestroy {
     this.activeSource.set(hostingProviderToSourceId(account.provider));
     this.selectedAccountFilterId.set(account.id);
     setTimeout(() => this.repoBrowser()?.focusSearch(), 0);
+  }
+
+  onHostingAccountUpdated(account: VcsAccount): void {
+    this.accounts.update((prev) => prev.map((a) => (a.id === account.id ? account : a)));
   }
 
   onHostingAccountRemoved(accountId: string): void {

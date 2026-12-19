@@ -106,6 +106,50 @@ export function accountInitials(account: VcsAccount): string {
   return source.slice(0, 2).toUpperCase() || '?';
 }
 
+/** Strict loopback check (`localhost`, `127.0.0.0/8`, `::1`). */
+export function isLoopbackHostname(hostname: string): boolean {
+  const bare = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
+  if (bare === 'localhost' || bare === '::1') {
+    return true;
+  }
+  const m = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare);
+  return m !== null && Number(m[1]) <= 255 && Number(m[2]) <= 255 && Number(m[3]) <= 255;
+}
+
+/**
+ * Derives the server URL to prefill when re-authenticating an account.
+ * Preserves `http://` for loopback servers and any self-hosted base path
+ * (stripping `/api/v3` or `/api/v4` and trailing slashes).
+ */
+export function accountServerUrlForLogin(account: VcsAccount): string | null {
+  if (account.provider === 'github') {
+    return null;
+  }
+  const rawBase = (account.apiBaseUrl ?? '').trim();
+  if (rawBase) {
+    try {
+      const parsed = new URL(rawBase);
+      let path = parsed.pathname.replace(/\/+$/, '');
+      if (account.provider === 'githubEnterprise') {
+        const expectedResidencyApi = `api.${account.host.toLowerCase()}`;
+        if (parsed.hostname.toLowerCase() === expectedResidencyApi && !path) {
+          return `${parsed.protocol}//${account.host}`;
+        }
+        path = path.replace(/\/api\/v3$/i, '').replace(/\/+$/, '');
+      } else {
+        path = path.replace(/\/api\/v4$/i, '').replace(/\/+$/, '');
+      }
+      return `${parsed.origin}${path}`;
+    } catch {
+      // Fall through to host fallback below.
+    }
+  }
+  return `https://${account.host}`;
+}
+
 /** Builds a safe browser URL for generating a personal access token on the given host. */
 export function tokenCreationUrlForProvider(
   provider: VcsHostingProvider,
@@ -127,10 +171,7 @@ export function tokenCreationUrlForProvider(
       : `https://${candidate}`;
     try {
       const parsed = new URL(withScheme);
-      const isLoopback =
-        parsed.hostname === '127.0.0.1' ||
-        parsed.hostname === 'localhost' ||
-        parsed.hostname === '[::1]';
+      const isLoopback = isLoopbackHostname(parsed.hostname);
       if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
         return null;
       }
@@ -151,22 +192,32 @@ export function tokenCreationUrlForProvider(
   return { url, hostLabel };
 }
 
-/** Extracts lowercase `host[:port]` from an HTTPS (or loopback HTTP) clone URL. */
-export function extractHttpsHostFromCloneUrl(rawUrl: string): string | null {
+/** Extracts `scheme://host[:port]` from an HTTPS (or loopback HTTP) clone URL. */
+export function extractServerOriginFromCloneUrl(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
   if (!/^https?:\/\//i.test(trimmed)) {
     return null;
   }
   try {
     const parsed = new URL(trimmed);
-    const isLoopback =
-      parsed.hostname === '127.0.0.1' ||
-      parsed.hostname === 'localhost' ||
-      parsed.hostname === '[::1]';
+    const isLoopback = isLoopbackHostname(parsed.hostname);
     if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
       return null;
     }
-    return parsed.host.toLowerCase() || null;
+    return parsed.origin || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Extracts lowercase `host[:port]` from an HTTPS (or loopback HTTP) clone URL. */
+export function extractHttpsHostFromCloneUrl(rawUrl: string): string | null {
+  const origin = extractServerOriginFromCloneUrl(rawUrl);
+  if (!origin) {
+    return null;
+  }
+  try {
+    return new URL(origin).host.toLowerCase() || null;
   } catch {
     return null;
   }
