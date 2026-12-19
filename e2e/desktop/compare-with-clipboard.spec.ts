@@ -568,15 +568,30 @@ test.describe('Real Desktop E2E: Compare with Clipboard (Prompt 036)', () => {
       const caretLine = await app.evalAsync<number>(
         `const frame = await window.__TAURI_INTERNALS__.invoke('editor_get_frame', {
            bufferId: args.id,
-           window: { firstLine: 1, visibleRows: 200 },
+           firstLine: 1,
+           visibleRows: 200,
          });
          return frame.caret.line;`,
         { id: bId },
       );
       expect(caretLine).toBe(B_START_LINE + 2);
 
-      // 6. Read-only buffer -> apply locked with visible reason.
-      await app.evalAsync(`document.querySelector('dc-super-editor button.se-lock-btn')?.click();`);
+      // 6. Read-only buffer -> toggle via editor tab context menu, verify apply locked with visible reason.
+      await app.evalAsync(
+        `const tab = document.querySelector('dc-super-editor .se-tab.active');
+         if (!tab) throw new Error('active editor tab missing');
+         const r = tab.getBoundingClientRect();
+         tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: r.left + 20, clientY: r.top + 10 }));`,
+      );
+      await app.waitFor(
+        `const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]'));
+         const item = items.find((n) => (n.textContent || '').includes('Make File Read-Only'));
+         if (!item) return false;
+         item.click();
+         return true;`,
+        {},
+        5_000,
+      );
       await app.waitFor(
         `const b = (await window.__TAURI_INTERNALS__.invoke('editor_list_buffers')).find((x) => x.id === args.id);
          return !!b?.readOnly;`,

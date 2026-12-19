@@ -257,16 +257,33 @@ async function openCloneDialog(app: DesktopAppSession): Promise<void> {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
     await emitMenuAction(app, 'git.clone');
-    const open = await app
+    const state = await app
       .waitFor(
-        `return !!document.querySelector('dialog[open] [data-testid="clone-repository-dialog"]');`,
+        `if (document.querySelector('dialog[open] [data-testid="clone-repository-dialog"]')) return 'open';
+         if (document.querySelector('dialog[open] [data-testid="clone-confirm-close-onboarding-confirm"]')) return 'confirm';
+         return false;`,
         {},
         2_000,
       )
-      .then(() => true)
-      .catch(() => false);
-    if (open) {
+      .catch(() => null);
+    if (state === 'open') {
       return;
+    }
+    if (state === 'confirm') {
+      await app.evalAsync(
+        `document.querySelector('dialog[open] [data-testid="clone-confirm-close-onboarding-confirm"]')?.click();`,
+      );
+      const openedAfterConfirm = await app
+        .waitFor(
+          `return !!document.querySelector('dialog[open] [data-testid="clone-repository-dialog"]');`,
+          {},
+          5_000,
+        )
+        .then(() => true)
+        .catch(() => false);
+      if (openedAfterConfirm) {
+        return;
+      }
     }
   }
   throw new Error('git.clone never opened Clone Repository dialog');
@@ -301,7 +318,7 @@ test.describe('Prompt 035 - Clone Hosting Accounts & Repository Browser (real de
         },
       });
 
-      // Step 1: Open Clone Repository -> GitHub Enterprise -> Log in with loopback URL + token
+      // Step 1a: Open Clone Repository -> GitHub Enterprise shows No accounts -> Wrong token shows clear error & creates no account
       await openCloneDialog(app);
       await app.evalAsync(`${DOM_HELPERS} q('clone-source-githubEnterprise').click();`);
       await app.waitFor(
@@ -312,10 +329,39 @@ test.describe('Prompt 035 - Clone Hosting Accounts & Repository Browser (real de
       await app.evalAsync(
         `${DOM_HELPERS}
          setValue('hosting-server-input', args.baseUrl);
-         setValue('hosting-token-input', args.token);
-         q('hosting-login-submit').click();`,
+         setValue('hosting-token-input', 'ghp_wrong_invalid_token_000');`,
+        { baseUrl: server.baseUrl },
+      );
+      await app.waitFor(
+        `${DOM_HELPERS} return !!q('hosting-login-submit') && !q('hosting-login-submit').disabled;`,
+        {},
+        5_000,
+      );
+      await app.evalAsync(`${DOM_HELPERS} q('hosting-login-submit').click();`);
+      await app.waitFor(
+        `${DOM_HELPERS} return !!q('hosting-login-error') && q('hosting-login-error').textContent.trim().length > 0;`,
+        {},
+        10_000,
+      );
+      expect(
+        await app.evalAsync<number>(
+          `return document.querySelectorAll('[data-testid="clone-account-subrow"]').length;`,
+        ),
+      ).toBe(0);
+
+      // Step 1b: Log in with valid loopback URL + test token -> account appears in sidebar & repo browser loads
+      await app.evalAsync(
+        `${DOM_HELPERS}
+         setValue('hosting-server-input', args.baseUrl);
+         setValue('hosting-token-input', args.token);`,
         { baseUrl: server.baseUrl, token: TEST_TOKEN },
       );
+      await app.waitFor(
+        `${DOM_HELPERS} return !!q('hosting-login-submit') && !q('hosting-login-submit').disabled;`,
+        {},
+        5_000,
+      );
+      await app.evalAsync(`${DOM_HELPERS} q('hosting-login-submit').click();`);
 
       // Step 2: Repository list appears -> filter via search -> select repo -> start clone
       await app.waitFor(
@@ -407,8 +453,8 @@ test.describe('Prompt 035 - Clone Hosting Accounts & Repository Browser (real de
       try {
         const apiHitsBeforeRestricted = server.apiHits.length;
         app = await launchDesktopApp({
-          workspaceRoot: untrustedWs,
-          preTrustWorkspace: false,
+          workspaceRoot: untrustedWs.rootDir,
+          trusted: false,
           extraEnv: {
             DC_DESKTOP_E2E_SECRET_STORE_FILE: secretStoreFile,
           },
@@ -422,7 +468,7 @@ test.describe('Prompt 035 - Clone Hosting Accounts & Repository Browser (real de
         );
         expect(server.apiHits.length).toBe(apiHitsBeforeRestricted);
       } finally {
-        removeDirBestEffort(untrustedWs);
+        untrustedWs.cleanup();
       }
     } finally {
       if (app) {
