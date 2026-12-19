@@ -218,6 +218,7 @@ pub fn looks_like_secret_value(raw: &str) -> bool {
         || trimmed.starts_with("sk-proj-")
         || trimmed.starts_with("ghp_")
         || trimmed.starts_with("gho_")
+        || trimmed.starts_with("ghu_")
         || trimmed.starts_with("ghs_")
         || trimmed.starts_with("github_pat_")
         || trimmed.starts_with("glpat-")

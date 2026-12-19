@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use dc_core::{DcError, DcErrorCode, DcResult, SecretStore};
 use dc_git::{
-    RemoteRepositoryPage, ReqwestHostingApi, SystemCliRunner, VcsAccount, VcsHostingProvider,
+    HostingApi, HostingFailureKind, RemoteRepositoryPage, ReqwestHostingApi, SystemCliRunner,
+    VcsAccount, VcsAccountState, VcsHostingProvider,
 };
 use tauri::State;
 
@@ -123,18 +124,30 @@ pub async fn git_hosting_add_token_account(
     state: State<'_, BackendState>,
 ) -> DcResult<VcsAccount> {
     require_welcome_or_trusted_local_workspace(None, &state)?;
+    let clean_token = dc_core::validate_secret_value(&token).map_err(|_| {
+        HostingFailureKind::Unauthorized.to_error("Enter a valid personal access token", None)
+    })?;
+    let normalized = dc_git::normalize_server_url(provider, server_url.as_deref())?;
+    let api = tokio::task::spawn_blocking(ReqwestHostingApi::new)
+        .await
+        .map_err(join_err)??;
+    let user = api
+        .fetch_current_user(provider, &normalized.api_base_url, &clean_token)
+        .await?;
     let config_dir = trust_store_dir();
     let store = vcs_secret_store();
-    let api = ReqwestHostingApi::new()?;
-    dc_git::add_token_account(
-        &config_dir,
-        store.as_ref(),
-        &api,
-        provider,
-        server_url.as_deref(),
-        &token,
-    )
+    tokio::task::spawn_blocking(move || {
+        dc_git::persist_verified_token_account(
+            &config_dir,
+            store.as_ref(),
+            provider,
+            normalized,
+            user,
+            &clean_token,
+        )
+    })
     .await
+    .map_err(join_err)?
 }
 
 /// Adopts a discovered `gh` or `glab` CLI account into the saved accounts list.
@@ -146,17 +159,27 @@ pub async fn git_hosting_add_cli_account(
     state: State<'_, BackendState>,
 ) -> DcResult<VcsAccount> {
     require_welcome_or_trusted_local_workspace(None, &state)?;
-    let config_dir = trust_store_dir();
-    let api = ReqwestHostingApi::new()?;
-    dc_git::add_cli_account(
-        &config_dir,
-        &api,
-        &SystemCliRunner,
-        provider,
-        &host,
-        &username,
-    )
+    let (account, token, api) = tokio::task::spawn_blocking(move || {
+        let (account, token) = dc_git::resolve_discovered_cli_account_and_token(
+            &SystemCliRunner,
+            provider,
+            &host,
+            &username,
+        )?;
+        let api = ReqwestHostingApi::new()?;
+        Ok::<_, DcError>((account, token, api))
+    })
     .await
+    .map_err(join_err)??;
+    let user = api
+        .fetch_current_user(account.provider, &account.api_base_url, &token)
+        .await?;
+    let config_dir = trust_store_dir();
+    tokio::task::spawn_blocking(move || {
+        dc_git::persist_verified_cli_account(&config_dir, account, user)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 /// Removes a saved hosting account and deletes any associated keyring secret.
@@ -184,15 +207,35 @@ pub async fn git_hosting_revalidate_account(
     require_welcome_or_trusted_local_workspace(None, &state)?;
     let config_dir = trust_store_dir();
     let store = vcs_secret_store();
-    let api = ReqwestHostingApi::new()?;
-    dc_git::revalidate_account(
-        &config_dir,
-        store.as_ref(),
-        &api,
-        &SystemCliRunner,
-        &account_id,
-    )
+    let prep_dir = config_dir.clone();
+    let prep_id = account_id.clone();
+    let (account, token_opt, api) = tokio::task::spawn_blocking(move || {
+        let (account, token_opt) = dc_git::prepare_account_token_or_mark_missing(
+            &prep_dir,
+            store.as_ref(),
+            &SystemCliRunner,
+            &prep_id,
+        )?;
+        let api = if token_opt.is_some() {
+            Some(ReqwestHostingApi::new()?)
+        } else {
+            None
+        };
+        Ok::<_, DcError>((account, token_opt, api))
+    })
     .await
+    .map_err(join_err)??;
+    let (Some(token), Some(api)) = (token_opt, api) else {
+        return Ok(account);
+    };
+    let outcome = api
+        .fetch_current_user(account.provider, &account.api_base_url, &token)
+        .await;
+    tokio::task::spawn_blocking(move || {
+        dc_git::apply_revalidation_outcome(&config_dir, &account_id, outcome)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 /// Lists one page of repositories visible to the given hosting account.
@@ -206,15 +249,42 @@ pub async fn git_hosting_list_repositories(
     require_welcome_or_trusted_local_workspace(None, &state)?;
     let config_dir = trust_store_dir();
     let store = vcs_secret_store();
-    let api = ReqwestHostingApi::new()?;
-    dc_git::list_repositories_for_account(
-        &config_dir,
-        store.as_ref(),
-        &api,
-        &SystemCliRunner,
-        &account_id,
-        query.as_deref(),
-        cursor.as_deref(),
-    )
+    let prep_dir = config_dir.clone();
+    let prep_id = account_id.clone();
+    let (account, token, api) = tokio::task::spawn_blocking(move || {
+        let (account, token) = dc_git::resolve_account_and_token_for_api(
+            &prep_dir,
+            store.as_ref(),
+            &SystemCliRunner,
+            &prep_id,
+        )?;
+        let api = ReqwestHostingApi::new()?;
+        Ok::<_, DcError>((account, token, api))
+    })
     .await
+    .map_err(join_err)??;
+    let result = api
+        .list_repositories(&account, &token, query.as_deref(), cursor.as_deref())
+        .await;
+    match result {
+        Ok(page) => {
+            if account.state != VcsAccountState::Ok {
+                let _ = tokio::task::spawn_blocking(move || {
+                    dc_git::record_account_state(&config_dir, &account_id, VcsAccountState::Ok)
+                })
+                .await;
+            }
+            Ok(page)
+        }
+        Err(err) => {
+            let new_state = dc_git::account_state_from_error(&err);
+            if new_state != account.state {
+                let _ = tokio::task::spawn_blocking(move || {
+                    dc_git::record_account_state(&config_dir, &account_id, new_state)
+                })
+                .await;
+            }
+            Err(err)
+        }
+    }
 }

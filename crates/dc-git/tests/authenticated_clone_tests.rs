@@ -75,6 +75,11 @@ enum ServerMode {
     },
     /// Always redirects every request with 302 to `redirect_target_origin`.
     Redirect302 { target_url: String },
+    /// Challenges with 401 until valid Basic Auth is presented, then redirects with 302 to `target_url`.
+    AuthThenRedirect302 {
+        expected_auth_header: String,
+        target_url: String,
+    },
     /// Always responds 401 Unauthorized (used to verify foreign host never receives credentials).
     Always401,
 }
@@ -261,6 +266,26 @@ fn handle_http_request(
             );
         }
         ServerMode::Redirect302 { target_url } => {
+            write_response(
+                stream,
+                "302 Found",
+                &[("Location", target_url.as_str())],
+                b"",
+            );
+        }
+        ServerMode::AuthThenRedirect302 {
+            expected_auth_header,
+            target_url,
+        } => {
+            if auth.as_deref() != Some(expected_auth_header.as_str()) {
+                write_response(
+                    stream,
+                    "401 Unauthorized",
+                    &[("WWW-Authenticate", r#"Basic realm="AuthThenRedirect""#)],
+                    b"Authentication required",
+                );
+                return;
+            }
             write_response(
                 stream,
                 "302 Found",
@@ -532,5 +557,75 @@ fn authenticated_clone_sends_token_only_to_matching_host_never_leaks_to_argv_con
     assert_eq!(
         noauth_err.params.get("authUsed").map(String::as_str),
         Some("false")
+    );
+}
+
+#[test]
+fn authenticated_clone_401_then_basic_auth_then_302_redirect_never_forwards_credentials_to_server2()
+{
+    let tmp = TempDir::new().expect("tmp");
+    let token = "ghp_RedirectLeakRegressionToken123456789";
+    let expected_basic = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("octo:{token}"))
+    );
+
+    // Server 2 is on a different loopback port and challenges 401 on any request.
+    let server2 = LoopbackGitServer::start(ServerMode::Always401);
+    // Server 1 challenges with 401 first (forcing Git to send Basic Auth), then responds 302 to Server 2.
+    let server1 = LoopbackGitServer::start(ServerMode::AuthThenRedirect302 {
+        expected_auth_header: expected_basic.clone(),
+        target_url: format!(
+            "http://127.0.0.1:{}/owner/private.git/info/refs?service=git-upload-pack",
+            server2.port
+        ),
+    });
+
+    let creds_for_server1 = CloneHttpCredentials {
+        scheme: "http".to_string(),
+        host: format!("127.0.0.1:{}", server1.port),
+        username: "octo".to_string(),
+        token: token.to_string(),
+    };
+    let server1_url = format!("http://127.0.0.1:{}/owner/private.git", server1.port);
+    let dest = tmp.path().join("cloned-auth-redirect");
+    let never = AtomicBool::new(false);
+
+    let err = GitRepo::clone_with_auth_options(
+        &CloneOptions {
+            url: server1_url,
+            destination: dest.to_string_lossy().into_owned(),
+            depth: None,
+            account_id: Some("ghes:auth-redir:octo".to_string()),
+        },
+        Some(&creds_for_server1),
+        &never,
+        |_| {},
+    )
+    .expect_err("redirected clone to 401 Server 2 must fail");
+    assert!(
+        !err.message.contains(token),
+        "redirect failure must not leak token: {}",
+        err.message
+    );
+
+    // Prove Server 1 genuinely received our Basic Auth header before issuing the 302 redirect!
+    let s1_headers = server1.received_auth_headers();
+    assert!(
+        s1_headers
+            .iter()
+            .any(|h| h.as_deref() == Some(expected_basic.as_str())),
+        "Server 1 must have received Basic Auth before redirecting: {s1_headers:?}"
+    );
+
+    // Prove Git followed the 302 to Server 2 AND sent ZERO Authorization header to Server 2!
+    let s2_headers = server2.received_auth_headers();
+    assert!(
+        !s2_headers.is_empty(),
+        "Server 2 must have received the redirected request"
+    );
+    assert!(
+        s2_headers.iter().all(Option::is_none),
+        "Server 2 MUST NEVER receive Server 1's Basic Auth header across 302 redirect: {s2_headers:?}"
     );
 }

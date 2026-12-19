@@ -1,5 +1,6 @@
 use dc_core::{
-    SyncSecretStripReport, redact_secrets_in_text, scan_text_for_secrets, strip_secrets_from_json,
+    SyncSecretStripReport, looks_like_secret_value, redact_secrets_in_text, scan_text_for_secrets,
+    strip_secrets_from_json,
 };
 use serde_json::json;
 
@@ -63,14 +64,17 @@ fn settings_sync_preserves_default_clone_protocol_while_stripping_directory_and_
             "defaultCloneDirectory": "/Users/dev/src",
             "defaultCloneProtocol": "ssh",
             "signCommits": true,
-            "hostingToken": "ghp_1234567890abcdefghij1234567890abcdef"
+            "hostingToken": "ghp_1234567890abcdefghij1234567890abcdef",
+            "notes": "ghu_short12345678"
         }
     });
+    assert!(looks_like_secret_value("ghu_short12345678"));
     let mut report = SyncSecretStripReport::default();
     strip_secrets_from_json(&mut doc, "", &mut report);
 
     assert_eq!(doc["versionControl"]["defaultCloneProtocol"], json!("ssh"));
     assert_eq!(doc["versionControl"]["signCommits"], json!(true));
     assert!(doc["versionControl"].get("hostingToken").is_none());
-    assert!(report.stripped_count >= 1);
+    assert!(doc["versionControl"].get("notes").is_none());
+    assert!(report.stripped_count >= 2);
 }

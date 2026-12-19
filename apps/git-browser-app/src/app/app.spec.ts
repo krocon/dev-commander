@@ -8,16 +8,32 @@ import {
 } from '@dev-commander/git-browser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App as GitBrowserApp } from './app';
+import { GitBrowserDesktopApi } from './git-browser-desktop.api';
 
-/** Prompt 034: entry point of the standalone Git-Browser app (`git-browser-clone-btn`). */
+/** Prompt 034 & 035: standalone Git-Browser clone dialog, workspace sync, and external URL opener. */
 describe('Prompt 034 - standalone Git-Browser: Clone Repository...', () => {
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    vi.restoreAllMocks();
+  });
 
   it('opens the clone dialog from the header and loads the cloned repository afterwards', async () => {
     const backend = new InMemoryGitBackend();
+    const setRootSpy = vi.fn(async () => undefined);
+    const openUrlSpy = vi.fn(async () => undefined);
     TestBed.configureTestingModule({
       imports: [GitBrowserApp],
-      providers: [{ provide: GIT_BACKEND_API, useValue: backend }],
+      providers: [
+        { provide: GIT_BACKEND_API, useValue: backend },
+        {
+          provide: GitBrowserDesktopApi,
+          useValue: {
+            isDesktop: false,
+            setActiveWorkspaceRoot: setRootSpy,
+            openExternalUrl: openUrlSpy,
+          },
+        },
+      ],
     });
     const fixture = TestBed.createComponent(GitBrowserApp);
     const settle = async () => {
@@ -28,6 +44,8 @@ describe('Prompt 034 - standalone Git-Browser: Clone Repository...', () => {
       }
     };
     await settle();
+    expect(setRootSpy).toHaveBeenCalledWith('/workspace/dev-commander');
+
     const root = fixture.nativeElement as HTMLElement;
     const button = root.querySelector<HTMLButtonElement>('[data-testid="git-browser-clone-btn"]');
     expect(button?.textContent?.trim()).toBe('Clone Repository...');
@@ -40,6 +58,12 @@ describe('Prompt 034 - standalone Git-Browser: Clone Repository...', () => {
     expect((dialog.componentInstance as CloneRepositoryDialogComponent).hasOpenProject()).toBe(
       false,
     );
+
+    // Forwarding external URLs from the clone dialog's hosting login form works in standalone mode.
+    (dialog.componentInstance as CloneRepositoryDialogComponent).openExternalUrl.emit(
+      'https://github.com/settings/tokens/new',
+    );
+    expect(openUrlSpy).toHaveBeenCalledWith('https://github.com/settings/tokens/new');
 
     // A real run against the in-memory clone backend (web preview backend).
     backend.cloneStepMs = 0;
@@ -58,7 +82,29 @@ describe('Prompt 034 - standalone Git-Browser: Clone Repository...', () => {
     expect((browser.componentInstance as GitBrowserComponent).repoPath()).toBe(
       '/workspace/standalone',
     );
-    const pathInput = root.querySelector<HTMLInputElement>('input[aria-label="Repository path"]');
-    expect(pathInput?.value).toBe('/workspace/standalone');
+    expect(setRootSpy).toHaveBeenCalledWith('/workspace/standalone');
+    const pathInput = root.querySelector<HTMLInputElement>('input[aria-label="Repository path"]')!;
+    expect(pathInput.value).toBe('/workspace/standalone');
+
+    // Clearing the repository path clears active_workspace_root to null.
+    pathInput.value = '';
+    pathInput.dispatchEvent(new Event('input'));
+    fixture.componentInstance.applyRepoPath();
+    await settle();
+    expect(setRootSpy).toHaveBeenCalledWith(null);
+  });
+
+  it('GitBrowserDesktopApi validates URL scheme before opening in web mode', async () => {
+    const winOpen = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const api = new GitBrowserDesktopApi();
+    await api.openExternalUrl('https://gitlab.com/-/user_settings/personal_access_tokens');
+    expect(winOpen).toHaveBeenCalledWith(
+      'https://gitlab.com/-/user_settings/personal_access_tokens',
+      '_blank',
+      'noopener,noreferrer',
+    );
+    await expect(api.openExternalUrl('javascript:alert(1)')).rejects.toThrow(
+      /http:\/\/ and https:\/\//,
+    );
   });
 });

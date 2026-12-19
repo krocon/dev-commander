@@ -15,10 +15,10 @@ use sha2::{Digest, Sha256};
 
 use super::cli_discovery::{CliRunner, discover_cli_accounts_with, fetch_cli_token_with};
 use super::git_auth::CloneHttpCredentials;
-use super::http_client::HostingApi;
+use super::http_client::{HostingApi, HostingUser};
 use super::models::{
-    HostingFailureKind, RemoteRepositoryPage, VcsAccount, VcsAccountState, VcsAuthSource,
-    VcsHostingProvider, normalize_server_url,
+    HostingFailureKind, NormalizedServerUrl, RemoteRepositoryPage, VcsAccount, VcsAccountState,
+    VcsAuthSource, VcsHostingProvider, normalize_server_url,
 };
 
 /// Metadata file in the app configuration directory (never synced, never holds tokens).
@@ -66,6 +66,35 @@ pub fn save_accounts(config_dir: &Path, accounts: &[VcsAccount]) -> DcResult<()>
     )
 }
 
+/// Persists a verified Personal Access Token into `secrets` and atomically upserts its metadata.
+/// Synchronous blocking I/O (OS keyring + disk); call inside `spawn_blocking` from async commands.
+pub fn persist_verified_token_account(
+    config_dir: &Path,
+    secrets: &dyn SecretStore,
+    provider: VcsHostingProvider,
+    normalized: NormalizedServerUrl,
+    user: HostingUser,
+    clean_token: &str,
+) -> DcResult<VcsAccount> {
+    let id = account_id_for(provider, &normalized.host, &user.username);
+    let key = keyring_key_for_account(&id);
+    secrets.set_secret(&key, clean_token)?;
+
+    let account = VcsAccount {
+        id,
+        provider,
+        host: normalized.host,
+        api_base_url: normalized.api_base_url,
+        username: user.username,
+        display_name: user.display_name,
+        auth_source: VcsAuthSource::Token,
+        state: VcsAccountState::Ok,
+    };
+
+    upsert_account_metadata(config_dir, account.clone())?;
+    Ok(account)
+}
+
 /// Validates a Personal Access Token against the provider API, deduplicates by
 /// `(provider, host, username)`, stores the token exclusively in `secrets`, and persists metadata.
 pub async fn add_token_account(
@@ -83,39 +112,27 @@ pub async fn add_token_account(
     let user = api
         .fetch_current_user(provider, &normalized.api_base_url, &clean_token)
         .await?;
-
-    let id = account_id_for(provider, &normalized.host, &user.username);
-    let key = keyring_key_for_account(&id);
-    secrets.set_secret(&key, &clean_token)?;
-
-    let account = VcsAccount {
-        id: id.clone(),
+    persist_verified_token_account(
+        config_dir,
+        secrets,
         provider,
-        host: normalized.host,
-        api_base_url: normalized.api_base_url,
-        username: user.username,
-        display_name: user.display_name,
-        auth_source: VcsAuthSource::Token,
-        state: VcsAccountState::Ok,
-    };
-
-    upsert_account_metadata(config_dir, account.clone())?;
-    Ok(account)
+        normalized,
+        user,
+        &clean_token,
+    )
 }
 
-/// Connects a CLI-discovered account (`gh` / `glab`), validates its live CLI token without
-/// persisting any secret to the keyring, and stores metadata in `vcs-accounts.json`.
-pub async fn add_cli_account(
-    config_dir: &Path,
-    api: &dyn HostingApi,
+/// Discovers a CLI account and fetches its live token via `gh`/`glab`.
+/// Synchronous subprocess I/O; call inside `spawn_blocking` from async commands.
+pub fn resolve_discovered_cli_account_and_token(
     cli: &dyn CliRunner,
     provider: VcsHostingProvider,
     host: &str,
     username: &str,
-) -> DcResult<VcsAccount> {
+) -> DcResult<(VcsAccount, String)> {
     let target_id = account_id_for(provider, host, username);
     let discovered = discover_cli_accounts_with(cli);
-    let mut account = discovered
+    let account = discovered
         .into_iter()
         .find(|a| a.id == target_id)
         .ok_or_else(|| {
@@ -131,9 +148,16 @@ pub async fn add_cli_account(
             None,
         )
     })?;
-    let user = api
-        .fetch_current_user(account.provider, &account.api_base_url, &token)
-        .await?;
+    Ok((account, token))
+}
+
+/// Persists metadata for a verified CLI account (stores zero secrets in keyring).
+/// Synchronous disk I/O; call inside `spawn_blocking` from async commands.
+pub fn persist_verified_cli_account(
+    config_dir: &Path,
+    mut account: VcsAccount,
+    user: HostingUser,
+) -> DcResult<VcsAccount> {
     account.username = user.username;
     account.display_name = user.display_name;
     account.id = account_id_for(account.provider, &account.host, &account.username);
@@ -142,6 +166,23 @@ pub async fn add_cli_account(
 
     upsert_account_metadata(config_dir, account.clone())?;
     Ok(account)
+}
+
+/// Connects a CLI-discovered account (`gh` / `glab`), validates its live CLI token without
+/// persisting any secret to the keyring, and stores metadata in `vcs-accounts.json`.
+pub async fn add_cli_account(
+    config_dir: &Path,
+    api: &dyn HostingApi,
+    cli: &dyn CliRunner,
+    provider: VcsHostingProvider,
+    host: &str,
+    username: &str,
+) -> DcResult<VcsAccount> {
+    let (account, token) = resolve_discovered_cli_account_and_token(cli, provider, host, username)?;
+    let user = api
+        .fetch_current_user(account.provider, &account.api_base_url, &token)
+        .await?;
+    persist_verified_cli_account(config_dir, account, user)
 }
 
 /// Removes an account from metadata and deletes any associated keyring secret.
@@ -172,14 +213,15 @@ pub fn remove_account(
     Ok(())
 }
 
-/// Re-checks a connected account's token and connectivity, updating its persisted [`VcsAccountState`].
-pub async fn revalidate_account(
+/// Loads `account_id` and resolves its credential; if no credential is available, persists
+/// `CliUnavailable` or `TokenInvalid` and returns `(updated_account, None)`.
+/// Synchronous blocking I/O (disk + OS keyring / CLI); call inside `spawn_blocking`.
+pub fn prepare_account_token_or_mark_missing(
     config_dir: &Path,
     secrets: &dyn SecretStore,
-    api: &dyn HostingApi,
     cli: &dyn CliRunner,
     account_id: &str,
-) -> DcResult<VcsAccount> {
+) -> DcResult<(VcsAccount, Option<String>)> {
     let mut accounts = list_accounts(config_dir)?;
     let idx = accounts
         .iter()
@@ -188,20 +230,31 @@ pub async fn revalidate_account(
     let mut account = accounts[idx].clone();
 
     let token_opt = resolve_account_token(&account, secrets, cli)?;
-    let Some(token) = token_opt else {
+    if token_opt.is_none() {
         account.state = match account.auth_source {
             VcsAuthSource::Cli => VcsAccountState::CliUnavailable,
             VcsAuthSource::Token => VcsAccountState::TokenInvalid,
         };
         accounts[idx] = account.clone();
         save_accounts(config_dir, &accounts)?;
-        return Ok(account);
-    };
+    }
+    Ok((account, token_opt))
+}
 
-    match api
-        .fetch_current_user(account.provider, &account.api_base_url, &token)
-        .await
-    {
+/// Applies the result of `HostingApi::fetch_current_user` to persisted metadata and returns
+/// the updated [`VcsAccount`]. Synchronous disk I/O; call inside `spawn_blocking`.
+pub fn apply_revalidation_outcome(
+    config_dir: &Path,
+    account_id: &str,
+    outcome: DcResult<HostingUser>,
+) -> DcResult<VcsAccount> {
+    let mut accounts = list_accounts(config_dir)?;
+    let idx = accounts
+        .iter()
+        .position(|a| a.id == account_id)
+        .ok_or_else(|| DcError::new(DcErrorCode::NotFound, "Hosting account not found"))?;
+    let mut account = accounts[idx].clone();
+    match outcome {
         Ok(user) => {
             account.username = user.username;
             account.display_name = user.display_name;
@@ -211,10 +264,58 @@ pub async fn revalidate_account(
             account.state = account_state_from_error(&err);
         }
     }
-
     accounts[idx] = account.clone();
     save_accounts(config_dir, &accounts)?;
     Ok(account)
+}
+
+/// Re-checks a connected account's token and connectivity, updating its persisted [`VcsAccountState`].
+pub async fn revalidate_account(
+    config_dir: &Path,
+    secrets: &dyn SecretStore,
+    api: &dyn HostingApi,
+    cli: &dyn CliRunner,
+    account_id: &str,
+) -> DcResult<VcsAccount> {
+    let (account, token_opt) =
+        prepare_account_token_or_mark_missing(config_dir, secrets, cli, account_id)?;
+    let Some(token) = token_opt else {
+        return Ok(account);
+    };
+    let outcome = api
+        .fetch_current_user(account.provider, &account.api_base_url, &token)
+        .await;
+    apply_revalidation_outcome(config_dir, account_id, outcome)
+}
+
+/// Loads `account_id` and resolves its credential for an API request; if missing, updates
+/// persisted state to `CliUnavailable` / `TokenInvalid` and returns `Unauthorized`.
+/// Synchronous blocking I/O (disk + OS keyring / CLI); call inside `spawn_blocking`.
+pub fn resolve_account_and_token_for_api(
+    config_dir: &Path,
+    secrets: &dyn SecretStore,
+    cli: &dyn CliRunner,
+    account_id: &str,
+) -> DcResult<(VcsAccount, String)> {
+    let (account, token_opt) =
+        prepare_account_token_or_mark_missing(config_dir, secrets, cli, account_id)?;
+    let token = token_opt.ok_or_else(|| {
+        HostingFailureKind::Unauthorized.to_error(
+            "No valid token is available for this account. Please log in again.",
+            None,
+        )
+    })?;
+    Ok((account, token))
+}
+
+/// Persists an updated [`VcsAccountState`] for `account_id` when present.
+/// Synchronous disk I/O; call inside `spawn_blocking`.
+pub fn record_account_state(
+    config_dir: &Path,
+    account_id: &str,
+    new_state: VcsAccountState,
+) -> DcResult<()> {
+    update_account_state(config_dir, account_id, new_state)
 }
 
 /// Lists one page of repositories for `account_id`, updating persisted account state on auth/network errors.
@@ -227,27 +328,7 @@ pub async fn list_repositories_for_account(
     query: Option<&str>,
     cursor: Option<&str>,
 ) -> DcResult<RemoteRepositoryPage> {
-    let accounts = list_accounts(config_dir)?;
-    let account = accounts
-        .iter()
-        .find(|a| a.id == account_id)
-        .cloned()
-        .ok_or_else(|| DcError::new(DcErrorCode::NotFound, "Hosting account not found"))?;
-
-    let token = match resolve_account_token(&account, secrets, cli)? {
-        Some(t) => t,
-        None => {
-            let new_state = match account.auth_source {
-                VcsAuthSource::Cli => VcsAccountState::CliUnavailable,
-                VcsAuthSource::Token => VcsAccountState::TokenInvalid,
-            };
-            let _ = update_account_state(config_dir, account_id, new_state);
-            return Err(HostingFailureKind::Unauthorized.to_error(
-                "No valid token is available for this account. Please log in again.",
-                None,
-            ));
-        }
-    };
+    let (account, token) = resolve_account_and_token_for_api(config_dir, secrets, cli, account_id)?;
 
     match api.list_repositories(&account, &token, query, cursor).await {
         Ok(page) => {
@@ -258,12 +339,7 @@ pub async fn list_repositories_for_account(
         }
         Err(err) => {
             let new_state = account_state_from_error(&err);
-            if new_state != account.state
-                && matches!(
-                    new_state,
-                    VcsAccountState::TokenInvalid | VcsAccountState::Unreachable
-                )
-            {
+            if new_state != account.state {
                 let _ = update_account_state(config_dir, account_id, new_state);
             }
             Err(err)
@@ -347,10 +423,24 @@ fn update_account_state(
     Ok(())
 }
 
-fn account_state_from_error(err: &DcError) -> VcsAccountState {
+/// Maps a hosting API error to a persisted [`VcsAccountState`] (never silently `Ok`).
+pub fn account_state_from_error(err: &DcError) -> VcsAccountState {
     match err.message_key.as_deref() {
-        Some("errors.hosting.unauthorized") => VcsAccountState::TokenInvalid,
-        Some("errors.hosting.network") => VcsAccountState::Unreachable,
-        _ => VcsAccountState::Ok,
+        Some(
+            "errors.hosting.unauthorized"
+            | "errors.hosting.insufficientScope"
+            | "errors.hosting.ssoRequired",
+        ) => VcsAccountState::TokenInvalid,
+        Some(
+            "errors.hosting.network"
+            | "errors.hosting.rateLimited"
+            | "errors.hosting.notFound"
+            | "errors.hosting.invalidServerUrl"
+            | "errors.hosting.other",
+        ) => VcsAccountState::Unreachable,
+        _ => match err.code {
+            DcErrorCode::PermissionDenied => VcsAccountState::TokenInvalid,
+            _ => VcsAccountState::Unreachable,
+        },
     }
 }

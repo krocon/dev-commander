@@ -1,7 +1,7 @@
 //! Common Tauri commands shared by every standalone Dev Commander desktop app
 //! (appearance/themes, window title, dirty-close guard, native OS file dialogs).
 
-use crate::{StandaloneBridgeState, app_config_dir, join_err};
+use crate::{StandaloneBridgeState, app_config_dir, join_err, require_trusted_workspace_or_active};
 use dc_core::{
     AppearanceSettings, DcError, DcErrorCode, DcResult, ThemeDescriptor, builtin_themes,
 };
@@ -180,4 +180,129 @@ pub async fn read_text_file(path: String) -> DcResult<String> {
     })
     .await
     .map_err(join_err)?
+}
+
+/// Updates the standalone app's active workspace/repository root for Workspace Trust enforcement.
+/// Pass `None` or an empty string to clear the active root when no repository is open.
+#[tauri::command]
+pub async fn set_active_workspace_root(
+    root: Option<String>,
+    state: State<'_, StandaloneBridgeState>,
+) -> DcResult<()> {
+    let normalized = root
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    state.set_active_workspace_root(normalized);
+    Ok(())
+}
+
+pub(crate) fn validate_external_url(url: &str) -> DcResult<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "URL must not be empty",
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "URL must not contain control characters",
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Only http:// and https:// URLs can be opened in the browser",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn open_url_native(url: &str) -> DcResult<()> {
+    std::process::Command::new("open")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| DcError::new(DcErrorCode::IoError, format!("Failed to open URL: {err}")))
+}
+
+#[cfg(target_os = "windows")]
+fn open_url_native(url: &str) -> DcResult<()> {
+    std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| DcError::new(DcErrorCode::IoError, format!("Failed to open URL: {err}")))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_url_native(url: &str) -> DcResult<()> {
+    std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| DcError::new(DcErrorCode::IoError, format!("Failed to open URL: {err}")))
+}
+
+/// Opens a validated `http://` or `https://` URL in the OS default browser (trusted workspaces only).
+#[tauri::command]
+pub async fn open_external_url(
+    url: String,
+    state: State<'_, StandaloneBridgeState>,
+) -> DcResult<()> {
+    require_trusted_workspace_or_active(&state)?;
+    let validated = validate_external_url(&url)?;
+    tokio::task::spawn_blocking(move || open_url_native(&validated))
+        .await
+        .map_err(join_err)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TestTrustDirGuard;
+    use tempfile::TempDir;
+
+    #[test]
+    fn validate_external_url_allows_http_https_and_rejects_unsafe_schemes() {
+        assert_eq!(
+            validate_external_url(" https://github.com/settings/tokens ").expect("https"),
+            "https://github.com/settings/tokens"
+        );
+        assert!(validate_external_url("http://127.0.0.1:8080/tokens").is_ok());
+        for bad in [
+            "",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://github.com\n/evil",
+        ] {
+            assert!(
+                validate_external_url(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn open_external_url_blocks_untrusted_workspace() {
+        let cfg = TempDir::new().expect("cfg");
+        let _guard = TestTrustDirGuard::new(cfg.path());
+        let untrusted = TempDir::new().expect("untrusted");
+
+        let app = tauri::test::mock_app();
+        let state_val = StandaloneBridgeState::default();
+        state_val.set_active_workspace_root(Some(untrusted.path().to_path_buf()));
+        app.manage(state_val);
+        let err = open_external_url(
+            "https://github.com/settings/tokens".to_string(),
+            app.state::<StandaloneBridgeState>(),
+        )
+        .await
+        .expect_err("untrusted must fail");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+    }
 }

@@ -107,7 +107,7 @@ impl StandaloneBridgeState {
             .active_workspace_root
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *slot = root;
+        *slot = root.filter(|p| !p.as_os_str().is_empty());
     }
 
     pub fn has_any_unsaved_changes(&self) -> bool {
@@ -193,6 +193,25 @@ pub fn require_trusted_workspace(target: &Path) -> DcResult<()> {
 /// Read-only Workspace Trust check for discovery commands that degrade gracefully in Restricted Mode.
 pub fn is_workspace_trusted(target: &Path) -> bool {
     require_trusted_workspace(target).is_ok()
+}
+
+/// Trust guard for dangerous standalone commands that require an active trusted local workspace
+/// (fail-closed when no workspace is active, when active is `remote://`, or when untrusted).
+pub fn require_trusted_workspace_or_active(state: &StandaloneBridgeState) -> DcResult<()> {
+    match state.active_workspace_root() {
+        Some(active) => {
+            if active.to_string_lossy().starts_with("remote://") {
+                return Err(DcError::localized(
+                    DcErrorCode::PermissionDenied,
+                    "errors.restrictedMode",
+                    std::collections::BTreeMap::new(),
+                    "Remote workspace cannot authorize local action.",
+                ));
+            }
+            require_trusted_workspace(&active)
+        }
+        None => require_trusted_workspace(Path::new("")),
+    }
 }
 
 /// Trust guard for Welcome-screen / global hosting account commands in standalone apps:

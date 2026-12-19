@@ -10,6 +10,8 @@ pub const APP_COMMANDS: &[&str] = &[
     "set_unsaved_changes_state",
     "confirm_close_window",
     "set_window_title",
+    "set_active_workspace_root",
+    "open_external_url",
     "pick_file_dialog",
     "pick_folder_dialog",
     "save_file_dialog",

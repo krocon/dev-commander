@@ -12,6 +12,8 @@ permissions = [
   "allow-set-unsaved-changes-state",
   "allow-confirm-close-window",
   "allow-set-window-title",
+  "allow-set-active-workspace-root",
+  "allow-open-external-url",
   "allow-pick-file-dialog",
   "allow-pick-folder-dialog",
   "allow-save-file-dialog",

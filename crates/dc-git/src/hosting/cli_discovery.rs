@@ -10,11 +10,11 @@
 //! Missing CLIs or unauthenticated setups yield an empty list, never an error.
 //! Tokens returned by CLI commands are never persisted and never logged.
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use dc_core::DcResult;
+use dc_core::{DcResult, validate_secret_value};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -25,6 +25,8 @@ use super::models::{
 };
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum bytes read from each of stdout and stderr during a CLI invocation (256 KiB).
+const MAX_CLI_OUTPUT_BYTES: u64 = 256 * 1024;
 
 /// Result of running a CLI command (`gh` or `glab`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +45,19 @@ pub trait CliRunner: Send + Sync {
 /// Real OS subprocess runner with non-interactive environment and hard timeout.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemCliRunner;
+
+fn spawn_bounded_reader<R: Read + Send + 'static>(
+    mut stream: R,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stream
+            .by_ref()
+            .take(MAX_CLI_OUTPUT_BYTES)
+            .read_to_end(&mut buf);
+        buf
+    })
+}
 
 impl CliRunner for SystemCliRunner {
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> DcResult<Option<CliOutput>> {
@@ -72,28 +87,28 @@ impl CliRunner for SystemCliRunner {
             }
         };
 
+        // Drain stdout and stderr concurrently on bounded reader threads immediately after spawn
+        // so outputs exceeding the OS pipe buffer (~4 KiB on Windows, ~64 KiB on Linux) never
+        // deadlock the child process.
+        let stdout_handle = child.stdout.take().map(spawn_bounded_reader);
+        let stderr_handle = child.stderr.take().map(spawn_bounded_reader);
+
         let deadline = Instant::now() + timeout;
-        loop {
+        let mut poll_delay = Duration::from_millis(2);
+        let status = loop {
             match child.try_wait() {
-                Ok(Some(_)) => {
-                    let output = child.wait_with_output().map_err(|err| {
-                        HostingFailureKind::Other
-                            .to_error(&format!("Failed reading {program} output: {err}"), None)
-                    })?;
-                    return Ok(Some(CliOutput {
-                        exit_code: output.status.code(),
-                        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                    }));
-                }
+                Ok(Some(status)) => break status,
                 Ok(None) => {
-                    if Instant::now() >= deadline {
+                    let now = Instant::now();
+                    if now >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();
                         return Err(HostingFailureKind::Network
                             .to_error(&format!("{program} CLI command timed out"), None));
                     }
-                    std::thread::sleep(Duration::from_millis(25));
+                    let remaining = deadline.saturating_duration_since(now);
+                    std::thread::sleep(poll_delay.min(remaining));
+                    poll_delay = (poll_delay * 2).min(Duration::from_millis(25));
                 }
                 Err(err) => {
                     let _ = child.kill();
@@ -102,7 +117,20 @@ impl CliRunner for SystemCliRunner {
                         .to_error(&format!("Failed waiting for {program}: {err}"), None));
                 }
             }
-        }
+        };
+
+        let stdout_bytes = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let stderr_bytes = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+
+        Ok(Some(CliOutput {
+            exit_code: status.code(),
+            stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+        }))
     }
 }
 
@@ -440,6 +468,18 @@ pub fn fetch_cli_token(account: &VcsAccount) -> DcResult<Option<String>> {
     fetch_cli_token_with(account, &SystemCliRunner)
 }
 
+fn validate_cli_token(raw: &str) -> DcResult<Option<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let clean = validate_secret_value(trimmed).map_err(|_| {
+        HostingFailureKind::Unauthorized
+            .to_error("CLI returned a token with invalid control characters", None)
+    })?;
+    Ok(Some(clean))
+}
+
 /// Fetches a CLI account's token using the supplied [`CliRunner`]. Returns `Ok(None)` if the CLI
 /// is missing or has no token for this host/user.
 pub fn fetch_cli_token_with(
@@ -464,8 +504,7 @@ pub fn fetch_cli_token_with(
                 return Ok(None);
             };
             if out.exit_code == Some(0) {
-                let token = out.stdout.trim();
-                return Ok((!token.is_empty()).then(|| token.to_string()));
+                return validate_cli_token(&out.stdout);
             }
             Ok(None)
         }
@@ -478,7 +517,7 @@ pub fn fetch_cli_token_with(
             {
                 let token = out.stdout.trim();
                 if !token.is_empty() && token != "null" {
-                    return Ok(Some(token.to_string()));
+                    return validate_cli_token(token);
                 }
             }
             if let Some(out) = runner.run(
@@ -497,7 +536,7 @@ pub fn fetch_cli_token_with(
                     if let Some((_, rest)) = line.split_once("Token:") {
                         let token = rest.trim();
                         if !token.is_empty() && !token.contains('*') {
-                            return Ok(Some(token.to_string()));
+                            return validate_cli_token(token);
                         }
                     }
                 }

@@ -122,14 +122,25 @@ pub fn build_git_credential_env(
     ]
 }
 
-/// Applies process-local, host-scoped credentials to `cmd` if and only if `creds` matches `url`.
-/// Returns `true` when credentials were attached, `false` when the host/scheme rule declined them.
+fn has_unsafe_credential_chars(value: &str) -> bool {
+    value.is_empty()
+        || value
+            .chars()
+            .any(|ch| matches!(ch, '\r' | '\n' | '\0') || ch.is_control())
+}
+
+/// Applies process-local, host-scoped credentials to `cmd` if and only if `creds` matches `url`
+/// and both `username` and `token` are free of `\r`, `\n`, `\0`, and control characters.
+/// Returns `true` when credentials were attached, `false` when declined.
 pub fn apply_process_local_git_credentials(
     cmd: &mut Command,
     creds: &CloneHttpCredentials,
     url: &str,
 ) -> bool {
-    if !credentials_match_url(creds, url) {
+    if has_unsafe_credential_chars(&creds.username)
+        || has_unsafe_credential_chars(&creds.token)
+        || !credentials_match_url(creds, url)
+    {
         return false;
     }
     let existing_count = std::env::var("GIT_CONFIG_COUNT")

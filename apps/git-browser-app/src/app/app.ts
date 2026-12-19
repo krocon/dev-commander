@@ -6,6 +6,7 @@ import {
 } from '@dev-commander/git-browser';
 import { StandaloneDesktopBridge } from '@dev-commander/tauri-adapters/standalone';
 import { I18nService, ThemeService } from '@dev-commander/ui-kit';
+import { GitBrowserDesktopApi } from './git-browser-desktop.api';
 
 interface GitBrowserCliContext {
   readonly repoPath: string;
@@ -71,6 +72,8 @@ interface GitBrowserCliContext {
       <main class="standalone-main">
         @if (!cliReady()) {
           <div class="loading-shell" role="status">Loading repository...</div>
+        } @else if (!repoPath()) {
+          <div class="loading-shell" role="status">No repository open.</div>
         } @else {
           <dc-git-browser [repoPath]="repoPath()" />
         }
@@ -82,6 +85,7 @@ interface GitBrowserCliContext {
             [hasOpenProject]="false"
             (cloned)="onCloned($event)"
             (closed)="cloneOpen.set(false)"
+            (openExternalUrl)="onOpenExternalUrl($event)"
           />
         }
       }
@@ -229,6 +233,7 @@ export class App {
   readonly i18n = inject(I18nService);
   readonly cloneOpen = signal(false);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly desktopApi = inject(GitBrowserDesktopApi);
   private readonly bridge = new StandaloneDesktopBridge();
 
   readonly cliReady = signal<boolean>(!this.bridge.isDesktop);
@@ -237,8 +242,13 @@ export class App {
 
   constructor() {
     effect(() => {
-      const repoName = this.repoPath().split(/[\\/]/).filter(Boolean).pop() ?? 'Repository';
+      if (!this.cliReady()) {
+        return;
+      }
+      const active = this.repoPath().trim();
+      const repoName = active.split(/[\\/]/).filter(Boolean).pop() ?? 'Git-Browser';
       void this.bridge.setWindowTitle(`${repoName} - Git-Browser - Dev Commander`);
+      void this.desktopApi.setActiveWorkspaceRoot(active || null).catch(() => undefined);
     });
 
     void this.hydrateCliContext();
@@ -259,6 +269,11 @@ export class App {
     this.repoPath.set(event.path);
   }
 
+  /** Opens validated external URLs (such as hosting token pages) in the system browser. */
+  onOpenExternalUrl(url: string): void {
+    void this.desktopApi.openExternalUrl(url).catch(() => undefined);
+  }
+
   onRepoDraftInput(event: Event): void {
     const target = event.target as HTMLInputElement | null;
     if (target) {
@@ -268,9 +283,7 @@ export class App {
 
   applyRepoPath(): void {
     const trimmed = this.repoDraft().trim();
-    if (trimmed) {
-      this.repoPath.set(trimmed);
-    }
+    this.repoPath.set(trimmed);
   }
 
   async browseRepository(): Promise<void> {
@@ -307,10 +320,9 @@ export class App {
     }
     try {
       const ctx = await this.bridge.getCliLaunchContext<GitBrowserCliContext>();
-      if (ctx?.repoPath) {
-        this.repoPath.set(ctx.repoPath);
-        this.repoDraft.set(ctx.repoPath);
-      }
+      const next = ctx?.repoPath?.trim() ?? '';
+      this.repoPath.set(next);
+      this.repoDraft.set(next);
     } catch {
       // Keep default repository path if CLI context is unavailable.
     } finally {

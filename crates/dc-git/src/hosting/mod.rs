@@ -19,6 +19,8 @@ pub mod http_client;
 pub mod models;
 
 #[cfg(test)]
+mod hardening_tests;
+#[cfg(test)]
 mod tests;
 
 use dc_core::{OsKeyringConfig, ServiceKeyringStore};
@@ -39,9 +41,12 @@ pub fn vcs_os_keyring_store() -> ServiceKeyringStore {
 }
 
 pub use accounts::{
-    VCS_ACCOUNTS_FILE_NAME, account_id_for, add_cli_account, add_token_account,
-    keyring_key_for_account, list_accounts, list_repositories_for_account, remove_account,
-    resolve_clone_credentials_for_account, revalidate_account, save_accounts,
+    VCS_ACCOUNTS_FILE_NAME, account_id_for, account_state_from_error, add_cli_account,
+    add_token_account, apply_revalidation_outcome, keyring_key_for_account, list_accounts,
+    list_repositories_for_account, persist_verified_cli_account, persist_verified_token_account,
+    prepare_account_token_or_mark_missing, record_account_state, remove_account,
+    resolve_account_and_token_for_api, resolve_clone_credentials_for_account,
+    resolve_discovered_cli_account_and_token, revalidate_account, save_accounts,
 };
 pub use cli_discovery::{
     CliRunner, SystemCliRunner, discover_cli_accounts, discover_cli_accounts_with, fetch_cli_token,

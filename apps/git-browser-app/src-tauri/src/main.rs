@@ -2,6 +2,7 @@
 
 mod cli;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -23,6 +24,15 @@ async fn get_cli_launch_context(
     state: tauri::State<'_, LaunchState>,
 ) -> Result<GitBrowserCliContext, DcError> {
     Ok((*state.0).clone())
+}
+
+fn init_bridge_state(repo_path: &str) -> StandaloneBridgeState {
+    let state = StandaloneBridgeState::default();
+    let trimmed = repo_path.trim();
+    if !trimmed.is_empty() {
+        state.set_active_workspace_root(Some(PathBuf::from(trimmed)));
+    }
+    state
 }
 
 fn main() {
@@ -47,11 +57,12 @@ fn main() {
     };
 
     let repo_path = cli::resolve_repo_path(&args).to_string_lossy().into_owned();
+    let bridge_state = init_bridge_state(&repo_path);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(LaunchState(Arc::new(GitBrowserCliContext { repo_path })))
-        .manage(StandaloneBridgeState::default())
+        .manage(bridge_state)
         .setup(|app| {
             let native_menu = build_standalone_menu(app.handle(), "Git-Browser")?;
             app.set_menu(native_menu)?;
@@ -77,6 +88,8 @@ fn main() {
             dc_tauri_bridge::common::set_unsaved_changes_state,
             dc_tauri_bridge::common::confirm_close_window,
             dc_tauri_bridge::common::set_window_title,
+            dc_tauri_bridge::common::set_active_workspace_root,
+            dc_tauri_bridge::common::open_external_url,
             dc_tauri_bridge::common::pick_file_dialog,
             dc_tauri_bridge::common::pick_folder_dialog,
             dc_tauri_bridge::common::save_file_dialog,
@@ -199,4 +212,21 @@ fn main() {
             })
         })
         .unwrap_or_else(|err| eprintln!("error while running Git-Browser: {err}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_bridge_state_tracks_startup_repo_and_clears_when_empty() {
+        let with_repo = init_bridge_state("/tmp/example-repo");
+        assert_eq!(
+            with_repo.active_workspace_root(),
+            Some(PathBuf::from("/tmp/example-repo"))
+        );
+
+        let empty = init_bridge_state("   ");
+        assert_eq!(empty.active_workspace_root(), None);
+    }
 }
