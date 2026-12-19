@@ -3,8 +3,8 @@ import { CompareClipboardDialogComponent } from '@dev-commander/file-compare';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 
 /**
- * Hosts the `Compare with Clipboard` dialog (Prompt 036); loaded on demand by the modals host.
- * Closing drops the comparison and returns the focus to the editor.
+ * Hosts the `Compare with Clipboard` dialog (Prompts 036 & 037); loaded on demand by the modals
+ * host. Observes live buffer revision, read-only, and closed state without IPC polling.
  */
 @Component({
   selector: 'dc-workbench-clipboard-compare-dialog',
@@ -12,7 +12,17 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
   host: { style: 'display: contents' },
   template: `
     @if (wb.clipboardCompare.request(); as data) {
-      <dc-compare-clipboard-dialog [data]="data" (closed)="wb.clipboardCompare.close()" />
+      <dc-compare-clipboard-dialog
+        [data]="data"
+        [liveRevision]="wb.clipboardCompare.liveRevision()"
+        [liveReadOnly]="wb.clipboardCompare.liveReadOnly()"
+        [liveReadOnlyReason]="wb.clipboardCompare.liveReadOnlyReason()"
+        [bufferClosed]="wb.clipboardCompare.bufferClosed()"
+        [applyHandler]="wb.clipboardCompare.applyWorkingCopy"
+        [refreshHandler]="wb.clipboardCompare.refreshSnapshot"
+        (closed)="wb.clipboardCompare.close()"
+        (jumpToSource)="wb.clipboardCompare.jumpToSource($event)"
+      />
     }
   `,
 })

@@ -13,7 +13,42 @@ export interface CompareClipboardSide {
   readonly mixedEolOnLoad?: boolean;
 }
 
-/** Input of `CompareClipboardDialogComponent` (Prompt 036); built by the host from the outcome. */
+/** 1-based editor position (matches Rust `EditorPosition`). */
+export interface CompareClipboardPosition {
+  readonly line: number;
+  readonly column: number;
+}
+
+/** Read-only reason reported by Rust `ReadOnlyReason` / `CompareSource`. */
+export type CompareClipboardReadOnlyReason =
+  'manualToggle' | 'osPermission' | 'libraryPath' | 'binaryAsset';
+
+/** Why applying changes back to the editor is locked in the dialog (Prompt 037). */
+export type CompareClipboardLockReason =
+  | { readonly kind: 'readOnly'; readonly readOnlyReason?: CompareClipboardReadOnlyReason | null }
+  | { readonly kind: 'closed' }
+  | { readonly kind: 'noPermission' }
+  | { readonly kind: 'multiRange' };
+
+/** Outcome returned by the host `applyHandler` when clicking `Apply to Editor` (Prompt 037). */
+export type CompareClipboardApplyResponse =
+  | {
+      readonly kind: 'applied';
+      readonly changed: boolean;
+      readonly text: string;
+      readonly revision: number;
+      readonly end: CompareClipboardPosition;
+      readonly lineCount: number;
+      readonly byteLen: number;
+      readonly eol: CompareClipboardEol;
+    }
+  | { readonly kind: 'conflict' }
+  | { readonly kind: 'readOnly'; readonly readOnlyReason?: CompareClipboardReadOnlyReason | null }
+  | { readonly kind: 'closed' }
+  | { readonly kind: 'noPermission' }
+  | { readonly kind: 'failed'; readonly message: string };
+
+/** Input of `CompareClipboardDialogComponent` (Prompts 036 / 037); built by the host from the outcome. */
 export interface CompareClipboardDialogData {
   /** Tab title of the buffer (file name, or the title of an unnamed buffer). */
   readonly fileName: string;
@@ -27,6 +62,24 @@ export interface CompareClipboardDialogData {
   readonly lineNumbersExact: boolean;
   readonly editor: CompareClipboardSide;
   readonly clipboard: CompareClipboardSide;
+  /** Target buffer id in the editor backend (Prompt 037). */
+  readonly bufferId?: string;
+  /** Pane that originated the comparison (Prompt 037). */
+  readonly viewId?: 'primary' | 'secondary';
+  /** `Document::revision()` captured when the snapshot was taken (Prompt 037). */
+  readonly revision?: number;
+  /** Exact 1-based range start in the editor buffer (Prompt 037). */
+  readonly start?: CompareClipboardPosition;
+  /** Exact 1-based range end in the editor buffer (Prompt 037). */
+  readonly end?: CompareClipboardPosition;
+  /** `false` for multi-caret/block selections that cannot be replaced as one range (Prompt 037). */
+  readonly singleRange?: boolean;
+  /** Read-only state captured at snapshot time (Prompt 037). */
+  readonly readOnly?: boolean;
+  /** Detailed read-only reason at snapshot time (Prompt 037). */
+  readonly readOnlyReason?: CompareClipboardReadOnlyReason | null;
+  /** `false` when the host window does not permit writing back to the editor (Prompt 037). */
+  readonly canApply?: boolean;
 }
 
 export type CompareClipboardTranslate = (
@@ -138,9 +191,39 @@ export function buildCompareClipboardView(
         tooltip: data.filePath ?? file,
         iconPath: data.filePath ?? file,
         lineNumberOffset: data.lineNumbersExact ? Math.max(0, data.startLine - 1) : 0,
+        dirtyLabel: t('compareClipboard.modified'),
       },
+      applyHunkToRightLabel: (index) => t('compareClipboard.applyHunkToRight', { index }),
     },
   };
+}
+
+/** Human-readable localized reason why applying changes to the editor is locked (Prompt 037). */
+export function formatCompareLockReason(
+  reason: CompareClipboardLockReason,
+  t: CompareClipboardTranslate,
+): string {
+  switch (reason.kind) {
+    case 'closed':
+      return t('compareClipboard.locked.closed');
+    case 'noPermission':
+      return t('compareClipboard.locked.noPermission');
+    case 'multiRange':
+      return t('compareClipboard.locked.multiRange');
+    case 'readOnly':
+      switch (reason.readOnlyReason) {
+        case 'manualToggle':
+          return t('compareClipboard.locked.readOnly.manualToggle');
+        case 'osPermission':
+          return t('compareClipboard.locked.readOnly.osPermission');
+        case 'libraryPath':
+          return t('compareClipboard.locked.readOnly.libraryPath');
+        case 'binaryAsset':
+          return t('compareClipboard.locked.readOnly.binaryAsset');
+        default:
+          return t('compareClipboard.locked.readOnly');
+      }
+  }
 }
 
 /** Text of the live status region: loading, error, identical, or `N differences - i of N`. */

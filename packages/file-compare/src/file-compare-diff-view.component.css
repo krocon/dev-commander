@@ -190,6 +190,53 @@
   border-color: var(--dc-accent);
 }
 
+.dc-fc-hunk-btn:focus-visible,
+.dc-fc-header-jump-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}
+
+.dc-fc-modified-badge {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--dc-radius-sm);
+  border: 1px solid var(--dc-warning);
+  background: var(--dc-bg-surface);
+  color: var(--dc-text);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.dc-fc-header-jump-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--dc-border-subtle);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface);
+  color: var(--dc-text);
+  padding: 0;
+  cursor: pointer;
+}
+
+.dc-fc-header-jump-btn:hover {
+  background: var(--dc-bg-hover);
+  border-color: var(--dc-accent);
+}
+
+.dc-fc-pane-header > .dc-fc-header-jump-btn:first-of-type {
+  margin-left: auto;
+}
+
+.dc-fc-modified-badge + .dc-fc-header-jump-btn {
+  margin-left: 4px;
+}
+
 .dc-fc-raw-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

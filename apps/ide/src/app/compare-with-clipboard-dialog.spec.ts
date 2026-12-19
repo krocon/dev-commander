@@ -203,22 +203,34 @@ describe('CompareClipboardDialogComponent (Prompt 036)', () => {
     );
   });
 
-  it('keeps both sides read-only without apply, save, swap, path or merge controls', async () => {
+  it('keeps the left clipboard side read-only without swap/path/merge controls, and locks both sides when read-only', async () => {
     const { root } = await open();
     expect(root.querySelector('input.dc-fc-path-input')).toBeNull();
     expect(root.querySelector('.dc-fc-apply-btn')).toBeNull();
     expect(root.querySelector('button[aria-label="Swap left and right sides"]')).toBeNull();
-    expect(root.querySelector('button[aria-label="Undo last compare change"]')).toBeNull();
+    expect(root.querySelector('button[aria-label^="Apply right hunk"]')).toBeNull();
     expect(root.querySelector('.dc-fc-tabs')).toBeNull();
     expect(root.querySelector('button[aria-label^="Edit left line"]')).toBeNull();
-    expect(root.querySelector('button[aria-label^="Edit right line"]')).toBeNull();
-    expect(root.querySelectorAll('.dc-fc-pane-header dc-icon[name="lock"]').length).toBe(2);
-    // Collapse unchanged is on by default (WebStorm template).
+    expect(root.querySelectorAll('.dc-fc-pane-header dc-icon[name="lock"]').length).toBe(1);
+    // Right side is editable when writable (Prompt 037) and Sync-Scroll + Collapse are on by default.
+    expect(root.querySelector('button[aria-label^="Edit right line"]')).not.toBeNull();
     expect(
       root
         .querySelector('button[aria-label="Collapse unchanged fragments"]')
         ?.getAttribute('aria-pressed'),
     ).toBe('true');
+    expect(
+      root.querySelector('[data-testid="fc-sync-scroll-btn"]')?.getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    // Locked / read-only buffer falls back to full viewer-only mode (both sides locked).
+    TestBed.resetTestingModule();
+    const locked = await open(data({ readOnly: true, readOnlyReason: 'osPermission' }));
+    expect(locked.root.querySelector('button[aria-label="Undo last compare change"]')).toBeNull();
+    expect(locked.root.querySelector('button[aria-label^="Edit left line"]')).toBeNull();
+    expect(locked.root.querySelector('button[aria-label^="Edit right line"]')).toBeNull();
+    expect(locked.root.querySelector('[data-testid="fc-apply-hunk-right"]')).toBeNull();
+    expect(locked.root.querySelectorAll('.dc-fc-pane-header dc-icon[name="lock"]').length).toBe(2);
   });
 
   it('shows a loading state until the diff arrives and an honest error when it fails', async () => {

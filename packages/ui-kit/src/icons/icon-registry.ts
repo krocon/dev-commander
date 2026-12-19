@@ -163,6 +163,8 @@ export const ICON_REGISTRY = {
   'chevron-down': { primitives: [pl('3.5 6 8 10.5 12.5 6')] },
   'chevron-up': { primitives: [pl('3.5 10 8 5.5 12.5 10')] },
   'chevron-left': { primitives: [pl('10 3.5 5.5 8 10 12.5')] },
+  'chevrons-right': { primitives: [pl('3.5 3.5 8 8 3.5 12.5'), pl('8.5 3.5 13 8 8.5 12.5')] },
+  'sync-scroll': { primitives: [l(5, 3, 5, 13), l(11, 3, 11, 13), l(5, 8, 11, 8)] },
   'arrow-up': { primitives: [l(8, 13, 8, 3), pl('4.5 6.5 8 3 11.5 6.5')] },
   'arrow-down': { primitives: [l(8, 3, 8, 13), pl('4.5 9.5 8 13 11.5 9.5')] },
   'arrow-left': { primitives: [l(13, 8, 3, 8), pl('6.5 4.5 3 8 6.5 11.5')] },

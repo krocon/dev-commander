@@ -51,4 +51,40 @@ export const EN_COMPARE_CATALOG: I18nCatalog = {
     'The text is too large to compare ({size} bytes, limit {limit} bytes).',
   'errors.compare.tooManyLines':
     'The text has too many lines to compare ({lines} lines, limit {limit}).',
+  'errors.compare.documentChanged': 'The editor content changed since the comparison was opened.',
+  'errors.compare.readOnly': 'The file is read-only and cannot be modified.',
+  'compareClipboard.applyToEditor': 'Apply to Editor',
+  'compareClipboard.applying': 'Applying...',
+  'compareClipboard.applied': 'Changes applied to editor',
+  'compareClipboard.modified': 'Modified',
+  'compareClipboard.applyHunkToRight': 'Apply block {index} from clipboard to editor',
+  'compareClipboard.jumpToSource': 'Jump to Source (F4)',
+  'compareClipboard.syncScroll': 'Synchronize Scrolling',
+  'compareClipboard.refresh': 'Refresh',
+  'compareClipboard.stale.title': 'The editor content has changed',
+  'compareClipboard.stale.wholeDoc':
+    'Applying changes is disabled. Refresh to compare against the latest editor text.',
+  'compareClipboard.stale.selection':
+    'The compared selection is outdated and can no longer be applied. Close the dialog and start a new comparison.',
+  'compareClipboard.stale.jumpNote': 'The comparison was outdated; jumped to line {line}.',
+  'compareClipboard.locked.readOnly': 'Applying changes is disabled: the file is read-only.',
+  'compareClipboard.locked.readOnly.manualToggle':
+    'Applying changes is disabled: the buffer is locked as read-only.',
+  'compareClipboard.locked.readOnly.osPermission':
+    'Applying changes is disabled: the file is read-only on disk.',
+  'compareClipboard.locked.readOnly.libraryPath':
+    'Applying changes is disabled: library files are read-only.',
+  'compareClipboard.locked.readOnly.binaryAsset':
+    'Applying changes is disabled: binary assets are read-only.',
+  'compareClipboard.locked.closed':
+    'Applying changes is disabled: the file was closed in the editor.',
+  'compareClipboard.locked.noPermission':
+    'Applying changes is disabled: editing is not permitted in this window.',
+  'compareClipboard.locked.multiRange':
+    'Applying changes is disabled: only a single selection or the whole file can be written back.',
+  'compareClipboard.discard.title': 'Discard changes?',
+  'compareClipboard.discard.message':
+    'You have unapplied changes in the comparison view. Discard them and continue?',
+  'compareClipboard.discard.confirm': 'Discard',
+  'compareClipboard.applyFailed': 'Changes could not be applied: {detail}',
 };

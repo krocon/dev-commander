@@ -7,7 +7,7 @@ import {
   inject,
   viewChild,
 } from '@angular/core';
-import { DcFileIconComponent, DcIconComponent } from '@dev-commander/ui-kit';
+import { DcFileIconComponent, DcIconComponent, I18nService } from '@dev-commander/ui-kit';
 import { FILE_COMPARE_HOST } from './file-compare.models';
 
 @Component({
@@ -122,6 +122,23 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
                   <span class="dc-fc-pane-info" data-testid="fc-right-info">{{ info }}</span>
                 }
               </span>
+              @if (fc.rightDirty() && !fc.rightReadOnly() && !fc.showApplyButton()) {
+                <span class="dc-fc-modified-badge" data-testid="fc-right-modified">
+                  {{ fc.paneMeta()?.right?.dirtyLabel ?? i18n.t('compareClipboard.modified') }}
+                </span>
+              }
+              @if (fc.showJumpToSource()) {
+                <button
+                  type="button"
+                  class="dc-fc-header-jump-btn"
+                  data-testid="fc-header-jump-to-source-btn"
+                  [title]="i18n.t('compareClipboard.jumpToSource')"
+                  [attr.aria-label]="i18n.t('compareClipboard.jumpToSource')"
+                  (click)="fc.requestJumpToSource()"
+                >
+                  <dc-icon name="edit" [size]="12" />
+                </button>
+              }
               @if (fc.showApplyButton() && fc.rightDirty() && !fc.rightReadOnly()) {
                 <button
                   type="button"
@@ -182,9 +199,9 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
             >
               <div
                 class="dc-fc-vslice"
-                [style.transform]="'translateY(' + fc.virtualOffsetTopPx() + 'px)'"
+                [style.transform]="'translateY(' + fc.rightVirtualOffsetTopPx() + 'px)'"
               >
-                @for (item of fc.visibleSideBySideRows(); track item.index) {
+                @for (item of fc.visibleRightSideBySideRows(); track item.index) {
                   @if (item.skipCount !== null) {
                     <div class="dc-fc-row dc-fc-skip-row" [style.height.px]="fc.rowHeightPx">
                       <span class="dc-fc-lnum">...</span>
@@ -217,7 +234,7 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
                               [value]="fc.editingCell()?.draft ?? ''"
                               (input)="fc.updateInlineDraft($event)"
                               (keydown.enter)="fc.commitInlineEdit()"
-                              (keydown.escape)="fc.cancelInlineEdit()"
+                              (keydown.escape)="$event.stopPropagation(); fc.cancelInlineEdit()"
                               (blur)="fc.commitInlineEdit()"
                             />
                           } @else if (fc.leftReadOnly()) {
@@ -337,15 +354,22 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
                       <button
                         type="button"
                         class="dc-fc-hunk-btn"
+                        data-testid="fc-apply-hunk-right"
+                        [attr.data-hunk-id]="conn.hunk.id"
                         [title]="
-                          fc.leftReadOnly()
-                            ? 'Revert hunk (apply left to right)'
-                            : 'Apply left hunk to right'
+                          fc.usesDoubleChevronApply()
+                            ? fc.applyHunkToRightLabelFor(conn.hunk.id + 1)
+                            : fc.leftReadOnly()
+                              ? 'Revert hunk (apply left to right)'
+                              : 'Apply left hunk to right'
                         "
-                        [attr.aria-label]="'Apply left hunk ' + (conn.hunk.id + 1) + ' to right'"
+                        [attr.aria-label]="fc.applyHunkToRightLabelFor(conn.hunk.id + 1)"
                         (click)="fc.applyHunkToRight(conn.hunk)"
                       >
-                        <dc-icon name="arrow-right" [size]="11" />
+                        <dc-icon
+                          [name]="fc.usesDoubleChevronApply() ? 'chevrons-right' : 'arrow-right'"
+                          [size]="12"
+                        />
                       </button>
                     }
                     @if (!fc.leftReadOnly()) {
@@ -381,9 +405,9 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
             >
               <div
                 class="dc-fc-vslice"
-                [style.transform]="'translateY(' + fc.virtualOffsetTopPx() + 'px)'"
+                [style.transform]="'translateY(' + fc.rightVirtualOffsetTopPx() + 'px)'"
               >
-                @for (item of fc.visibleSideBySideRows(); track item.index) {
+                @for (item of fc.visibleRightSideBySideRows(); track item.index) {
                   @if (item.skipCount !== null) {
                     <div class="dc-fc-row dc-fc-skip-row" [style.height.px]="fc.rowHeightPx">
                       <span class="dc-fc-lnum">...</span>
@@ -416,11 +440,14 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
                               [value]="fc.editingCell()?.draft ?? ''"
                               (input)="fc.updateInlineDraft($event)"
                               (keydown.enter)="fc.commitInlineEdit()"
-                              (keydown.escape)="fc.cancelInlineEdit()"
+                              (keydown.escape)="$event.stopPropagation(); fc.cancelInlineEdit()"
                               (blur)="fc.commitInlineEdit()"
                             />
                           } @else if (fc.rightReadOnly()) {
-                            <span class="dc-fc-readonly-line">
+                            <span
+                              class="dc-fc-readonly-line"
+                              (pointerdown)="fc.setFocusedRightLine(row.rightLine)"
+                            >
                               @if (row.rightSegments.length > 0) {
                                 @for (seg of row.rightSegments; track $index) {
                                   <span [class.dc-fc-seg-emph]="seg.emphasized">{{
@@ -438,7 +465,9 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
                               type="button"
                               class="dc-fc-line-btn"
                               [attr.aria-label]="'Edit right line ' + row.rightLine"
+                              (focus)="fc.setFocusedRightLine(row.rightLine)"
                               (click)="
+                                fc.setFocusedRightLine(row.rightLine);
                                 fc.beginInlineEdit('right', row.rightLine, row.rightText ?? '')
                               "
                             >
@@ -529,6 +558,11 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
             @if (fc.paneMeta()?.right?.info; as info) {
               <span class="dc-fc-pane-info">{{ info }}</span>
             }
+            @if (fc.rightDirty() && !fc.rightReadOnly()) {
+              <span class="dc-fc-modified-badge" data-testid="fc-right-modified">
+                {{ fc.paneMeta()?.right?.dirtyLabel ?? i18n.t('compareClipboard.modified') }}
+              </span>
+            }
           </div>
         </div>
       }
@@ -566,6 +600,7 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
                   [class.kind-added]="line.kind === 'added'"
                   [class.kind-removed]="line.kind === 'removed'"
                   [style.height.px]="fc.rowHeightPx"
+                  (pointerdown)="line.rightLine !== null && fc.setFocusedRightLine(line.rightLine)"
                 >
                   <span class="dc-fc-lnum">{{ leftNum(line.leftLine) }}</span>
                   <span class="dc-fc-lnum">{{ rightNum(line.rightLine) }}</span>
@@ -623,6 +658,7 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
 })
 export class FileCompareDiffViewComponent {
   readonly fc = inject(FILE_COMPARE_HOST);
+  readonly i18n = inject(I18nService);
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -649,7 +685,20 @@ export class FileCompareDiffViewComponent {
     if (el.clientHeight > 0 && el.clientHeight !== this.fc.viewportHeightPx()) {
       this.fc.viewportHeightPx.set(el.clientHeight);
     }
+    if (!this.fc.syncScrolling()) {
+      if (source === 'left') {
+        this.fc.scrollTopPx.set(el.scrollTop);
+        const gutter = this.gutterPaneRef()?.nativeElement;
+        if (gutter) {
+          gutter.scrollTop = el.scrollTop;
+        }
+      } else {
+        this.fc.rightScrollTopPx.set(el.scrollTop);
+      }
+      return;
+    }
     this.fc.scrollTopPx.set(el.scrollTop);
+    this.fc.rightScrollTopPx.set(el.scrollTop);
     if (this.syncingScroll) {
       return;
     }
@@ -675,6 +724,20 @@ export class FileCompareDiffViewComponent {
       this.scrollUnlockFrame = requestAnimationFrame(release);
     } else {
       setTimeout(release, 0);
+    }
+  }
+
+  syncRightToLeftScroll(): void {
+    const left = this.leftPaneRef()?.nativeElement;
+    const right = this.rightPaneRef()?.nativeElement;
+    const gutter = this.gutterPaneRef()?.nativeElement;
+    if (!left) return;
+    if (right) {
+      right.scrollTop = left.scrollTop;
+      right.scrollLeft = left.scrollLeft;
+    }
+    if (gutter) {
+      gutter.scrollTop = left.scrollTop;
     }
   }
 

@@ -120,6 +120,34 @@ import { FILE_COMPARE_HOST } from './file-compare.models';
             <span>{{ fc.collapseUnchanged() ? 'Whole File' : 'Collapse Equal' }}</span>
           </button>
 
+          @if (fc.mode() === 'sideBySide') {
+            <button
+              type="button"
+              class="dc-fc-btn"
+              data-testid="fc-sync-scroll-btn"
+              [class.active]="fc.syncScrolling()"
+              [attr.aria-pressed]="fc.syncScrolling()"
+              [title]="i18n.t('compareClipboard.syncScroll')"
+              [attr.aria-label]="i18n.t('compareClipboard.syncScroll')"
+              (click)="fc.toggleSyncScrolling()"
+            >
+              <dc-icon name="sync-scroll" [size]="13" />
+            </button>
+          }
+
+          @if (fc.showJumpToSource()) {
+            <button
+              type="button"
+              class="dc-fc-btn"
+              data-testid="fc-jump-to-source-btn"
+              [title]="i18n.t('compareClipboard.jumpToSource')"
+              [attr.aria-label]="i18n.t('compareClipboard.jumpToSource')"
+              (click)="fc.requestJumpToSource()"
+            >
+              <dc-icon name="edit" [size]="13" />
+            </button>
+          }
+
           @if (!fc.embedded()) {
             <label class="dc-fc-field">
               <span class="dc-fc-sr">Algorithm</span>

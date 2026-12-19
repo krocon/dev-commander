@@ -303,4 +303,145 @@ describe('Prompt 036 - Compare with Clipboard host', () => {
     await run;
     expect(busy).toEqual([true, false]);
   });
+
+  it('Prompt 037: applies edited selection to editor with 1-step Undo, marks dirty, and uses updated revision on 2nd Apply', async () => {
+    const ide = await bootIde();
+    const wb = ide.app.wb;
+    const editor = wb.editorRef()!;
+    await editor.openFileAt('/tmp/project/apply.ts', 1, 1, 'alpha\nbeta\ngamma\ndelta\n');
+    await ide.settle();
+    const id = editor.activeBufferId() as string;
+    await ide.editorBackend.setSelection(id, { line: 2, column: 1 }, { line: 4, column: 1 });
+    await editor.buffersSvc.refreshPrimaryFrame();
+    clipboard = {
+      kind: 'text',
+      text: 'BETA\nGAMMA\n',
+      byteLen: 11,
+      lineCount: 2,
+      eol: 'lf',
+    };
+
+    await wb.actionCatalog.execute('editor.compareWithClipboard');
+    await vi.waitFor(() => expect(ide.dialog()).not.toBeNull());
+    await ide.settle();
+
+    const dlgEl = ide.dialog().nativeElement as HTMLElement;
+    const hunkBtn = dlgEl.querySelector<HTMLButtonElement>('[data-testid="fc-apply-hunk-right"]')!;
+    hunkBtn.click();
+    await ide.settle();
+
+    // Editor buffer is STILL untouched until explicit Apply to Editor.
+    expect(await ide.editorBackend.getBufferText(id)).toBe('alpha\nbeta\ngamma\ndelta\n');
+    expect(editor.buffers().find((b) => b.id === id)?.dirty).toBe(false);
+
+    // Click Apply to Editor -> updates editor buffer, marks tab dirty, dialog stays open.
+    dlgEl.querySelector<HTMLButtonElement>('[data-testid="ccd-apply-btn"]')!.click();
+    await ide.settle();
+    expect(await ide.editorBackend.getBufferText(id)).toBe('alpha\nBETA\nGAMMA\ndelta\n');
+    expect(editor.buffers().find((b) => b.id === id)?.dirty).toBe(true);
+    expect(ide.dialog()).not.toBeNull();
+    expect(dlgEl.querySelector('[data-testid="ccd-stale-banner"]')).toBeNull();
+
+    // Second edit inside the open dialog + Apply to Editor succeeds using the new revision.
+    dlgEl.querySelector<HTMLButtonElement>('button[aria-label="Edit right line 1"]')!.click();
+    await ide.settle();
+    const input = dlgEl.querySelector<HTMLInputElement>('input.dc-fc-inline-input')!;
+    input.value = 'BETA_2';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await ide.settle();
+    dlgEl.querySelector<HTMLButtonElement>('[data-testid="ccd-apply-btn"]')!.click();
+    await ide.settle();
+    expect(await ide.editorBackend.getBufferText(id)).toBe('alpha\nBETA_2\nGAMMA\ndelta\n');
+
+    // Close dialog and undo once per Apply (each Apply is exactly 1 undo step).
+    dlgEl.querySelector<HTMLButtonElement>('[data-testid="ccd-close-btn"]')!.click();
+    await ide.settle();
+    expect(ide.dialog()).toBeNull();
+
+    await ide.editorBackend.undo(id);
+    expect(await ide.editorBackend.getBufferText(id)).toBe('alpha\nBETA\nGAMMA\ndelta\n');
+    await ide.editorBackend.undo(id);
+    expect(await ide.editorBackend.getBufferText(id)).toBe('alpha\nbeta\ngamma\ndelta\n');
+  });
+
+  it('Prompt 037: live staleness on reload + Refresh without re-reading system clipboard + Jump to Source', async () => {
+    const ide = await bootIde();
+    const wb = ide.app.wb;
+    const editor = wb.editorRef()!;
+    await editor.openFileAt('/tmp/project/stale.ts', 1, 1, 'line1\nline2\nline3\nline4\n');
+    await ide.settle();
+    const id = editor.activeBufferId() as string;
+    clipboard = {
+      kind: 'text',
+      text: 'line1\nLINE_TWO\nline3\nline4\n',
+      byteLen: 27,
+      lineCount: 4,
+      eol: 'lf',
+    };
+
+    await wb.actionCatalog.execute('editor.compareWithClipboard');
+    await vi.waitFor(() => expect(ide.dialog()).not.toBeNull());
+    await ide.settle();
+    expect(ide.reads).toEqual(['read']);
+
+    // Simulate external disk reload updating the buffer + frame revision (zero polling).
+    await ide.editorBackend.reloadBuffer(id, 'line1\nexternal\nline3\nline4\n');
+    await editor.buffersSvc.refreshPrimaryFrame();
+    await ide.settle();
+
+    const dlgEl = ide.dialog().nativeElement as HTMLElement;
+    expect(dlgEl.querySelector('[data-testid="ccd-stale-banner"]')).not.toBeNull();
+    expect(dlgEl.querySelector<HTMLButtonElement>('[data-testid="ccd-apply-btn"]')!.disabled).toBe(
+      true,
+    );
+
+    // Whole-doc Refresh reloads latest editor text WITHOUT reading system clipboard again.
+    dlgEl.querySelector<HTMLButtonElement>('[data-testid="ccd-refresh-btn"]')!.click();
+    await ide.settle();
+    expect(ide.reads).toEqual(['read']);
+    expect(dlgEl.querySelector('[data-testid="ccd-stale-banner"]')).toBeNull();
+    expect(dlgEl.querySelectorAll('.dc-fc-sbs-body .dc-fc-pane')[1]?.textContent).toContain(
+      'external',
+    );
+
+    // Jump to Source (F4) closes dialog and positions editor caret at line 2 (active diff hunk).
+    const fcHost = dlgEl.querySelector('dc-file-compare') as HTMLElement;
+    fcHost.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'F4', bubbles: true, cancelable: true }),
+    );
+    await ide.settle();
+    expect(ide.dialog()).toBeNull();
+    expect(editor.primaryFrame()?.caret.line).toBe(2);
+  });
+
+  it('Prompt 037: locks dialog when buffer becomes read-only or is closed while open', async () => {
+    const ide = await bootIde();
+    const wb = ide.app.wb;
+    const editor = wb.editorRef()!;
+    await editor.openFileAt('/tmp/project/lock.ts', 1, 1, 'a\nb\n');
+    await ide.settle();
+    const id = editor.activeBufferId() as string;
+    clipboard = { kind: 'text', text: 'a\nB\n', byteLen: 4, lineCount: 2, eol: 'lf' };
+
+    await wb.actionCatalog.execute('editor.compareWithClipboard');
+    await vi.waitFor(() => expect(ide.dialog()).not.toBeNull());
+    await ide.settle();
+
+    // Toggle buffer read-only while open -> lock banner appears with read-only reason.
+    await ide.editorBackend.setReadOnly(id, true);
+    await editor.buffersSvc.refreshPrimaryFrame();
+    await ide.settle();
+    const dlgEl = ide.dialog().nativeElement as HTMLElement;
+    expect(dlgEl.querySelector('[data-testid="ccd-lock-banner"]')?.textContent).toContain(
+      'locked as read-only',
+    );
+
+    // Close the buffer while open -> lock banner reports buffer closed.
+    await editor.closeAllBuffers();
+    await ide.settle();
+    expect(dlgEl.querySelector('[data-testid="ccd-lock-banner"]')?.textContent).toContain(
+      'closed in the editor',
+    );
+  });
 });

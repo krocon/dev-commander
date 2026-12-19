@@ -1,11 +1,14 @@
 import { ContextMenuItem, I18nService, gitMenuShortcuts } from '@dev-commander/ui-kit';
-import { BufferSummary, EditorViewId } from '../editor-backend.models';
+import { BufferSummary, EditorPosition, EditorViewId } from '../editor-backend.models';
 import {
   buildEditorContextMenu,
   buildEditorGitSubmenu,
   buildTabContextMenu,
 } from '../editor-context-menus.helper';
-import type { CompareWithClipboardOutcome } from '../editor-compare-clipboard.models';
+import type {
+  CompareWithClipboardOutcome,
+  EditorCompareApplyResult,
+} from '../editor-compare-clipboard.models';
 import {
   type CompareWithClipboardTarget,
   isComparableTextBuffer,
@@ -295,6 +298,90 @@ export class EditorMenusTabsService {
       this.se.compareWithClipboardBusy.emit(false);
       this.se.compareWithClipboardRequested.emit(outcome);
     }
+  }
+
+  /**
+   * Prompt 037: applies an edited Compare with Clipboard working copy back to the editor
+   * buffer via the revision-checked Rust/in-memory command and pushes the resulting frame
+   * through the normal `applyMutatedFrame` pipeline (1 undo step, dirty tab, sibling split).
+   */
+  async applyCompareResult(
+    bufferId: string,
+    start: EditorPosition,
+    end: EditorPosition,
+    text: string,
+    expectedRevision: number,
+    viewId: EditorViewId = 'primary',
+  ): Promise<EditorCompareApplyResult> {
+    let result!: EditorCompareApplyResult;
+    let caught: unknown = null;
+    let failed = false;
+    await this.se.viewportSyncSvc.enqueueEdit(async () => {
+      try {
+        result = await this.se.backend.applyCompareResult(
+          bufferId,
+          start,
+          end,
+          text,
+          expectedRevision,
+          viewId,
+        );
+        if (result.changed) {
+          if (
+            viewId === 'secondary' &&
+            this.se.splitEnabled() &&
+            this.se.pointerSvc.bufferIdForPane('secondary') === bufferId
+          ) {
+            this.se.viewportSyncSvc.applyMutatedFrame('secondary', bufferId, result.frame);
+          } else if (this.se.pointerSvc.bufferIdForPane('primary') === bufferId) {
+            this.se.viewportSyncSvc.applyMutatedFrame('primary', bufferId, result.frame);
+          } else {
+            this.se.viewportSyncSvc.syncBufferSummaryFromFrame(bufferId, result.frame);
+          }
+        }
+      } catch (err) {
+        failed = true;
+        caught = err;
+      }
+    });
+    if (failed) {
+      throw caught;
+    }
+    return result;
+  }
+
+  /**
+   * Prompt 037: jumps to 1-based document `line` in `bufferId`, activating the tab or split
+   * pane as needed, clamping past EOF safely, scrolling into view, and focusing the editor.
+   */
+  async jumpToCompareSource(
+    bufferId: string,
+    line: number,
+    viewId: EditorViewId = 'primary',
+  ): Promise<boolean> {
+    const buf = this.se.buffers().find((b) => b.id === bufferId);
+    if (!buf) {
+      return false;
+    }
+    const clampedLine = Math.max(1, Math.min(Math.max(1, buf.lineCount), Math.trunc(line)));
+    if (
+      viewId === 'secondary' &&
+      this.se.splitEnabled() &&
+      this.se.pointerSvc.bufferIdForPane('secondary') === bufferId
+    ) {
+      const visible = this.se.render.effectiveVisibleRows();
+      const firstLine = Math.max(1, clampedLine - Math.floor(visible / 3));
+      this.se.secondaryFirstLine.set(firstLine);
+      await this.se.backend.setCaret(bufferId, { line: clampedLine, column: 1 }, 'secondary');
+      await this.se.viewportSyncSvc.refreshSecondaryFrame();
+      queueMicrotask(() => this.se.pointerSvc.focusImeInput('secondary'));
+      return true;
+    }
+    if (this.se.activeBufferId() !== bufferId) {
+      await this.se.buffersSvc.selectBuffer(bufferId);
+    }
+    await this.se.buffersSvc.goToPosition(clampedLine, 1);
+    return true;
   }
 
   async syncFromBackendState(): Promise<void> {

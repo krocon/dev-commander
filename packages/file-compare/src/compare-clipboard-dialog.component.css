@@ -6,6 +6,53 @@
   gap: 8px;
 }
 
+.dc-ccd-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 8px 10px;
+  border: 1px solid var(--dc-border);
+  border-left-width: 3px;
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+  color: var(--dc-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dc-ccd-banner-lock {
+  border-left-color: var(--dc-text-muted);
+}
+
+.dc-ccd-banner-stale {
+  border-color: var(--dc-warning);
+  border-left-color: var(--dc-warning);
+}
+
+.dc-ccd-banner-error {
+  border-color: var(--dc-danger);
+  border-left-color: var(--dc-danger);
+}
+
+.dc-ccd-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dc-ccd-banner-title {
+  font-weight: 600;
+  color: var(--dc-text);
+}
+
+.dc-ccd-banner-text {
+  color: var(--dc-text);
+  overflow-wrap: anywhere;
+}
+
 .dc-ccd-status {
   flex: 0 0 auto;
   padding: 6px 10px;
@@ -40,4 +87,73 @@
 .dc-ccd-compare:focus-visible {
   outline: none;
   box-shadow: var(--dc-focus-ring);
+}
+
+.dc-ccd-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dc-ccd-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 12px;
+  border-radius: var(--dc-radius-sm);
+  border: 1px solid var(--dc-border);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dc-ccd-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}
+
+.dc-ccd-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dc-ccd-btn-secondary {
+  background: var(--dc-bg-surface);
+  color: var(--dc-text);
+}
+
+.dc-ccd-btn-secondary:hover:not(:disabled) {
+  background: var(--dc-bg-hover);
+}
+
+.dc-ccd-btn-primary {
+  background: var(--dc-accent);
+  color: var(--dc-accent-fg);
+  border-color: var(--dc-accent);
+}
+
+.dc-ccd-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.dc-ccd-btn-danger {
+  background: var(--dc-danger);
+  color: var(--dc-accent-fg);
+  border-color: var(--dc-danger);
+}
+
+.dc-ccd-btn-danger:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.dc-ccd-discard-msg {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--dc-text);
 }

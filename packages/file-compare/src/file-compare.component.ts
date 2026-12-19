@@ -120,6 +120,8 @@ export class FileCompareComponent {
   readonly leftReadOnly = input<boolean>(false);
   readonly rightReadOnly = input<boolean>(false);
   readonly showApplyButton = input<boolean>(false);
+  readonly showJumpToSource = input<boolean>(false);
+  readonly syncScrolling = model<boolean>(true);
   readonly collapseUnchanged = model<boolean>(false);
   readonly leftLabel = input<string>('Left (Original)');
   readonly rightLabel = input<string>('Right (Modified)');
@@ -147,6 +149,7 @@ export class FileCompareComponent {
   readonly fileOpened = output<FileComparePair>();
   readonly saveFileRequested = output<FileCompareSaveEvent>();
   readonly rightApplyRequested = output<string>();
+  readonly jumpToSourceRequested = output<number>();
   readonly fixReviewCommentRequested = output<DiffInlineReviewComment>();
 
   readonly inlineReviewCommentsByLine = computed(() =>
@@ -166,6 +169,8 @@ export class FileCompareComponent {
   readonly options = signal<DiffOptions>({ ...DEFAULT_DIFF_OPTIONS });
   readonly rawEditMode = signal<boolean>(false);
   readonly activeHunkIndex = signal<number>(0);
+  readonly focusedRightLine = signal<number | null>(null);
+  readonly rightScrollTopPx = signal<number>(0);
   readonly editingCell = signal<InlineEditState | null>(null);
   readonly openedPairLabels = signal<{ readonly left: string; readonly right: string } | null>(
     null,
@@ -306,6 +311,36 @@ export class FileCompareComponent {
     );
   });
 
+  readonly effectiveRightScrollTopPx = computed(() =>
+    this.syncScrolling() ? this.scrollTopPx() : this.rightScrollTopPx(),
+  );
+
+  readonly rightVirtualWindow = computed(() =>
+    computeVirtualWindow(
+      this.displayedSideBySideRows().length,
+      this.effectiveRightScrollTopPx(),
+      this.viewportHeightPx(),
+    ),
+  );
+
+  readonly rightVirtualOffsetTopPx = computed(
+    () => this.rightVirtualWindow().start * ROW_HEIGHT_PX,
+  );
+
+  readonly visibleRightSideBySideRows = computed<readonly IndexedSideBySideRow[]>(() => {
+    const lw = this.virtualWindow();
+    const rw = this.rightVirtualWindow();
+    if (lw.start === rw.start && lw.end === rw.end) {
+      return this.visibleSideBySideRows();
+    }
+    return buildVisibleSideBySideRows(
+      this.displayedSideBySideRows(),
+      rw.start,
+      rw.end,
+      tokenizeDiffSyntaxLine,
+    );
+  });
+
   readonly unifiedVirtualWindow = computed(() =>
     computeVirtualWindow(
       this.displayedUnifiedLines().length,
@@ -391,6 +426,11 @@ export class FileCompareComponent {
       }
       return;
     }
+    if (event.key === 'F4' && this.showJumpToSource()) {
+      event.preventDefault();
+      this.requestJumpToSource();
+      return;
+    }
     if (event.key === 'F7' || (event.altKey && event.key === 'F5')) {
       event.preventDefault();
       if (event.shiftKey) {
@@ -399,6 +439,62 @@ export class FileCompareComponent {
         this.nextDifference();
       }
     }
+  }
+
+  toggleSyncScrolling(): void {
+    const next = !this.syncScrolling();
+    this.syncScrolling.set(next);
+    if (next) {
+      this.rightScrollTopPx.set(this.scrollTopPx());
+      this.diffViewRef()?.syncRightToLeftScroll();
+    }
+  }
+
+  setFocusedRightLine(line: number | null): void {
+    this.focusedRightLine.set(line);
+  }
+
+  /** 1-based document line for Jump to Source (focused editor line, active hunk, or start line). */
+  currentJumpDocumentLine(): number {
+    const offset = this.paneMeta()?.right?.lineNumberOffset ?? 0;
+    const focused = this.focusedRightLine();
+    if (focused !== null && focused > 0) {
+      return focused + offset;
+    }
+    const hunks = this.diffResult().hunks;
+    if (hunks.length > 0) {
+      const idx = Math.min(Math.max(0, this.activeHunkIndex()), hunks.length - 1);
+      const hunk = hunks[idx];
+      const rawLine = hunk.rightStart > 0 ? hunk.rightStart : Math.max(1, hunk.leftStart);
+      return rawLine + offset;
+    }
+    return 1 + offset;
+  }
+
+  requestJumpToSource(): void {
+    if (!this.showJumpToSource()) return;
+    if (this.editingCell()) {
+      this.commitInlineEdit();
+    }
+    this.jumpToSourceRequested.emit(this.currentJumpDocumentLine());
+  }
+
+  /** Replaces the right working copy and clears dirty + undo/redo state (after Apply or Refresh). */
+  resetWorkingCopy(nextRightText: string): void {
+    this.editingCell.set(null);
+    this.focusedRightLine.set(null);
+    this.rightContent.set(nextRightText);
+    this.rightDirty.set(false);
+    this.undoStack.set([]);
+    this.redoStack.set([]);
+  }
+
+  usesDoubleChevronApply(): boolean {
+    return this.paneMeta()?.applyHunkToRightLabel !== undefined;
+  }
+
+  applyHunkToRightLabelFor(index: number): string {
+    return this.paneMeta()?.applyHunkToRightLabel?.(index) ?? `Apply left hunk ${index} to right`;
   }
 
   private isTargetEditable(target: EventTarget | null): boolean {
@@ -531,6 +627,7 @@ export class FileCompareComponent {
 
   /** Makes difference `index` active, scrolls it into view and announces it. */
   revealDifference(index: number): void {
+    this.focusedRightLine.set(null);
     this.activeHunkIndex.set(index);
     this.scrollToHunk(index);
     this.announceCurrentDifference();
@@ -674,12 +771,12 @@ export class FileCompareComponent {
     if (this.rightReadOnly()) {
       return;
     }
+    const currentRight = this.rightContent();
+    const updated = await this.backend.applyHunkToRight(this.leftContent(), currentRight, hunk);
+    if (updated === currentRight) {
+      return;
+    }
     this.pushUndoSnapshot();
-    const updated = await this.backend.applyHunkToRight(
-      this.leftContent(),
-      this.rightContent(),
-      hunk,
-    );
     this.rightContent.set(updated);
     this.rightDirty.set(true);
   }
@@ -801,6 +898,7 @@ export class FileCompareComponent {
     const unifiedTop = Math.max(0, (unifiedRowIndex - 2) * ROW_HEIGHT_PX);
 
     this.scrollTopPx.set(sideTop);
+    this.rightScrollTopPx.set(sideTop);
     this.unifiedScrollTopPx.set(unifiedTop);
     this.diffViewRef()?.scrollToPositions(sideTop, unifiedTop);
   }

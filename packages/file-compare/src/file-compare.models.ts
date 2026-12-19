@@ -17,7 +17,7 @@ export type FileCompareHost = FileCompareComponent;
 
 export const FILE_COMPARE_HOST = new InjectionToken<FileCompareHost>('FILE_COMPARE_HOST');
 
-/** Display-only extras of one side (Prompt 036): info line, tooltip, line-number offset. */
+/** Display-only extras of one side (Prompt 036 / 037): info line, tooltip, line-number offset. */
 export interface FileComparePaneSideMeta {
   /** Shown under the side's label (e.g. `12 lines · 340 B · LF`). */
   readonly info?: string;
@@ -27,11 +27,15 @@ export interface FileComparePaneSideMeta {
   readonly iconPath?: string;
   /** Added to the displayed line numbers only; hunks and edit keys keep raw lines. */
   readonly lineNumberOffset?: number;
+  /** Localized badge shown in embedded headers when the side has unsaved working changes. */
+  readonly dirtyLabel?: string;
 }
 
 export interface FileComparePaneMeta {
   readonly left?: FileComparePaneSideMeta;
   readonly right?: FileComparePaneSideMeta;
+  /** Localized aria-label/tooltip builder for `>>` (apply left hunk to right), 1-based hunk index. */
+  readonly applyHunkToRightLabel?: (index: number) => string;
 }
 
 /** State of the two-way diff for the current inputs. */

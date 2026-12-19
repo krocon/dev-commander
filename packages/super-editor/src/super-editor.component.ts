@@ -927,6 +927,8 @@ export class SuperEditorComponent {
   readonly pasteFromHistory = this.pointerSvc.pasteFromHistory.bind(this.pointerSvc);
   readonly focusImeInput = this.pointerSvc.focusImeInput.bind(this.pointerSvc);
   readonly compareWithClipboard = this.menusTabsSvc.compareWithClipboard.bind(this.menusTabsSvc);
+  readonly applyCompareResult = this.menusTabsSvc.applyCompareResult.bind(this.menusTabsSvc);
+  readonly jumpToCompareSource = this.menusTabsSvc.jumpToCompareSource.bind(this.menusTabsSvc);
   readonly onImeFocus = this.pointerSvc.onImeFocus.bind(this.pointerSvc);
   readonly onImeBlur = this.pointerSvc.onImeBlur.bind(this.pointerSvc);
   readonly onViewportMouseDown = this.pointerSvc.onViewportMouseDown.bind(this.pointerSvc);

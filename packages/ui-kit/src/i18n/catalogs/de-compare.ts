@@ -53,4 +53,42 @@ export const DE_COMPARE_CATALOG: I18nCatalog = {
     'Der Text ist zu groß für einen Vergleich ({size} Bytes, Grenze {limit} Bytes).',
   'errors.compare.tooManyLines':
     'Der Text hat zu viele Zeilen für einen Vergleich ({lines} Zeilen, Grenze {limit}).',
+  'errors.compare.documentChanged':
+    'Der Editor-Inhalt hat sich seit dem Öffnen des Vergleichs geändert.',
+  'errors.compare.readOnly': 'Die Datei ist schreibgeschützt und kann nicht geändert werden.',
+  'compareClipboard.applyToEditor': 'In den Editor übernehmen',
+  'compareClipboard.applying': 'Wird übernommen …',
+  'compareClipboard.applied': 'Änderungen in den Editor übernommen',
+  'compareClipboard.modified': 'Geändert',
+  'compareClipboard.applyHunkToRight':
+    'Block {index} aus der Zwischenablage in den Editor übernehmen',
+  'compareClipboard.jumpToSource': 'Zur Quelle springen (F4)',
+  'compareClipboard.syncScroll': 'Synchron scrollen',
+  'compareClipboard.refresh': 'Aktualisieren',
+  'compareClipboard.stale.title': 'Der Editor-Inhalt hat sich geändert',
+  'compareClipboard.stale.wholeDoc':
+    'Das Übernehmen ist deaktiviert. Aktualisieren Sie den Vergleich, um den aktuellen Editor-Inhalt zu laden.',
+  'compareClipboard.stale.selection':
+    'Der verglichene Ausschnitt ist veraltet und kann nicht mehr übernommen werden. Schließen Sie den Dialog und starten Sie einen neuen Vergleich.',
+  'compareClipboard.stale.jumpNote': 'Der Vergleich war veraltet; zu Zeile {line} gesprungen.',
+  'compareClipboard.locked.readOnly': 'Übernehmen ist deaktiviert: Die Datei ist schreibgeschützt.',
+  'compareClipboard.locked.readOnly.manualToggle':
+    'Übernehmen ist deaktiviert: Der Puffer ist als schreibgeschützt gesperrt.',
+  'compareClipboard.locked.readOnly.osPermission':
+    'Übernehmen ist deaktiviert: Die Datei ist auf dem Datenträger schreibgeschützt.',
+  'compareClipboard.locked.readOnly.libraryPath':
+    'Übernehmen ist deaktiviert: Bibliotheksdateien sind schreibgeschützt.',
+  'compareClipboard.locked.readOnly.binaryAsset':
+    'Übernehmen ist deaktiviert: Binärdateien sind schreibgeschützt.',
+  'compareClipboard.locked.closed':
+    'Übernehmen ist deaktiviert: Die Datei wurde im Editor geschlossen.',
+  'compareClipboard.locked.noPermission':
+    'Übernehmen ist deaktiviert: Übernehmen ist in diesem Fenster nicht erlaubt.',
+  'compareClipboard.locked.multiRange':
+    'Übernehmen ist deaktiviert: Nur eine einzelne Auswahl oder die gesamte Datei kann übernommen werden.',
+  'compareClipboard.discard.title': 'Änderungen verwerfen?',
+  'compareClipboard.discard.message':
+    'Es gibt nicht übernommene Änderungen in der Vergleichsansicht. Verwerfen und fortfahren?',
+  'compareClipboard.discard.confirm': 'Verwerfen',
+  'compareClipboard.applyFailed': 'Änderungen konnten nicht übernommen werden: {detail}',
 };
