@@ -41,6 +41,7 @@ mod git_sync_trust_tests;
 mod indexer_arch_commands;
 mod language_pack_commands;
 mod lsp_commands;
+pub mod macos_activity;
 mod mcp_commands;
 mod menu;
 mod platform_wave4_commands;
@@ -90,8 +91,16 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::BackendState::default())
         .manage(wave2_commands::IdeCliLaunchState::from_env())
+        .manage(macos_activity::AppActivityManager::new())
         .setup(|app| {
             let boot_start = std::time::Instant::now();
+            let activity_reason = if cfg!(all(debug_assertions, feature = "desktop-e2e")) {
+                "Dev Commander desktop E2E automation session"
+            } else {
+                macos_activity::DEFAULT_ACTIVITY_REASON
+            };
+            app.state::<macos_activity::AppActivityManager>()
+                .begin_app_session(activity_reason);
             let app_cfg_dir = commands::app_config_dir();
             let startup_locale = dc_core::load_appearance_settings(&app_cfg_dir)
                 .map(|s| dc_core::resolve_effective_locale(&s.locale))
@@ -848,6 +857,9 @@ pub fn run() {
                 state.ai_registry.mcp_manager.stop_all_sync();
                 state.ide_mcp_server.stop_sync();
                 git_clone_commands::cancel_all_clones_on_exit();
+                app_handle
+                    .state::<macos_activity::AppActivityManager>()
+                    .shutdown();
             }
         });
 }
