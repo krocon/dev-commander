@@ -111,6 +111,7 @@ import {
   type RecentEditEntry,
   type RecoveryBufferEntry,
   type RemotePresence,
+  type RemoteRepositoryPage,
   type SafeDeleteReport,
   type SafeMovePreview,
   type SandboxHostState,
@@ -128,6 +129,7 @@ import {
   type TerminalErrorFixResult,
   type TextContextLimits,
   type TextContextSlice,
+  type VcsAccount,
   type ViewportFrame,
   type VimKeyResponse,
   type TestDiscoveryResult,
@@ -446,10 +448,14 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(merged.conflictCount).toBe(1);
   });
 
-  it('4. TauriGitBackend deserializes real Rust GitStatusSummary', async () => {
+  it('4. TauriGitBackend deserializes real Rust GitStatusSummary, VcsAccount, and RemoteRepositoryPage', async () => {
     const status = RUST_IPC_CONTRACT_FIXTURES.git.status satisfies GitStatusSummary;
+    const account = RUST_IPC_CONTRACT_FIXTURES.gitHosting.account satisfies VcsAccount;
+    const repoPage = RUST_IPC_CONTRACT_FIXTURES.gitHosting.repoPage satisfies RemoteRepositoryPage;
     mockTauri((cmd) => {
       if (cmd === 'git_status') return status;
+      if (cmd === 'git_hosting_list_accounts') return [account];
+      if (cmd === 'git_hosting_list_repositories') return repoPage;
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
@@ -458,6 +464,15 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(res.branch).toBe('main');
     expect(res.files[0]?.path).toBe('src/math.ts');
     expect(res.files[0]?.staged).toBe(true);
+
+    const accounts = await backend.listHostingAccounts();
+    expect(accounts[0]?.id).toBe('github:github.com:octocat');
+    expect(accounts[0]?.provider).toBe('github');
+    expect('token' in (accounts[0] ?? {})).toBe(false);
+
+    const page = await backend.listHostingRepositories('github:github.com:octocat', 'dev', null);
+    expect(page.items[0]?.fullName).toBe('octocat/dev-commander');
+    expect(page.nextCursor).toBe('2');
   });
 
   it('5. TauriShellBackend serializes SpawnShellRequest and deserializes real Rust ShellProfile and ShellSessionInfo', async () => {

@@ -1,12 +1,20 @@
 import { TauriGitBackend } from '@dev-commander/tauri-adapters/git';
+import { RUST_IPC_CONTRACT_FIXTURES } from '@dev-commander/tauri-adapters/ipc-fixtures';
+import type {
+  CloneProgressEvent,
+  CloneTargetValidation,
+  RemoteRepositoryPage,
+  RemoteRepositorySummary,
+  VcsAccount,
+} from '@dev-commander/tauri-adapters/ipc-types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-describe('Prompt 034 - TauriGitBackend clone contract', () => {
+describe('Prompts 034 & 035 - TauriGitBackend clone & hosting contract', () => {
   afterEach(() => {
     delete (globalThis as Record<string, unknown>)['__TAURI_INTERNALS__'];
   });
 
-  it('calls every git_clone_* command with the argument names Rust expects', async () => {
+  it('calls every git_clone_* and git_hosting_* command with the argument names Rust expects', async () => {
     const invoked: { cmd: string; args: Record<string, unknown> }[] = [];
     let callbackId = 0;
     (globalThis as Record<string, unknown>)['__TAURI_INTERNALS__'] = {
@@ -19,13 +27,38 @@ describe('Prompt 034 - TauriGitBackend clone contract', () => {
         if (cmd.endsWith('_parents') || cmd.endsWith('_history') || cmd.endsWith('_parent'))
           return [];
         if (cmd === 'git_clone_default_directory') return '/home/me/DevCommanderProjects';
+        if (cmd === 'git_hosting_list_accounts' || cmd === 'git_hosting_discover_cli_accounts')
+          return [];
+        if (
+          cmd === 'git_hosting_add_token_account' ||
+          cmd === 'git_hosting_add_cli_account' ||
+          cmd === 'git_hosting_revalidate_account'
+        ) {
+          return {
+            id: 'github:github.com:octo',
+            provider: 'github',
+            host: 'github.com',
+            apiBaseUrl: 'https://api.github.com',
+            username: 'octo',
+            authSource: 'token',
+            state: 'ok',
+          };
+        }
+        if (cmd === 'git_hosting_list_repositories') {
+          return { items: [], nextCursor: null, rateLimitResetAt: null };
+        }
         return null;
       }),
     };
     const git = new TauriGitBackend();
     expect(
       await git.startClone(
-        { url: 'https://h/o/r.git', destination: '~/r', depth: 1 },
+        {
+          url: 'https://h/o/r.git',
+          destination: '~/r',
+          depth: 1,
+          accountId: 'github:github.com:octo',
+        },
         'c-1',
         () => undefined,
       ),
@@ -43,16 +76,30 @@ describe('Prompt 034 - TauriGitBackend clone contract', () => {
     await git.cloneUrlHistory();
     await git.clearCloneUrlHistory();
 
+    await git.listHostingAccounts();
+    await git.discoverCliHostingAccounts();
+    await git.addTokenHostingAccount('githubEnterprise', 'https://git.corp.example', 'ghp_x');
+    await git.addCliHostingAccount('github', 'github.com', 'octo');
+    await git.removeHostingAccount('github:github.com:octo');
+    await git.revalidateHostingAccount('github:github.com:octo');
+    await git.listHostingRepositories('github:github.com:octo', 'dev', '2');
+
     const [first, second, ...rest] = invoked;
     expect(first.cmd).toBe('git_clone_start');
     expect(first.args['options']).toEqual({
       url: 'https://h/o/r.git',
       destination: '~/r',
       depth: 1,
+      accountId: 'github:github.com:octo',
     });
     expect(first.args['cloneId']).toBe('c-1');
     expect(first.args['onProgress']).toBeDefined();
-    expect((second.args['options'] as { depth: unknown }).depth).toBeNull();
+    expect(second.args['options']).toEqual({
+      url: 'https://h/o/r.git',
+      destination: '/x/r',
+      depth: null,
+      accountId: null,
+    });
     expect(rest.map((e) => [e.cmd, e.args])).toEqual([
       ['git_clone_cancel', { cloneId: 'c-1' }],
       ['git_clone_validate_target', { url: 'u', destination: null, baseDirectory: '/base' }],
@@ -65,9 +112,40 @@ describe('Prompt 034 - TauriGitBackend clone contract', () => {
       ['git_clone_revoke_parent', { parent: '/p' }],
       ['git_clone_url_history', {}],
       ['git_clone_clear_url_history', {}],
+      ['git_hosting_list_accounts', {}],
+      ['git_hosting_discover_cli_accounts', {}],
+      [
+        'git_hosting_add_token_account',
+        { provider: 'githubEnterprise', serverUrl: 'https://git.corp.example', token: 'ghp_x' },
+      ],
+      ['git_hosting_add_cli_account', { provider: 'github', host: 'github.com', username: 'octo' }],
+      ['git_hosting_remove_account', { accountId: 'github:github.com:octo' }],
+      ['git_hosting_revalidate_account', { accountId: 'github:github.com:octo' }],
+      [
+        'git_hosting_list_repositories',
+        { accountId: 'github:github.com:octo', query: 'dev', cursor: '2' },
+      ],
     ]);
     // The pre-034 command is gone.
     expect(invoked.some((e) => e.cmd === 'git_clone')).toBe(false);
     expect('cloneRepo' in git).toBe(false);
+  });
+
+  it('generated IPC response types for hosting & clone contain NO token/password/secret fields', () => {
+    type ForbiddenSecretKey =
+      'token' | 'accessToken' | 'refreshToken' | 'password' | 'secret' | 'apiKey' | 'authHeader';
+    type AssertNoSecretField<T> = Extract<keyof T, ForbiddenSecretKey> extends never ? true : never;
+
+    const checks: readonly [
+      AssertNoSecretField<VcsAccount>,
+      AssertNoSecretField<RemoteRepositorySummary>,
+      AssertNoSecretField<RemoteRepositoryPage>,
+      AssertNoSecretField<CloneTargetValidation>,
+      AssertNoSecretField<CloneProgressEvent>,
+    ] = [true, true, true, true, true];
+    expect(checks).toEqual([true, true, true, true, true]);
+
+    const serialized = JSON.stringify(RUST_IPC_CONTRACT_FIXTURES.gitHosting);
+    expect(serialized).not.toMatch(/"(token|password|secret|apiKey|accessToken|authHeader)"\s*:/i);
   });
 });
