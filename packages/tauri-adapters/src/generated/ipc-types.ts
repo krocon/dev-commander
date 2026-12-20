@@ -337,6 +337,8 @@ export const IDE_IPC_COMMANDS = [
   'git_hosting_remove_account',
   'git_hosting_revalidate_account',
   'git_hosting_list_repositories',
+  'git_hosting_prepare_pull_request',
+  'git_hosting_create_pull_request',
   'git_reset',
   'git_rebase',
   'git_cherry_pick',
@@ -3596,15 +3598,76 @@ export interface HistorySnapshot {
   byteLen: number;
 }
 
+export interface HostingCreatePullRequestRequest {
+  repoPath: string;
+  accountId: string;
+  remoteName?: string | null;
+  title: string;
+  description: string;
+  headBranch: string;
+  baseBranch: string;
+  draft: boolean;
+}
+
+export interface HostingCreatedPullRequest {
+  provider: VcsHostingProvider;
+  number: number;
+  title: string;
+  url: string;
+  headBranch: string;
+  baseBranch: string;
+  draft: boolean;
+  repositoryPath: string;
+}
+
 export type HostingFailureKind =
   | 'unauthorized'
   | 'insufficientScope'
   | 'ssoRequired'
   | 'rateLimited'
   | 'notFound'
+  | 'validationFailed'
   | 'network'
   | 'invalidServerUrl'
   | 'other';
+
+export interface HostingPullRequestContext {
+  remoteName: string;
+  provider: VcsHostingProvider;
+  host: string;
+  /**
+   * `owner/repo` on GitHub/GHES, or `group/[subgroup/]project` on GitLab.
+   */
+  repositoryPath: string;
+  /**
+   * Normalized browser URL of the repository (e.g. `https://github.com/owner/repo`).
+   */
+  repoWebUrl: string;
+  /**
+   * Matched saved hosting accounts (sorted with healthy `Ok` accounts first).
+   */
+  accounts: VcsAccount[];
+  /**
+   * Currently checked-out local branch (`None` when detached or unborn).
+   */
+  currentBranch?: string | null;
+  /**
+   * Upstream branch name on `remote_name`, if configured.
+   */
+  upstreamBranch?: string | null;
+  /**
+   * Best default base/target branch (remote `HEAD`, else `main`/`master`).
+   */
+  defaultBaseBranch?: string | null;
+  /**
+   * Candidate branch names available for head/base selectors.
+   */
+  candidateBranches: string[];
+  /**
+   * Optional suggested PR/MR title derived from the latest commit subject.
+   */
+  suggestedTitle?: string | null;
+}
 
 export interface HttpAssertionResult {
   expression: string;
