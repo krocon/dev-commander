@@ -6219,7 +6219,12 @@ export interface SafeMovePreview {
 }
 
 export type SandboxBackendKind =
-  'macOsSeatbelt' | 'linuxBubblewrap' | 'linuxLandlock' | 'windowsRestrictedJob' | 'unavailable';
+  | 'macOsSeatbelt'
+  | 'linuxBubblewrap'
+  | 'linuxLandlock'
+  | 'windowsAppContainer'
+  | 'windowsRestrictedJob'
+  | 'unavailable';
 
 export interface SandboxHostState {
   extensionId: string;

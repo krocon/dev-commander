@@ -119,7 +119,12 @@ export type AgentApprovalPolicyInput =
   AgentApprovalPolicy | 'askEvery' | 'autoSafeAskCommands' | 'supervisedWorkspace';
 
 export type SandboxBackendKind =
-  'macOsSeatbelt' | 'linuxBubblewrap' | 'linuxLandlock' | 'windowsRestrictedJob' | 'unavailable';
+  | 'macOsSeatbelt'
+  | 'linuxBubblewrap'
+  | 'linuxLandlock'
+  | 'windowsAppContainer'
+  | 'windowsRestrictedJob'
+  | 'unavailable';
 
 export interface SandboxStatusDto {
   readonly available: boolean;

@@ -351,6 +351,11 @@ describe('Prompt 009: Honest Desktop UI, Workspace Trust & AI Agent Sandbox Hard
     expect(agent.effectiveApprovalPolicy()).toBe('ask');
     expect(agent.sandboxDowngraded()).toBe(true);
 
+    // Selecting 'allowlist' without an active sandbox MUST also flag sandboxDowngraded()
+    agent.setApprovalPolicy('allowlist');
+    expect(agent.sandboxDowngraded()).toBe(true);
+    agent.setApprovalPolicy('auto');
+
     const fixture = TestBed.createComponent(AiAgentPanelComponent);
     fixture.detectChanges();
 
@@ -363,6 +368,58 @@ describe('Prompt 009: Honest Desktop UI, Workspace Trust & AI Agent Sandbox Hard
       (btn) => btn.id !== 'dc-ag-follow-toggle',
     );
     expect(trustButtons).toEqual([]);
+  });
+
+  it('AiAgent permits "auto" and "allowlist" without downgrade when Windows AppContainer sandbox is active', async () => {
+    const appContainerBackend: AiAgentBackendApi = {
+      listProviders: vi.fn(async () => []),
+      getSandboxStatus: vi.fn(async () => ({
+        available: true,
+        backend: 'windowsAppContainer' as const,
+        label: 'Windows AppContainer',
+        isolatesFilesystem: true,
+        isolatesNetwork: true,
+        detail:
+          'Commands run inside an ephemeral Windows AppContainer SID with targeted workspace ACL confinement and zero network capabilities by default.',
+      })),
+      runAgent: vi.fn(),
+      respondApproval: vi.fn(async () => true),
+      cancelAgent: vi.fn(async () => true),
+      applyChangeSet: vi.fn(),
+      restoreCheckpoint: vi.fn(async () => 0),
+      runCodeReview: vi.fn(async () => []),
+      askCodebase: vi.fn(),
+    };
+
+    TestBed.configureTestingModule({
+      imports: [AiAgentPanelComponent],
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: AI_AGENT_BACKEND_API, useValue: appContainerBackend },
+      ],
+    });
+    const agent = TestBed.inject(AiAgentService);
+    const status = await agent.refreshSandboxStatus();
+    expect(status.available).toBe(true);
+    expect(status.backend).toBe('windowsAppContainer');
+
+    // Default approval policy remains 'ask' until the user explicitly opts in
+    expect(agent.approvalPolicy()).toBe('ask');
+    expect(agent.effectiveApprovalPolicy()).toBe('ask');
+
+    // With Windows AppContainer active, both 'allowlist' and 'auto' stay enabled without downgrade
+    agent.setApprovalPolicy('allowlist');
+    expect(agent.effectiveApprovalPolicy()).toBe('allowlist');
+    expect(agent.sandboxDowngraded()).toBe(false);
+
+    agent.setApprovalPolicy('auto');
+    expect(agent.effectiveApprovalPolicy()).toBe('auto');
+    expect(agent.sandboxDowngraded()).toBe(false);
+
+    const fixture = TestBed.createComponent(AiAgentPanelComponent);
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).not.toContain('OS Command Sandbox unavailable');
   });
 
   it('TauriAiAgentBackend queries ai_sandbox_status cleanly', async () => {
