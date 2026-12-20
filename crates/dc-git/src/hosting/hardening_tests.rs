@@ -85,6 +85,29 @@ impl HostingApi for StubOkApi {
             })
         })
     }
+
+    fn create_pull_request<'a>(
+        &'a self,
+        account: &'a VcsAccount,
+        _token: &'a str,
+        params: &'a super::pr_create::HostingPullRequestApiParams,
+    ) -> BoxFuture<'a, DcResult<super::pr_create::HostingCreatedPullRequest>> {
+        let provider = account.provider;
+        let host = account.host.clone();
+        let params = params.clone();
+        Box::pin(async move {
+            Ok(super::pr_create::HostingCreatedPullRequest {
+                provider,
+                number: 1,
+                title: params.title,
+                url: format!("https://{host}/{}/pull/1", params.repository_path),
+                head_branch: params.head_branch,
+                base_branch: params.base_branch,
+                draft: params.draft,
+                repository_path: params.repository_path,
+            })
+        })
+    }
 }
 
 struct FailingHostingApi {
@@ -109,6 +132,16 @@ impl HostingApi for FailingHostingApi {
         _query: Option<&'a str>,
         _cursor: Option<&'a str>,
     ) -> BoxFuture<'a, DcResult<RemoteRepositoryPage>> {
+        let kind = self.kind;
+        Box::pin(async move { Err(kind.to_error("simulated api error", None)) })
+    }
+
+    fn create_pull_request<'a>(
+        &'a self,
+        _account: &'a VcsAccount,
+        _token: &'a str,
+        _params: &'a super::pr_create::HostingPullRequestApiParams,
+    ) -> BoxFuture<'a, DcResult<super::pr_create::HostingCreatedPullRequest>> {
         let kind = self.kind;
         Box::pin(async move { Err(kind.to_error("simulated api error", None)) })
     }

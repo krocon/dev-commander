@@ -524,6 +524,34 @@ impl HostingApi for FakeHostingApi {
             }
         })
     }
+
+    fn create_pull_request<'a>(
+        &'a self,
+        account: &'a VcsAccount,
+        token: &'a str,
+        params: &'a super::pr_create::HostingPullRequestApiParams,
+    ) -> BoxFuture<'a, DcResult<super::pr_create::HostingCreatedPullRequest>> {
+        let ok = token == self.valid_token;
+        let provider = account.provider;
+        let host = account.host.clone();
+        let params = params.clone();
+        Box::pin(async move {
+            if ok {
+                Ok(super::pr_create::HostingCreatedPullRequest {
+                    provider,
+                    number: 1,
+                    title: params.title,
+                    url: format!("https://{host}/{}/pull/1", params.repository_path),
+                    head_branch: params.head_branch,
+                    base_branch: params.base_branch,
+                    draft: params.draft,
+                    repository_path: params.repository_path,
+                })
+            } else {
+                Err(HostingFailureKind::Unauthorized.to_error("Bad credentials", None))
+            }
+        })
+    }
 }
 
 #[tokio::test]

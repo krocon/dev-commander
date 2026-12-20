@@ -125,6 +125,7 @@ pub enum HostingFailureKind {
     SsoRequired,
     RateLimited,
     NotFound,
+    ValidationFailed,
     Network,
     InvalidServerUrl,
     Other,
@@ -138,6 +139,7 @@ impl HostingFailureKind {
             Self::SsoRequired => "ssoRequired",
             Self::RateLimited => "rateLimited",
             Self::NotFound => "notFound",
+            Self::ValidationFailed => "validationFailed",
             Self::Network => "network",
             Self::InvalidServerUrl => "invalidServerUrl",
             Self::Other => "other",
@@ -152,6 +154,7 @@ impl HostingFailureKind {
             Self::SsoRequired => "errors.hosting.ssoRequired",
             Self::RateLimited => "errors.hosting.rateLimited",
             Self::NotFound => "errors.hosting.notFound",
+            Self::ValidationFailed => "errors.hosting.validationFailed",
             Self::Network => "errors.hosting.network",
             Self::InvalidServerUrl => "errors.hosting.invalidServerUrl",
             Self::Other => "errors.hosting.other",
@@ -163,7 +166,7 @@ impl HostingFailureKind {
             Self::Unauthorized | Self::InsufficientScope | Self::SsoRequired => {
                 DcErrorCode::PermissionDenied
             }
-            Self::InvalidServerUrl => DcErrorCode::InvalidInput,
+            Self::InvalidServerUrl | Self::ValidationFailed => DcErrorCode::InvalidInput,
             Self::NotFound => DcErrorCode::NotFound,
             Self::RateLimited | Self::Network => DcErrorCode::IoError,
             Self::Other => DcErrorCode::Internal,
@@ -515,7 +518,32 @@ pub(crate) fn sanitize_api_ssh_clone_url(raw: Option<&str>, account_host: &str) 
     Some(info.display_url)
 }
 
-fn bare_hostname(host_port: &str) -> String {
+/// Validates an untrusted browser URL (`html_url` / `web_url`) returned by a hosting API:
+/// must use `https://` (or `http://` strictly for loopback), contain no embedded credentials,
+/// and match `account_host` exactly.
+pub(crate) fn sanitize_api_web_url(raw: Option<&str>, account_host: &str) -> Option<String> {
+    let url_str = raw?.trim();
+    if url_str.is_empty() || url_str.chars().any(char::is_control) {
+        return None;
+    }
+    let parsed = Url::parse(url_str).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let host_port = format_normalized_host_port(&parsed)?;
+    let account_norm = account_host.to_ascii_lowercase();
+    if host_port != account_norm {
+        return None;
+    }
+    match scheme.as_str() {
+        "https" => Some(parsed.into()),
+        "http" if is_strict_loopback_host(&account_norm) => Some(parsed.into()),
+        _ => None,
+    }
+}
+
+pub(crate) fn bare_hostname(host_port: &str) -> String {
     if let Some(rest) = host_port.strip_prefix('[') {
         rest.split(']')
             .next()

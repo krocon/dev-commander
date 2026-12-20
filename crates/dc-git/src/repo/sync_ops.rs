@@ -12,6 +12,13 @@ struct Upstream {
     branch: String,
 }
 
+/// Snapshot of checked-out branch, upstream `(remote, branch)`, and remotes ordered by preference.
+pub(crate) struct OrderedRemotesSnapshot {
+    pub(crate) current_branch: Option<String>,
+    pub(crate) upstream: Option<(String, String)>,
+    pub(crate) remotes: Vec<(String, String)>,
+}
+
 impl GitRepo {
     fn config_value(&self, key: &str) -> DcResult<Option<String>> {
         let out = self.run_git_raw(&["config", "--get", key])?;
@@ -39,7 +46,7 @@ impl GitRepo {
     }
 
     /// Configured remotes as `(name, fetch URL)` in `git remote` order.
-    fn remotes_with_urls(&self) -> DcResult<Vec<(String, String)>> {
+    pub(crate) fn remotes_with_urls(&self) -> DcResult<Vec<(String, String)>> {
         let out = self.run_git(&["remote", "-v"])?;
         let mut remotes: Vec<(String, String)> = Vec::new();
         for line in out.lines() {
@@ -264,6 +271,61 @@ impl GitRepo {
         };
         self.run_git_combined(args)?;
         Ok(Some(kind))
+    }
+
+    /// Remotes ordered by preference (checked-out branch upstream -> `origin` -> remaining),
+    /// plus checked-out local branch and upstream `(remote, branch)`.
+    pub(crate) fn ordered_remotes_and_upstream(&self) -> DcResult<OrderedRemotesSnapshot> {
+        let current_branch = self.current_branch()?;
+        let upstream = match current_branch.as_deref() {
+            Some(name) => self.upstream_of(name)?,
+            None => None,
+        };
+        let remotes = self.remotes_with_urls()?;
+        let mut ordered: Vec<(String, String)> = Vec::with_capacity(remotes.len());
+        if let Some(pref) = self.preferred_remote(&remotes, upstream.as_ref()) {
+            ordered.push(pref.clone());
+        }
+        for entry in remotes {
+            if !ordered.iter().any(|(name, _)| *name == entry.0) {
+                ordered.push(entry);
+            }
+        }
+        let upstream_tuple = upstream.map(|u| (u.remote, u.branch));
+        Ok(OrderedRemotesSnapshot {
+            current_branch,
+            upstream: upstream_tuple,
+            remotes: ordered,
+        })
+    }
+
+    /// Resolves `refs/remotes/<remote>/HEAD` symbolic target branch name, if present.
+    pub(crate) fn remote_default_branch(&self, remote: &str) -> DcResult<Option<String>> {
+        let ref_name = format!("refs/remotes/{remote}/HEAD");
+        let out = self.run_git_raw(&["symbolic-ref", "--quiet", &ref_name])?;
+        if !out.success {
+            return Ok(None);
+        }
+        let target = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let prefix = format!("refs/remotes/{remote}/");
+        Ok(target
+            .strip_prefix(&prefix)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string))
+    }
+
+    /// Subject line of `HEAD`, or `None` for an unborn repository.
+    pub(crate) fn head_commit_subject(&self) -> DcResult<Option<String>> {
+        if !self.head_exists()? {
+            return Ok(None);
+        }
+        let out = self.run_git_raw(&["log", "-1", "--format=%s", "HEAD"])?;
+        if !out.success {
+            return Ok(None);
+        }
+        let subject = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((!subject.is_empty()).then_some(subject))
     }
 
     /// Browser link to the repository root, a folder or a file on GitHub/GitLab.

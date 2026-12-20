@@ -215,6 +215,32 @@ pub fn parse_gitlab_projects_page(
     })
 }
 
+fn format_gitlab_message_value(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        serde_json::Value::Array(items) => {
+            let parts: Vec<String> = items
+                .iter()
+                .filter_map(format_gitlab_message_value)
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("; "))
+        }
+        serde_json::Value::Object(map) => {
+            let parts: Vec<String> = map
+                .iter()
+                .filter_map(|(k, v)| {
+                    format_gitlab_message_value(v).map(|msg| format!("{k}: {msg}"))
+                })
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("; "))
+        }
+        _ => None,
+    }
+}
+
 /// Classifies a non-2xx GitLab REST API response into a typed [`DcError`].
 pub fn classify_gitlab_error(
     status: u16,
@@ -228,13 +254,7 @@ pub fn classify_gitlab_error(
         .and_then(|e| {
             e.error_description
                 .clone()
-                .or_else(|| {
-                    e.message.as_ref().and_then(|m| {
-                        m.as_str()
-                            .map(str::to_string)
-                            .or_else(|| Some(m.to_string()))
-                    })
-                })
+                .or_else(|| e.message.as_ref().and_then(format_gitlab_message_value))
                 .or_else(|| e.error.clone())
         })
         .filter(|m| !m.trim().is_empty())
@@ -246,6 +266,7 @@ pub fn classify_gitlab_error(
         403 => HostingFailureKind::InsufficientScope,
         429 => HostingFailureKind::RateLimited,
         404 => HostingFailureKind::NotFound,
+        400 | 409 | 422 => HostingFailureKind::ValidationFailed,
         _ => HostingFailureKind::Other,
     };
 

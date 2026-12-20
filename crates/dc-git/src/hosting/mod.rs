@@ -17,9 +17,12 @@ pub mod github;
 pub mod gitlab;
 pub mod http_client;
 pub mod models;
+pub mod pr_create;
 
 #[cfg(test)]
 mod hardening_tests;
+#[cfg(test)]
+mod pr_create_tests;
 #[cfg(test)]
 mod tests;
 
@@ -62,4 +65,14 @@ pub use models::{
     HostingFailureKind, NormalizedServerUrl, RemoteRepositoryPage, RemoteRepositorySummary,
     VcsAccount, VcsAccountState, VcsAuthSource, VcsHostingProvider, is_strict_loopback_host,
     normalize_server_url, token_creation_url_for_account,
+};
+pub use pr_create::{
+    HostingCreatePullRequestRequest, HostingCreatedPullRequest, HostingPullRequestApiParams,
+    HostingPullRequestContext, MatchedRemoteAccount, account_web_base_url,
+    build_github_create_pr_payload, build_github_create_pr_url, build_gitlab_create_mr_payload,
+    build_gitlab_create_mr_url, create_pull_request_for_account,
+    detect_hosting_provider_from_accounts, format_gitlab_mr_title, match_remote_url_to_accounts,
+    parse_github_create_pr_response, parse_gitlab_create_mr_response, prepare_pull_request_context,
+    resolve_pr_target_for_account, should_update_account_state_on_pr_error,
+    validate_pr_create_request,
 };

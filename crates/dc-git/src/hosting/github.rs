@@ -64,9 +64,21 @@ struct GithubRepoResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct GithubErrorDetail {
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    field: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct GithubErrorBody {
     #[serde(default)]
     message: Option<String>,
+    #[serde(default)]
+    errors: Vec<GithubErrorDetail>,
 }
 
 /// Builds the `GET /user` endpoint URL for a normalized GitHub/GHES API base URL.
@@ -234,9 +246,25 @@ pub fn classify_github_error(
     body: &str,
     now_epoch_secs: Option<u64>,
 ) -> DcError {
-    let api_msg = serde_json::from_str::<GithubErrorBody>(body)
-        .ok()
-        .and_then(|e| e.message)
+    let parsed_err = serde_json::from_str::<GithubErrorBody>(body).ok();
+    let api_msg = parsed_err
+        .map(|err_body| {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(m) = err_body.message.filter(|m| !m.trim().is_empty()) {
+                parts.push(m.trim().to_string());
+            }
+            for item in err_body.errors {
+                if let Some(m) = item.message.filter(|m| !m.trim().is_empty()) {
+                    parts.push(m.trim().to_string());
+                } else if let (Some(field), Some(code)) = (
+                    item.field.filter(|s| !s.trim().is_empty()),
+                    item.code.filter(|s| !s.trim().is_empty()),
+                ) {
+                    parts.push(format!("{field}: {code}"));
+                }
+            }
+            parts.join(": ")
+        })
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| format!("GitHub API returned HTTP {status}"));
     let lower_msg = api_msg.to_ascii_lowercase();
@@ -260,6 +288,7 @@ pub fn classify_github_error(
             }
         }
         404 => HostingFailureKind::NotFound,
+        422 => HostingFailureKind::ValidationFailed,
         _ => HostingFailureKind::Other,
     };
 
