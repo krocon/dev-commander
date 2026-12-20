@@ -1,0 +1,704 @@
+use super::write_file;
+use crate::*;
+use tempfile::TempDir;
+
+#[test]
+fn serializes_dtos_in_camel_case_json() {
+    let evt = TestRunEvent::TestFinished {
+        run_id: "run-1".to_string(),
+        test_id: "test:src/math.spec.ts:Math adds".to_string(),
+        full_name: "Math adds".to_string(),
+        file_path: Some("src/math.spec.ts".to_string()),
+        line: Some(4),
+        status: TestStatus::Failed,
+        duration_ms: 12,
+        failure: Some(TestFailureDetail {
+            message: "mismatch".to_string(),
+            diff: Some(AssertionDiff {
+                expected: "3".to_string(),
+                actual: "2".to_string(),
+                operator: Some("==".to_string()),
+            }),
+            stack_frames: vec![StackFrame {
+                function_name: Some("adds".to_string()),
+                file_path: "src/math.spec.ts".to_string(),
+                line: Some(5),
+                column: Some(12),
+                raw: "at adds (src/math.spec.ts:5:12)".to_string(),
+            }],
+            line: Some(5),
+            raw_trace: None,
+        }),
+        stdout: None,
+        stderr: None,
+    };
+
+    let json = serde_json::to_string(&evt).expect("serialize TestRunEvent");
+    assert!(json.contains("\"kind\":\"testFinished\""));
+    assert!(json.contains("\"runId\":\"run-1\""));
+    assert!(json.contains("\"testId\":\"test:src/math.spec.ts:Math adds\""));
+    assert!(json.contains("\"fullName\":\"Math adds\""));
+    assert!(json.contains("\"filePath\":\"src/math.spec.ts\""));
+    assert!(json.contains("\"durationMs\":12"));
+    assert!(json.contains("\"stackFrames\""));
+    assert!(json.contains("\"functionName\":\"adds\""));
+
+    let roundtrip: TestRunEvent = serde_json::from_str(&json).expect("deserialize TestRunEvent");
+    assert_eq!(roundtrip, evt);
+
+    let plan = LiveTestingPlan {
+        changed_files: vec!["src/a.ts".to_string()],
+        affected_files: vec!["src/a.spec.ts".to_string()],
+        affected_test_ids: vec!["test:src/a.spec.ts:works".to_string()],
+        targets: vec![AffectedTestTarget {
+            test_file: "src/a.spec.ts".to_string(),
+            framework: TestFramework::Vitest,
+            test_ids: vec!["test:src/a.spec.ts:works".to_string()],
+            reason: ImpactReason::NamingConvention,
+            triggered_by: vec!["src/a.ts".to_string()],
+        }],
+        frameworks: vec![TestFramework::Vitest],
+        full_rerun_required: false,
+        debounce_ms: DEFAULT_LIVE_DEBOUNCE_MS,
+    };
+    let plan_json = serde_json::to_string(&plan).expect("serialize LiveTestingPlan");
+    assert!(plan_json.contains("\"changedFiles\""));
+    assert!(plan_json.contains("\"affectedTestIds\""));
+    assert!(plan_json.contains("\"fullRerunRequired\":false"));
+    assert!(plan_json.contains("\"namingConvention\""));
+}
+
+#[test]
+fn detects_all_six_test_frameworks_in_workspace() {
+    let dir = TempDir::new().expect("create temp workspace");
+    write_file(dir.path(), "vitest.config.ts", "export default {};");
+    write_file(dir.path(), "packages/legacy/jest.config.json", "{}");
+    write_file(dir.path(), "e2e/playwright.config.ts", "export default {};");
+    write_file(
+        dir.path(),
+        "packages/node-svc/package.json",
+        r#"{"name":"node-svc","scripts":{"test":"node --test"}}"#,
+    );
+    write_file(
+        dir.path(),
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(dir.path(), ".config/nextest.toml", "[profile.default]\n");
+    // Should be ignored
+    write_file(
+        dir.path(),
+        "node_modules/fake-pkg/jest.config.js",
+        "module.exports = {};",
+    );
+
+    let detected = detect_frameworks(dir.path()).expect("detect frameworks");
+    let kinds: Vec<TestFramework> = detected.iter().map(|d| d.framework).collect();
+    assert!(kinds.contains(&TestFramework::Vitest));
+    assert!(kinds.contains(&TestFramework::Jest));
+    assert!(kinds.contains(&TestFramework::Playwright));
+    assert!(kinds.contains(&TestFramework::Node));
+    assert!(kinds.contains(&TestFramework::Cargo));
+    assert!(kinds.contains(&TestFramework::Nextest));
+    assert!(
+        !detected
+            .iter()
+            .any(|d| d.config_path.contains("node_modules"))
+    );
+}
+
+#[test]
+fn discovers_ts_js_tests_with_nesting_modifiers_and_exact_line_numbers() {
+    let source = r#"import { describe, it, test, expect } from 'vitest';
+
+// it('commented out should not appear', () => {});
+/*
+  describe('block comment suite', () => {
+    test('block comment test', () => {});
+  });
+*/
+
+describe('Calculator', () => {
+  describe('addition', () => {
+    it('adds positive numbers', () => {
+      const re = /['"{}]/;
+      expect(re.test('x')).toBe(false);
+    });
+
+    it.only('focuses negative numbers', () => {});
+    it.skip('skips overflow edge case', () => {});
+  });
+
+  test.each([
+    [1, 2, 3],
+    [2, 3, 5],
+  ])('adds %i + %i = %i', (a, b, expected) => {
+    expect(a + b).toBe(expected);
+  });
+
+  test.each`
+    a | b | expected
+    ${1} | ${1} | ${2}
+  `('template table $a + $b', () => {});
+});
+
+test.describe('Playwright Login', () => {
+  test('renders sign-in form', async () => {});
+  test.todo('handles MFA challenge');
+});
+"#;
+
+    let nodes = parse_ts_js_tests(source, "src/calc.spec.ts", TestFramework::Vitest);
+    assert_eq!(nodes.len(), 2);
+
+    let calc = &nodes[0];
+    assert_eq!(calc.kind, TestNodeKind::Suite);
+    assert_eq!(calc.label, "Calculator");
+    assert_eq!(calc.line, Some(10));
+    assert_eq!(calc.children.len(), 3);
+
+    let addition = &calc.children[0];
+    assert_eq!(addition.kind, TestNodeKind::Suite);
+    assert_eq!(addition.label, "addition");
+    assert_eq!(addition.full_name, "Calculator addition");
+    assert_eq!(addition.line, Some(11));
+    assert_eq!(addition.children.len(), 3);
+
+    assert_eq!(addition.children[0].label, "adds positive numbers");
+    assert_eq!(addition.children[0].line, Some(12));
+    assert_eq!(addition.children[0].status, TestStatus::Pending);
+
+    assert_eq!(addition.children[1].label, "focuses negative numbers");
+    assert_eq!(addition.children[1].line, Some(17));
+    assert!(addition.children[1].tags.contains(&"only".to_string()));
+
+    assert_eq!(addition.children[2].label, "skips overflow edge case");
+    assert_eq!(addition.children[2].line, Some(18));
+    assert_eq!(addition.children[2].status, TestStatus::Skipped);
+    assert!(addition.children[2].tags.contains(&"skip".to_string()));
+
+    let each_arr = &calc.children[1];
+    assert_eq!(each_arr.kind, TestNodeKind::Test);
+    assert_eq!(each_arr.label, "adds %i + %i = %i");
+    assert_eq!(each_arr.line, Some(21));
+    assert!(each_arr.tags.contains(&"each".to_string()));
+
+    let each_tpl = &calc.children[2];
+    assert_eq!(each_tpl.label, "template table $a + $b");
+    assert_eq!(each_tpl.line, Some(28));
+    assert!(each_tpl.tags.contains(&"each".to_string()));
+
+    let pw_suite = &nodes[1];
+    assert_eq!(pw_suite.kind, TestNodeKind::Suite);
+    assert_eq!(pw_suite.label, "Playwright Login");
+    assert_eq!(pw_suite.line, Some(34));
+    assert_eq!(pw_suite.children.len(), 2);
+    assert_eq!(pw_suite.children[0].line, Some(35));
+    assert_eq!(pw_suite.children[1].status, TestStatus::Skipped);
+    assert!(pw_suite.children[1].tags.contains(&"todo".to_string()));
+}
+
+#[test]
+fn discovers_rust_tests_with_attributes_mods_lifetimes_and_exact_line_numbers() {
+    let source = r##"pub fn greet<'a>(name: &'a str) -> &'static str {
+    let _fake = r#"#[test] fn inside_raw_string() {}"#;
+    let _ch = '\'';
+    if name.is_empty() { "world" } else { "ok" }
+}
+
+mod helpers {
+    pub fn value() -> i32 { 42 }
+}
+
+#[cfg(test)]
+mod tests {
+    // #[test] fn commented_out() {}
+
+    #[test]
+    fn sync_unit_test() {
+        assert_eq!(2 + 2, 4);
+    }
+
+    #[tokio::test]
+    async fn async_tokio_test() {}
+
+    #[rstest]
+    #[case(1, 2)]
+    fn parameterized_rstest() {}
+
+    mod nested {
+        #[test]
+        #[ignore = "slow"]
+        fn ignored_nested_test() {}
+    }
+}
+"##;
+
+    let nodes = parse_rust_tests(
+        source,
+        "crates/demo/src/math.rs",
+        TestFramework::Cargo,
+        Some("math"),
+    );
+    // Non-test `mod helpers` must be pruned; only `mod tests` remains.
+    assert_eq!(nodes.len(), 1);
+
+    let tests_mod = &nodes[0];
+    assert_eq!(tests_mod.kind, TestNodeKind::Suite);
+    assert_eq!(tests_mod.label, "tests");
+    assert_eq!(tests_mod.full_name, "math::tests");
+    assert_eq!(tests_mod.line, Some(12));
+    assert_eq!(tests_mod.children.len(), 4);
+
+    let sync_t = &tests_mod.children[0];
+    assert_eq!(sync_t.label, "sync_unit_test");
+    assert_eq!(sync_t.full_name, "math::tests::sync_unit_test");
+    assert_eq!(sync_t.line, Some(16));
+    assert_eq!(sync_t.status, TestStatus::Pending);
+
+    let tokio_t = &tests_mod.children[1];
+    assert_eq!(tokio_t.label, "async_tokio_test");
+    assert_eq!(tokio_t.line, Some(21));
+    assert!(tokio_t.tags.contains(&"tokio".to_string()));
+    assert!(tokio_t.tags.contains(&"async".to_string()));
+
+    let rstest_t = &tests_mod.children[2];
+    assert_eq!(rstest_t.label, "parameterized_rstest");
+    assert_eq!(rstest_t.line, Some(25));
+    assert!(rstest_t.tags.contains(&"rstest".to_string()));
+    assert!(rstest_t.tags.contains(&"case".to_string()));
+
+    let nested_mod = &tests_mod.children[3];
+    assert_eq!(nested_mod.kind, TestNodeKind::Suite);
+    assert_eq!(nested_mod.full_name, "math::tests::nested");
+    assert_eq!(nested_mod.line, Some(27));
+    assert_eq!(nested_mod.children.len(), 1);
+    assert_eq!(nested_mod.children[0].label, "ignored_nested_test");
+    assert_eq!(
+        nested_mod.children[0].full_name,
+        "math::tests::nested::ignored_nested_test"
+    );
+    assert_eq!(nested_mod.children[0].line, Some(30));
+    assert_eq!(nested_mod.children[0].status, TestStatus::Skipped);
+}
+
+#[test]
+fn discovers_monorepo_workspace_hierarchy_in_tempdir() {
+    let dir = TempDir::new().expect("create temp monorepo");
+    write_file(dir.path(), "vitest.config.ts", "export default {};");
+    write_file(
+        dir.path(),
+        "packages/web/package.json",
+        r#"{"name":"@demo/web","devDependencies":{"vitest":"^3.0.0"}}"#,
+    );
+    write_file(
+        dir.path(),
+        "packages/web/src/app.spec.ts",
+        "describe('App', () => {\n  it('boots', () => {});\n  it('renders', () => {});\n});\n",
+    );
+    write_file(
+        dir.path(),
+        "crates/engine/Cargo.toml",
+        "[package]\nname = \"demo-engine\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(
+        dir.path(),
+        "crates/engine/src/lib.rs",
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn computes() {}\n}\n",
+    );
+
+    let discovery = discover_workspace_tests(dir.path()).expect("discover workspace");
+    assert_eq!(discovery.total_files, 2);
+    assert_eq!(discovery.total_suites, 2);
+    assert_eq!(discovery.total_tests, 3);
+    assert_eq!(discovery.roots.len(), 2);
+
+    let pkg_names: Vec<&str> = discovery.roots.iter().map(|r| r.label.as_str()).collect();
+    assert!(pkg_names.contains(&"@demo/web"));
+    assert!(pkg_names.contains(&"demo-engine"));
+}
+
+#[test]
+fn parses_vitest_json_report_with_diffs_ansi_and_stack_frames() {
+    let fixture = r#"
+RUN  v3.1.0 /workspace
+
+{
+  "numTotalTestSuites": 2,
+  "numPassedTestSuites": 1,
+  "numFailedTestSuites": 1,
+  "numTotalTests": 4,
+  "numPassedTests": 1,
+  "numFailedTests": 2,
+  "numPendingTests": 1,
+  "success": false,
+  "testResults": [
+    {
+      "name": "/workspace/src/math.spec.ts",
+      "status": "failed",
+      "startTime": 1700000000000,
+      "endTime": 1700000000045,
+      "assertionResults": [
+        {
+          "ancestorTitles": ["Math"],
+          "fullName": "Math adds numbers",
+          "status": "passed",
+          "title": "adds numbers",
+          "duration": 4,
+          "failureMessages": [],
+          "location": { "line": 4, "column": 3 }
+        },
+        {
+          "ancestorTitles": ["Math"],
+          "fullName": "Math divides numbers",
+          "status": "failed",
+          "title": "divides numbers",
+          "duration": 11,
+          "failureMessages": [
+            "\u001b[31mAssertionError: expected 2 to deeply equal 3\u001b[39m\n\u001b[32mExpected: 3\u001b[39m\n\u001b[31mReceived: 2\u001b[39m\n    at Object.divides (/workspace/src/math.spec.ts:12:19)"
+          ],
+          "location": { "line": 10, "column": 3 }
+        },
+        {
+          "ancestorTitles": ["Math"],
+          "fullName": "Math formats diff block",
+          "status": "failed",
+          "title": "formats diff block",
+          "duration": 7,
+          "failureMessages": [
+            "AssertionError: object mismatch\n- Expected\n+ Received\n- {\"ok\": true}\n+ {\"ok\": false}\n \u276f src/math.spec.ts:22:15"
+          ]
+        },
+        {
+          "ancestorTitles": ["Math"],
+          "fullName": "Math skips unfinished case",
+          "status": "pending",
+          "title": "skips unfinished case",
+          "duration": 0,
+          "failureMessages": []
+        }
+      ]
+    }
+  ]
+}
+"#;
+
+    let parsed = parse_vitest_json("run-vitest-1", fixture).expect("parse vitest json");
+    assert_eq!(parsed.summary.total, 4);
+    assert_eq!(parsed.summary.passed, 1);
+    assert_eq!(parsed.summary.failed, 2);
+    assert_eq!(parsed.summary.skipped, 1);
+    assert_eq!(parsed.summary.duration_ms, 45);
+    assert_eq!(parsed.events.len(), 6); // RunStarted + 4 TestFinished + RunFinished
+
+    let fail1 = &parsed.results[1];
+    assert_eq!(fail1.status, TestStatus::Failed);
+    assert_eq!(fail1.line, Some(10));
+    let detail1 = fail1.failure.as_ref().expect("failure detail 1");
+    assert!(!detail1.message.contains("\x1b["));
+    let diff1 = detail1.diff.as_ref().expect("assertion diff 1");
+    assert_eq!(diff1.expected, "3");
+    assert_eq!(diff1.actual, "2");
+    assert_eq!(detail1.stack_frames.len(), 1);
+    assert_eq!(
+        detail1.stack_frames[0].file_path,
+        "/workspace/src/math.spec.ts"
+    );
+    assert_eq!(detail1.stack_frames[0].line, Some(12));
+    assert_eq!(detail1.stack_frames[0].column, Some(19));
+
+    let fail2 = &parsed.results[2];
+    let detail2 = fail2.failure.as_ref().expect("failure detail 2");
+    let diff2 = detail2.diff.as_ref().expect("assertion diff 2");
+    assert_eq!(diff2.expected, "{\"ok\": true}");
+    assert_eq!(diff2.actual, "{\"ok\": false}");
+    assert_eq!(detail2.line, Some(22));
+}
+
+#[test]
+fn parses_jest_and_playwright_json_reports() {
+    let jest_fixture = r#"{
+          "testResults": [{
+            "name": "src/util.test.ts",
+            "status": "failed",
+            "startTime": 100,
+            "endTime": 130,
+            "assertionResults": [{
+              "ancestorTitles": ["Util"],
+              "fullName": "Util normalizes names",
+              "status": "failed",
+              "title": "normalizes names",
+              "duration": 15,
+              "failureMessages": ["AssertionError: expected 'bar' to deeply equal 'foo'\n    at src/util.test.ts:9:11"],
+              "failureDetails": [{ "expected": "foo", "actual": "bar", "operator": "strictEqual", "message": "Name mismatch" }]
+            }]
+          }]
+        }"#;
+    let jest = parse_jest_json("run-jest", jest_fixture).expect("parse jest json");
+    assert_eq!(jest.summary.failed, 1);
+    let diff = jest.results[0]
+        .failure
+        .as_ref()
+        .expect("jest detail")
+        .diff
+        .as_ref()
+        .expect("jest diff");
+    assert_eq!(diff.expected, "foo");
+    assert_eq!(diff.actual, "bar");
+    assert_eq!(diff.operator.as_deref(), Some("strictEqual"));
+
+    let pw_fixture = r#"{
+          "suites": [{
+            "title": "e2e/login.spec.ts",
+            "file": "e2e/login.spec.ts",
+            "suites": [{
+              "title": "Login flow",
+              "specs": [{
+                "title": "signs in user",
+                "file": "e2e/login.spec.ts",
+                "line": 7,
+                "tests": [{
+                  "status": "expected",
+                  "results": [{ "status": "passed", "duration": 210 }]
+                }]
+              }]
+            }]
+          }],
+          "stats": { "duration": 210 }
+        }"#;
+    let pw = parse_playwright_json("run-pw", pw_fixture).expect("parse playwright json");
+    assert_eq!(pw.summary.passed, 1);
+    assert_eq!(pw.results[0].full_name, "Login flow signs in user");
+    assert_eq!(pw.results[0].line, Some(7));
+}
+
+#[test]
+fn parses_cargo_test_standard_output_with_assertion_diffs() {
+    let fixture = r#"
+     Running unittests src/lib.rs (target/debug/deps/dc_math-abc123)
+
+running 4 tests
+test math::tests::adds_numbers ... ok
+test math::tests::slow_case ... ignored
+test math::tests::fails_equality ... FAILED
+test math::tests::fails_multiline_struct ... FAILED
+
+failures:
+
+---- math::tests::fails_equality stdout ----
+thread 'math::tests::fails_equality' panicked at crates/dc-math/src/math.rs:42:9:
+assertion `left == right` failed: sum mismatch
+  left: 5
+ right: 6
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- math::tests::fails_multiline_struct stdout ----
+thread 'math::tests::fails_multiline_struct' panicked at crates/dc-math/src/math.rs:64:5:
+assertion `left == right` failed
+  left: [
+    "alpha",
+    "beta",
+]
+ right: [
+    "alpha",
+    "gamma",
+]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+failures:
+    math::tests::fails_equality
+    math::tests::fails_multiline_struct
+
+test result: FAILED. 1 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.14s
+"#;
+
+    let parsed = parse_cargo_test_output("run-cargo-1", fixture).expect("parse cargo output");
+    assert_eq!(parsed.summary.total, 4);
+    assert_eq!(parsed.summary.passed, 1);
+    assert_eq!(parsed.summary.failed, 2);
+    assert_eq!(parsed.summary.skipped, 1);
+    assert_eq!(parsed.summary.duration_ms, 140);
+
+    let eq_fail = parsed
+        .results
+        .iter()
+        .find(|r| r.full_name == "math::tests::fails_equality")
+        .expect("find fails_equality");
+    assert_eq!(
+        eq_fail.file_path.as_deref(),
+        Some("crates/dc-math/src/math.rs")
+    );
+    assert_eq!(eq_fail.line, Some(42));
+    let eq_detail = eq_fail.failure.as_ref().expect("eq detail");
+    let eq_diff = eq_detail.diff.as_ref().expect("eq diff");
+    assert_eq!(eq_diff.actual, "5");
+    assert_eq!(eq_diff.expected, "6");
+    assert_eq!(eq_diff.operator.as_deref(), Some("=="));
+
+    let multi_fail = parsed
+        .results
+        .iter()
+        .find(|r| r.full_name == "math::tests::fails_multiline_struct")
+        .expect("find fails_multiline_struct");
+    let multi_diff = multi_fail
+        .failure
+        .as_ref()
+        .expect("multi detail")
+        .diff
+        .as_ref()
+        .expect("multi diff");
+    assert!(multi_diff.actual.contains("\"beta\""));
+    assert!(multi_diff.expected.contains("\"gamma\""));
+}
+
+#[test]
+fn parses_cargo_test_libtest_json_output() {
+    let fixture = concat!(
+        "   Compiling dc-demo v0.1.0\n",
+        "{\"type\":\"suite\",\"event\":\"started\",\"test_count\":3}\n",
+        "{\"type\":\"test\",\"event\":\"started\",\"name\":\"core::ok_case\"}\n",
+        "{\"type\":\"test\",\"name\":\"core::ok_case\",\"event\":\"ok\",\"exec_time\":0.004}\n",
+        "{\"type\":\"test\",\"name\":\"core::skip_case\",\"event\":\"ignored\"}\n",
+        "{\"type\":\"test\",\"name\":\"core::fail_case\",\"event\":\"failed\",\"exec_time\":0.015,\"stdout\":\"thread 'core::fail_case' panicked at src/core.rs:19:9:\\nassertion `left == right` failed\\n  left: \\\"actual\\\"\\n right: \\\"expected\\\"\\n\"}\n",
+        "{\"type\":\"suite\",\"event\":\"ok\",\"passed\":1,\"failed\":1,\"ignored\":1,\"measured\":0,\"filtered_out\":0,\"exec_time\":0.025}\n"
+    );
+
+    let parsed = parse_cargo_test_output("run-cargo-json", fixture).expect("parse cargo json");
+    assert_eq!(parsed.summary.total, 3);
+    assert_eq!(parsed.summary.passed, 1);
+    assert_eq!(parsed.summary.failed, 1);
+    assert_eq!(parsed.summary.skipped, 1);
+    assert_eq!(parsed.summary.duration_ms, 25);
+
+    let failed = parsed
+        .results
+        .iter()
+        .find(|r| r.full_name == "core::fail_case")
+        .expect("find fail_case");
+    assert_eq!(failed.duration_ms, 15);
+    assert_eq!(failed.file_path.as_deref(), Some("src/core.rs"));
+    assert_eq!(failed.line, Some(19));
+    let diff = failed
+        .failure
+        .as_ref()
+        .expect("detail")
+        .diff
+        .as_ref()
+        .expect("diff");
+    assert_eq!(diff.actual, "\"actual\"");
+    assert_eq!(diff.expected, "\"expected\"");
+}
+
+#[test]
+fn detects_flaky_tests_and_regressions_from_history() {
+    let make_run = |run_id: &str, statuses: &[(&str, TestStatus)]| -> TestHistoryEntry {
+        let results: Vec<TestCaseResult> = statuses
+            .iter()
+            .map(|(name, st)| TestCaseResult {
+                test_id: format!("id:{name}"),
+                full_name: (*name).to_string(),
+                file_path: None,
+                line: None,
+                status: *st,
+                duration_ms: 5,
+                failure: None,
+                stdout: None,
+                stderr: None,
+            })
+            .collect();
+        TestHistoryEntry {
+            run_id: run_id.to_string(),
+            timestamp: "2026-12-04T22:00:00Z".to_string(),
+            framework: TestFramework::Vitest,
+            summary: TestRunSummary::default(),
+            results,
+        }
+    };
+
+    let mut history = Vec::new();
+    append_history_entry(
+        &mut history,
+        make_run(
+            "r0",
+            &[
+                ("stable_ok", TestStatus::Passed),
+                ("flaky_net", TestStatus::Passed),
+            ],
+        ),
+        4,
+    );
+    append_history_entry(
+        &mut history,
+        make_run(
+            "r1",
+            &[
+                ("stable_ok", TestStatus::Passed),
+                ("flaky_net", TestStatus::Passed),
+                ("regression_case", TestStatus::Passed),
+                ("fixed_case", TestStatus::Failed),
+            ],
+        ),
+        4,
+    );
+    append_history_entry(
+        &mut history,
+        make_run(
+            "r2",
+            &[
+                ("stable_ok", TestStatus::Passed),
+                ("flaky_net", TestStatus::Failed),
+                ("regression_case", TestStatus::Passed),
+                ("fixed_case", TestStatus::Passed),
+            ],
+        ),
+        4,
+    );
+    append_history_entry(
+        &mut history,
+        make_run(
+            "r3",
+            &[
+                ("stable_ok", TestStatus::Passed),
+                ("flaky_net", TestStatus::Passed),
+                ("regression_case", TestStatus::Failed),
+                ("fixed_case", TestStatus::Passed),
+            ],
+        ),
+        4,
+    );
+    append_history_entry(
+        &mut history,
+        make_run(
+            "r4",
+            &[
+                ("stable_ok", TestStatus::Passed),
+                ("flaky_net", TestStatus::Failed),
+                ("regression_case", TestStatus::Failed),
+                ("fixed_case", TestStatus::Passed),
+            ],
+        ),
+        4,
+    );
+    // Bounded to 4 entries (`r0` was evicted)
+    assert_eq!(history.len(), 4);
+    assert_eq!(history[0].run_id, "r1");
+
+    let flaky = detect_flaky_tests(&history);
+    assert_eq!(flaky.len(), 1);
+    assert_eq!(flaky[0].full_name, "flaky_net");
+    assert_eq!(flaky[0].transitions, 3);
+    assert_eq!(flaky[0].stability, TestStability::Flaky);
+    assert_eq!(flaky[0].flake_rate, 1.0);
+
+    let regressions = detect_regressions(&history);
+    assert_eq!(regressions.len(), 1);
+    assert_eq!(regressions[0].full_name, "regression_case");
+    assert_eq!(regressions[0].stability, TestStability::Regression);
+
+    let all = analyze_test_history(&history);
+    let fixed = all
+        .iter()
+        .find(|e| e.full_name == "fixed_case")
+        .expect("find fixed_case");
+    assert_eq!(fixed.stability, TestStability::Fixed);
+}
