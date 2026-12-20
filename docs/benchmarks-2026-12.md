@@ -122,3 +122,19 @@ Um die offenen Zellen fuer **VS Code `1.149.0`**, **Zed `1.31.0`** und **WebStor
    `open -na "/Applications/Zed.app" --args /Users/marckronberg/dev.nosync/dev-commander` - dieselben Messpunkte notieren.
 4. **WebStorm / IntelliJ IDEA:**
    Mit sauberer Projektoeffnung und identischen Queries (`WorkspaceIndexStore`, `SuperEditorComponent`, `ViewportFrame`, `EditorSession`) dieselben Messpunkte und JVM-RSS-Werte nach Leerlauf & 30 Minuten notieren.
+
+---
+
+## 5. Nachtrag 2026-12-20 (Paket C: Folge-034 & Folge-035 — Release-Index, macOS-WebKit-XPC-RSS & Nightly-Gate)
+
+Alle nachfolgenden Werte wurden am **2026-12-20** auf demselben Apple M1 Max (`64 GB RAM`) am aktuellen `main`-Stand (`1.913` indexierte Dateien nach Allowlist-Modularisierung, `39.435` Symbole, `8.599` Imports, `26.247` Chunks) real gemessen:
+
+| Metrik | Stand 2026-12-10 | Stand 2026-12-20 (Paket C) | Beleg / Methode |
+|---|---|---|---|
+| **Release-Erst-Indexierung (`dc-index`, gesamtes Monorepo)** | `2.901-3.801 ms` (Baseline Release) / `11.377 ms` (Debug, 1.384 Dateien) | **`1.188 ms`** (Release, **1.913 Dateien / 39.435 Symbole**, DB `94,3 MB` inkl. WAL); Debug `6.026 ms` | `cargo test --release -p dc-index --test release_index_perf -- --ignored --nocapture` (`< 2.000 ms`-Budget) |
+| **Inkrementeller No-Op-Reindex / Symbol- & FTS5-Abfrage (Release)** | - | No-Op **`18 ms`**, Go to Symbol TS **`6 ms`**, Rust **`6 ms`**, FTS5 **`2 ms`** | `RELEASE_INDEX_PERF_METRIC` (`crates/dc-index/src/{parallel,batch_writer}.rs`) |
+| **macOS Leerlauf-RSS inkl. WebKit-XPC (Projekt 1: TS-Monorepo)** | `172,5 MB` (nur Hauptprozess) | **`386,5 MB` gesamt** (`171,4 MB` Hauptprozess + `215,1 MB` WebKit XPC: `WebContent` `162,5 MB`, `GPU` `40,8 MB`, `Networking` `11,7 MB`) | `node scripts/benchmark-comparison.mjs --runs=1` (`scripts/macos-rss.mjs`, `baseline_pid_delta+lsof_partial`, `caveat: null`) |
+| **macOS Leerlauf-RSS inkl. WebKit-XPC (Projekt 3: Python-Dienst)** | `181,3 MB` (nur Hauptprozess) | **`336,5 MB` gesamt** (`179,7 MB` Hauptprozess + `156,8 MB` WebKit XPC: `WebContent` `114,3 MB`, `GPU` `31,3 MB`, `Networking` `11,1 MB`) | `node scripts/benchmark-comparison.mjs --runs=1` (`scripts/macos-rss.mjs`, `caveat: null`) |
+| **Open-to-First-Diagnostic (TypeScript live)** | `597 ms` (Desktop) | **`362 ms`** (direkter `dc-lsp`-Test `polyglot_live_diagnostics`) / **`532 ms`** (Desktop-Benchmark) | `crates/dc-lsp/tests/polyglot_live_diagnostics.rs` + `.github/workflows/ci-suite.yml` (`polyglot-live-lsp-dap` fuer TS, Rust, Python, Go, Java) |
+| **Automatisierter Nightly-Regression-Check** | Nicht vorhanden | **Aktiv** (`scripts/benchmark-regression-check.mjs` + `scripts/benchmark-budgets.json`, 7/7 Budgets gruen) | `.github/workflows/nightly.yml` (`benchmark-regression` & `polyglot-live-lsp-dap`, Push-Gate `ci.yml` bleibt unveraendert schnell) |
+| **IDE-Initial-Bundle (`@dev-commander/ide`)** | `1,48-1,50 MB` raw | **`1.284.421` Bytes (`1,28 MB` raw**: `main` `1,24 MB`, `styles` `43,64 kB`) | `pnpm build` (`65,6 kB` unter 1,35-MB-Ziel / `195,6 kB` unter 1,48-MB-Warnschwelle) |
