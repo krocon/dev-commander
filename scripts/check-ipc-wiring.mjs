@@ -305,6 +305,8 @@ const DANGEROUS_COMMANDS = new Set([
   'git_hosting_remove_account',
   'git_hosting_revalidate_account',
   'git_hosting_list_repositories',
+  'git_hosting_prepare_pull_request',
+  'git_hosting_create_pull_request',
   'git_reset',
   'git_rebase',
   'git_cherry_pick',
@@ -761,7 +763,9 @@ function main() {
         }
         continue;
       }
-      const hasStandardGuard = /\brequire_trusted_workspace(?:_or_active)?\s*\(/.test(def.body);
+      const hasStandardGuard = /\brequire_trusted_(?:local_)?workspace(?:_or_active)?\s*\(/.test(
+        def.body,
+      );
       const hasWelcomeGuard =
         WELCOME_SAFE_ONBOARDING_COMMANDS.has(dangerousCmd) &&
         /\brequire_welcome_or_trusted_local_workspace\s*\(/.test(def.body);
@@ -960,6 +964,8 @@ function main() {
         'allow-git-hosting-remove-account',
         'allow-git-hosting-revalidate-account',
         'allow-git-hosting-list-repositories',
+        'allow-git-hosting-prepare-pull-request',
+        'allow-git-hosting-create-pull-request',
         'allow-start-static-web-server',
         'allow-devtools-start-preview-server',
         'allow-save-appearance-settings',

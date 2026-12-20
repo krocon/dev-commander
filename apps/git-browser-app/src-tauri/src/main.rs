@@ -155,6 +155,8 @@ fn main() {
             dc_tauri_bridge::git_hosting::git_hosting_remove_account,
             dc_tauri_bridge::git_hosting::git_hosting_revalidate_account,
             dc_tauri_bridge::git_hosting::git_hosting_list_repositories,
+            dc_tauri_bridge::git_hosting::git_hosting_prepare_pull_request,
+            dc_tauri_bridge::git_hosting::git_hosting_create_pull_request,
             dc_tauri_bridge::git::git_reset,
             dc_tauri_bridge::git::git_rebase,
             dc_tauri_bridge::git::git_cherry_pick,

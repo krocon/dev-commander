@@ -75,7 +75,17 @@ pub async fn git_repo_context_summary(repo_path: String) -> DcResult<GitRepoCont
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
         require_trusted_workspace(&root)?;
-        GitRepo::new(root).context_summary()
+        let repo = GitRepo::new(root);
+        let mut summary = repo.context_summary()?;
+        if summary.is_git_repo
+            && summary.remote_count > 0
+            && summary.hosting_provider.is_none()
+            && let Ok(accounts) = dc_git::list_accounts(&crate::trust_store_dir())
+        {
+            summary.hosting_provider =
+                dc_git::detect_hosting_provider_from_accounts(&repo, &accounts);
+        }
+        Ok(summary)
     })
     .await
     .map_err(join_err)?

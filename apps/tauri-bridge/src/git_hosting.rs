@@ -1,18 +1,61 @@
 //! Thin async Tauri IPC commands for VCS Hosting Accounts & Repository Browser (Prompt 035)
 //! in the standalone Git-Browser app.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use dc_core::{DcError, DcResult, SecretStore};
+use dc_core::{DcError, DcErrorCode, DcResult, SecretStore};
 use dc_git::{
-    HostingApi, HostingFailureKind, RemoteRepositoryPage, ReqwestHostingApi, SystemCliRunner,
-    VcsAccount, VcsAccountState, VcsHostingProvider,
+    GitRepo, HostingApi, HostingCreatePullRequestRequest, HostingCreatedPullRequest,
+    HostingFailureKind, HostingPullRequestApiParams, HostingPullRequestContext,
+    RemoteRepositoryPage, ReqwestHostingApi, SystemCliRunner, VcsAccount, VcsAccountState,
+    VcsHostingProvider,
 };
 use tauri::State;
 
 use crate::{
-    StandaloneBridgeState, join_err, require_welcome_or_trusted_local_workspace, trust_store_dir,
+    StandaloneBridgeState, join_err, require_trusted_workspace,
+    require_welcome_or_trusted_local_workspace, trust_store_dir,
 };
+
+/// Strict trust guard for repository-scoped hosting actions in standalone Git-Browser:
+/// blocks Restricted Mode, `remote://` roots/paths, and Welcome/empty repo paths.
+pub(crate) fn require_trusted_local_workspace(
+    explicit_root: Option<&str>,
+    state: &StandaloneBridgeState,
+) -> DcResult<PathBuf> {
+    if let Some(active) = state.active_workspace_root() {
+        if active.to_string_lossy().starts_with("remote://") {
+            return Err(DcError::localized(
+                DcErrorCode::PermissionDenied,
+                "errors.restrictedMode",
+                BTreeMap::new(),
+                "Remote workspace cannot authorize local hosting repository actions.",
+            ));
+        }
+        require_trusted_workspace(&active)?;
+    }
+    let Some(trimmed) = explicit_root.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(DcError::localized(
+            DcErrorCode::PermissionDenied,
+            "errors.restrictedMode",
+            BTreeMap::new(),
+            "A trusted local repository path is required for this hosting action.",
+        ));
+    };
+    if trimmed.starts_with("remote://") {
+        return Err(DcError::localized(
+            DcErrorCode::PermissionDenied,
+            "errors.restrictedMode",
+            BTreeMap::new(),
+            "Remote repository URIs are not supported for local hosting actions.",
+        ));
+    }
+    let path = PathBuf::from(trimmed);
+    require_trusted_workspace(&path)?;
+    Ok(path)
+}
 
 pub(crate) fn vcs_secret_store() -> Arc<dyn SecretStore> {
     #[cfg(test)]
@@ -223,6 +266,94 @@ pub async fn git_hosting_list_repositories(
     }
 }
 
+/// Inspects a trusted local repository's remotes and branches to match connected hosting accounts
+/// for In-IDE PR/MR creation.
+#[tauri::command]
+pub async fn git_hosting_prepare_pull_request(
+    repo_path: String,
+    state: State<'_, StandaloneBridgeState>,
+) -> DcResult<Option<HostingPullRequestContext>> {
+    let root = require_trusted_local_workspace(Some(&repo_path), &state)?;
+    let config_dir = trust_store_dir();
+    tokio::task::spawn_blocking(move || {
+        let accounts = dc_git::list_accounts(&config_dir)?;
+        if accounts.is_empty() {
+            return Ok(None);
+        }
+        let repo = GitRepo::new(root);
+        dc_git::prepare_pull_request_context(&repo, &accounts)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+/// Creates a Pull Request (GitHub / GHES) or Merge Request (GitLab) over the matched account's API.
+#[tauri::command]
+pub async fn git_hosting_create_pull_request(
+    request: HostingCreatePullRequestRequest,
+    state: State<'_, StandaloneBridgeState>,
+) -> DcResult<HostingCreatedPullRequest> {
+    let root = require_trusted_local_workspace(Some(&request.repo_path), &state)?;
+    dc_git::validate_pr_create_request(&request)?;
+
+    let config_dir = trust_store_dir();
+    let store = vcs_secret_store();
+    let prep_dir = config_dir.clone();
+    let account_id = request.account_id.clone();
+    let requested_remote = request.remote_name.clone();
+    let (account, token, repository_path, api) = tokio::task::spawn_blocking(move || {
+        let (account, token) = dc_git::resolve_account_and_token_for_api(
+            &prep_dir,
+            store.as_ref(),
+            &SystemCliRunner,
+            &account_id,
+        )?;
+        let repo = GitRepo::new(root);
+        let (_, repository_path) =
+            dc_git::resolve_pr_target_for_account(&repo, &account, requested_remote.as_deref())?;
+        let api = ReqwestHostingApi::new()?;
+        Ok::<_, DcError>((account, token, repository_path, api))
+    })
+    .await
+    .map_err(join_err)??;
+
+    let params = HostingPullRequestApiParams {
+        repository_path,
+        title: request.title.trim().to_string(),
+        description: request.description,
+        head_branch: request.head_branch.trim().to_string(),
+        base_branch: request.base_branch.trim().to_string(),
+        draft: request.draft,
+    };
+
+    let result = api.create_pull_request(&account, &token, &params).await;
+    match result {
+        Ok(created) => {
+            if account.state != VcsAccountState::Ok {
+                let id = account.id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    dc_git::record_account_state(&config_dir, &id, VcsAccountState::Ok)
+                })
+                .await;
+            }
+            Ok(created)
+        }
+        Err(err) => {
+            if dc_git::should_update_account_state_on_pr_error(&err) {
+                let new_state = dc_git::account_state_from_error(&err);
+                if new_state != account.state {
+                    let id = account.id.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        dc_git::record_account_state(&config_dir, &id, new_state)
+                    })
+                    .await;
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,9 +508,66 @@ mod tests {
         )
         .await
         .expect("set trusted root");
-        let trusted = git_hosting_list_accounts(state)
+        let trusted = git_hosting_list_accounts(state.clone())
             .await
             .expect("trusted allowed");
         assert!(trusted.is_empty());
+
+        // 6. PR/MR prepare & create enforce strict trusted local workspace (deny Welcome/empty,
+        //    untrusted, and remote://; allow trusted local repo).
+        let pr_req = |repo_path: String| HostingCreatePullRequestRequest {
+            repo_path,
+            account_id: "github:github.com:u".to_string(),
+            remote_name: None,
+            title: "Test PR".to_string(),
+            description: String::new(),
+            head_branch: "feat".to_string(),
+            base_branch: "main".to_string(),
+            draft: false,
+        };
+        assert_eq!(
+            git_hosting_prepare_pull_request(String::new(), state.clone())
+                .await
+                .expect_err("empty repo denied")
+                .code,
+            DcErrorCode::PermissionDenied
+        );
+        assert_eq!(
+            git_hosting_create_pull_request(pr_req(String::new()), state.clone())
+                .await
+                .expect_err("empty create denied")
+                .code,
+            DcErrorCode::PermissionDenied
+        );
+        assert_eq!(
+            git_hosting_prepare_pull_request("remote://box/srv/repo".to_string(), state.clone())
+                .await
+                .expect_err("remote uri denied")
+                .code,
+            DcErrorCode::PermissionDenied
+        );
+        let other_untrusted = TempDir::new().expect("other untrusted");
+        let other_str = other_untrusted.path().to_string_lossy().into_owned();
+        assert_eq!(
+            git_hosting_prepare_pull_request(other_str.clone(), state.clone())
+                .await
+                .expect_err("untrusted explicit repo denied")
+                .code,
+            DcErrorCode::PermissionDenied
+        );
+        assert_eq!(
+            git_hosting_create_pull_request(pr_req(other_str), state.clone())
+                .await
+                .expect_err("untrusted create denied")
+                .code,
+            DcErrorCode::PermissionDenied
+        );
+        let prepared = git_hosting_prepare_pull_request(
+            untrusted.path().to_string_lossy().into_owned(),
+            state,
+        )
+        .await
+        .expect("trusted local repo allowed");
+        assert!(prepared.is_none());
     }
 }

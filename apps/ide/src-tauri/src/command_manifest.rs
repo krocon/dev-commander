@@ -338,6 +338,8 @@ pub const APP_COMMANDS: &[&str] = &[
     "git_hosting_remove_account",
     "git_hosting_revalidate_account",
     "git_hosting_list_repositories",
+    "git_hosting_prepare_pull_request",
+    "git_hosting_create_pull_request",
     "git_reset",
     "git_rebase",
     "git_cherry_pick",

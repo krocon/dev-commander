@@ -5,18 +5,68 @@
 //! `require_welcome_or_trusted_local_workspace` (allowed on the Welcome Screen with no open project
 //! and in Trusted Local Workspaces; strictly denied in Restricted Mode and Remote Workspaces).
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use dc_core::{DcError, DcErrorCode, DcResult, SecretStore};
 use dc_git::{
-    HostingApi, HostingFailureKind, RemoteRepositoryPage, ReqwestHostingApi, SystemCliRunner,
-    VcsAccount, VcsAccountState, VcsHostingProvider,
+    GitRepo, HostingApi, HostingCreatePullRequestRequest, HostingCreatedPullRequest,
+    HostingFailureKind, HostingPullRequestApiParams, HostingPullRequestContext,
+    RemoteRepositoryPage, ReqwestHostingApi, SystemCliRunner, VcsAccount, VcsAccountState,
+    VcsHostingProvider,
 };
 use tauri::State;
 
 use crate::commands::BackendState;
 use crate::sync_onboarding_commands::require_welcome_or_trusted_local_workspace;
-use crate::trust::trust_store_dir;
+use crate::trust::{require_trusted_workspace_or_active, trust_store_dir};
+
+/// Strict trust guard for repository-scoped hosting actions (e.g. In-IDE PR/MR creation):
+/// - Blocks Restricted Mode (untrusted active workspace or untrusted `explicit_root`).
+/// - Blocks Remote Workspaces (`state.connection.is_remote()`, `remote://` active or explicit path).
+/// - Blocks Welcome Screen / empty `repo_path` (fail-closed).
+pub(crate) fn require_trusted_local_workspace(
+    explicit_root: Option<&str>,
+    state: &BackendState,
+) -> DcResult<PathBuf> {
+    if state.connection.is_remote() {
+        return Err(DcError::localized(
+            DcErrorCode::PermissionDenied,
+            "errors.restrictedMode",
+            BTreeMap::new(),
+            "Local hosting repository actions are blocked while connected to a remote workspace.",
+        ));
+    }
+    if let Some(active_root) = state.active_workspace_root()
+        && active_root.to_string_lossy().starts_with("remote://")
+    {
+        return Err(DcError::localized(
+            DcErrorCode::PermissionDenied,
+            "errors.restrictedMode",
+            BTreeMap::new(),
+            "Remote workspace cannot authorize local hosting repository actions.",
+        ));
+    }
+    let Some(trimmed) = explicit_root.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(DcError::localized(
+            DcErrorCode::PermissionDenied,
+            "errors.restrictedMode",
+            BTreeMap::new(),
+            "A trusted local repository path is required for this hosting action.",
+        ));
+    };
+    if trimmed.starts_with("remote://") {
+        return Err(DcError::localized(
+            DcErrorCode::PermissionDenied,
+            "errors.restrictedMode",
+            BTreeMap::new(),
+            "Remote repository URIs are not supported for local hosting actions.",
+        ));
+    }
+    require_trusted_workspace_or_active(Some(trimmed), state)?;
+    Ok(PathBuf::from(trimmed))
+}
 
 fn join_err(err: tokio::task::JoinError) -> DcError {
     DcError::new(DcErrorCode::Internal, format!("worker task failed: {err}"))
@@ -283,6 +333,95 @@ pub async fn git_hosting_list_repositories(
                     dc_git::record_account_state(&config_dir, &account_id, new_state)
                 })
                 .await;
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Inspects a trusted local repository's remotes and branches to match connected hosting accounts
+/// for In-IDE PR/MR creation. Returns `None` when no connected account matches any remote.
+#[tauri::command]
+pub async fn git_hosting_prepare_pull_request(
+    repo_path: String,
+    state: State<'_, BackendState>,
+) -> DcResult<Option<HostingPullRequestContext>> {
+    let root = require_trusted_local_workspace(Some(&repo_path), &state)?;
+    let config_dir = trust_store_dir();
+    tokio::task::spawn_blocking(move || {
+        let accounts = dc_git::list_accounts(&config_dir)?;
+        if accounts.is_empty() {
+            return Ok(None);
+        }
+        let repo = GitRepo::new(root);
+        dc_git::prepare_pull_request_context(&repo, &accounts)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+/// Creates a Pull Request (GitHub / GitHub Enterprise) or Merge Request (GitLab) directly over the
+/// matched connected hosting account's REST API without ever exposing tokens across IPC.
+#[tauri::command]
+pub async fn git_hosting_create_pull_request(
+    request: HostingCreatePullRequestRequest,
+    state: State<'_, BackendState>,
+) -> DcResult<HostingCreatedPullRequest> {
+    let root = require_trusted_local_workspace(Some(&request.repo_path), &state)?;
+    dc_git::validate_pr_create_request(&request)?;
+
+    let config_dir = trust_store_dir();
+    let store = vcs_secret_store();
+    let prep_dir = config_dir.clone();
+    let account_id = request.account_id.clone();
+    let requested_remote = request.remote_name.clone();
+    let (account, token, repository_path, api) = tokio::task::spawn_blocking(move || {
+        let (account, token) = dc_git::resolve_account_and_token_for_api(
+            &prep_dir,
+            store.as_ref(),
+            &SystemCliRunner,
+            &account_id,
+        )?;
+        let repo = GitRepo::new(root);
+        let (_, repository_path) =
+            dc_git::resolve_pr_target_for_account(&repo, &account, requested_remote.as_deref())?;
+        let api = ReqwestHostingApi::new()?;
+        Ok::<_, DcError>((account, token, repository_path, api))
+    })
+    .await
+    .map_err(join_err)??;
+
+    let params = HostingPullRequestApiParams {
+        repository_path,
+        title: request.title.trim().to_string(),
+        description: request.description,
+        head_branch: request.head_branch.trim().to_string(),
+        base_branch: request.base_branch.trim().to_string(),
+        draft: request.draft,
+    };
+
+    let result = api.create_pull_request(&account, &token, &params).await;
+    match result {
+        Ok(created) => {
+            if account.state != VcsAccountState::Ok {
+                let id = account.id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    dc_git::record_account_state(&config_dir, &id, VcsAccountState::Ok)
+                })
+                .await;
+            }
+            Ok(created)
+        }
+        Err(err) => {
+            if dc_git::should_update_account_state_on_pr_error(&err) {
+                let new_state = dc_git::account_state_from_error(&err);
+                if new_state != account.state {
+                    let id = account.id.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        dc_git::record_account_state(&config_dir, &id, new_state)
+                    })
+                    .await;
+                }
             }
             Err(err)
         }

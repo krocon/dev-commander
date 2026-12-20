@@ -495,6 +495,8 @@ pub fn run() {
             git_hosting_commands::git_hosting_remove_account,
             git_hosting_commands::git_hosting_revalidate_account,
             git_hosting_commands::git_hosting_list_repositories,
+            git_hosting_commands::git_hosting_prepare_pull_request,
+            git_hosting_commands::git_hosting_create_pull_request,
             git_commands::git_reset,
             git_commands::git_rebase,
             git_commands::git_cherry_pick,

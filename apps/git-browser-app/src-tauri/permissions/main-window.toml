@@ -79,6 +79,8 @@ permissions = [
   "allow-git-hosting-remove-account",
   "allow-git-hosting-revalidate-account",
   "allow-git-hosting-list-repositories",
+  "allow-git-hosting-prepare-pull-request",
+  "allow-git-hosting-create-pull-request",
   "allow-git-reset",
   "allow-git-rebase",
   "allow-git-cherry-pick",
