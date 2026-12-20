@@ -35,7 +35,8 @@ use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, WaitForSingleObject,
+    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    WaitForSingleObject,
 };
 
 const APPCONTAINER_PROFILE_PREFIX: &str = "DevCommander.Sb";
@@ -190,7 +191,7 @@ fn run_in_appcontainer_blocking(
     timeout: Duration,
     cancel_flag: Option<&AtomicBool>,
     output_sink: OutputSink,
-    started_tx: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+    started_tx: Option<&mut Option<tokio::sync::oneshot::Sender<Result<(), String>>>>,
 ) -> Result<SandboxExecutionOutput, String> {
     let pid = std::process::id();
     let seq = NEXT_PROFILE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -274,7 +275,7 @@ fn run_in_appcontainer_blocking(
                 | CREATE_NO_WINDOW,
             env_block.as_ptr().cast(),
             cwd_wide.as_ptr(),
-            &startup_ex.StartupInfo,
+            (&raw const startup_ex).cast(),
             &mut proc_info,
         )
     };
@@ -298,9 +299,10 @@ fn run_in_appcontainer_blocking(
 
     // SAFETY: Both `job.0` and `child_proc.0` are valid handles; assign before resuming thread.
     if unsafe { AssignProcessToJobObject(job.0, child_proc.0) } == 0 {
-        // SAFETY: Terminate suspended child job if assignment fails.
+        // SAFETY: `child_proc.0` was not assigned to `job`, so terminate the suspended child
+        // process directly via `TerminateProcess` to prevent leaving an orphan process alive.
         unsafe {
-            TerminateJobObject(job.0, 1);
+            TerminateProcess(child_proc.0, 1);
             WaitForSingleObject(child_proc.0, 2_000);
         }
         return Err(format!(
@@ -322,7 +324,7 @@ fn run_in_appcontainer_blocking(
         ));
     }
 
-    if let Some(tx) = started_tx {
+    if let Some(tx) = started_tx.and_then(Option::take) {
         let _ = tx.send(Ok(()));
     }
 
@@ -451,6 +453,7 @@ pub(super) async fn spawn_in_appcontainer(
     let state_bg = Arc::clone(&state);
 
     tokio::task::spawn_blocking(move || {
+        let mut started_slot = Some(started_tx);
         let outcome = run_in_appcontainer_blocking(
             &canonical_root,
             allow_network,
@@ -459,8 +462,12 @@ pub(super) async fn spawn_in_appcontainer(
             timeout,
             Some(&cancel_flag),
             OutputSink::Live(Arc::clone(&state_bg)),
-            Some(started_tx),
+            Some(&mut started_slot),
         );
+        let startup_err = match &outcome {
+            Ok(_) => None,
+            Err(err_msg) => Some(err_msg.clone()),
+        };
         if let Ok(mut g) = state_bg.lock() {
             match outcome {
                 Ok(out) => {
@@ -474,6 +481,11 @@ pub(super) async fn spawn_in_appcontainer(
                 }
             }
             g.running = false;
+        }
+        if let Some(tx) = started_slot.take() {
+            let _ = tx.send(Err(startup_err.unwrap_or_else(|| {
+                "Windows AppContainer background job exited before signaling startup".to_string()
+            })));
         }
         done_notify.notify_waiters();
     });

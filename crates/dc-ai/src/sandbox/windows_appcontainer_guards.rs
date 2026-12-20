@@ -33,7 +33,16 @@ use windows_sys::Win32::Security::{
     SUB_CONTAINERS_AND_OBJECTS_INHERIT, WELL_KNOWN_SID_TYPE, WinCapabilityInternetClientSid,
     WinCapabilityPrivateNetworkClientServerSid,
 };
-use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_ACCESS_RIGHTS, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE,
+};
+
+/// Least-privilege NTFS Modify mask for the sandboxed AppContainer workspace root: grants read,
+/// write, create, delete, and execute while explicitly excluding `WRITE_DAC` and `WRITE_OWNER` so
+/// untrusted code cannot alter workspace ACLs or persist unauthorized ACEs.
+const WORKSPACE_MODIFY_ACCESS: FILE_ACCESS_RIGHTS =
+    FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE | FILE_DELETE_CHILD;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
@@ -286,7 +295,7 @@ impl<'a> WorkspaceAclGuard<'a> {
         apply_directory_dacl_entry(
             &path_wide,
             profile.sid(),
-            FILE_ALL_ACCESS,
+            WORKSPACE_MODIFY_ACCESS,
             GRANT_ACCESS,
             SUB_CONTAINERS_AND_OBJECTS_INHERIT,
         )
@@ -395,7 +404,7 @@ impl WellKnownSidBuf {
 }
 
 pub(super) struct CapabilitySet {
-    _sid_bufs: Box<[WellKnownSidBuf]>,
+    sid_bufs: Box<[WellKnownSidBuf]>,
     attrs: Vec<SID_AND_ATTRIBUTES>,
 }
 
@@ -412,25 +421,26 @@ impl CapabilitySet {
             };
             raw_bufs.push(WellKnownSidBuf::create(sid_type)?);
         }
-        // Freeze into a fixed-address boxed slice before taking raw `PSID` pointers.
-        let mut sid_bufs = raw_bufs.into_boxed_slice();
-        let attrs = sid_bufs
-            .iter_mut()
-            .map(|buf| SID_AND_ATTRIBUTES {
-                Sid: buf.as_psid(),
-                Attributes: SE_GROUP_ENABLED as u32,
-            })
-            .collect();
         Ok(Self {
-            _sid_bufs: sid_bufs,
-            attrs,
+            sid_bufs: raw_bufs.into_boxed_slice(),
+            attrs: Vec::new(),
         })
     }
 
+    /// Populates `self.attrs` in place once `CapabilitySet` is stationary on the caller's stack so
+    /// raw `PSID` pointers remain strictly valid under Stacked Borrows for `CreateProcessW`.
     pub(super) fn security_capabilities(
         &mut self,
         app_container_sid: PSID,
     ) -> SECURITY_CAPABILITIES {
+        self.attrs.clear();
+        self.attrs.reserve(self.sid_bufs.len());
+        for buf in self.sid_bufs.iter_mut() {
+            self.attrs.push(SID_AND_ATTRIBUTES {
+                Sid: buf.as_psid(),
+                Attributes: SE_GROUP_ENABLED as u32,
+            });
+        }
         let (capabilities_ptr, capability_count) = if self.attrs.is_empty() {
             (std::ptr::null_mut(), 0)
         } else {

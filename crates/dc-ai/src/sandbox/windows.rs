@@ -31,7 +31,7 @@ use windows_sys::Win32::System::SystemServices::JOB_OBJECT_UILIMIT_ALL;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessAsUserW, GetCurrentProcess,
     GetExitCodeProcess, OpenProcessToken, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOW, WaitForSingleObject,
+    STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
 pub(super) struct OwnedHandle(pub(super) HANDLE);
@@ -412,9 +412,11 @@ fn run_in_restricted_job_blocking(
     // 5. Assign suspended process to Job Object before resuming its primary thread.
     // SAFETY: Both `job.0` and `child_proc.0` are valid handles.
     if unsafe { AssignProcessToJobObject(job.0, child_proc.0) } == 0 {
-        // SAFETY: Terminate process if job assignment fails.
+        // SAFETY: `child_proc.0` was not assigned to `job`, so terminate the suspended child
+        // directly via `TerminateProcess` to prevent leaving an orphan process alive.
         unsafe {
-            TerminateJobObject(job.0, 1);
+            TerminateProcess(child_proc.0, 1);
+            WaitForSingleObject(child_proc.0, 2_000);
         }
         return Err(format!(
             "AssignProcessToJobObject failed: {}",

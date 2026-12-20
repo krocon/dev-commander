@@ -467,6 +467,73 @@ async fn windows_appcontainer_detects_available_and_enforces_fs_and_network_isol
         !accepted.load(Ordering::SeqCst),
         "Local TCP listener must NOT receive any connection from network-isolated AppContainer"
     );
+
+    // 4. Isolated TEMP/TMP must point outside the host %TEMP% and remain writable inside AppContainer.
+    let temp_probe = execute_in_sandbox(
+        &policy,
+        r"C:\Windows\System32\cmd.exe",
+        &[
+            "/C".to_string(),
+            "echo".to_string(),
+            "%TEMP%".to_string(),
+            "&&".to_string(),
+            "echo".to_string(),
+            "tmp-ok".to_string(),
+            ">".to_string(),
+            r"%TEMP%\dc_ac_probe.txt".to_string(),
+        ],
+    )
+    .await
+    .expect("windows appcontainer temp probe");
+    assert_eq!(
+        temp_probe.exit_code, 0,
+        "isolated TEMP write failed: stdout={}, stderr={}",
+        temp_probe.stdout, temp_probe.stderr
+    );
+    let reported_temp = temp_probe.stdout.trim();
+    assert!(
+        !reported_temp.is_empty(),
+        "TEMP must be set in AppContainer"
+    );
+    if let Ok(host_temp) = std::env::var("TEMP") {
+        assert!(
+            !reported_temp.eq_ignore_ascii_case(host_temp.trim()),
+            "AppContainer TEMP ({reported_temp}) must not equal host TEMP ({host_temp})"
+        );
+    }
+
+    // 5. allow_network = true populates SECURITY_CAPABILITIES (non-empty capability SID array) cleanly.
+    let mut net_policy = SandboxPolicy::new(ws.path(), Duration::from_secs(15));
+    net_policy.allow_network = true;
+    let net_enabled_res = execute_in_sandbox(
+        &net_policy,
+        r"C:\Windows\System32\cmd.exe",
+        &[
+            "/C".to_string(),
+            "echo".to_string(),
+            "net-cap-ok".to_string(),
+        ],
+    )
+    .await
+    .expect("windows appcontainer with network capability");
+    assert_eq!(
+        net_enabled_res.exit_code, 0,
+        "allow_network=true launch failed: stdout={}, stderr={}",
+        net_enabled_res.stdout, net_enabled_res.stderr
+    );
+    assert!(net_enabled_res.stdout.contains("net-cap-ok"));
+
+    // 6. Verify ephemeral AppContainer SID ACE was revoked from workspace DACL on drop.
+    let icacls_out = std::process::Command::new(r"C:\Windows\System32\icacls.exe")
+        .arg(ws.path())
+        .output()
+        .expect("run icacls on workspace");
+    assert!(icacls_out.status.success(), "icacls failed");
+    let acl_text = String::from_utf8_lossy(&icacls_out.stdout);
+    assert!(
+        !acl_text.contains("S-1-15-2-"),
+        "ephemeral AppContainer SID must be revoked after sandbox drop, got:\n{acl_text}"
+    );
 }
 
 #[cfg(target_os = "windows")]

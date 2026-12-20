@@ -220,7 +220,9 @@ jobs:
 
           $preferredArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or '${{ matrix.target }}' -like 'aarch64-*') { 'arm64' } else { 'x64' }
           $kitCandidates = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
-            Sort-Object FullName -Descending
+            Sort-Object {
+              if ($_.FullName -match '\\(\d+\.\d+\.\d+\.\d+)\\') { [version]$Matches[1] } else { [version]'0.0.0.0' }
+            } -Descending
           $signtoolItem = $kitCandidates | Where-Object { $_.Directory.Name -ieq $preferredArch } | Select-Object -First 1
           if (-not $signtoolItem) {
             $signtoolItem = $kitCandidates | Select-Object -First 1
@@ -239,6 +241,7 @@ jobs:
           @'
           param([Parameter(Mandatory = $true)][string]$FilePath)
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
           & $env:DC_SIGNTOOL_PATH sign /f $env:DC_WIN_CERT_PATH /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $FilePath
           if ($LASTEXITCODE -ne 0) {
             Write-Host "DigiCert RFC 3161 timestamp failed for $FilePath; retrying with Sectigo TSA..."
@@ -477,9 +480,16 @@ jobs:
           }
 
           $targets = New-Object System.Collections.Generic.List[string]
-          $dcExe = Join-Path (Get-Location) "target/${{ matrix.target }}/release/dc.exe"
-          $ideExe = Join-Path (Get-Location) "target/${{ matrix.target }}/release/dev-commander-ide.exe"
-          foreach ($inner in @($dcExe, $ideExe)) {
+          $innerExes = @(
+            "target/${{ matrix.target }}/release/dc.exe",
+            "target/${{ matrix.target }}/release/dev-commander-ide.exe",
+            "target/${{ matrix.target }}/release/super-editor.exe",
+            "target/${{ matrix.target }}/release/file-compare.exe",
+            "target/${{ matrix.target }}/release/git-browser.exe",
+            "target/${{ matrix.target }}/release/shell-app.exe"
+          )
+          foreach ($relInner in $innerExes) {
+            $inner = Join-Path (Get-Location) $relInner
             if (-not (Test-Path $inner)) {
               throw "Expected signed inner Windows binary missing: $inner"
             }
@@ -510,15 +520,15 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "signtool verify /pa /v failed for ${file}:`n$verifyOut"
             }
-            if ($verifyOut -notmatch 'sha256') {
-              throw "Expected SHA-256 digest in Authenticode signature for ${file}:`n$verifyOut"
+            if ($verifyOut -notmatch 'Hash of file \(sha256\)') {
+              throw "Expected SHA-256 file digest in Authenticode signature for ${file}:`n$verifyOut"
             }
             Write-Host "Verified Authenticode (Valid, RFC-3161 timestamped, SHA-256): $(Split-Path -Leaf $file)"
           }
 
           @(
             "### Windows Authenticode (${{ matrix.cli_platform }})"
-            "- Status: **Signed & Verified** ($($targets.Count) targets: dc.exe, dev-commander-ide.exe, 5 MSI, 5 NSIS)."
+            "- Status: **Signed & Verified** ($($targets.Count) targets: dc.exe, 5 app binaries, 5 MSI, 5 NSIS)."
             '- Checks: `Get-AuthenticodeSignature` (`Status == Valid`, `TimeStamperCertificate != null`) + `signtool verify /pa /v` (SHA-256).'
           ) -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           Write-Host "Windows Authenticode verification PASSED for all $($targets.Count) artifacts on ${{ matrix.target }}."
