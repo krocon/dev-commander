@@ -1,33 +1,22 @@
-//! Deterministic mock Kubernetes cluster, secret masking, YAML dry-run diff,
-//! and production-context mutation safeguards.
-
-#[cfg(test)]
+use super::{mask_secret_values, requires_prod_confirmation};
 use crate::models::{
     HelmReleaseInfo, K8sActionResult, K8sPodInfo, K8sResourceKind, K8sSecretEntry, K8sServiceInfo,
-    K8sWorkloadInfo,
+    K8sWorkloadInfo, KubeContextInfo, SECRET_MASK,
 };
-use crate::models::{
-    K8sYamlDiffLine, K8sYamlDiffLineKind, K8sYamlDryRunDiff, KubeContextInfo, SECRET_MASK,
-};
-#[cfg(test)]
 use dc_core::{DcError, DcErrorCode, DcResult};
 use std::collections::BTreeMap;
-#[cfg(test)]
 use std::fmt;
 
 /// Wrapper for stored secret values whose `Debug` output is unconditionally redacted.
-#[cfg(test)]
 #[derive(Clone, PartialEq, Eq)]
 struct RedactedSecretValue(String);
 
-#[cfg(test)]
 impl fmt::Debug for RedactedSecretValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[REDACTED]")
     }
 }
 
-#[cfg(test)]
 #[derive(Debug, Clone)]
 struct StoredSecret {
     name: String,
@@ -37,101 +26,7 @@ struct StoredSecret {
     age: String,
 }
 
-/// Replaces every secret value with `SECRET_MASK`, ensuring raw Base64 or plaintext
-/// secret data is never returned or logged by default.
-pub fn mask_secret_values(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    raw.keys()
-        .map(|key| (key.clone(), SECRET_MASK.to_string()))
-        .collect()
-}
-
-/// Returns `true` when an operation targeting `context` must pause for an explicit
-/// production confirmation before mutating cluster state.
-pub fn requires_prod_confirmation(context: &KubeContextInfo, confirmed: bool) -> bool {
-    context.is_production && !confirmed
-}
-
-/// Computes a line-level dry-run diff between original live YAML and user-modified YAML
-/// using the linear-memory `similar` diff engine (no O(N*M) DP matrix / safe on 20k+ line Helm manifests).
-pub fn dry_run_yaml_diff(original_yaml: &str, modified_yaml: &str) -> K8sYamlDryRunDiff {
-    let diff = similar::TextDiff::from_lines(original_yaml, modified_yaml);
-
-    let mut lines = Vec::new();
-    let mut added_lines = 0usize;
-    let mut removed_lines = 0usize;
-    let mut unchanged_lines = 0usize;
-    let mut unified = String::from("--- live-manifest.yaml\n+++ edited-manifest.yaml\n");
-
-    for change in diff.iter_all_changes() {
-        let content = change
-            .value()
-            .trim_end_matches('\n')
-            .trim_end_matches('\r')
-            .to_string();
-        match change.tag() {
-            similar::ChangeTag::Equal => {
-                unchanged_lines += 1;
-                unified.push(' ');
-                unified.push_str(&content);
-                unified.push('\n');
-                lines.push(K8sYamlDiffLine {
-                    kind: K8sYamlDiffLineKind::Context,
-                    old_line: change.old_index().map(|i| i + 1),
-                    new_line: change.new_index().map(|i| i + 1),
-                    content,
-                });
-            }
-            similar::ChangeTag::Insert => {
-                added_lines += 1;
-                unified.push('+');
-                unified.push_str(&content);
-                unified.push('\n');
-                lines.push(K8sYamlDiffLine {
-                    kind: K8sYamlDiffLineKind::Added,
-                    old_line: None,
-                    new_line: change.new_index().map(|i| i + 1),
-                    content,
-                });
-            }
-            similar::ChangeTag::Delete => {
-                removed_lines += 1;
-                unified.push('-');
-                unified.push_str(&content);
-                unified.push('\n');
-                lines.push(K8sYamlDiffLine {
-                    kind: K8sYamlDiffLineKind::Removed,
-                    old_line: change.old_index().map(|i| i + 1),
-                    new_line: None,
-                    content,
-                });
-            }
-        }
-    }
-
-    let mut warnings = Vec::new();
-    if modified_yaml.trim().is_empty() {
-        warnings.push("Modified YAML manifest is empty.".to_string());
-    }
-    if modified_yaml.contains("kind: Secret") && !modified_yaml.contains(SECRET_MASK) {
-        warnings.push(
-            "Manifest targets a Kubernetes Secret; verify sensitive values are not exposed."
-                .to_string(),
-        );
-    }
-
-    K8sYamlDryRunDiff {
-        has_changes: added_lines > 0 || removed_lines > 0,
-        added_lines,
-        removed_lines,
-        unchanged_lines,
-        lines,
-        unified_diff: unified,
-        warnings,
-    }
-}
-
 /// Deterministic in-memory Kubernetes cluster for unit tests only.
-#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct MockK8sCluster {
     contexts: Vec<KubeContextInfo>,
@@ -146,14 +41,12 @@ pub struct MockK8sCluster {
     custom_manifests: BTreeMap<(String, K8sResourceKind, String), String>,
 }
 
-#[cfg(test)]
 impl Default for MockK8sCluster {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(test)]
 impl MockK8sCluster {
     /// Creates a deterministic mock cluster populated with realistic dev/staging/prod fixtures.
     pub fn new() -> Self {
@@ -964,7 +857,6 @@ impl MockK8sCluster {
     }
 }
 
-#[cfg(test)]
 fn extract_yaml_replicas(yaml: &str) -> Option<u32> {
     for line in yaml.lines() {
         let trimmed = line.trim();
@@ -975,227 +867,4 @@ fn extract_yaml_replicas(yaml: &str) -> Option<u32> {
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn masks_secrets_by_default_and_never_logs_raw_base64() {
-        let cluster = MockK8sCluster::new();
-        let secrets = cluster.list_secrets(Some("app-dev"));
-        assert_eq!(secrets.len(), 1);
-        assert!(secrets[0].masked);
-        assert_eq!(
-            secrets[0].data.get("DATABASE_URL").map(String::as_str),
-            Some(SECRET_MASK)
-        );
-        assert_eq!(
-            secrets[0].data.get("JWT_SIGNING_KEY").map(String::as_str),
-            Some(SECRET_MASK)
-        );
-
-        // Verify Debug formatting on cluster and serialized DTO never expose raw Base64.
-        let debug_dump = format!("{cluster:?}");
-        assert!(!debug_dump.contains("cG9zdGdyZXM6Ly9kZXY6c3ludGhldGljQHBvc3RncmVzOjU0MzIvYXBw"));
-        assert!(!debug_dump.contains("c3ludGhldGljLWR1bW15LWp3dC1rZXk="));
-
-        let yaml = cluster
-            .export_yaml_manifest(K8sResourceKind::Secret, "app-dev", "api-db-credentials")
-            .expect("export masked secret yaml");
-        assert!(yaml.contains(SECRET_MASK));
-        assert!(!yaml.contains("c3ludGhldGljLWR1bW15LWp3dC1rZXk="));
-
-        // Explicit 1-click reveal returns the stored value when requested directly.
-        let revealed = cluster
-            .reveal_secret_value("app-dev", "api-db-credentials", "JWT_SIGNING_KEY")
-            .expect("reveal single key");
-        assert_eq!(revealed, "c3ludGhldGljLWR1bW15LWp3dC1rZXk=");
-    }
-
-    #[test]
-    fn streams_pod_logs_for_multi_container_and_previous_flag() {
-        let cluster = MockK8sCluster::new();
-        let live = cluster
-            .get_pod_logs(
-                "app-dev",
-                "api-gateway-7d8f9c6b4-x2k9p",
-                Some("api"),
-                false,
-                None,
-            )
-            .expect("live logs");
-        assert_eq!(live.len(), 3);
-        assert!(live[0].contains("listening on 0.0.0.0:8080"));
-
-        let prev = cluster
-            .get_pod_logs(
-                "app-dev",
-                "api-gateway-7d8f9c6b4-x2k9p",
-                Some("api"),
-                true,
-                None,
-            )
-            .expect("previous logs");
-        assert!(prev.iter().any(|l| l.contains("OOMKilled")));
-
-        let sidecar = cluster
-            .get_pod_logs(
-                "app-dev",
-                "api-gateway-7d8f9c6b4-x2k9p",
-                Some("envoy-proxy"),
-                false,
-                Some(1),
-            )
-            .expect("sidecar logs");
-        assert_eq!(sidecar.len(), 1);
-        assert!(sidecar[0].contains("status=200"));
-    }
-
-    #[test]
-    fn computes_yaml_dry_run_diff_and_applies_changes() {
-        let mut cluster = MockK8sCluster::new();
-        let original = cluster
-            .export_yaml_manifest(K8sResourceKind::Deployment, "app-dev", "api-gateway")
-            .expect("export deployment yaml");
-        let modified = original.replace("replicas: 2", "replicas: 5");
-
-        let diff = dry_run_yaml_diff(&original, &modified);
-        assert!(diff.has_changes);
-        assert_eq!(diff.added_lines, 1);
-        assert_eq!(diff.removed_lines, 1);
-        assert!(diff.unified_diff.contains("-  replicas: 2"));
-        assert!(diff.unified_diff.contains("+  replicas: 5"));
-
-        let applied = cluster
-            .apply_yaml_manifest(
-                K8sResourceKind::Deployment,
-                "app-dev",
-                "api-gateway",
-                &modified,
-                false,
-            )
-            .expect("apply in dev");
-        assert!(applied.applied);
-        assert!(!applied.requires_prod_confirmation);
-
-        let updated = cluster.list_workloads(Some("app-dev"), Some(K8sResourceKind::Deployment));
-        assert_eq!(updated[0].desired_replicas, 5);
-    }
-
-    #[test]
-    fn guards_scale_rollout_and_delete_in_production_context() {
-        let mut cluster = MockK8sCluster::new();
-        let prod_ctx = cluster
-            .switch_context("prod-eu-west")
-            .expect("switch to prod");
-        assert!(prod_ctx.is_production);
-        assert!(requires_prod_confirmation(&prod_ctx, false));
-        assert!(!requires_prod_confirmation(&prod_ctx, true));
-
-        // Unconfirmed mutations must be blocked without mutating state.
-        let blocked_scale = cluster
-            .scale_workload(
-                K8sResourceKind::Deployment,
-                "production",
-                "billing-api",
-                6,
-                false,
-            )
-            .expect("guard scale");
-        assert!(!blocked_scale.applied);
-        assert!(blocked_scale.requires_prod_confirmation);
-        assert_eq!(
-            cluster.list_workloads(Some("production"), None)[0].desired_replicas,
-            3
-        );
-
-        let blocked_restart = cluster
-            .rollout_restart(
-                K8sResourceKind::Deployment,
-                "production",
-                "billing-api",
-                false,
-            )
-            .expect("guard restart");
-        assert!(!blocked_restart.applied);
-        assert!(blocked_restart.requires_prod_confirmation);
-
-        let blocked_delete = cluster
-            .delete_resource(
-                K8sResourceKind::Pod,
-                "production",
-                "billing-api-5f8d9b-p9z1l",
-                false,
-            )
-            .expect("guard delete");
-        assert!(!blocked_delete.applied);
-        assert!(blocked_delete.requires_prod_confirmation);
-        assert_eq!(cluster.list_pods(Some("production")).len(), 1);
-
-        // Confirmed mutations succeed.
-        let confirmed_scale = cluster
-            .scale_workload(
-                K8sResourceKind::Deployment,
-                "production",
-                "billing-api",
-                6,
-                true,
-            )
-            .expect("confirmed scale");
-        assert!(confirmed_scale.applied);
-        assert_eq!(
-            cluster.list_workloads(Some("production"), None)[0].desired_replicas,
-            6
-        );
-
-        let confirmed_restart = cluster
-            .rollout_restart(
-                K8sResourceKind::Deployment,
-                "production",
-                "billing-api",
-                true,
-            )
-            .expect("confirmed restart");
-        assert!(confirmed_restart.applied);
-        assert_eq!(
-            cluster.list_workloads(Some("production"), None)[0].rollout_revision,
-            10
-        );
-
-        let confirmed_delete = cluster
-            .delete_resource(
-                K8sResourceKind::Pod,
-                "production",
-                "billing-api-5f8d9b-p9z1l",
-                true,
-            )
-            .expect("confirmed delete");
-        assert!(confirmed_delete.applied);
-        assert!(cluster.list_pods(Some("production")).is_empty());
-    }
-
-    #[test]
-    fn lists_services_and_helm_releases_and_handles_no_op_diff() {
-        let mut cluster = MockK8sCluster::new();
-        assert_eq!(cluster.list_services(Some("app-dev")).len(), 1);
-        let releases = cluster.list_helm_releases(Some("app-dev"));
-        assert_eq!(releases.len(), 1);
-        assert_eq!(releases[0].name, "api-platform");
-
-        cluster
-            .switch_namespace("production")
-            .expect("switch namespace");
-        assert_eq!(cluster.active_namespace(), "production");
-        assert_eq!(cluster.list_helm_releases(None).len(), 1);
-
-        let yaml = cluster
-            .export_yaml_manifest(K8sResourceKind::Service, "production", "billing-api")
-            .expect("export service yaml");
-        let noop_diff = dry_run_yaml_diff(&yaml, &yaml);
-        assert!(!noop_diff.has_changes);
-        assert_eq!(noop_diff.added_lines, 0);
-        assert_eq!(noop_diff.removed_lines, 0);
-    }
 }
