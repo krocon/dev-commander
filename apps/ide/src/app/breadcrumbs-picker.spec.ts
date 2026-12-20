@@ -421,4 +421,93 @@ describe('Breadcrumb path trimming and per-segment picker', () => {
       'styles.css',
     ]);
   });
+
+  it('promotes the breadcrumb picker to the native top layer via popover="manual" even when CSS anchor positioning is unavailable', async () => {
+    const proto = HTMLElement.prototype as HTMLElement & {
+      showPopover?: () => void;
+      hidePopover?: () => void;
+    };
+    const origShow = Object.getOwnPropertyDescriptor(proto, 'showPopover');
+    const origHide = Object.getOwnPropertyDescriptor(proto, 'hidePopover');
+    const origMatches = proto.matches;
+    const origCssSupports = globalThis.CSS?.supports;
+    const openPopovers = new WeakSet<Element>();
+    const showSpy = vi.fn(function (this: Element) {
+      if (this.getAttribute('popover') === null) {
+        throw new DOMException('Element does not have the popover attribute', 'NotSupportedError');
+      }
+      openPopovers.add(this);
+    });
+    const hideSpy = vi.fn(function (this: Element) {
+      openPopovers.delete(this);
+    });
+
+    Object.defineProperty(proto, 'showPopover', {
+      configurable: true,
+      writable: true,
+      value: showSpy,
+    });
+    Object.defineProperty(proto, 'hidePopover', {
+      configurable: true,
+      writable: true,
+      value: hideSpy,
+    });
+    Object.defineProperty(proto, 'matches', {
+      configurable: true,
+      writable: true,
+      value(this: Element, selector: string): boolean {
+        if (selector === ':popover-open') {
+          return openPopovers.has(this);
+        }
+        return origMatches.call(this, selector);
+      },
+    });
+    const cssObj = globalThis.CSS;
+    if (cssObj) {
+      cssObj.supports = () => false;
+    }
+
+    try {
+      await TestBed.configureTestingModule({
+        imports: [BreadcrumbPickerHost],
+      }).compileComponents();
+
+      const fixture = TestBed.createComponent(BreadcrumbPickerHost);
+      fixture.detectChanges();
+      const hostEl = fixture.nativeElement as HTMLElement;
+      const srcBtn = hostEl.querySelectorAll<HTMLButtonElement>('.dc-crumb-btn')[1];
+      srcBtn.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const picker = hostEl.querySelector<HTMLElement>('.dc-crumb-picker');
+      expect(picker).toBeTruthy();
+      expect(picker?.getAttribute('popover')).toBe('manual');
+      expect(picker?.classList.contains('dc-crumb-picker-fixed')).toBe(true);
+      expect(picker?.classList.contains('dc-crumb-picker-anchored')).toBe(false);
+      expect(showSpy).toHaveBeenCalledTimes(1);
+      expect(picker?.matches(':popover-open')).toBe(true);
+
+      // Closing the picker hides the top-layer popover cleanly.
+      picker?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      fixture.detectChanges();
+      expect(hideSpy).toHaveBeenCalledTimes(1);
+      expect(picker?.matches(':popover-open')).toBe(false);
+    } finally {
+      if (origShow) {
+        Object.defineProperty(proto, 'showPopover', origShow);
+      } else {
+        delete (proto as { showPopover?: unknown }).showPopover;
+      }
+      if (origHide) {
+        Object.defineProperty(proto, 'hidePopover', origHide);
+      } else {
+        delete (proto as { hidePopover?: unknown }).hidePopover;
+      }
+      proto.matches = origMatches;
+      if (cssObj && origCssSupports) {
+        cssObj.supports = origCssSupports;
+      }
+    }
+  });
 });

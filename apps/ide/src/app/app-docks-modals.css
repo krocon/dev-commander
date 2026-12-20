@@ -226,6 +226,8 @@
 }
 
 .status-bar {
+  position: relative;
+  z-index: 70;
   display: flex;
   align-items: center;
   justify-content: space-between;

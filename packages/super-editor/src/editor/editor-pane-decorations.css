@@ -28,8 +28,7 @@
 }
 
 .se-gutter {
-  position: sticky;
-  left: 0;
+  position: relative;
   z-index: 2;
   flex: 0 0 74px;
   display: inline-flex;

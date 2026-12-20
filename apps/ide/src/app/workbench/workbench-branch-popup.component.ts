@@ -1,6 +1,7 @@
 import {
   Component,
   ElementRef,
+  afterRenderEffect,
   computed,
   effect,
   inject,
@@ -220,7 +221,8 @@ export class WorkbenchBranchPopupComponent {
       }
     });
 
-    effect((onCleanup) => {
+    // Run after Angular applies `[attr.popover]` so `showPopover()` does not throw NotSupportedError.
+    afterRenderEffect((onCleanup) => {
       const el = this.popupRef()?.nativeElement;
       if (!el || !this.supportsNativePopover) {
         return;

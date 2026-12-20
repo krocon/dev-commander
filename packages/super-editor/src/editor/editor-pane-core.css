@@ -153,6 +153,7 @@
 
 .se-viewport {
   position: relative;
+  isolation: isolate;
   flex: 1 1 auto;
   overflow: hidden;
   font-family: var(--dc-font-mono);

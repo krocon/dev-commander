@@ -1,6 +1,7 @@
 import {
   Component,
   ElementRef,
+  afterRenderEffect,
   effect,
   inject,
   input,
@@ -53,12 +54,15 @@ function parentDirOf(rawPath: string | undefined): string | null {
   return /^[A-Za-z]:$/.test(parent) ? `${parent}/` : parent;
 }
 
-function detectAnchoredPopoverSupport(): boolean {
-  if (typeof HTMLElement === 'undefined' || typeof CSS === 'undefined') {
+function detectNativePopoverSupport(): boolean {
+  return typeof HTMLElement !== 'undefined' && 'showPopover' in HTMLElement.prototype;
+}
+
+function detectAnchorPositioningSupport(): boolean {
+  if (!detectNativePopoverSupport() || typeof CSS === 'undefined') {
     return false;
   }
   return (
-    'showPopover' in HTMLElement.prototype &&
     typeof CSS.supports === 'function' &&
     CSS.supports('position-area', 'block-start') &&
     CSS.supports('anchor-name', '--dc-crumb-test')
@@ -77,11 +81,11 @@ function detectAnchoredPopoverSupport(): boolean {
       #pickerEl
       [id]="pickerId()"
       class="dc-crumb-picker"
-      [class.dc-crumb-picker-anchored]="usesNativePopover"
-      [class.dc-crumb-picker-fixed]="!usesNativePopover"
+      [class.dc-crumb-picker-anchored]="usesAnchorPositioning"
+      [class.dc-crumb-picker-fixed]="!usesAnchorPositioning"
       [class.dc-crumb-picker-below]="placement() === 'below'"
       [attr.popover]="usesNativePopover ? 'manual' : null"
-      [style.position-anchor]="usesNativePopover ? anchorName() : null"
+      [style.position-anchor]="usesAnchorPositioning ? anchorName() : null"
       [style.--dc-picker-left.px]="fallbackLeftPx()"
       [style.--dc-picker-bottom]="fallbackBottomPx() !== null ? fallbackBottomPx() + 'px' : 'auto'"
       [style.--dc-picker-top]="fallbackTopPx() !== null ? fallbackTopPx() + 'px' : 'auto'"
@@ -180,6 +184,8 @@ function detectAnchoredPopoverSupport(): boolean {
 
     .dc-crumb-picker.dc-crumb-picker-fixed {
       position: fixed;
+      inset: auto;
+      margin: 0;
       z-index: 1400;
       left: var(--dc-picker-left, 8px);
       bottom: var(--dc-picker-bottom, auto);
@@ -369,7 +375,8 @@ export class BreadcrumbPickerPopupComponent {
   private readonly pickerRef = viewChild<ElementRef<HTMLElement>>('pickerEl');
   private readonly listRef = viewChild<ElementRef<HTMLElement>>('listEl');
 
-  readonly usesNativePopover = detectAnchoredPopoverSupport();
+  readonly usesNativePopover = detectNativePopoverSupport();
+  readonly usesAnchorPositioning = detectAnchorPositioningSupport();
   readonly anchorName = computed(() => `--${this.pickerId()}-${this.segmentIndex()}`);
 
   readonly entries = signal<readonly BreadcrumbPickerEntry[]>([]);
@@ -414,7 +421,7 @@ export class BreadcrumbPickerPopupComponent {
       const segs = this.segments();
       const anchor = this.anchorName();
       const trigger = this.triggerAt(idx);
-      if (trigger && this.usesNativePopover) {
+      if (trigger && this.usesAnchorPositioning) {
         trigger.style.setProperty('anchor-name', anchor);
         onCleanup(() => trigger.style.removeProperty('anchor-name'));
       }
@@ -430,7 +437,9 @@ export class BreadcrumbPickerPopupComponent {
       });
     });
 
-    effect((onCleanup) => {
+    // Run after Angular applies DOM bindings (`[attr.popover]`, anchor styles) so
+    // `showPopover()` sees the `popover="manual"` attribute instead of throwing NotSupportedError.
+    afterRenderEffect((onCleanup) => {
       const el = this.pickerRef()?.nativeElement;
       if (!el || !this.usesNativePopover) {
         return;
