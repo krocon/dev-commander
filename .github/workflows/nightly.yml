@@ -25,6 +25,16 @@ on:
           - all
           - verify
           - e2e
+          - polyglot
+          - benchmarks
+      polyglot_matrix:
+        description: Run the 5-language live LSP & real DAP adapter CI matrix (ubuntu-latest)
+        type: boolean
+        default: true
+      benchmark_regression:
+        description: Run the Release indexing & editor performance budget regression check (ubuntu-latest)
+        type: boolean
+        default: true
 
 # All full platform runs share one group and are never cancelled: a second run waits for the
 # first instead of competing with it for the scarce macOS runners. A push to `main` cannot
@@ -43,8 +53,10 @@ jobs:
     uses: ./.github/workflows/ci-suite.yml
     # `inputs.*` is empty on `schedule`, so every expression falls through to the full run.
     with:
-      verify_os: ${{ inputs.tests == 'e2e' && '[]' || inputs.platforms == 'macos' && '["macos-latest"]' || inputs.platforms == 'linux-windows' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]' }}
-      desktop_e2e_os: ${{ (inputs.tests == 'verify' || inputs.platforms == 'macos') && '[]' || '["ubuntu-latest","windows-latest"]' }}
-      macos_desktop_e2e: ${{ inputs.tests != 'verify' && inputs.platforms != 'linux-windows' }}
-      web_e2e: ${{ inputs.tests != 'verify' && inputs.platforms != 'macos' }}
-      remote_integration: ${{ inputs.tests != 'verify' && inputs.platforms != 'macos' }}
+      verify_os: ${{ (inputs.tests == 'e2e' || inputs.tests == 'polyglot' || inputs.tests == 'benchmarks') && '[]' || inputs.platforms == 'macos' && '["macos-latest"]' || inputs.platforms == 'linux-windows' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]' }}
+      desktop_e2e_os: ${{ (inputs.tests == 'verify' || inputs.tests == 'polyglot' || inputs.tests == 'benchmarks' || inputs.platforms == 'macos') && '[]' || '["ubuntu-latest","windows-latest"]' }}
+      macos_desktop_e2e: ${{ inputs.tests != 'verify' && inputs.tests != 'polyglot' && inputs.tests != 'benchmarks' && inputs.platforms != 'linux-windows' }}
+      web_e2e: ${{ inputs.tests != 'verify' && inputs.tests != 'polyglot' && inputs.tests != 'benchmarks' && inputs.platforms != 'macos' }}
+      remote_integration: ${{ inputs.tests != 'verify' && inputs.tests != 'polyglot' && inputs.tests != 'benchmarks' && inputs.platforms != 'macos' }}
+      polyglot_live_matrix: ${{ (github.event_name == 'schedule' || inputs.polyglot_matrix) && inputs.platforms != 'macos' && (inputs.tests == '' || inputs.tests == 'all' || inputs.tests == 'polyglot') }}
+      benchmark_regression: ${{ (github.event_name == 'schedule' || inputs.benchmark_regression) && inputs.platforms != 'macos' && (inputs.tests == '' || inputs.tests == 'all' || inputs.tests == 'benchmarks') }}

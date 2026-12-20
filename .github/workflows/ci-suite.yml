@@ -28,6 +28,14 @@ on:
         description: Run the remote workspace SSH / Dev Container integration tests
         type: boolean
         default: true
+      polyglot_live_matrix:
+        description: Run the 5-language live LSP (TS, Rust, Python, Go, Java) and real DAP adapter matrix
+        type: boolean
+        default: false
+      benchmark_regression:
+        description: Run the Release indexing & editor performance budget regression check
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -400,3 +408,251 @@ jobs:
 
       - name: Run real OpenSSH container & Dev Container remote workspace tests
         run: cargo test -p dc-remote-server --test container_integration -- --ignored --nocapture
+
+  polyglot-live-lsp-dap:
+    name: Polyglot Live LSP & Real DAP Matrix (TS, Rust, Python, Go, Java)
+    if: inputs.polyglot_live_matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.25.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Rust stable with rust-analyzer
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-analyzer
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Setup JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install workspace Node dependencies and TypeScript Language Server
+        run: |
+          pnpm install --frozen-lockfile
+          npm install --global typescript typescript-language-server
+
+      - name: Install Python LSP (basedpyright, ruff) and DAP (debugpy)
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/polyglot-venv"
+          "$RUNNER_TEMP/polyglot-venv/bin/pip" install --upgrade pip
+          "$RUNNER_TEMP/polyglot-venv/bin/pip" install basedpyright ruff debugpy
+          echo "$RUNNER_TEMP/polyglot-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install Go LSP (gopls) and DAP (Delve dlv)
+        run: |
+          set -euo pipefail
+          go install golang.org/x/tools/gopls@latest
+          go install github.com/go-delve/delve/cmd/dlv@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Eclipse JDT Language Server (jdtls)
+        run: |
+          set -euo pipefail
+          JDTLS_DIR="$RUNNER_TEMP/jdtls"
+          mkdir -p "$JDTLS_DIR" "$RUNNER_TEMP/polyglot-bin"
+          curl -fsSL "https://download.eclipse.org/jdtls/snapshots/jdt-language-server-latest.tar.gz" \
+            -o "$RUNNER_TEMP/jdtls.tar.gz"
+          tar -xzf "$RUNNER_TEMP/jdtls.tar.gz" -C "$JDTLS_DIR"
+          if [ -f "$JDTLS_DIR/bin/jdtls" ]; then
+            chmod +x "$JDTLS_DIR/bin/jdtls"
+            ln -sf "$JDTLS_DIR/bin/jdtls" "$RUNNER_TEMP/polyglot-bin/jdtls"
+          else
+            LAUNCHER_JAR="$(find "$JDTLS_DIR/plugins" -maxdepth 1 -name 'org.eclipse.equinox.launcher_*.jar' | head -n 1)"
+            cat > "$RUNNER_TEMP/polyglot-bin/jdtls" <<EOF
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec java \
+            -Declipse.application=org.eclipse.jdt.ls.core.id1 \
+            -Dosgi.bundles.defaultStartLevel=4 \
+            -Declipse.product=org.eclipse.jdt.ls.core.product \
+            -Dlog.level=ALL \
+            -Xms256m \
+            -jar "$LAUNCHER_JAR" \
+            -configuration "$JDTLS_DIR/config_linux" \
+            "\$@"
+          EOF
+            chmod +x "$RUNNER_TEMP/polyglot-bin/jdtls"
+          fi
+          echo "$RUNNER_TEMP/polyglot-bin" >> "$GITHUB_PATH"
+
+      - name: Install native LLDB DAP adapter (lldb-dap)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y lldb
+          mkdir -p "$RUNNER_TEMP/polyglot-bin"
+          if ! command -v lldb-dap >/dev/null 2>&1; then
+            LLDB_DAP_BIN="$(command -v lldb-dap-19 || command -v lldb-dap-18 || command -v lldb-dap-17 || find /usr/bin /usr/lib/llvm-* -maxdepth 3 -name 'lldb-dap*' -type f 2>/dev/null | head -n 1 || true)"
+            if [ -n "$LLDB_DAP_BIN" ]; then
+              ln -sf "$LLDB_DAP_BIN" "$RUNNER_TEMP/polyglot-bin/lldb-dap"
+            fi
+          fi
+          echo "$RUNNER_TEMP/polyglot-bin" >> "$GITHUB_PATH"
+
+      - name: Verify installed polyglot LSP and DAP toolchains
+        run: |
+          set -euo pipefail
+          typescript-language-server --version
+          rust-analyzer --version
+          basedpyright-langserver --version
+          ruff --version
+          python3 -m debugpy --version
+          gopls version
+          dlv version
+          java -version
+          which jdtls
+          lldb-dap --version
+
+      - name: Run real DAP adapter integration suite (debugpy, lldb-dap, vscode-js-debug)
+        env:
+          DC_ALLOW_ADAPTER_DOWNLOAD: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p polyglot-report
+          cargo test -p dc-debug --test real_adapters -- --ignored --nocapture \
+            | tee polyglot-report/real-dap-adapters.log
+
+      - name: Run 5-language Live LSP Open-to-First-Diagnostic suite
+        env:
+          DC_POLYGLOT_REQUIRE_ALL: '1'
+          DC_POLYGLOT_REPORT_PATH: polyglot-report/polyglot-lsp-diagnostics.json
+        run: |
+          set -euo pipefail
+          mkdir -p polyglot-report
+          cargo test -p dc-lsp --test polyglot_live_diagnostics -- --ignored --nocapture --test-threads=1 \
+            | tee polyglot-report/polyglot-lsp-diagnostics.log
+
+      - name: Build Polyglot LSP latency Markdown report
+        if: always()
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const jsonPath = "polyglot-report/polyglot-lsp-diagnostics.json";
+            const logPath = "polyglot-report/polyglot-lsp-diagnostics.log";
+            let results = [];
+            if (fs.existsSync(jsonPath)) {
+              const summary = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+              results = summary.results || [];
+            } else if (fs.existsSync(logPath)) {
+              const seen = new Map();
+              for (const line of fs.readFileSync(logPath, "utf8").split(/\r?\n/)) {
+                const idx = line.indexOf("POLYGLOT_LSP_METRIC ");
+                if (idx !== -1) {
+                  const rec = JSON.parse(line.slice(idx + "POLYGLOT_LSP_METRIC ".length));
+                  seen.set(rec.language, rec);
+                }
+              }
+              results = [...seen.values()];
+            }
+            const lines = [
+              "## Polyglot Live LSP Open-to-First-Diagnostic Latency Report",
+              "",
+              "| Language | Status | Server | Init (ms) | Open -> 1st Diag (ms) | Total (ms) | Diagnostic |",
+              "|---|---|---|---:|---:|---:|---|",
+            ];
+            for (const r of results) {
+              const msg = String(r.matchedMessage || r.reason || "-").replace(/\|/g, "\\|").slice(0, 80);
+              lines.push(`| ${r.language} | ${r.status} | ${r.serverName || "-"} | ${r.initializeMs ?? "-"} | ${r.openToFirstDiagnosticMs ?? "-"} | ${r.totalStartupToDiagnosticMs ?? "-"} | ${msg} |`);
+            }
+            const md = lines.join("\n") + "\n";
+            fs.mkdirSync("polyglot-report", { recursive: true });
+            fs.writeFileSync("polyglot-report/polyglot-lsp-diagnostics.md", md, "utf8");
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md, "utf8");
+            }
+            console.log(md);
+          '
+
+      - name: Upload Polyglot LSP & DAP diagnostic report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: polyglot-lsp-dap-report
+          path: polyglot-report/
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
+
+  benchmark-regression:
+    name: Nightly Benchmark Regression Check (Release Index & Editor Perf Gate)
+    if: inputs.benchmark_regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Verify RSS attribution and benchmark regression checker unit tests
+        run: node --test scripts/benchmark-regression-check.test.mjs
+
+      - name: Run Release indexing and editor performance budget regression check
+        run: |
+          set -euo pipefail
+          mkdir -p benchmark-report
+          node scripts/benchmark-regression-check.mjs \
+            --mode=ci \
+            --profile=ci-ubuntu \
+            --json-out=benchmark-report/benchmark-regression.json \
+            --markdown-out=benchmark-report/benchmark-regression.md
+
+      - name: Append benchmark summary to GitHub Step Summary
+        if: always()
+        run: |
+          if [ -f benchmark-report/benchmark-regression.md ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            cat benchmark-report/benchmark-regression.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Nightly Benchmark Regression report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-benchmark-regression-report
+          path: benchmark-report/
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14

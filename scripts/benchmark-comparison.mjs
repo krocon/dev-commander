@@ -28,6 +28,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { captureWebKitXpcBaseline, measureProcessTreeRssMb } from './macos-rss.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -174,51 +175,14 @@ function resolveReleaseBinary() {
   return fs.existsSync(candidate) ? candidate : null;
 }
 
-/**
- * Computes total resident memory (RSS in MiB) for `rootPid` plus all descendant processes
- * (including macOS WebKit WebContent / Networking helper processes spawned by WKWebView).
- */
-function measureProcessTreeRssMb(rootPid) {
-  if (!rootPid || process.platform === 'win32') return null;
-  const out = tryExec('ps', ['-ax', '-o', 'pid=,ppid=,rss=']);
-  if (!out) return null;
-  const rows = [];
-  for (const line of out.split('\n')) {
-    const parts = line.trim().split(/\s+/);
-    if (parts.length < 3) continue;
-    const pid = Number.parseInt(parts[0], 10);
-    const ppid = Number.parseInt(parts[1], 10);
-    const rssKb = Number.parseInt(parts[2], 10);
-    if (Number.isFinite(pid) && Number.isFinite(ppid) && Number.isFinite(rssKb)) {
-      rows.push({ pid, ppid, rssKb });
-    }
-  }
-  const tree = new Set([rootPid]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const r of rows) {
-      if (tree.has(r.ppid) && !tree.has(r.pid)) {
-        tree.add(r.pid);
-        changed = true;
-      }
-    }
-  }
-  let totalKb = 0;
-  let mainKb = 0;
-  let processCount = 0;
-  for (const r of rows) {
-    if (tree.has(r.pid)) {
-      totalKb += r.rssKb;
-      processCount += 1;
-      if (r.pid === rootPid) mainKb = r.rssKb;
-    }
-  }
-  return {
-    totalRssMb: Math.round((totalKb / 1024) * 10) / 10,
-    mainProcessRssMb: Math.round((mainKb / 1024) * 10) / 10,
-    processCount,
-  };
+function formatRssSummary(rss) {
+  if (!rss) return 'unavailable';
+  const helpers = Array.isArray(rss.webkitXpcProcesses)
+    ? rss.webkitXpcProcesses.map((p) => `${p.name}(${p.pid})=${p.rssMb}MB`).join(', ')
+    : '';
+  const helperNote = helpers ? ` [${helpers}]` : '';
+  const caveatNote = rss.caveat ? ` (caveat: ${rss.caveat})` : '';
+  return `total=${rss.totalRssMb}MB (main=${rss.mainProcessRssMb}MB + webkitXpc=${rss.webkitXpcRssMb}MB${helperNote}, method=${rss.attributionMethod})${caveatNote}`;
 }
 
 async function terminateProcess(child) {
@@ -256,6 +220,9 @@ async function launchBridgeSession(binaryPath, workspaceRoot, expectedFileName) 
     DC_DESKTOP_E2E_TRUSTED_ROOT: workspaceRoot,
   });
 
+  // Capture existing macOS WebKit XPC helper PIDs before spawning this instance so newly
+  // launched WKWebView XPC processes (running under launchd ppid=1) can be attributed accurately.
+  const rssBaseline = captureWebKitXpcBaseline();
   const t0 = performance.now();
   const child = spawn(binaryPath, [workspaceRoot], {
     env,
@@ -346,6 +313,10 @@ async function launchBridgeSession(binaryPath, workspaceRoot, expectedFileName) 
   return {
     pid: child.pid,
     configDir,
+    rssBaseline,
+    measureRss() {
+      return measureProcessTreeRssMb(child.pid, { baseline: rssBaseline, configDir });
+    },
     startup: {
       bridgeReadyMs,
       interactiveMs,
@@ -765,6 +736,7 @@ async function measureReleaseIdleRss(releaseBinary, workspaceRoot) {
     return { built: false, note: 'target/release/dev-commander-ide not built; run `cargo build -p dev-commander-ide --release` to include release idle RSS.' };
   }
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-bench-relcfg-'));
+  const rssBaseline = captureWebKitXpcBaseline();
   const t0 = performance.now();
   const child = spawn(releaseBinary, [workspaceRoot], {
     env: buildBenchmarkEnv({
@@ -778,7 +750,7 @@ async function measureReleaseIdleRss(releaseBinary, workspaceRoot) {
   try {
     await new Promise((r) => setTimeout(r, 4000));
     const alive = child.exitCode === null;
-    const rss = alive ? measureProcessTreeRssMb(child.pid) : null;
+    const rss = alive ? measureProcessTreeRssMb(child.pid, { baseline: rssBaseline, configDir }) : null;
     return {
       built: true,
       aliveAfter4s: alive,
@@ -848,8 +820,8 @@ async function main() {
 
   try {
     await new Promise((r) => setTimeout(r, 2000));
-    const idleRss = measureProcessTreeRssMb(p1Session.pid);
-    console.log(`[bench] P1 Idle RSS (debug+WebView tree): ${JSON.stringify(idleRss)}`);
+    const idleRss = p1Session.measureRss();
+    console.log(`[bench] P1 Idle RSS (debug+WebView+XPC): ${formatRssSummary(idleRss)}`);
 
     const tsSearch = await measureWorkspaceSearch(p1Session, REPO_ROOT, 'WorkspaceIndexStore', [], opts.runs);
     console.log(`[bench] P1 Find in Files (whole repo): median=${tsSearch.medianMs}ms hits=${tsSearch.totalHits}`);
@@ -872,9 +844,9 @@ async function main() {
       const samples = [{ minute: 0, ...idleRss }];
       for (let m = 1; m <= opts.soakMinutes; m += 1) {
         await new Promise((r) => setTimeout(r, 60_000));
-        const sample = measureProcessTreeRssMb(p1Session.pid);
+        const sample = p1Session.measureRss();
         samples.push({ minute: m, ...sample });
-        console.log(`[bench] Soak minute ${m}/${opts.soakMinutes}: ${JSON.stringify(sample)}`);
+        console.log(`[bench] Soak minute ${m}/${opts.soakMinutes}: ${formatRssSummary(sample)}`);
       }
       soakReport = {
         executed: true,
@@ -951,11 +923,11 @@ async function main() {
     const p3Session = await launchBridgeSession(debugBinary, pyFix.dir, 'pyproject.toml');
     try {
       await new Promise((r) => setTimeout(r, 1500));
-      const pyIdleRss = measureProcessTreeRssMb(p3Session.pid);
+      const pyIdleRss = p3Session.measureRss();
       const pySearch = await measureWorkspaceSearch(p3Session, pyFix.dir, 'calculate_invoice_total', ['*.py'], opts.runs);
       const pyIndex = await measureIndexAndSymbols(p3Session, pyFix.dir, ['InvoiceService'], opts.runs);
       console.log(
-        `[bench] P3 Idle RSS=${pyIdleRss?.totalRssMb}MB, Find=${pySearch.medianMs}ms (${pySearch.totalHits} hits), GoToSymbol=${pyIndex.queries['InvoiceService'].medianMs}ms`,
+        `[bench] P3 Idle RSS=${formatRssSummary(pyIdleRss)}, Find=${pySearch.medianMs}ms (${pySearch.totalHits} hits), GoToSymbol=${pyIndex.queries['InvoiceService'].medianMs}ms`,
       );
       p3Metrics = {
         project: 'Realistic Python Service Fixture (40 modules)',

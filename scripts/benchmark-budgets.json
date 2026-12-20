@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "description": "Regression budgets for Dev Commander Release indexing, search, cold start, total RSS (including macOS WebKit XPC helpers), and editor perf gate (Folge-035).",
+  "profiles": {
+    "default": {
+      "releaseIndexMs": 2000,
+      "releaseIndexIncrementalNoopMs": 150,
+      "symbolQueryTsMs": 50,
+      "symbolQueryRustMs": 50,
+      "ftsQueryMs": 30,
+      "findInFilesMonorepoMs": 350,
+      "coldStartInteractiveMs": 1500,
+      "mainProcessIdleRssMb": 300,
+      "totalIdleRssMb": 650,
+      "perfGateElapsedMs": 30000
+    },
+    "ci-ubuntu": {
+      "releaseIndexMs": 4500,
+      "releaseIndexIncrementalNoopMs": 400,
+      "symbolQueryTsMs": 100,
+      "symbolQueryRustMs": 100,
+      "ftsQueryMs": 60,
+      "findInFilesMonorepoMs": 600,
+      "coldStartInteractiveMs": 3000,
+      "mainProcessIdleRssMb": 350,
+      "totalIdleRssMb": 750,
+      "perfGateElapsedMs": 60000
+    }
+  }
+}
