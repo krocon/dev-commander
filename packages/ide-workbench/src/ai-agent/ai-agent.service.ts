@@ -44,6 +44,7 @@ import {
   AiReviewScope,
   AiReviewSeverity,
   AiTokenBudget,
+  BackendAgentEvent,
   BackendAgentPlanStep,
   BackendAiChangeSet,
   CodebaseQaEntry,
@@ -91,6 +92,7 @@ import {
   updateHunkStatusOp,
 } from './ai-agent-actions.helper';
 import {
+  applyBackendAgentEvent,
   applyManagedHubEvent,
   ingestBackendChangeSetState,
   mapManagedStatusToRunStatus,
@@ -908,6 +910,10 @@ export class AiAgentService {
       this.runStatus.set('running');
     }
     return ok;
+  }
+
+  private handleBackendAgentEvent(ev: BackendAgentEvent, workspaceRoot: string): void {
+    applyBackendAgentEvent(this.statePort, ev, workspaceRoot);
   }
 
   private nextId(prefix: string): string {
