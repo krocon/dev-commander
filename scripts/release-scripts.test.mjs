@@ -229,3 +229,52 @@ test('validateUpdaterPubkeyPair accepts a genuine non-placeholder Ed25519 Minisi
     /mismatch/i,
   );
 });
+
+test('release.yml configures symmetric Windows Authenticode signing, verification, and always() PFX cleanup for x64 and arm64', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const workflowPath = path.join(repoRoot, '.github', 'workflows', 'release.yml');
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+
+  // 1. Both Windows x64 and Windows ARM64 targets must be present in the release matrix.
+  assert.match(workflow, /os:\s*windows-latest[\s\S]*?target:\s*x86_64-pc-windows-msvc[\s\S]*?cli_platform:\s*windows-x64/);
+  assert.match(workflow, /os:\s*windows-11-arm[\s\S]*?target:\s*aarch64-pc-windows-msvc[\s\S]*?cli_platform:\s*windows-arm64/);
+
+  // 2. Signing preparation applies to all Windows runners (covering both x64 and arm64),
+  // signs inner dc.exe + wires Tauri signCommand for inner binaries & installers with SHA-256 + RFC 3161 TSA.
+  assert.match(workflow, /name:\s*Prepare Windows Authenticode signing & sign dc\.exe \(optional\)/);
+  assert.match(workflow, /if:\s*runner\.os == 'Windows' && inputs\.dry_run != true/);
+  assert.match(workflow, /WINDOWS_CERTIFICATE:\s*\$\{\{\s*secrets\.WINDOWS_CERTIFICATE\s*\}\}/);
+  assert.match(workflow, /WINDOWS_CERTIFICATE_PASSWORD:\s*\$\{\{\s*secrets\.WINDOWS_CERTIFICATE_PASSWORD\s*\}\}/);
+  assert.match(workflow, /\/fd SHA256 \/tr http:\/\/timestamp\.digicert\.com \/td SHA256/);
+  assert.match(workflow, /\/fd SHA256 \/tr http:\/\/timestamp\.sectigo\.com \/td SHA256/);
+  assert.match(workflow, /signCommand\s*=/);
+  assert.match(workflow, /WINDOWS_SIGNING_ENABLED=false/);
+  assert.match(workflow, /Status:\s*\*\*Unsigned\*\*/);
+
+  // 3. Post-sign verification validates inner binaries + MSI/NSIS installers via Get-AuthenticodeSignature & signtool verify.
+  assert.match(workflow, /name:\s*Verify Windows Authenticode signatures \(or report unsigned build\)/);
+  assert.match(workflow, /Get-AuthenticodeSignature\s+-FilePath/);
+  assert.match(workflow, /\$sig\.Status\s+-ne\s+'Valid'/);
+  assert.match(workflow, /\$null\s+-eq\s+\$sig\.TimeStamperCertificate/);
+  assert.match(workflow, /verify \/pa \/v/);
+  assert.match(workflow, /sha256/i);
+  assert.match(workflow, /dev-commander-ide\.exe/);
+  assert.match(workflow, /dc\.exe/);
+
+  // 4. Temporary PFX and helper scripts MUST be removed in an `if: always()` step on Windows.
+  assert.match(
+    workflow,
+    /name:\s*Clean up temporary Windows Authenticode signing files[\s\S]*?if:\s*always\(\)\s*&&\s*runner\.os == 'Windows'[\s\S]*?dev-commander-win-cert\.pfx[\s\S]*?Remove-Item/,
+  );
+
+  // 5. Production signing guide exists and documents both Windows targets and verification commands.
+  const signingDocPath = path.join(repoRoot, 'docs', 'windows-signing.md');
+  assert.equal(fs.existsSync(signingDocPath), true, 'docs/windows-signing.md must exist');
+  const signingDoc = fs.readFileSync(signingDocPath, 'utf8');
+  assert.match(signingDoc, /windows-latest/);
+  assert.match(signingDoc, /windows-11-arm/);
+  assert.match(signingDoc, /Get-AuthenticodeSignature/);
+  assert.match(signingDoc, /signtool verify \/pa \/v/);
+  assert.match(signingDoc, /WINDOWS_CERTIFICATE/);
+  assert.match(signingDoc, /http:\/\/timestamp\.digicert\.com/);
+});
