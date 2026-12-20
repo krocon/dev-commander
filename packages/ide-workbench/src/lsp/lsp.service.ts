@@ -2,62 +2,22 @@ import { createLazyBackendProxy } from '@dev-commander/ui-kit';
 import type { BrowserLspBackendFake } from './lsp.in-memory';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import {
-  CustomLspServerSpec,
   CustomLspServersSnapshot,
-  DiagnosticSeverity,
   InspectionHealth,
-  InstalledLanguagePackResult,
   JavaEnvironmentInfo,
   LSP_BACKEND_API,
   LanguagePackStatus,
   LanguagePackSuggestion,
   LspBackendApi,
-  LspCallHierarchyResult,
   LspCodeAction,
-  LspCodeLens,
-  LspCompletionCaseSensitivity,
-  LspCompletionContext,
-  LspCompletionItem,
-  LspCompletionList,
-  LspCompletionRankCandidate,
-  LspDecodedSemanticToken,
   LspDiagnostic,
-  LspDocumentHighlight,
-  LspDocumentLink,
-  LspDocumentSymbol,
-  LspEditorPos1Based,
   LspEvent,
-  LspExpectedTypeHint,
-  LspFoldingRange,
-  LspHippieCompletionResult,
-  LspHover,
-  LspInlayHint,
   LspInstallProgress,
-  LspInstallResult,
-  LspLinkedEditingRanges,
-  LspLiveTemplateEntry,
-  LspLocation,
-  LspParsedSnippet,
-  LspPathCompletionItem,
-  LspPosition,
-  LspPrepareRenameResult,
   LspProgressStatus,
   LspPullDiagnosticsResult,
-  LspRange,
   LspRegistryServerStatus,
-  LspResourceOperationPreview,
-  LspScoredCompletion,
-  LspSelectionRange,
-  LspServerCapabilitiesSummary,
   LspServerKind,
-  LspServerState,
   LspServerStatus,
-  LspSignatureHelp,
-  LspSnippetContext,
-  LspStatementCompletionEdit,
-  LspSymbolInformation,
-  LspTextEdit,
-  LspTypeHierarchyResult,
   LspWorkspaceDiagnosticsResult,
   LspWorkspaceEdit,
   LspWorkspaceEditPreview,
@@ -65,251 +25,60 @@ import {
   ProblemsScope,
   ProblemsSeverityFilter,
   PythonEnvDiscoveryResult,
-  RustRunnableTarget,
 } from './lsp.models';
-
-export function pathToFileUri(filePath: string): string {
-  const trimmed = filePath.trim();
-  if (!trimmed) {
-    return '';
-  }
-  if (/^file:\/\//i.test(trimmed)) {
-    return trimmed;
-  }
-  const normalized = trimmed.replace(/\\/g, '/');
-  const encoded = normalized
-    .split('/')
-    .map((seg, idx) => {
-      if (idx === 0 && /^[A-Za-z]:$/.test(seg)) {
-        return seg;
-      }
-      return encodeURIComponent(seg);
-    })
-    .join('/');
-  return encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
-}
-
-export function fileUriToPath(uri: string): string {
-  const withoutFragmentOrQuery = uri.split(/[?#]/, 1)[0] ?? uri;
-  const stripped = withoutFragmentOrQuery
-    .replace(/^file:\/\/localhost/i, '')
-    .replace(/^file:\/\//i, '');
-  let decoded = stripped;
-  try {
-    decoded = decodeURIComponent(stripped);
-  } catch {
-    decoded = stripped;
-  }
-  if (/^\/[A-Za-z]:\//.test(decoded)) {
-    return decoded.slice(1);
-  }
-  return decoded;
-}
-
-export interface ParsedFileLinkTarget {
-  readonly path: string;
-  readonly line: number;
-  readonly column: number;
-}
-
-/**
- * Parses a local `file://` URI or filesystem path with optional `#L12`, `#L12C5`, `#L12-L20`,
- * `#12`, `#12,5`, or `:12:5` line/column targets.
- */
-export function parseFileLinkTarget(rawTarget: string): ParsedFileLinkTarget {
-  const trimmed = rawTarget.trim();
-  let line = 1;
-  let column = 1;
-
-  const hashIdx = trimmed.indexOf('#');
-  const fragment = hashIdx >= 0 ? trimmed.slice(hashIdx + 1) : '';
-  const beforeHash = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
-
-  if (fragment) {
-    const lineColMatch = /^L?(\d+)(?:(?:C|,|:)(\d+))?/i.exec(fragment);
-    if (lineColMatch) {
-      line = Math.max(1, Number.parseInt(lineColMatch[1], 10) || 1);
-      if (lineColMatch[2]) {
-        column = Math.max(1, Number.parseInt(lineColMatch[2], 10) || 1);
-      }
-    }
-  }
-
-  let pathPart = /^file:\/\//i.test(beforeHash)
-    ? fileUriToPath(beforeHash)
-    : (beforeHash.split('?', 1)[0] ?? beforeHash);
-
-  if (!fragment) {
-    const colonMatch = /^(.*):(\d+)(?::(\d+))?$/.exec(pathPart);
-    if (colonMatch && colonMatch[1] && !/^[A-Za-z]$/.test(colonMatch[1])) {
-      pathPart = colonMatch[1];
-      line = Math.max(1, Number.parseInt(colonMatch[2], 10) || 1);
-      if (colonMatch[3]) {
-        column = Math.max(1, Number.parseInt(colonMatch[3], 10) || 1);
-      }
-    }
-  }
-
-  return { path: pathPart, line, column };
-}
-
-export function normalizeFsPath(rawPath: string): string {
-  const trimmed = rawPath.trim();
-  if (!trimmed) {
-    return '';
-  }
-  const asPath = /^file:\/\//i.test(trimmed) ? fileUriToPath(trimmed) : trimmed;
-  const slashes = asPath.replace(/\\/g, '/');
-  const stripped =
-    slashes.length > 1 && !/^[A-Za-z]:\/$/.test(slashes) ? slashes.replace(/\/+$/, '') : slashes;
-  return /^[A-Za-z]:\//.test(stripped)
-    ? `${stripped[0].toLowerCase()}${stripped.slice(1)}`
-    : stripped;
-}
-
-export function sameFsPath(a: string | null | undefined, b: string | null | undefined): boolean {
-  if (!a || !b) {
-    return false;
-  }
-  const na = normalizeFsPath(a);
-  const nb = normalizeFsPath(b);
-  if (!na || !nb) {
-    return false;
-  }
-  if (na === nb) {
-    return true;
-  }
-  if (/^[a-z]:\//.test(na) && /^[a-z]:\//.test(nb)) {
-    return na.toLowerCase() === nb.toLowerCase();
-  }
-  return false;
-}
-
-export function diagnosticKey(diag: LspDiagnostic): string {
-  const serverTag = diag.serverKind ?? diag.source ?? '';
-  return `${diag.uri}:${serverTag}:${diag.range.start.line}:${diag.range.start.column}:${diag.code ?? ''}:${diag.message}`;
-}
-
-export function formatDiagnosticFileName(uri: string): string {
-  const clean = normalizeFsPath(uri);
-  const idx = clean.lastIndexOf('/');
-  return idx >= 0 ? clean.slice(idx + 1) : clean;
-}
-
-export function formatDiagnosticRelativePath(uri: string, workspaceRoot?: string | null): string {
-  const clean = normalizeFsPath(uri);
-  const normalizedRoot = workspaceRoot ? normalizeFsPath(workspaceRoot) : '';
-  if (normalizedRoot && clean.startsWith(`${normalizedRoot}/`)) {
-    return clean.slice(normalizedRoot.length + 1);
-  }
-  if (clean.startsWith('/workspace/dev-commander/')) {
-    return clean.slice('/workspace/dev-commander/'.length);
-  }
-  return clean;
-}
-
-export function formatSeverityLabel(severity: DiagnosticSeverity): string {
-  switch (severity) {
-    case 'error':
-      return 'Error';
-    case 'warning':
-      return 'Warning';
-    case 'information':
-      return 'Info';
-    case 'hint':
-      return 'Hint';
-  }
-}
-
-export function formatServerStateLabel(state: LspServerState): string {
-  switch (state) {
-    case 'ready':
-      return 'Ready';
-    case 'indexing':
-      return 'Indexing';
-    case 'starting':
-      return 'Starting';
-    case 'stopped':
-      return 'Stopped';
-    case 'error':
-      return 'Error';
-  }
-}
-
-export function buildFallbackWorkspaceEditPreview(
-  edit: LspWorkspaceEdit,
-  label?: string | null,
-): LspWorkspaceEditPreview {
-  const fileEdits = Object.entries(edit.changes).map(([uri, edits]) => ({
-    uri,
-    path: fileUriToPath(uri),
-    editCount: edits.length,
-    beforeSnippet: '',
-    afterSnippet: edits.map((e) => e.newText).join('\n'),
-  }));
-  const resourceOperations: LspResourceOperationPreview[] = (edit.resourceOperations ?? []).map(
-    (op) => {
-      switch (op.kind) {
-        case 'createFile':
-          return {
-            kind: 'createFile' as const,
-            path: fileUriToPath(op.uri),
-            targetPath: null,
-            detail: op.overwrite ? 'Create file (overwrite)' : 'Create file',
-          };
-        case 'renameFile':
-          return {
-            kind: 'renameFile' as const,
-            path: fileUriToPath(op.oldUri),
-            targetPath: fileUriToPath(op.newUri),
-            detail: `Rename to ${fileUriToPath(op.newUri)}`,
-          };
-        case 'deleteFile':
-          return {
-            kind: 'deleteFile' as const,
-            path: fileUriToPath(op.uri),
-            targetPath: null,
-            detail: op.recursive ? 'Delete recursively' : 'Delete file',
-          };
-      }
-    },
-  );
-  return {
-    label: label ?? null,
-    fileEdits,
-    resourceOperations,
-    warnings: [],
-  };
-}
-
-function serverInstanceKey(status: {
-  readonly kind: LspServerKind;
-  readonly workspaceRoot?: string | null;
-}): string {
-  return `${status.kind}::${normalizeFsPath(status.workspaceRoot ?? '')}`;
-}
+import { LspRegistryBase } from './lsp-registry.base';
+import {
+  buildFallbackWorkspaceEditPreview,
+  diagnosticKey,
+  fileUriToPath,
+  formatDiagnosticFileName,
+  formatDiagnosticRelativePath,
+  formatServerStateLabel,
+  formatSeverityLabel,
+  normalizeFsPath,
+  parseFileLinkTarget,
+  pathToFileUri,
+  sameFsPath,
+  serverInstanceKey,
+  shortLspLabel,
+} from './lsp-utils.helper';
+export type { ParsedFileLinkTarget } from './lsp-utils.helper';
+export {
+  buildFallbackWorkspaceEditPreview,
+  diagnosticKey,
+  fileUriToPath,
+  formatDiagnosticFileName,
+  formatDiagnosticRelativePath,
+  formatServerStateLabel,
+  formatSeverityLabel,
+  normalizeFsPath,
+  parseFileLinkTarget,
+  pathToFileUri,
+  sameFsPath,
+  shortLspLabel,
+};
 
 @Injectable({ providedIn: 'root' })
-export class LspService {
+export class LspService extends LspRegistryBase {
   private readonly injectedBackend = inject(LSP_BACKEND_API, { optional: true });
-  private readonly fallbackBackend = createLazyBackendProxy<
+  protected override readonly fallbackBackend = createLazyBackendProxy<
     BrowserLspBackendFake & { readonly isDesktopLive?: boolean }
   >(() => import('./lsp.in-memory').then((m) => new m.BrowserLspBackendFake()), {
     isDesktopLive: false,
   });
 
-  private get backend(): LspBackendApi {
+  protected override get backend(): LspBackendApi {
     return this.injectedBackend ?? this.fallbackBackend;
   }
 
-  private readonly serversSignal = signal<readonly LspServerStatus[]>([]);
-  private readonly diagnosticsSignal = signal<readonly LspDiagnostic[]>([]);
+  protected override readonly serversSignal = signal<readonly LspServerStatus[]>([]);
+  protected override readonly diagnosticsSignal = signal<readonly LspDiagnostic[]>([]);
   private readonly activeFileUriSignal = signal<string | null>(
     this.injectedBackend === null
       ? 'file:///workspace/dev-commander/apps/ide/src/app/workbench.component.ts'
       : null,
   );
-  private readonly workspaceRootSignal = signal<string>('');
+  protected override readonly workspaceRootSignal = signal<string>('');
   private readonly workspaceRevisionSignal = signal<number>(0);
   private readonly lastAppliedWorkspaceEditFilesSignal = signal<readonly string[]>([]);
   private readonly scopeSignal = signal<ProblemsScope>('project');
@@ -317,30 +86,35 @@ export class LspService {
   private readonly searchQuerySignal = signal<string>('');
   private readonly selectedDiagnosticKeySignal = signal<string | null>(null);
   private readonly quickFixesSignal = signal<readonly LspCodeAction[]>([]);
-  private readonly loadingSignal = signal<boolean>(false);
-  private readonly pythonEnvironmentSignal = signal<PythonEnvDiscoveryResult | null>(null);
-  private readonly statusMessageSignal = signal<string | null>(null);
-  private readonly errorMessageSignal = signal<string | null>(null);
+  protected override readonly loadingSignal = signal<boolean>(false);
+  protected override readonly pythonEnvironmentSignal = signal<PythonEnvDiscoveryResult | null>(
+    null,
+  );
+  protected override readonly statusMessageSignal = signal<string | null>(null);
+  protected override readonly errorMessageSignal = signal<string | null>(null);
   private readonly logsSignal = signal<Readonly<Partial<Record<LspServerKind, readonly string[]>>>>(
     {},
   );
-  private readonly javaEnvironmentSignal = signal<JavaEnvironmentInfo | null>(null);
-  private readonly registryServersSignal = signal<readonly LspRegistryServerStatus[]>([]);
-  private readonly languagePacksSignal = signal<readonly LanguagePackStatus[]>([]);
-  private readonly customServersSignal = signal<CustomLspServersSnapshot>({
+  protected override readonly javaEnvironmentSignal = signal<JavaEnvironmentInfo | null>(null);
+  protected override readonly registryServersSignal = signal<readonly LspRegistryServerStatus[]>(
+    [],
+  );
+  protected override readonly languagePacksSignal = signal<readonly LanguagePackStatus[]>([]);
+  protected override readonly customServersSignal = signal<CustomLspServersSnapshot>({
     userServers: [],
     projectServers: [],
     projectConfigPath: null,
     workspaceTrusted: false,
   });
-  private readonly activeFileSuggestionSignal = signal<LanguagePackSuggestion | null>(null);
-  private readonly installingServerIdSignal = signal<string | null>(null);
-  private readonly installProgressSignal = signal<LspInstallProgress | null>(null);
-  private readonly installErrorSignal = signal<string | null>(null);
+  protected override readonly activeFileSuggestionSignal = signal<LanguagePackSuggestion | null>(
+    null,
+  );
+  protected override readonly installingServerIdSignal = signal<string | null>(null);
+  protected override readonly installProgressSignal = signal<LspInstallProgress | null>(null);
+  protected override readonly installErrorSignal = signal<string | null>(null);
   private readonly pendingApplyEditSignal = signal<PendingApplyEditRequest | null>(null);
   private readonly pendingApplyEditQueue: PendingApplyEditRequest[] = [];
   private readonly activeProgressTokens = new Map<LspServerKind, Map<string, LspProgressStatus>>();
-  private readonly capabilitiesCache = new Map<string, LspServerCapabilitiesSummary | null>();
   private eventsSubscribed = false;
 
   readonly servers = this.serversSignal.asReadonly();
@@ -634,431 +408,6 @@ export class LspService {
     }
   }
 
-  async requestCompletion(
-    filePath: string,
-    position: LspPosition,
-    context?: LspCompletionContext,
-  ): Promise<LspCompletionList> {
-    const raw = await this.backend.requestCompletion(pathToFileUri(filePath), position, context);
-    if (Array.isArray(raw)) {
-      return { isIncomplete: false, items: raw };
-    }
-    return raw as LspCompletionList;
-  }
-
-  async resolveCompletionItem(
-    filePath: string,
-    item: LspCompletionItem,
-  ): Promise<LspCompletionItem> {
-    if (!this.backend.resolveCompletionItem) {
-      return item;
-    }
-    return this.backend.resolveCompletionItem(pathToFileUri(filePath), item);
-  }
-
-  async getServerCapabilities(filePath: string): Promise<LspServerCapabilitiesSummary | null> {
-    if (!filePath || !this.backend.getServerCapabilities) {
-      return null;
-    }
-    const uri = pathToFileUri(filePath);
-    if (this.capabilitiesCache.has(uri)) {
-      return this.capabilitiesCache.get(uri) ?? null;
-    }
-    try {
-      const caps = await this.backend.getServerCapabilities(uri);
-      if (caps !== null) {
-        this.capabilitiesCache.set(uri, caps);
-      }
-      return caps;
-    } catch {
-      return null;
-    }
-  }
-
-  async rankCompletions(
-    language: string,
-    prefix: string,
-    candidates: readonly LspCompletionRankCandidate[],
-    caseSensitivity: LspCompletionCaseSensitivity = 'firstLetter',
-    filterNonMatching = true,
-  ): Promise<readonly LspScoredCompletion[] | null> {
-    if (!this.backend.rankCompletions) {
-      return null;
-    }
-    try {
-      return await this.backend.rankCompletions(
-        language,
-        prefix,
-        candidates,
-        caseSensitivity,
-        filterNonMatching,
-      );
-    } catch {
-      return null;
-    }
-  }
-
-  async recordCompletionSelection(language: string, symbol: string): Promise<void> {
-    if (!language || !symbol || !this.backend.recordCompletionSelection) {
-      return;
-    }
-    try {
-      await this.backend.recordCompletionSelection(language, symbol);
-    } catch {
-      // Non-critical telemetry/frecency update
-    }
-  }
-
-  async resetCompletionFrecency(): Promise<void> {
-    if (!this.backend.resetCompletionFrecency) {
-      return;
-    }
-    await this.backend.resetCompletionFrecency();
-  }
-
-  async parseSnippet(
-    body: string,
-    context: LspSnippetContext,
-    indentStyle?: { readonly useTabs: boolean; readonly size: number },
-  ): Promise<LspParsedSnippet | null> {
-    if (!this.backend.parseSnippet) {
-      return null;
-    }
-    try {
-      return await this.backend.parseSnippet(body, context, indentStyle);
-    } catch {
-      return null;
-    }
-  }
-
-  async loadLiveTemplates(): Promise<readonly LspLiveTemplateEntry[]> {
-    if (!this.backend.loadLiveTemplates) {
-      return [];
-    }
-    try {
-      return await this.backend.loadLiveTemplates();
-    } catch {
-      return [];
-    }
-  }
-
-  async saveLiveTemplates(templates: readonly LspLiveTemplateEntry[]): Promise<void> {
-    if (!this.backend.saveLiveTemplates) {
-      return;
-    }
-    await this.backend.saveLiveTemplates(templates);
-  }
-
-  async analyzeExpectedType(
-    text: string,
-    language: string,
-    position: LspEditorPos1Based,
-  ): Promise<LspExpectedTypeHint | null> {
-    if (!this.backend.analyzeExpectedType) {
-      return null;
-    }
-    try {
-      return await this.backend.analyzeExpectedType(text, language, position);
-    } catch {
-      return null;
-    }
-  }
-
-  async completeStatement(
-    text: string,
-    language: string,
-    position: LspEditorPos1Based,
-    indentStyle?: { readonly useTabs: boolean; readonly size: number },
-  ): Promise<LspStatementCompletionEdit | null> {
-    if (!this.backend.completeStatement) {
-      return null;
-    }
-    try {
-      return await this.backend.completeStatement(text, language, position, indentStyle);
-    } catch {
-      return null;
-    }
-  }
-
-  async hippieCandidates(
-    text: string,
-    position: LspEditorPos1Based,
-    otherBuffers?: readonly (readonly [string, string])[],
-    maxCandidates = 64,
-  ): Promise<LspHippieCompletionResult | null> {
-    if (!this.backend.hippieCandidates) {
-      return null;
-    }
-    try {
-      return await this.backend.hippieCandidates(text, position, otherBuffers, maxCandidates);
-    } catch {
-      return null;
-    }
-  }
-
-  async pathCompletions(
-    filePath: string,
-    text: string,
-    language: string,
-    position: LspEditorPos1Based,
-  ): Promise<readonly LspPathCompletionItem[]> {
-    const wsRoot = this.workspaceRootSignal();
-    if (!wsRoot || !filePath || !this.backend.pathCompletions) {
-      return [];
-    }
-    try {
-      return await this.backend.pathCompletions(wsRoot, filePath, text, language, position);
-    } catch {
-      return [];
-    }
-  }
-
-  async requestHover(filePath: string, position: LspPosition): Promise<LspHover | null> {
-    return this.backend.requestHover(pathToFileUri(filePath), position);
-  }
-
-  async requestSignatureHelp(
-    filePath: string,
-    position: LspPosition,
-  ): Promise<LspSignatureHelp | null> {
-    if (!this.backend.requestSignatureHelp) {
-      return null;
-    }
-    return this.backend.requestSignatureHelp(pathToFileUri(filePath), position);
-  }
-
-  async requestDefinition(
-    filePath: string,
-    position: LspPosition,
-  ): Promise<readonly LspLocation[]> {
-    if (!this.backend.requestDefinition) {
-      return [];
-    }
-    return this.backend.requestDefinition(pathToFileUri(filePath), position);
-  }
-
-  async requestTypeDefinition(
-    filePath: string,
-    position: LspPosition,
-  ): Promise<readonly LspLocation[]> {
-    if (!this.backend.requestTypeDefinition) {
-      return [];
-    }
-    return this.backend.requestTypeDefinition(pathToFileUri(filePath), position);
-  }
-
-  async requestDeclaration(
-    filePath: string,
-    position: LspPosition,
-  ): Promise<readonly LspLocation[]> {
-    if (!this.backend.requestDeclaration) {
-      return [];
-    }
-    return this.backend.requestDeclaration(pathToFileUri(filePath), position);
-  }
-
-  async requestImplementation(
-    filePath: string,
-    position: LspPosition,
-  ): Promise<readonly LspLocation[]> {
-    if (!this.backend.requestImplementation) {
-      return [];
-    }
-    return this.backend.requestImplementation(pathToFileUri(filePath), position);
-  }
-
-  async requestReferences(
-    filePath: string,
-    position: LspPosition,
-    includeDeclaration = true,
-  ): Promise<readonly LspLocation[]> {
-    if (!this.backend.requestReferences) {
-      return [];
-    }
-    return this.backend.requestReferences(pathToFileUri(filePath), position, includeDeclaration);
-  }
-
-  async requestPrepareRename(
-    filePath: string,
-    position: LspPosition,
-  ): Promise<LspPrepareRenameResult | null> {
-    if (!this.backend.requestPrepareRename) {
-      return null;
-    }
-    return this.backend.requestPrepareRename(pathToFileUri(filePath), position);
-  }
-
-  async requestRename(
-    filePath: string,
-    position: LspPosition,
-    newName: string,
-  ): Promise<LspWorkspaceEdit | null> {
-    if (!this.backend.requestRename) {
-      return null;
-    }
-    return this.backend.requestRename(pathToFileUri(filePath), position, newName);
-  }
-
-  async requestCodeActionsAt(filePath: string, range: LspRange): Promise<readonly LspCodeAction[]> {
-    const uri = pathToFileUri(filePath);
-    const matching = this.diagnosticsSignal().filter(
-      (d) =>
-        sameFsPath(d.uri, uri) &&
-        d.range.start.line <= range.end.line &&
-        d.range.end.line >= range.start.line,
-    );
-    return this.backend.requestCodeActions(uri, range, matching);
-  }
-
-  async requestInlayHints(filePath: string, range: LspRange): Promise<readonly LspInlayHint[]> {
-    if (!this.backend.requestInlayHints) {
-      return [];
-    }
-    return this.backend.requestInlayHints(pathToFileUri(filePath), range);
-  }
-
-  async requestFormatting(
-    filePath: string,
-    tabSize = 2,
-    insertSpaces = true,
-  ): Promise<readonly LspTextEdit[]> {
-    if (!this.backend.requestFormatting) {
-      return [];
-    }
-    return this.backend.requestFormatting(pathToFileUri(filePath), tabSize, insertSpaces);
-  }
-
-  async requestSemanticTokens(filePath: string): Promise<readonly LspDecodedSemanticToken[]> {
-    if (!this.backend.requestSemanticTokens) {
-      return [];
-    }
-    return this.backend.requestSemanticTokens(pathToFileUri(filePath));
-  }
-
-  async requestCodeLens(filePath: string): Promise<readonly LspCodeLens[]> {
-    if (!this.backend.requestCodeLens) {
-      return [];
-    }
-    return this.backend.requestCodeLens(pathToFileUri(filePath));
-  }
-
-  async requestDocumentSymbols(filePath: string): Promise<readonly LspDocumentSymbol[]> {
-    if (!filePath || !this.backend.requestDocumentSymbols) {
-      return [];
-    }
-    try {
-      return await this.backend.requestDocumentSymbols(pathToFileUri(filePath));
-    } catch {
-      return [];
-    }
-  }
-
-  async requestWorkspaceSymbols(
-    query: string,
-    kind?: LspServerKind,
-  ): Promise<readonly LspSymbolInformation[]> {
-    if (!this.backend.requestWorkspaceSymbols) {
-      return [];
-    }
-    try {
-      return await this.backend.requestWorkspaceSymbols(query, kind);
-    } catch {
-      return [];
-    }
-  }
-
-  async requestCallHierarchy(
-    filePath: string,
-    position: LspPosition,
-  ): Promise<LspCallHierarchyResult> {
-    if (!filePath || !this.backend.requestCallHierarchy) {
-      return { root: null, incoming: [], outgoing: [] };
-    }
-    try {
-      return await this.backend.requestCallHierarchy(pathToFileUri(filePath), position);
-    } catch {
-      return { root: null, incoming: [], outgoing: [] };
-    }
-  }
-
-  async requestTypeHierarchy(
-    filePath: string,
-    position: LspPosition,
-  ): Promise<LspTypeHierarchyResult> {
-    if (!filePath || !this.backend.requestTypeHierarchy) {
-      return { root: null, supertypes: [], subtypes: [] };
-    }
-    try {
-      return await this.backend.requestTypeHierarchy(pathToFileUri(filePath), position);
-    } catch {
-      return { root: null, supertypes: [], subtypes: [] };
-    }
-  }
-
-  async requestLinkedEditingRange(
-    filePath: string,
-    position: LspPosition,
-  ): Promise<LspLinkedEditingRanges | null> {
-    if (!filePath || !this.backend.requestLinkedEditingRange) {
-      return null;
-    }
-    try {
-      return await this.backend.requestLinkedEditingRange(pathToFileUri(filePath), position);
-    } catch {
-      return null;
-    }
-  }
-
-  async requestDocumentHighlights(
-    filePath: string,
-    position: LspPosition,
-  ): Promise<readonly LspDocumentHighlight[]> {
-    if (!filePath || !this.backend.requestDocumentHighlights) {
-      return [];
-    }
-    try {
-      return await this.backend.requestDocumentHighlights(pathToFileUri(filePath), position);
-    } catch {
-      return [];
-    }
-  }
-
-  async requestFoldingRanges(filePath: string): Promise<readonly LspFoldingRange[]> {
-    if (!filePath || !this.backend.requestFoldingRanges) {
-      return [];
-    }
-    try {
-      return await this.backend.requestFoldingRanges(pathToFileUri(filePath));
-    } catch {
-      return [];
-    }
-  }
-
-  async requestSelectionRanges(
-    filePath: string,
-    positions: readonly LspPosition[],
-  ): Promise<readonly LspSelectionRange[]> {
-    if (!filePath || positions.length === 0 || !this.backend.requestSelectionRanges) {
-      return [];
-    }
-    try {
-      return await this.backend.requestSelectionRanges(pathToFileUri(filePath), positions);
-    } catch {
-      return [];
-    }
-  }
-
-  async requestDocumentLinks(filePath: string): Promise<readonly LspDocumentLink[]> {
-    if (!filePath || !this.backend.requestDocumentLinks) {
-      return [];
-    }
-    try {
-      return await this.backend.requestDocumentLinks(pathToFileUri(filePath));
-    } catch {
-      return [];
-    }
-  }
-
   async previewWorkspaceEdit(
     edit: LspWorkspaceEdit,
     label?: string | null,
@@ -1252,7 +601,7 @@ export class LspService {
     }
   }
 
-  async refresh(): Promise<void> {
+  override async refresh(): Promise<void> {
     this.loadingSignal.set(true);
     this.errorMessageSignal.set(null);
     try {
@@ -1398,7 +747,7 @@ export class LspService {
     return [];
   }
 
-  readonly tsServerMode = signal<'workspace' | 'bundled' | 'disabled'>('workspace');
+  override readonly tsServerMode = signal<'workspace' | 'bundled' | 'disabled'>('workspace');
 
   setTsServerMode(mode: 'workspace' | 'bundled' | 'disabled'): void {
     this.tsServerMode.set(mode);
@@ -1409,382 +758,5 @@ export class LspService {
         ),
       );
     }
-  }
-
-  async detectPythonEnvironment(
-    workspaceRoot?: string,
-    explicitPythonPath?: string | null,
-  ): Promise<PythonEnvDiscoveryResult> {
-    const root = workspaceRoot?.trim() || this.workspaceRootSignal();
-    const res = this.backend.detectPythonEnvironment
-      ? await this.backend.detectPythonEnvironment(root, explicitPythonPath)
-      : await this.fallbackBackend.detectPythonEnvironment(root, explicitPythonPath);
-    this.pythonEnvironmentSignal.set(res);
-    return res;
-  }
-
-  async restartServer(kind: LspServerKind, workspaceRoot?: string): Promise<void> {
-    if (kind === 'typeScript' && this.tsServerMode() === 'disabled') {
-      this.statusMessageSignal.set('TypeScript language server is disabled in Settings.');
-      return;
-    }
-    this.loadingSignal.set(true);
-    this.errorMessageSignal.set(null);
-    try {
-      const updated = await this.backend.restartServer(kind, workspaceRoot);
-      const key = serverInstanceKey(updated);
-      this.capabilitiesCache.clear();
-      this.serversSignal.update((list) => {
-        const exists = list.some((s) => serverInstanceKey(s) === key);
-        return exists
-          ? list.map((s) => (serverInstanceKey(s) === key ? updated : s))
-          : [...list, updated];
-      });
-      this.statusMessageSignal.set(`Restarted ${updated.name}`);
-    } catch (err) {
-      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      this.loadingSignal.set(false);
-    }
-  }
-
-  async detectJavaEnvironment(workspaceRoot?: string): Promise<JavaEnvironmentInfo | null> {
-    const root = workspaceRoot?.trim() || this.workspaceRootSignal() || '.';
-    if (!this.backend.detectJavaEnvironment) {
-      return null;
-    }
-    try {
-      const info = await this.backend.detectJavaEnvironment(root);
-      this.javaEnvironmentSignal.set(info);
-      return info;
-    } catch (err) {
-      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
-      return null;
-    }
-  }
-
-  async cleanJavaWorkspaceCache(workspaceRoot?: string): Promise<boolean> {
-    const root = workspaceRoot?.trim() || this.workspaceRootSignal() || '.';
-    if (!this.backend.cleanJavaWorkspaceCache) {
-      return false;
-    }
-    try {
-      const removed = await this.backend.cleanJavaWorkspaceCache(root);
-      this.statusMessageSignal.set(
-        removed
-          ? 'Cleared Eclipse jdtls workspace cache.'
-          : 'Java workspace cache was already clean.',
-      );
-      return removed;
-    } catch (err) {
-      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
-      return false;
-    }
-  }
-
-  async requestJavaClassfileContents(uri: string): Promise<string | null> {
-    if (!uri.trim().startsWith('jdt://') || !this.backend.requestJavaClassfileContents) {
-      return null;
-    }
-    try {
-      return await this.backend.requestJavaClassfileContents(uri.trim());
-    } catch {
-      return null;
-    }
-  }
-
-  async refreshRegistry(
-    activeFilePath?: string | null,
-  ): Promise<readonly LspRegistryServerStatus[]> {
-    if (!this.backend.listLspRegistry) {
-      return [];
-    }
-    const root = this.workspaceRootSignal() || '.';
-    try {
-      const list = await this.backend.listLspRegistry(root, activeFilePath ?? null);
-      this.registryServersSignal.set(list);
-      return list;
-    } catch (err) {
-      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
-      return [];
-    }
-  }
-
-  async installRegistryServer(
-    serverId: string,
-    confirmed: boolean,
-    activeFilePath?: string | null,
-  ): Promise<LspInstallResult | null> {
-    if (!confirmed) {
-      this.installErrorSignal.set(
-        `Explicit user confirmation is required before installing '${serverId}'.`,
-      );
-      return null;
-    }
-    if (!this.backend.installLspServer) {
-      return null;
-    }
-    const root = this.workspaceRootSignal() || '.';
-    this.installingServerIdSignal.set(serverId);
-    this.installErrorSignal.set(null);
-    this.installProgressSignal.set({
-      serverId,
-      stage: 'downloading',
-      bytesDownloaded: 0,
-      totalBytes: null,
-      message: `Starting isolated install of ${serverId}...`,
-    });
-    try {
-      const res = await this.backend.installLspServer(
-        serverId,
-        true,
-        (progress) => this.installProgressSignal.set(progress),
-        root,
-      );
-      this.statusMessageSignal.set(`Installed ${res.serverId} v${res.version} into IDE directory.`);
-      await this.refreshRegistry(activeFilePath);
-      await this.refresh();
-      return res;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.installErrorSignal.set(msg);
-      this.errorMessageSignal.set(msg);
-      return null;
-    } finally {
-      this.installingServerIdSignal.set(null);
-    }
-  }
-
-  async uninstallRegistryServer(
-    serverId: string,
-    activeFilePath?: string | null,
-  ): Promise<boolean> {
-    if (!this.backend.uninstallLspServer) {
-      return false;
-    }
-    const root = this.workspaceRootSignal() || '.';
-    try {
-      await this.backend.uninstallLspServer(serverId, root);
-      this.statusMessageSignal.set(`Uninstalled IDE-managed LSP server '${serverId}'.`);
-      await this.refreshRegistry(activeFilePath);
-      await this.refresh();
-      return true;
-    } catch (err) {
-      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
-      return false;
-    }
-  }
-
-  async refreshLanguagePacks(): Promise<readonly LanguagePackStatus[]> {
-    if (!this.backend.listLanguagePacks) {
-      return [];
-    }
-    try {
-      const packs = await this.backend.listLanguagePacks();
-      this.languagePacksSignal.set(packs);
-      return packs;
-    } catch (err) {
-      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
-      return [];
-    }
-  }
-
-  async checkLanguagePackSuggestion(
-    filePath: string | null,
-  ): Promise<LanguagePackSuggestion | null> {
-    if (!filePath || !this.backend.suggestLanguagePackForPath) {
-      this.activeFileSuggestionSignal.set(null);
-      return null;
-    }
-    try {
-      const suggestion = await this.backend.suggestLanguagePackForPath(filePath);
-      this.activeFileSuggestionSignal.set(suggestion.activePackId ? null : suggestion);
-      return suggestion;
-    } catch {
-      this.activeFileSuggestionSignal.set(null);
-      return null;
-    }
-  }
-
-  dismissLanguagePackSuggestion(): void {
-    this.activeFileSuggestionSignal.set(null);
-  }
-
-  async setLanguagePackEnabled(
-    packId: string,
-    enabled: boolean,
-  ): Promise<LanguagePackStatus | null> {
-    if (!this.backend.setLanguagePackEnabled) {
-      return null;
-    }
-    const root = this.workspaceRootSignal() || '.';
-    try {
-      const updated = await this.backend.setLanguagePackEnabled(packId, enabled, root);
-      await this.refreshLanguagePacks();
-      return updated;
-    } catch (err) {
-      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
-      return null;
-    }
-  }
-
-  async installLanguagePackExtension(
-    sourcePath: string,
-    confirmed: boolean,
-  ): Promise<InstalledLanguagePackResult | null> {
-    if (!this.backend.installLanguagePackExtension) {
-      return null;
-    }
-    const root = this.workspaceRootSignal() || '.';
-    try {
-      const res = await this.backend.installLanguagePackExtension(sourcePath, confirmed, root);
-      this.statusMessageSignal.set(`Installed language pack '${res.packId}' v${res.version}.`);
-      await this.refreshLanguagePacks();
-      return res;
-    } catch (err) {
-      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
-      return null;
-    }
-  }
-
-  async uninstallLanguagePackExtension(packId: string): Promise<boolean> {
-    if (!this.backend.uninstallLanguagePackExtension) {
-      return false;
-    }
-    const root = this.workspaceRootSignal() || '.';
-    try {
-      await this.backend.uninstallLanguagePackExtension(packId, root);
-      this.statusMessageSignal.set(`Uninstalled extension language pack '${packId}'.`);
-      await this.refreshLanguagePacks();
-      return true;
-    } catch (err) {
-      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
-      return false;
-    }
-  }
-
-  async refreshCustomServers(): Promise<CustomLspServersSnapshot> {
-    if (!this.backend.loadCustomLspServers) {
-      return this.customServersSignal();
-    }
-    const root = this.workspaceRootSignal() || undefined;
-    try {
-      const snap = await this.backend.loadCustomLspServers(root);
-      this.customServersSignal.set(snap);
-      return snap;
-    } catch (err) {
-      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
-      return this.customServersSignal();
-    }
-  }
-
-  async saveUserCustomServers(
-    servers: readonly CustomLspServerSpec[],
-  ): Promise<readonly CustomLspServerSpec[] | null> {
-    if (!this.backend.saveUserCustomLspServers) {
-      return null;
-    }
-    const root = this.workspaceRootSignal() || '.';
-    try {
-      const saved = await this.backend.saveUserCustomLspServers(servers, root);
-      await this.refreshCustomServers();
-      return saved;
-    } catch (err) {
-      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
-      return null;
-    }
-  }
-
-  async approveProjectServer(
-    serverId: string,
-    specHash: string,
-    approved: boolean,
-    confirmed: boolean,
-  ): Promise<CustomLspServersSnapshot | null> {
-    if (!this.backend.approveProjectLspServer) {
-      return null;
-    }
-    const root = this.workspaceRootSignal() || '.';
-    try {
-      const snap = await this.backend.approveProjectLspServer(
-        root,
-        serverId,
-        specHash,
-        approved,
-        confirmed,
-      );
-      this.customServersSignal.set(snap);
-      return snap;
-    } catch (err) {
-      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
-      return null;
-    }
-  }
-}
-
-export function shortLspLabel(kind: LspServerKind): string {
-  switch (kind) {
-    case 'typeScript':
-      return 'TS';
-    case 'eslint':
-      return 'ESLint';
-    case 'angular':
-      return 'Angular';
-    case 'vue':
-      return 'Vue';
-    case 'rustAnalyzer':
-      return 'Rust';
-    case 'java':
-      return 'Java';
-    case 'html':
-      return 'HTML';
-    case 'css':
-      return 'CSS';
-    case 'json':
-      return 'JSON';
-    case 'tailwind':
-      return 'Tailwind';
-    case 'svelte':
-      return 'Svelte';
-    case 'sql':
-      return 'SQL';
-    case 'python':
-      return 'Python';
-    case 'pythonRuff':
-      return 'Ruff';
-    case 'go':
-      return 'Go';
-    case 'clangd':
-      return 'C/C++';
-    case 'cSharp':
-      return 'C#';
-    case 'php':
-      return 'PHP';
-    case 'ruby':
-      return 'Ruby';
-    case 'kotlin':
-      return 'Kotlin';
-    case 'swift':
-      return 'Swift';
-    case 'bash':
-      return 'Bash';
-    case 'yaml':
-      return 'YAML';
-    case 'toml':
-      return 'TOML';
-    case 'dockerfile':
-      return 'Docker';
-    case 'lua':
-      return 'Lua';
-    case 'zig':
-      return 'Zig';
-    case 'terraform':
-      return 'HCL';
-    case 'graphQl':
-      return 'GraphQL';
-    case 'protobuf':
-      return 'Proto';
-    case 'custom':
-      return 'Custom';
   }
 }
