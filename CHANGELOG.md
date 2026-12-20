@@ -2,6 +2,24 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
+## [1.4.0] - 2026-12-20
+
+Major feature, platform hardening, and performance release on top of `v1.3.1`: Git Hosting Accounts & Repository Browser (Prompt 035), Compare with Clipboard Apply & Navigation (Prompt 037), In-IDE Pull/Merge Request creation & legacy Git modal polishing, native Windows AppContainer sandboxing, parallel Release indexing, full macOS WebKit XPC RSS benchmarks, and a 62.6% legacy allowlist reduction.
+
+### Highlights
+
+- **Git Hosting Accounts & Repository Browser (Prompt 035):** Connect GitHub, GitHub Enterprise Server, and GitLab accounts via OS keyring (`dc-core` secret store with strict token redaction) or auto-detected `gh`/`glab` CLI credentials, browse remote repositories right from the Welcome screen and Clone dialog, and clone via host-scoped HTTPS/SSH authentication without leaking tokens into IPC, URLs, argv, or logs.
+- **In-IDE Pull Request & Merge Request creation + 033 Polishing:** Create GitHub, GitHub Enterprise, and GitLab Pull/Merge Requests directly inside the IDE (title, description, base/head branch, draft option, clickable result link) with automatic browser fallback when no matching account is connected, trust-guarded IPC (`forbiddenInDetached`), and full EN/DE localization with dirty-buffer saving across the four legacy Git dialogs (`Merge...`, `Reset HEAD...`, `New Tag...`, `Manage Remotes...`) and VCS Operations popup.
+- **Compare with Clipboard Apply, Jump to Source & Sync-Scroll (Prompt 037):** Revision-checked minimal diff application (`editor_apply_compare_result`) with automatic staleness detection, Jump to Source, synchronized scrolling, and read-only tab guards.
+- **Windows AppContainer Sandbox & Authenticode Hardening (Folge-033):** Native `#[cfg(windows)]` AppContainer isolation (`WindowsAppContainer`) with ephemeral SID, `SECURITY_CAPABILITIES`, `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`, targeted workspace NTFS Modify ACL (without `WRITE_DAC`/`WRITE_OWNER`), temporary read-only toolchain RX access, isolated profile environment (`NODE_PRESERVE_SYMLINKS=1`/`NODE_PRESERVE_SYMLINKS_MAIN=1` with preserved `LOCALAPPDATA` for AppContainer `%TEMP%`), Job Object cleanup, and fail-closed downgrade to `Ask` if unavailable. Production Authenticode signing guide (`docs/windows-signing.md`) and symmetric `windows-latest` (x64) + `windows-11-arm` (arm64) signature verification in `.github/workflows/release.yml`.
+- **Release Indexing, Bundle Size & macOS XPC RSS (Folge-035):** Parallel single-parse indexing and bulk SQLite/FTS5 batch writes in `dc-index` cut cold Release indexing to **1,188 ms** (down from 2.9-3.8 s) for 1,913 files / 39,435 symbols with 32% smaller DB footprint. IDE initial bundle lowered to **1.28 MB raw** via lazy CSS, `@defer`, and dynamic providers. Benchmark suite now attributes full macOS WebKit XPC child process RSS and ships an automated Nightly regression check.
+- **Modular Architecture & Nightly Polyglot CI (Folge-034, Folge-036):** Reduced the legacy file-size allowlist by 62.6% (`139 -> 52` entries, 0 cycles) by splitting the largest God-files (`vim.rs`, `dc-lsp/src/client.rs`, `ai-agent.service.ts`, `treesitter.rs`, `agent_loop.rs`, `debug.service.ts`, `sandbox.rs`, etc.). Added optional/Nightly 5-language live LSP + real DAP CI matrix (TypeScript, Rust, Python, Go, Java).
+
+### Fixes & Security
+
+- **Security:** Upgraded `wasmtime` to `36.0.25` (addressing `RUSTSEC-2026-0691` and `RUSTSEC-2026-0693`).
+- **Desktop & Editor:** Added macOS `NSProcessInfo` App Nap activity guard, `dc-lsp` pre-flight probe for `rustup` `rust-analyzer` shims, automatic Project Explorer refresh for files created outside the IDE, top-layer promotion for breadcrumb/branch popovers, Welcome-screen external URL allowance for token generation links, and wired all 19 workspace package specs into `pnpm test`.
+
 ## [1.3.1] - 2026-12-17
 
 Bug-fix release on top of `v1.3.0`: menus that stayed open after a click next to them, dark theme contrast for Git status colours, and less IPC traffic in the editor.
