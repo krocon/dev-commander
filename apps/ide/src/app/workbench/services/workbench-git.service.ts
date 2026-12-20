@@ -173,6 +173,7 @@ export class WorkbenchGitService {
       return;
     }
     this.applyGitStatusSummary(root, status);
+    void this.refreshRepoFacts(root);
   }
 
   scheduleGitStatusRefresh(delayMs = 250): void {

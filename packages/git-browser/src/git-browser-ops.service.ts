@@ -11,6 +11,7 @@ import {
 import type { GitBrowserHost } from './git-browser.renderers';
 import { VcsOperationItem } from './git-browser.renderers';
 import type { GitHistoryRestoreEvent } from './git-file-history-tab.component';
+import { buildLocalizedVcsOperations } from './git-vcs-operations.helper';
 import {
   errorText,
   operationInProgress,
@@ -34,6 +35,7 @@ export class GitBrowserOpsService {
   /** Shared working-copy / stopped-operation state for the legacy Git modals (033 polishing). */
   readonly modalUnsavedFiles = signal<readonly string[]>([]);
   readonly modalOperation = signal<GitOperationKind | null>(null);
+  readonly modalLoading = signal<boolean>(false);
   readonly modalBusy = signal<boolean>(false);
   readonly modalError = signal<string | null>(null);
   readonly modalNotice = signal<string | null>(null);
@@ -271,121 +273,13 @@ export class GitBrowserOpsService {
   }
 
   buildVcsOperations(): readonly VcsOperationItem[] {
-    return [
-      {
-        id: 'fetch',
-        icon: 'download',
-        label: 'Fetch All Remotes (--prune)',
-        shortcut: '',
-        description: 'Fetch latest refs from all remotes and prune deleted branches',
-        run: () => void this.fetchRemotes(),
-      },
-      {
-        id: 'pull-merge',
-        icon: 'arrow-down',
-        label: 'Pull (Merge)',
-        shortcut: '',
-        description: 'Pull upstream commits into the current branch',
-        run: () => void this.pullChanges(false),
-      },
-      {
-        id: 'pull-rebase',
-        icon: 'git-merge',
-        label: 'Pull (--rebase)',
-        shortcut: '',
-        description: 'Pull upstream commits and rebase local branch onto upstream',
-        run: () => void this.pullChanges(true),
-      },
-      {
-        id: 'push',
-        icon: 'upload',
-        label: 'Push Current Branch',
-        shortcut: '',
-        description: 'Push committed changes to remote',
-        run: () => void this.pushChanges(false),
-      },
-      {
-        id: 'push-lease',
-        icon: 'upload',
-        label: 'Push (--force-with-lease)',
-        shortcut: '',
-        description: 'Safely force-push rewritten history after interactive rebase',
-        run: () => void this.pushChanges(true),
-      },
-      {
-        id: 'commit',
-        icon: 'git-commit',
-        label: 'Commit Changes...',
-        shortcut: 'Cmd+K',
-        description: 'Open Commit & Staging panel to review changes and commit',
-        run: () => this.gb.setTab('commit'),
-      },
-      {
-        id: 'new-branch',
-        icon: 'git-branch',
-        label: 'New Branch...',
-        shortcut: 'Opt+Cmd+N',
-        description: 'Create and checkout a new branch from HEAD',
-        run: () => {
-          this.gb.setTab('log');
-          this.gb.showNewBranchForm.set(true);
-        },
-      },
-      {
-        id: 'merge-selected',
-        icon: 'git-merge',
-        label: 'Merge Filtered Branch into HEAD',
-        shortcut: '',
-        description: this.gb.selectedBranchFilter()
-          ? `Merge ${this.gb.selectedBranchFilter()} into ${this.gb.status().branch ?? 'HEAD'}`
-          : 'Select a branch in the tree first to merge it into HEAD',
-        run: () => {
-          const target = this.gb.selectedBranchFilter();
-          if (target) {
-            void this.mergeSelectedBranch(target);
-          } else {
-            this.gb.notify('Select a target branch in the branch tree to merge.', true);
-          }
-        },
-      },
-      {
-        id: 'stash',
-        icon: 'stash',
-        label: 'Stash Changes...',
-        shortcut: '',
-        description: 'Switch to Stash panel to save or pop working tree changes',
-        run: () => this.gb.setTab('stash'),
-      },
-      {
-        id: 'worktrees',
-        icon: 'layers',
-        label: 'Manage Worktrees...',
-        shortcut: '',
-        description: 'List, add, or remove linked Git worktrees',
-        run: () => this.gb.setTab('worktrees'),
-      },
-      {
-        id: 'patch',
-        icon: 'git-diff',
-        label: 'Create Working Tree Patch',
-        shortcut: '',
-        description: 'Generate a unified diff patch from uncommitted changes',
-        run: () => {
-          this.gb.setTab('stash');
-          void this.createWorkingTreePatch();
-        },
-      },
-      {
-        id: 'refresh',
-        icon: 'refresh',
-        label: 'Refresh Repository',
-        shortcut: '',
-        description: 'Reload status, branches, commit graph, worktrees, and stashes',
-        run: () => {
-          void this.gb.refreshAll();
-        },
-      },
-    ];
+    return buildLocalizedVcsOperations(this.i18n, this.gb, {
+      fetchRemotes: () => this.fetchRemotes(),
+      pullChanges: (rebase) => this.pullChanges(rebase),
+      pushChanges: (forceWithLease) => this.pushChanges(forceWithLease),
+      mergeSelectedBranch: (branch) => this.mergeSelectedBranch(branch),
+      createWorkingTreePatch: () => this.createWorkingTreePatch(),
+    });
   }
 
   clearModalFeedback(): void {
@@ -397,17 +291,25 @@ export class GitBrowserOpsService {
     const seq = ++this.modalLoadSeq;
     const trimmed = repo.trim();
     if (!trimmed) {
+      this.modalLoading.set(false);
       this.modalUnsavedFiles.set([]);
       this.modalOperation.set(null);
       return;
     }
-    const [unsaved, operation] = await Promise.all([
-      this.gb.workingCopy()?.unsavedFiles(trimmed) ?? Promise.resolve([]),
-      operationInProgress(this.backend, trimmed),
-    ]);
-    if (seq !== this.modalLoadSeq) return;
-    this.modalUnsavedFiles.set(unsaved);
-    this.modalOperation.set(operation);
+    this.modalLoading.set(true);
+    try {
+      const [unsaved, operation] = await Promise.all([
+        this.gb.workingCopy()?.unsavedFiles(trimmed) ?? Promise.resolve([]),
+        operationInProgress(this.backend, trimmed),
+      ]);
+      if (seq !== this.modalLoadSeq) return;
+      this.modalUnsavedFiles.set(unsaved);
+      this.modalOperation.set(operation);
+    } finally {
+      if (seq === this.modalLoadSeq) {
+        this.modalLoading.set(false);
+      }
+    }
   }
 
   /**
@@ -460,23 +362,30 @@ export class GitBrowserOpsService {
 
   async submitMergeDialog(): Promise<void> {
     const branch = this.gb.mergeTargetBranch().trim();
-    if (!branch || this.modalBusy() || this.modalOperation()) return;
+    if (!branch || this.modalBusy() || this.modalLoading() || this.modalOperation()) return;
     const repo = this.gb.repoPath();
     this.modalBusy.set(true);
     this.clearModalFeedback();
     try {
+      const activeOp = await operationInProgress(this.backend, repo);
+      if (activeOp) {
+        this.modalOperation.set(activeOp);
+        return;
+      }
       const res = await this.runWorkingCopyMutation(repo, () =>
         this.backend.mergeBranch(repo, branch),
       );
       await this.gb.refreshAll();
       if (res.hasConflicts) {
-        const msg = `Merge conflicts in: ${res.conflictingFiles.join(', ')}. Open File-Compare to resolve.`;
+        const msg = this.i18n.t('git.modal.notify.mergeConflicts', {
+          files: res.conflictingFiles.join(', '),
+        });
         this.gb.notify(msg, true);
         this.modalError.set(res.output || msg);
         this.modalOperation.set(await operationInProgress(this.backend, repo));
       } else {
         this.gb.mergeModalOpen.set(false);
-        this.gb.notify(res.output || `Merged '${branch}'.`, false);
+        this.gb.notify(res.output || this.i18n.t('git.modal.notify.merged', { branch }), false);
       }
     } catch (err: unknown) {
       const msg = errorText(err);
@@ -509,7 +418,7 @@ export class GitBrowserOpsService {
 
   submitResetDialog(): void {
     const target = this.gb.resetTargetRef().trim();
-    if (!target || this.modalBusy() || this.modalOperation()) return;
+    if (!target || this.modalBusy() || this.modalLoading() || this.modalOperation()) return;
     const mode = this.gb.resetMode();
     this.gb.resetModalOpen.set(false);
     this.clearModalFeedback();
@@ -575,7 +484,7 @@ export class GitBrowserOpsService {
       this.gb.newRemoteName.set('');
       this.gb.newRemoteUrl.set('');
       this.gb.remotes.set(await this.backend.listRemotes(repo));
-      this.gb.notify(`Added remote '${name}'.`, false);
+      this.gb.notify(this.i18n.t('git.modal.notify.remoteAdded', { name }), false);
     } catch (err) {
       const msg = errorText(err);
       this.modalError.set(msg);
@@ -594,7 +503,7 @@ export class GitBrowserOpsService {
     try {
       await this.runExclusiveMutation(repo, () => removeRemote(repo, name));
       this.gb.remotes.set(await this.backend.listRemotes(repo));
-      this.gb.notify(`Removed remote '${name}'.`, false);
+      this.gb.notify(this.i18n.t('git.modal.notify.remoteRemoved', { name }), false);
     } catch (err) {
       const msg = errorText(err);
       this.modalError.set(msg);
@@ -650,7 +559,7 @@ export class GitBrowserOpsService {
       run: async () => {
         await this.backend.deleteBranch(this.gb.repoPath(), name, false);
         await this.gb.refreshAll();
-        this.gb.notify(`Deleted branch '${name}'.`, false);
+        this.gb.notify(this.i18n.t('git.modal.notify.branchDeleted', { name }), false);
       },
     });
   }
@@ -700,7 +609,10 @@ export class GitBrowserOpsService {
       await this.runExclusiveMutation(repo, () => createTag(repo, name, target, message));
       this.gb.tagModalTarget.set(null);
       await this.gb.refreshAll();
-      this.gb.notify(`Created tag '${name}' at ${target.slice(0, 7)}.`, false);
+      this.gb.notify(
+        this.i18n.t('git.modal.notify.tagCreated', { name, target: target.slice(0, 7) }),
+        false,
+      );
     } catch (err) {
       const msg = errorText(err);
       this.modalError.set(msg);
@@ -753,6 +665,10 @@ export class GitBrowserOpsService {
         if (!this.backend.reset) return;
         const resetFn = this.backend.reset.bind(this.backend);
         const repo = this.gb.repoPath();
+        const activeOp = await operationInProgress(this.backend, repo);
+        if (activeOp) {
+          throw new Error(this.i18n.t('git.modal.notify.operationInProgress'));
+        }
         // K-1 rule: `--hard` must NOT save unsaved editor buffers into a destructive reset.
         // `--soft` and `--mixed` preserve working-tree files and save dirty buffers first.
         const out =
@@ -760,7 +676,7 @@ export class GitBrowserOpsService {
             ? await runWithoutSaving(this.gb.workingCopy(), repo, () => resetFn(repo, hash, mode))
             : await this.runWorkingCopyMutation(repo, () => resetFn(repo, hash, mode));
         await this.gb.refreshAll();
-        this.gb.notify(out || `Reset HEAD to ${target} (--${mode}).`, false);
+        this.gb.notify(out || this.i18n.t('git.modal.notify.resetDone', { target, mode }), false);
       },
     });
   }
@@ -781,7 +697,7 @@ export class GitBrowserOpsService {
           this.gb.activeWorkingHunks.set([]);
         }
         await this.gb.reloadStatus();
-        this.gb.notify(`Discarded changes in '${filePath}'.`, false);
+        this.gb.notify(this.i18n.t('git.modal.notify.fileDiscarded', { path: filePath }), false);
       },
     });
   }
@@ -852,17 +768,24 @@ export class GitBrowserOpsService {
   async mergeSelectedBranch(branch: string): Promise<void> {
     const repo = this.gb.repoPath();
     try {
+      const activeOp = await operationInProgress(this.backend, repo);
+      if (activeOp) {
+        this.gb.notify(this.i18n.t('git.modal.notify.operationInProgress'), true);
+        return;
+      }
       const res = await this.runWorkingCopyMutation(repo, () =>
         this.backend.mergeBranch(repo, branch),
       );
       await this.gb.refreshAll();
       if (res.hasConflicts) {
         this.gb.notify(
-          `Merge conflicts in: ${res.conflictingFiles.join(', ')}. Open File-Compare to resolve.`,
+          this.i18n.t('git.modal.notify.mergeConflicts', {
+            files: res.conflictingFiles.join(', '),
+          }),
           true,
         );
       } else {
-        this.gb.notify(res.output || `Merged '${branch}'.`, false);
+        this.gb.notify(res.output || this.i18n.t('git.modal.notify.merged', { branch }), false);
       }
     } catch (err) {
       this.gb.notify(errorText(err), true);

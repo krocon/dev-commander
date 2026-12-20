@@ -104,8 +104,8 @@ export function buildBrowserPrCreateUrl(
             (submit)="onSubmit($event)"
           >
             <div class="dc-gsd-grid">
-              <label for="dc-git-pr-account">{{ i18n.t('git.prCreate.account') }}</label>
               @if (context().accounts.length > 1) {
+                <label for="dc-git-pr-account">{{ i18n.t('git.prCreate.account') }}</label>
                 <select
                   id="dc-git-pr-account"
                   class="dc-gsd-select"
@@ -121,7 +121,12 @@ export function buildBrowserPrCreateUrl(
                   }
                 </select>
               } @else {
-                <span id="dc-git-pr-account" class="dc-gsd-mono" data-testid="git-pr-account">
+                <span id="dc-git-pr-account-label">{{ i18n.t('git.prCreate.account') }}</span>
+                <span
+                  aria-labelledby="dc-git-pr-account-label"
+                  class="dc-gsd-mono"
+                  data-testid="git-pr-account"
+                >
                   {{ selectedAccountLabel() }}
                 </span>
               }
@@ -276,6 +281,7 @@ export function buildBrowserPrCreateUrl(
               {{ i18n.t('common.close') }}
             </button>
             <button
+              #createdOpenBtn
               type="button"
               class="dc-gsd-btn dc-gsd-btn-primary"
               data-testid="git-pr-created-open"
@@ -346,6 +352,7 @@ export class GitCreatePrDialogComponent {
 
   private readonly titleInputRef = viewChild<ElementRef<HTMLInputElement>>('titleInput');
   private readonly headSelectRef = viewChild<ElementRef<HTMLSelectElement>>('headSelect');
+  private readonly createdOpenBtnRef = viewChild<ElementRef<HTMLButtonElement>>('createdOpenBtn');
 
   readonly isGitLab = computed(() => this.context().provider === 'gitlab');
   readonly providerIcon = computed(() => hostingProviderIcon(this.context().provider));
@@ -511,6 +518,7 @@ export class GitCreatePrDialogComponent {
       });
       this.createdPr.set(pr);
       this.created.emit(pr);
+      queueMicrotask(() => this.createdOpenBtnRef()?.nativeElement.focus());
     } catch (err: unknown) {
       this.apiError.set(hostingErrorInfo(err));
     } finally {
@@ -519,6 +527,9 @@ export class GitCreatePrDialogComponent {
   }
 
   formatError(err: HostingErrorInfo): string {
+    if (err.kind === 'insufficientScope') {
+      return this.i18n.t('git.prCreate.insufficientScope');
+    }
     if (err.kind === 'rateLimited' && err.rateLimitResetAt) {
       return this.i18n.t('clone.hosting.rateLimitedUntil', {
         time: formatRateLimitResetTime(err.rateLimitResetAt),

@@ -2,7 +2,7 @@ import type {
   GitRemoteWebLink,
   HostingCreatedPullRequest,
 } from '@dev-commander/git-browser/backend';
-import { errorText, hostingErrorInfo, runOnWorkingCopy } from '@dev-commander/git-browser';
+import { errorText, runOnWorkingCopy } from '@dev-commander/git-browser';
 import { ClipboardUnavailableError } from '@dev-commander/tauri-adapters/clipboard';
 import type { GitSyncCompletedEvent } from '@dev-commander/git-browser';
 import { sameFsPath } from '@dev-commander/ide-workbench/tokens';
@@ -314,10 +314,10 @@ export class GitSyncActionOps {
           });
           return;
         }
-      } catch (err: unknown) {
-        if (hostingErrorInfo(err).isRestrictedMode) {
-          return this.linkFailed(err);
-        }
+      } catch {
+        // Fall through to `buildLink`: in local Restricted Mode `buildLink` fails closed via
+        // `require_trusted_workspace`, while trusted Remote Workspaces cleanly open the provider
+        // compare URL in the system browser.
       }
     }
     let link: GitRemoteWebLink;

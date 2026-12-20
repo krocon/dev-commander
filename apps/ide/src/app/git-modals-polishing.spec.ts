@@ -324,4 +324,47 @@ describe('Paket C (033 Polishing) - Legacy Git Modals i18n, dirty-buffer save, K
     await settle(fixture);
     expect(queryEl<HTMLButtonElement>(fixture, 'git-remote-add').disabled).toBe(false);
   });
+
+  it('localizes the VCS Operations Popup in German and gates Merge submit while preflight is loading', async () => {
+    const { fixture, backend } = await mountBrowser({ locale: 'de' });
+    const gb = fixture.componentInstance;
+
+    // 1. German VCS Operations Popup items (genuine umlauts, no leftover English)
+    gb.openVcsPopup();
+    await settle(fixture);
+    const popupText = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(popupText).toContain('Änderungen committen...');
+    expect(popupText).toContain('Änderungen stashen...');
+    expect(popupText).toContain('Gefilterten Branch in HEAD zusammenführen');
+    gb.closeVcsPopup();
+    await settle(fixture);
+
+    // 2. W2 preflight loading gate disables Merge submit until repoContextSummary resolves
+    let resolveSummary!: (
+      value: Awaited<ReturnType<InMemoryGitBackend['repoContextSummary']>>,
+    ) => void;
+    vi.spyOn(backend, 'repoContextSummary').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSummary = resolve;
+        }),
+    );
+    gb.openMergeDialog();
+    fixture.detectChanges();
+    expect(queryEl<HTMLButtonElement>(fixture, 'git-merge-submit').disabled).toBe(true);
+
+    resolveSummary({
+      isGitRepo: true,
+      branch: 'main',
+      headShortHash: 'abc1234',
+      stashCount: 0,
+      remoteCount: 1,
+      hostingProvider: 'gitHub',
+      hasLocalChanges: false,
+      operationInProgress: 'rebase',
+    });
+    await settle(fixture);
+    expect(queryEl<HTMLButtonElement>(fixture, 'git-merge-submit').disabled).toBe(true);
+    expect(queryEl(fixture, 'git-operation-note').textContent).toBeTruthy();
+  });
 });

@@ -642,15 +642,12 @@ pub fn parse_gitlab_create_mr_response(
 }
 
 /// Returns true only when a PR creation failure indicates broken account auth or server
-/// connectivity (NOT PR validation failures like duplicate PR or unknown branch).
+/// connectivity (NOT PR validation failures or repository-scoped 403 permissions).
 pub fn should_update_account_state_on_pr_error(err: &DcError) -> bool {
     matches!(
         err.message_key.as_deref(),
         Some(
-            "errors.hosting.unauthorized"
-                | "errors.hosting.insufficientScope"
-                | "errors.hosting.ssoRequired"
-                | "errors.hosting.network"
+            "errors.hosting.unauthorized" | "errors.hosting.ssoRequired" | "errors.hosting.network"
         )
     )
 }

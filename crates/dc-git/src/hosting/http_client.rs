@@ -126,7 +126,7 @@ impl ReqwestHostingApi {
             .headers(headers)
             .send()
             .await
-            .map_err(map_reqwest_error)?;
+            .map_err(|err| scrub_literal_token(map_reqwest_error(err), token))?;
 
         let status = resp.status().as_u16();
         let mut response_headers = BTreeMap::new();
@@ -260,21 +260,23 @@ impl HostingApi for ReqwestHostingApi {
             };
             let (status, headers, body) = self.get_json(provider, &url, token).await?;
             if !(200..300).contains(&status) {
-                return Err(match provider {
+                let err = match provider {
                     VcsHostingProvider::GitHub | VcsHostingProvider::GitHubEnterprise => {
                         classify_github_error(status, &headers, &body, None)
                     }
                     VcsHostingProvider::GitLab => {
                         classify_gitlab_error(status, &headers, &body, None)
                     }
-                });
+                };
+                return Err(scrub_literal_token(err, token));
             }
-            match provider {
+            let parsed = match provider {
                 VcsHostingProvider::GitHub | VcsHostingProvider::GitHubEnterprise => {
                     parse_github_user_json(&body)
                 }
                 VcsHostingProvider::GitLab => parse_gitlab_user_json(&body),
-            }
+            };
+            parsed.map_err(|err| scrub_literal_token(err, token))
         })
     }
 
@@ -296,21 +298,23 @@ impl HostingApi for ReqwestHostingApi {
             };
             let (status, headers, body) = self.get_json(account.provider, &url, token).await?;
             if !(200..300).contains(&status) {
-                return Err(match account.provider {
+                let err = match account.provider {
                     VcsHostingProvider::GitHub | VcsHostingProvider::GitHubEnterprise => {
                         classify_github_error(status, &headers, &body, None)
                     }
                     VcsHostingProvider::GitLab => {
                         classify_gitlab_error(status, &headers, &body, None)
                     }
-                });
+                };
+                return Err(scrub_literal_token(err, token));
             }
-            match account.provider {
+            let parsed = match account.provider {
                 VcsHostingProvider::GitHub | VcsHostingProvider::GitHubEnterprise => {
                     parse_github_repos_page(account, &body, &headers, query)
                 }
                 VcsHostingProvider::GitLab => parse_gitlab_projects_page(account, &body, &headers),
-            }
+            };
+            parsed.map_err(|err| scrub_literal_token(err, token))
         })
     }
 

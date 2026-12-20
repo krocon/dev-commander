@@ -284,4 +284,51 @@ export const DE_GIT_CATALOG: I18nCatalog = {
   'git.prCreate.openCreated': 'Im Browser öffnen',
   'git.prCreate.toastCreated.github': 'Pull Request #{number} erstellt',
   'git.prCreate.toastCreated.gitlab': 'Merge Request !{number} erstellt',
+  'git.prCreate.insufficientScope':
+    'Fehlende Berechtigung zum Erstellen eines Pull-/Merge-Requests in diesem Repository. Schreibzugriff oder Token-Scopes prüfen.',
+
+  // VCS Operations Popup items & legacy modal notifications (033 polishing)
+  'git.vcsOps.fetch.label': 'Alle Remotes abrufen (--prune)',
+  'git.vcsOps.fetch.desc':
+    'Neueste Referenzen aller Remotes abrufen und gelöschte Branches bereinigen',
+  'git.vcsOps.pullMerge.label': 'Pull (Merge)',
+  'git.vcsOps.pullMerge.desc': 'Upstream-Commits in den aktuellen Branch zusammenführen',
+  'git.vcsOps.pullRebase.label': 'Pull (--rebase)',
+  'git.vcsOps.pullRebase.desc': 'Upstream-Commits abrufen und lokalen Branch darauf umbasen',
+  'git.vcsOps.push.label': 'Aktuellen Branch pushen',
+  'git.vcsOps.push.desc': 'Committete Änderungen zum Remote übertragen',
+  'git.vcsOps.pushLease.label': 'Push (--force-with-lease)',
+  'git.vcsOps.pushLease.desc':
+    'Umgeschriebene Historie nach interaktivem Rebase sicher force-pushen',
+  'git.vcsOps.commit.label': 'Änderungen committen...',
+  'git.vcsOps.commit.desc': 'Commit- & Staging-Ansicht zum Prüfen und Committen öffnen',
+  'git.vcsOps.newBranch.label': 'Neuer Branch...',
+  'git.vcsOps.newBranch.desc': 'Neuen Branch ab HEAD erstellen und auschecken',
+  'git.vcsOps.mergeSelected.label': 'Gefilterten Branch in HEAD zusammenführen',
+  'git.vcsOps.mergeSelected.descBranch': '{branch} in {head} zusammenführen',
+  'git.vcsOps.mergeSelected.descEmpty':
+    'Zuerst einen Branch im Baum auswählen, um ihn in HEAD zusammenzuführen',
+  'git.vcsOps.stash.label': 'Änderungen stashen...',
+  'git.vcsOps.stash.desc':
+    'Zur Stash-Ansicht wechseln, um Arbeitsänderungen zu sichern oder anzuwenden',
+  'git.vcsOps.worktrees.label': 'Worktrees verwalten...',
+  'git.vcsOps.worktrees.desc': 'Verknüpfte Git-Worktrees anzeigen, hinzufügen oder entfernen',
+  'git.vcsOps.patch.label': 'Arbeitskopie-Patch erstellen',
+  'git.vcsOps.patch.desc': 'Unified-Diff-Patch aus ungesicherten Änderungen erzeugen',
+  'git.vcsOps.refresh.label': 'Repository aktualisieren',
+  'git.vcsOps.refresh.desc': 'Status, Branches, Commit-Graph, Worktrees und Stashes neu laden',
+
+  'git.modal.notify.selectMergeBranch':
+    'Wählen Sie im Branch-Baum zuerst einen Ziel-Branch zum Zusammenführen aus.',
+  'git.modal.notify.mergeConflicts':
+    'Merge-Konflikte in: {files}. Öffnen Sie File-Compare zum Auflösen.',
+  'git.modal.notify.merged': '„{branch}“ zusammengeführt.',
+  'git.modal.notify.remoteAdded': 'Remote „{name}“ hinzugefügt.',
+  'git.modal.notify.remoteRemoved': 'Remote „{name}“ entfernt.',
+  'git.modal.notify.branchDeleted': 'Branch „{name}“ gelöscht.',
+  'git.modal.notify.tagCreated': 'Tag „{name}“ bei {target} erstellt.',
+  'git.modal.notify.resetDone': 'HEAD auf {target} zurückgesetzt (--{mode}).',
+  'git.modal.notify.fileDiscarded': 'Änderungen in „{path}“ verworfen.',
+  'git.modal.notify.operationInProgress':
+    'Schließen Sie den laufenden Git-Vorgang ab oder brechen Sie ihn ab, bevor Sie fortfahren.',
 };

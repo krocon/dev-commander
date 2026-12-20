@@ -323,5 +323,22 @@ describe('Paket C - GitCreatePrDialogComponent & Create Pull/Merge Request flow'
     expect(openExternalUrl).toHaveBeenCalledWith(
       'https://github.com/octo/app/compare/feat/fallback?expand=1',
     );
+
+    // Case 3: Trusted Remote Workspace -> prepareHostingPullRequest denies local keyring access
+    // with errors.restrictedMode, so createPullRequest cleanly falls back to buildRemoteWebUrl
+    // (which enforces local Restricted Mode fail-closed while allowing remote browser links).
+    openExternalUrl.mockClear();
+    syncRequest.set(null);
+    prepareHostingPullRequest.mockRejectedValueOnce(
+      Object.assign(new Error('Local hosting accounts are unavailable in Remote Workspaces'), {
+        messageKey: 'errors.restrictedMode',
+      }),
+    );
+    await ops.createPullRequest(target);
+
+    expect(syncRequest()).toBeNull();
+    expect(openExternalUrl).toHaveBeenCalledWith(
+      'https://github.com/octo/app/compare/feat/fallback?expand=1',
+    );
   });
 });

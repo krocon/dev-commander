@@ -22,6 +22,7 @@ import {
     <dc-modal-dialog
       [open]="gb.pendingConfirm() !== null"
       [title]="confirmTitle()"
+      [alertDialog]="true"
       width="440px"
       (closed)="ops.closePendingConfirm()"
     >
@@ -145,9 +146,10 @@ import {
               class="dc-gb-select"
               data-autofocus="true"
               data-testid="git-merge-branch"
-              [disabled]="ops.modalBusy() || ops.modalOperation() !== null"
+              [disabled]="ops.modalBusy() || ops.modalLoading() || ops.modalOperation() !== null"
               [value]="gb.mergeTargetBranch()"
               (change)="gb.onMergeTargetChange($event)"
+              (keydown.enter)="gb.submitMergeDialog()"
             >
               @for (br of gb.mergeableBranches(); track br.kind + ':' + br.name) {
                 <option [value]="br.name" [selected]="br.name === gb.mergeTargetBranch()">
@@ -193,7 +195,10 @@ import {
               class="dc-gb-btn primary"
               data-testid="git-merge-submit"
               [disabled]="
-                !gb.mergeTargetBranch() || ops.modalBusy() || ops.modalOperation() !== null
+                !gb.mergeTargetBranch() ||
+                ops.modalBusy() ||
+                ops.modalLoading() ||
+                ops.modalOperation() !== null
               "
               (click)="gb.submitMergeDialog()"
             >
@@ -227,7 +232,7 @@ import {
               data-autofocus="true"
               data-testid="git-reset-target"
               [placeholder]="i18n.t('git.modal.reset.targetPlaceholder')"
-              [disabled]="ops.modalBusy() || ops.modalOperation() !== null"
+              [disabled]="ops.modalBusy() || ops.modalLoading() || ops.modalOperation() !== null"
               [value]="gb.resetTargetRef()"
               (input)="gb.onResetTargetInput($event)"
               (keydown.enter)="gb.submitResetDialog()"
@@ -239,9 +244,10 @@ import {
               id="dc-git-reset-mode"
               class="dc-gb-select"
               data-testid="git-reset-mode"
-              [disabled]="ops.modalBusy() || ops.modalOperation() !== null"
+              [disabled]="ops.modalBusy() || ops.modalLoading() || ops.modalOperation() !== null"
               [value]="gb.resetMode()"
               (change)="gb.onResetModeChange($event)"
+              (keydown.enter)="gb.submitResetDialog()"
             >
               <option value="soft" [selected]="gb.resetMode() === 'soft'">
                 {{ i18n.t('git.modal.reset.modeSoft') }}
@@ -311,7 +317,10 @@ import {
               class="dc-gb-btn danger"
               data-testid="git-reset-submit"
               [disabled]="
-                !gb.resetTargetRef().trim() || ops.modalBusy() || ops.modalOperation() !== null
+                !gb.resetTargetRef().trim() ||
+                ops.modalBusy() ||
+                ops.modalLoading() ||
+                ops.modalOperation() !== null
               "
               (click)="gb.submitResetDialog()"
             >
@@ -363,11 +372,13 @@ import {
                 id="dc-git-remote-name"
                 type="text"
                 class="dc-gb-input"
+                data-autofocus="true"
                 data-testid="git-remote-name"
                 [placeholder]="i18n.t('git.modal.remotes.namePlaceholder')"
                 [disabled]="ops.modalBusy()"
                 [value]="gb.newRemoteName()"
                 (input)="gb.onNewRemoteNameInput($event)"
+                (keydown.enter)="gb.addGitRemote()"
               />
             </div>
             <div class="dc-gb-field grow">
@@ -430,6 +441,7 @@ import {
               #vcsQueryInput
               type="search"
               class="dc-gb-input"
+              data-autofocus="true"
               [attr.aria-label]="i18n.t('git.modal.vcsPopup.filterAria')"
               [placeholder]="i18n.t('git.modal.vcsPopup.filterPlaceholder')"
               [value]="gb.vcsQuery()"
