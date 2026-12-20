@@ -561,13 +561,14 @@ async fn sandboxed_setup_command_and_gates_work_inside_worktree() {
 
     let sandbox = detect_sandbox_status();
     if sandbox.available {
-        let out = run_worktree_setup_command(
-            wt_path,
-            "echo SETUP_DONE > .setup-marker && cat .setup-marker",
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("sandboxed setup command should succeed");
+        let setup_cmd = if cfg!(windows) {
+            "echo SETUP_DONE > .setup-marker && type .setup-marker"
+        } else {
+            "echo SETUP_DONE > .setup-marker && cat .setup-marker"
+        };
+        let out = run_worktree_setup_command(wt_path, setup_cmd, Duration::from_secs(15))
+            .await
+            .expect("sandboxed setup command should succeed");
         assert!(out.contains("SETUP_DONE"));
         assert!(wt_path.join(".setup-marker").is_file());
 

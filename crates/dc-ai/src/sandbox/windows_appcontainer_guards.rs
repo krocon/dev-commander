@@ -457,7 +457,7 @@ pub(super) struct IsolatedTempDir {
 
 impl IsolatedTempDir {
     fn create_subdirs(root: &Path) -> Result<(), String> {
-        for sub in ["home", "appdata-local", "appdata-roaming", "npm-cache"] {
+        for sub in ["home", "appdata-roaming", "npm-cache"] {
             std::fs::create_dir_all(root.join(sub)).map_err(|err| {
                 format!(
                     "Failed to create isolated AppContainer subdir '{}/{}': {err}",

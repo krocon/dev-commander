@@ -130,6 +130,7 @@ fn windows_environment_block_redirects_temp_case_insensitively_and_sorts() {
                 "LOCALAPPDATA".to_string(),
                 r"C:\Users\host\AppData\Local".to_string(),
             ),
+            ("node_preserve_symlinks".to_string(), "0".to_string()),
             ("PATH".to_string(), r"C:\Windows\System32".to_string()),
             ("=C:".to_string(), r"C:\".to_string()),
             ("bad\0key".to_string(), "x".to_string()),
@@ -143,7 +144,12 @@ fn windows_environment_block_redirects_temp_case_insensitively_and_sorts() {
         vec![
             ("APPDATA".to_string(), format!(r"{temp}\appdata-roaming")),
             ("HOME".to_string(), format!(r"{temp}\home")),
-            ("LOCALAPPDATA".to_string(), format!(r"{temp}\appdata-local")),
+            (
+                "LOCALAPPDATA".to_string(),
+                r"C:\Users\host\AppData\Local".to_string(),
+            ),
+            ("NODE_PRESERVE_SYMLINKS".to_string(), "1".to_string()),
+            ("NODE_PRESERVE_SYMLINKS_MAIN".to_string(), "1".to_string()),
             ("npm_config_cache".to_string(), format!(r"{temp}\npm-cache")),
             (
                 "npm_config_update_notifier".to_string(),
@@ -609,6 +615,30 @@ async fn windows_appcontainer_detects_available_and_enforces_fs_and_network_isol
             npm_res.exit_code, 0,
             "npm --version inside AppContainer failed: stdout={}, stderr={}",
             npm_res.stdout, npm_res.stderr
+        );
+
+        std::fs::write(
+            ws.path().join("package.json"),
+            r#"{"name":"ac-npm-probe","version":"1.0.0","scripts":{"lint":"node -e \"console.log('ac-lint-ok')\""}}"#,
+        )
+        .expect("write probe package.json");
+        let npm_lint = execute_in_sandbox(
+            &policy,
+            "cmd.exe",
+            &["/C".to_string(), "npm run lint".to_string()],
+        )
+        .await
+        .expect("npm run lint inside appcontainer");
+        assert_eq!(
+            npm_lint.exit_code, 0,
+            "npm run lint inside AppContainer failed: stdout={}, stderr={}",
+            npm_lint.stdout, npm_lint.stderr
+        );
+        assert!(
+            npm_lint.stdout.contains("ac-lint-ok"),
+            "expected ac-lint-ok in stdout={}, stderr={}",
+            npm_lint.stdout,
+            npm_lint.stderr
         );
     }
 

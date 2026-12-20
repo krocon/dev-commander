@@ -768,8 +768,18 @@ pub(crate) fn is_safe_windows_readonly_toolchain_dir(
 }
 
 /// Builds a case-insensitively sorted Windows environment entry list with `TEMP`, `TMP`, `HOME`,
-/// `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, and `npm_config_cache` redirected strictly into
-/// isolated subdirectories under `temp_dir` (plus `npm_config_update_notifier=false`).
+/// `USERPROFILE`, `APPDATA`, and `npm_config_cache` redirected strictly into isolated
+/// subdirectories under `temp_dir`, plus `npm_config_update_notifier=false`,
+/// `NODE_PRESERVE_SYMLINKS=1`, and `NODE_PRESERVE_SYMLINKS_MAIN=1`.
+///
+/// Notes:
+/// - `LOCALAPPDATA` is intentionally preserved untouched because Windows AppContainer automatically
+///   synthesizes child `%TEMP%`/`%TMP%` from `%LOCALAPPDATA%\Packages\<AppContainerName>\AC\Temp`;
+///   overriding `LOCALAPPDATA` causes Windows to double-nest `\Packages\<name>\AC\Temp` under the
+///   overridden path.
+/// - `NODE_PRESERVE_SYMLINKS=1` and `NODE_PRESERVE_SYMLINKS_MAIN=1` prevent Node.js module loading
+///   (`Module._findPath` / `resolveMainPath`) from calling `fs.realpathSync` -> `lstat('C:\')`,
+///   which AppContainer denies with `EPERM`, without weakening any root drive ACL.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn build_windows_environment_entries<I>(
     vars: I,
@@ -788,7 +798,6 @@ where
 
     let base = temp_dir.trim_end_matches(['\\', '/']);
     let home_dir = format!(r"{base}\home");
-    let local_appdata = format!(r"{base}\appdata-local");
     let roaming_appdata = format!(r"{base}\appdata-roaming");
     let npm_cache = format!(r"{base}\npm-cache");
 
@@ -797,10 +806,11 @@ where
         "TMP",
         "HOME",
         "USERPROFILE",
-        "LOCALAPPDATA",
         "APPDATA",
         "NPM_CONFIG_CACHE",
         "NPM_CONFIG_UPDATE_NOTIFIER",
+        "NODE_PRESERVE_SYMLINKS",
+        "NODE_PRESERVE_SYMLINKS_MAIN",
     ];
 
     let mut entries: Vec<(String, String)> = vars
@@ -816,7 +826,8 @@ where
 
     entries.push(("APPDATA".to_string(), roaming_appdata));
     entries.push(("HOME".to_string(), home_dir.clone()));
-    entries.push(("LOCALAPPDATA".to_string(), local_appdata));
+    entries.push(("NODE_PRESERVE_SYMLINKS".to_string(), "1".to_string()));
+    entries.push(("NODE_PRESERVE_SYMLINKS_MAIN".to_string(), "1".to_string()));
     entries.push(("npm_config_cache".to_string(), npm_cache));
     entries.push((
         "npm_config_update_notifier".to_string(),
