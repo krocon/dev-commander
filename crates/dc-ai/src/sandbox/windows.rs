@@ -59,49 +59,8 @@ pub(super) fn to_wide_null(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-pub(super) fn quote_windows_arg(arg: &str) -> String {
-    if !arg.is_empty()
-        && !arg
-            .chars()
-            .any(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '"'))
-    {
-        return arg.to_string();
-    }
-    let mut out = String::with_capacity(arg.len() + 2);
-    out.push('"');
-    let mut backslashes = 0usize;
-    for ch in arg.chars() {
-        match ch {
-            '\\' => backslashes += 1,
-            '"' => {
-                for _ in 0..(backslashes * 2 + 1) {
-                    out.push('\\');
-                }
-                out.push('"');
-                backslashes = 0;
-            }
-            other => {
-                for _ in 0..backslashes {
-                    out.push('\\');
-                }
-                backslashes = 0;
-                out.push(other);
-            }
-        }
-    }
-    for _ in 0..(backslashes * 2) {
-        out.push('\\');
-    }
-    out.push('"');
-    out
-}
-
 pub(super) fn build_windows_command_line(program: &str, args: &[String]) -> Vec<u16> {
-    let mut cmdline = quote_windows_arg(program);
-    for arg in args {
-        cmdline.push(' ');
-        cmdline.push_str(&quote_windows_arg(arg));
-    }
+    let cmdline = super::build_windows_command_line_str(program, args);
     to_wide_null(OsStr::new(&cmdline))
 }
 

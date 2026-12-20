@@ -10,7 +10,10 @@
 //!   `DeleteProcThreadAttributeList`)
 
 use super::windows::to_wide_null;
-use super::{WindowsCapabilityKind, plan_windows_capabilities, validate_windows_acl_target};
+use super::{
+    WindowsCapabilityKind, extract_windows_command_executables,
+    is_safe_windows_readonly_toolchain_dir, plan_windows_capabilities, validate_windows_acl_target,
+};
 use std::ffi::{OsStr, OsString, c_void};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -49,6 +52,11 @@ use windows_sys::Win32::System::Threading::{
 /// untrusted code cannot alter workspace ACLs or persist unauthorized ACEs.
 const WORKSPACE_MODIFY_ACCESS: FILE_ACCESS_RIGHTS =
     FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE | FILE_DELETE_CHILD;
+
+/// Strictly read-only + execute NTFS mask for non-system `PATH` toolchain directories (e.g.
+/// GitHub Actions `C:\hostedtoolcache\windows\node\...` or user-local toolchain bins). Grants
+/// zero write, delete, or ACL-modification permissions.
+const TOOLCHAIN_READ_EXECUTE_ACCESS: FILE_ACCESS_RIGHTS = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 
 /// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)` (`0x800700B7`).
 const HRESULT_ERROR_ALREADY_EXISTS: i32 = 0x8007_00B7_u32 as i32;
@@ -318,11 +326,149 @@ impl Drop for WorkspaceAclGuard<'_> {
     }
 }
 
+/// Temporarily grants strictly read-only + execute (`TOOLCHAIN_READ_EXECUTE_ACCESS`, zero write)
+/// on up to 3 resolved non-system toolchain directories needed by the command (e.g. `node`/`npm`
+/// under `C:\hostedtoolcache`), and revokes every granted ACE on `Drop`.
+pub(super) struct ToolchainReadOnlyAclGuard<'a> {
+    granted_paths: Vec<Vec<u16>>,
+    profile: &'a AppContainerProfile,
+}
+
+fn resolve_executable_parent_dir(name: &str) -> Option<PathBuf> {
+    let candidate = Path::new(name);
+    if candidate.is_absolute() || name.contains('\\') || name.contains('/') {
+        let resolved = if candidate.is_file() {
+            Some(candidate.to_path_buf())
+        } else {
+            ["exe", "cmd", "bat", "com"]
+                .iter()
+                .map(|ext| candidate.with_extension(ext))
+                .find(|p| p.is_file())
+        }?;
+        return resolved.parent().map(Path::to_path_buf);
+    }
+
+    let path_var = std::env::var_os("PATH")?;
+    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+    let exts: Vec<String> = pathext
+        .split(';')
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let has_ext = Path::new(name).extension().is_some();
+
+    for dir in std::env::split_paths(&path_var) {
+        if has_ext {
+            let full = dir.join(name);
+            if full.is_file() {
+                return Some(dir);
+            }
+        } else {
+            for ext in &exts {
+                let full = dir.join(format!("{name}{ext}"));
+                if full.is_file() {
+                    return Some(dir);
+                }
+            }
+        }
+    }
+    None
+}
+
+impl<'a> ToolchainReadOnlyAclGuard<'a> {
+    pub(super) fn grant_for_command(
+        program: &str,
+        args: &[String],
+        canonical_root: &Path,
+        profile: &'a AppContainerProfile,
+    ) -> Self {
+        let user_profile = std::env::var("USERPROFILE").ok();
+        let host_temp = std::env::var("TEMP").or_else(|_| std::env::var("TMP")).ok();
+        let root_norm = canonical_root
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_ascii_lowercase();
+
+        let mut unique_dirs: Vec<PathBuf> = Vec::new();
+        for exe in extract_windows_command_executables(program, args) {
+            if unique_dirs.len() >= 3 {
+                break;
+            }
+            let Some(parent) = resolve_executable_parent_dir(&exe) else {
+                continue;
+            };
+            let canonical_dir = dc_core::canonicalize(&parent).unwrap_or(parent);
+            let dir_str = canonical_dir.to_string_lossy();
+            if !is_safe_windows_readonly_toolchain_dir(
+                &dir_str,
+                user_profile.as_deref(),
+                host_temp.as_deref(),
+            ) {
+                continue;
+            }
+            let norm = dir_str.trim_start_matches(r"\\?\").to_ascii_lowercase();
+            if norm == root_norm || norm.starts_with(&format!(r"{root_norm}\")) {
+                continue;
+            }
+            if !unique_dirs.iter().any(|existing| {
+                existing
+                    .to_string_lossy()
+                    .trim_start_matches(r"\\?\")
+                    .eq_ignore_ascii_case(&norm)
+            }) {
+                unique_dirs.push(canonical_dir);
+            }
+        }
+
+        let mut granted_paths = Vec::with_capacity(unique_dirs.len());
+        for dir in unique_dirs {
+            let path_wide = to_wide_null(dir.as_os_str());
+            if apply_directory_dacl_entry(
+                &path_wide,
+                profile.sid(),
+                TOOLCHAIN_READ_EXECUTE_ACCESS,
+                GRANT_ACCESS,
+                SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            )
+            .is_ok()
+            {
+                granted_paths.push(path_wide);
+            }
+        }
+        Self {
+            granted_paths,
+            profile,
+        }
+    }
+}
+
+impl Drop for ToolchainReadOnlyAclGuard<'_> {
+    fn drop(&mut self) {
+        for path_wide in &self.granted_paths {
+            let _ = apply_directory_dacl_entry(path_wide, self.profile.sid(), 0, REVOKE_ACCESS, 0);
+        }
+    }
+}
+
 pub(super) struct IsolatedTempDir {
     path: PathBuf,
 }
 
 impl IsolatedTempDir {
+    fn create_subdirs(root: &Path) -> Result<(), String> {
+        for sub in ["home", "appdata-local", "appdata-roaming", "npm-cache"] {
+            std::fs::create_dir_all(root.join(sub)).map_err(|err| {
+                format!(
+                    "Failed to create isolated AppContainer subdir '{}/{}': {err}",
+                    root.display(),
+                    sub
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn create(
         profile: &AppContainerProfile,
         canonical_root: &Path,
@@ -334,7 +480,7 @@ impl IsolatedTempDir {
         // `%USERPROFILE%\AppData\Local\Temp` remains inaccessible.
         if let Some(ac_folder) = profile.folder_path() {
             let ac_temp = ac_folder.join("Temp");
-            if std::fs::create_dir_all(&ac_temp).is_ok() {
+            if std::fs::create_dir_all(&ac_temp).is_ok() && Self::create_subdirs(&ac_temp).is_ok() {
                 return Ok(Self { path: ac_temp });
             }
         }
@@ -346,6 +492,7 @@ impl IsolatedTempDir {
                 fallback_temp.display()
             )
         })?;
+        Self::create_subdirs(&fallback_temp)?;
         Ok(Self {
             path: fallback_temp,
         })

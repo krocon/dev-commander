@@ -1,7 +1,9 @@
 use super::write_file;
 use crate::*;
 use std::fs;
+#[cfg(unix)]
 use std::sync::Arc;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;
 

@@ -10,8 +10,8 @@ use super::windows::{
     to_wide_null,
 };
 use super::windows_appcontainer_guards::{
-    AppContainerProfile, CapabilitySet, IsolatedTempDir, ProcThreadAttrList, WellKnownSidBuf,
-    WorkspaceAclGuard,
+    AppContainerProfile, CapabilitySet, IsolatedTempDir, ProcThreadAttrList,
+    ToolchainReadOnlyAclGuard, WellKnownSidBuf, WorkspaceAclGuard,
 };
 use super::{
     BgJobState, SandboxBackendKind, SandboxExecutionOutput, SandboxStatus,
@@ -211,6 +211,8 @@ fn run_in_appcontainer_blocking(
     )?;
     let isolated_temp = IsolatedTempDir::create(&profile, canonical_root, pid, seq)?;
     let _acl_guard = WorkspaceAclGuard::grant(canonical_root, &profile)?;
+    let _toolchain_acl =
+        ToolchainReadOnlyAclGuard::grant_for_command(program, args, canonical_root, &profile);
 
     let env_block = build_child_env_block(isolated_temp.path())?;
     let mut capabilities = CapabilitySet::build(allow_network)?;

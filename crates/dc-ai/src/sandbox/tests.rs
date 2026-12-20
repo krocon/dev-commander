@@ -113,6 +113,7 @@ fn windows_acl_target_validation_rejects_roots_and_control_chars() {
 
 #[test]
 fn windows_environment_block_redirects_temp_case_insensitively_and_sorts() {
+    let temp = r"C:\Users\host\AppData\Local\Packages\DevCommander.Sb.1\AC\Temp";
     let entries = build_windows_environment_entries(
         vec![
             ("zeta".to_string(), "1".to_string()),
@@ -124,26 +125,34 @@ fn windows_environment_block_redirects_temp_case_insensitively_and_sorts() {
                 "tmp".to_string(),
                 r"C:\Users\host\AppData\Local\Temp".to_string(),
             ),
+            ("UserProfile".to_string(), r"C:\Users\host".to_string()),
+            (
+                "LOCALAPPDATA".to_string(),
+                r"C:\Users\host\AppData\Local".to_string(),
+            ),
             ("PATH".to_string(), r"C:\Windows\System32".to_string()),
             ("=C:".to_string(), r"C:\".to_string()),
             ("bad\0key".to_string(), "x".to_string()),
         ],
-        r"C:\Users\host\AppData\Local\Packages\DevCommander.Sb.1\AC\Temp",
+        temp,
     )
     .expect("env entries");
 
     assert_eq!(
         entries,
         vec![
+            ("APPDATA".to_string(), format!(r"{temp}\appdata-roaming")),
+            ("HOME".to_string(), format!(r"{temp}\home")),
+            ("LOCALAPPDATA".to_string(), format!(r"{temp}\appdata-local")),
+            ("npm_config_cache".to_string(), format!(r"{temp}\npm-cache")),
+            (
+                "npm_config_update_notifier".to_string(),
+                "false".to_string(),
+            ),
             ("PATH".to_string(), r"C:\Windows\System32".to_string()),
-            (
-                "TEMP".to_string(),
-                r"C:\Users\host\AppData\Local\Packages\DevCommander.Sb.1\AC\Temp".to_string(),
-            ),
-            (
-                "TMP".to_string(),
-                r"C:\Users\host\AppData\Local\Packages\DevCommander.Sb.1\AC\Temp".to_string(),
-            ),
+            ("TEMP".to_string(), temp.to_string()),
+            ("TMP".to_string(), temp.to_string()),
+            ("USERPROFILE".to_string(), format!(r"{temp}\home")),
             ("zeta".to_string(), "1".to_string()),
         ]
     );
@@ -155,6 +164,48 @@ fn windows_environment_block_redirects_temp_case_insensitively_and_sorts() {
     );
     assert_eq!(encode_windows_env_block(&[]), vec![0, 0]);
     assert!(build_windows_environment_entries(Vec::new(), "").is_err());
+}
+
+#[test]
+fn windows_cmd_quoting_and_toolchain_readonly_guards_work_cross_platform() {
+    assert_eq!(
+        build_windows_command_line_str(
+            "cmd.exe",
+            &["/C".to_string(), r#"node -e "process.exit(0)""#.to_string(),],
+        ),
+        r##"cmd.exe /S /C "node -e "process.exit(0)"""##
+    );
+    assert_eq!(
+        extract_windows_command_executables(
+            "cmd.exe",
+            &["/C".to_string(), "npm run lint".to_string()],
+        ),
+        vec!["npm".to_string(), "node".to_string()]
+    );
+    assert!(
+        extract_windows_command_executables("cmd.exe", &["/C".to_string(), "echo ok".to_string()],)
+            .is_empty()
+    );
+    assert!(is_safe_windows_readonly_toolchain_dir(
+        r"C:\hostedtoolcache\windows\node\24.15.0\x64",
+        Some(r"C:\Users\runneradmin"),
+        Some(r"C:\Users\runneradmin\AppData\Local\Temp"),
+    ));
+    assert!(!is_safe_windows_readonly_toolchain_dir(
+        r"C:\Windows\System32",
+        Some(r"C:\Users\runneradmin"),
+        Some(r"C:\Users\runneradmin\AppData\Local\Temp"),
+    ));
+    assert!(!is_safe_windows_readonly_toolchain_dir(
+        r"C:\Users\runneradmin",
+        Some(r"C:\Users\runneradmin"),
+        Some(r"C:\Users\runneradmin\AppData\Local\Temp"),
+    ));
+    assert!(!is_safe_windows_readonly_toolchain_dir(
+        r"C:\Users\runneradmin\AppData\Local\Temp\sibling-123",
+        Some(r"C:\Users\runneradmin"),
+        Some(r"C:\Users\runneradmin\AppData\Local\Temp"),
+    ));
 }
 
 #[test]
@@ -523,7 +574,45 @@ async fn windows_appcontainer_detects_available_and_enforces_fs_and_network_isol
     );
     assert!(net_enabled_res.stdout.contains("net-cap-ok"));
 
-    // 6. Verify ephemeral AppContainer SID ACE was revoked from workspace DACL on drop.
+    // 6. Real Node/npm shell invocation (`cmd.exe /S /C`) succeeds inside AppContainer using
+    // isolated profile env vars + temporary read-only toolchain RX access.
+    if std::process::Command::new("cmd.exe")
+        .args(["/C", "where", "npm"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let node_res = execute_in_sandbox(
+            &policy,
+            "cmd.exe",
+            &[
+                "/C".to_string(),
+                r#"node -e "console.log('ac-node-ok')""#.to_string(),
+            ],
+        )
+        .await
+        .expect("node inside appcontainer");
+        assert_eq!(
+            node_res.exit_code, 0,
+            "node inside AppContainer failed: stdout={}, stderr={}",
+            node_res.stdout, node_res.stderr
+        );
+        assert!(node_res.stdout.contains("ac-node-ok"));
+
+        let npm_res = execute_in_sandbox(
+            &policy,
+            "cmd.exe",
+            &["/C".to_string(), "npm --version".to_string()],
+        )
+        .await
+        .expect("npm --version inside appcontainer");
+        assert_eq!(
+            npm_res.exit_code, 0,
+            "npm --version inside AppContainer failed: stdout={}, stderr={}",
+            npm_res.stdout, npm_res.stderr
+        );
+    }
+
+    // 7. Verify ephemeral AppContainer SID ACE was revoked from workspace DACL on drop.
     let icacls_out = std::process::Command::new(r"C:\Windows\System32\icacls.exe")
         .arg(ws.path())
         .output()

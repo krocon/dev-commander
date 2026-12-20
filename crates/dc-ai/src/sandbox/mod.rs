@@ -575,8 +575,201 @@ pub(crate) fn validate_windows_acl_target(raw_path: &str) -> Result<String, Stri
     Ok(raw_path.to_string())
 }
 
-/// Builds a case-insensitively sorted Windows environment entry list with `TEMP` and `TMP`
-/// redirected strictly to `temp_dir`.
+/// Returns `true` if `program` refers to the Windows `cmd.exe` shell (case-insensitive).
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn is_windows_cmd_exe(program: &str) -> bool {
+    let trimmed = program.trim().trim_matches('"');
+    let base = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+    base.eq_ignore_ascii_case("cmd.exe") || base.eq_ignore_ascii_case("cmd")
+}
+
+/// Quotes a single Windows command-line argument using standard Win32 `CommandLineToArgvW` rules.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn quote_windows_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && !arg
+            .chars()
+            .any(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '"'))
+    {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            other => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(other);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+/// Builds a Win32 `CreateProcessW` command line string.
+///
+/// For `cmd.exe /C <single-command-string>`, uses `/S /C "<command>"` without CRT backslash-quote
+/// escaping because `cmd.exe` strips only the outer quote pair under `/S` and does not unescape
+/// `\"` sequences (essential for commands like `node -e "process.exit(0)"`).
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn build_windows_command_line_str(program: &str, args: &[String]) -> String {
+    if is_windows_cmd_exe(program) && args.len() == 2 && args[0].eq_ignore_ascii_case("/C") {
+        return format!("{} /S /C \"{}\"", quote_windows_arg(program), args[1]);
+    }
+    let mut cmdline = quote_windows_arg(program);
+    for arg in args {
+        cmdline.push(' ');
+        cmdline.push_str(&quote_windows_arg(arg));
+    }
+    cmdline
+}
+
+/// Extracts candidate toolchain executable names invoked by a sandboxed Windows command so the
+/// AppContainer runner can grant temporary read-only execute (`RX`) access to non-system toolchain
+/// directories on `PATH` (e.g. `C:\hostedtoolcache\windows\node\...` or `\.cargo\bin`).
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn extract_windows_command_executables(program: &str, args: &[String]) -> Vec<String> {
+    const CMD_BUILTINS: &[&str] = &[
+        "call", "cd", "chdir", "cls", "copy", "date", "del", "dir", "echo", "endlocal", "erase",
+        "exit", "for", "goto", "if", "md", "mkdir", "mklink", "move", "path", "pause", "popd",
+        "prompt", "pushd", "rd", "rem", "ren", "rename", "rmdir", "set", "setlocal", "shift",
+        "start", "time", "title", "type", "ver", "verify", "vol",
+    ];
+    const NODE_WRAPPERS: &[&str] = &["npm", "npx", "pnpm", "pnpx", "yarn", "corepack", "tsx"];
+
+    let mut out: Vec<String> = Vec::new();
+    let mut push_unique = |name: &str| {
+        let cleaned = name.trim().trim_matches('"');
+        if cleaned.is_empty() {
+            return;
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(cleaned))
+        {
+            out.push(cleaned.to_string());
+        }
+    };
+
+    let primary =
+        if is_windows_cmd_exe(program) && args.len() >= 2 && args[0].eq_ignore_ascii_case("/C") {
+            let raw = args[1].trim_start();
+            if let Some(rest) = raw.strip_prefix('"') {
+                rest.split('"').next().unwrap_or("")
+            } else {
+                raw.split(|c: char| c.is_whitespace() || matches!(c, '&' | '|' | '>' | '<'))
+                    .next()
+                    .unwrap_or("")
+            }
+        } else {
+            program
+        };
+
+    let primary_stem = primary
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(primary)
+        .split('.')
+        .next()
+        .unwrap_or("");
+
+    if !primary.is_empty()
+        && !CMD_BUILTINS
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(primary_stem))
+    {
+        push_unique(primary);
+        if NODE_WRAPPERS
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(primary_stem))
+        {
+            push_unique("node");
+        }
+    }
+
+    out
+}
+
+/// Returns `true` only when `dir` is a safe, non-system toolchain directory eligible for temporary
+/// read-only (`FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`) AppContainer access.
+///
+/// Explicitly skips Windows system directories (`C:\Windows`, `C:\Program Files*`, which already
+/// grant `ALL APPLICATION PACKAGES` RX), drive/UNC roots, user profile roots, and `%TEMP%`.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn is_safe_windows_readonly_toolchain_dir(
+    dir: &str,
+    user_profile: Option<&str>,
+    host_temp: Option<&str>,
+) -> bool {
+    if validate_windows_acl_target(dir).is_err() {
+        return false;
+    }
+    let norm = |s: &str| -> String {
+        let stripped = s.trim().strip_prefix(r"\\?\").unwrap_or(s.trim());
+        stripped
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    let d = norm(dir);
+    let has_prefix = |path: &str, prefix: &str| -> bool {
+        path == prefix || path.starts_with(&format!("{prefix}\\"))
+    };
+
+    // Skip OS directories that already carry `ALL APPLICATION PACKAGES:(RX)` by default.
+    if d.len() >= 3 && d.as_bytes()[1] == b':' {
+        let after_drive = &d[2..];
+        if has_prefix(after_drive, r"\windows")
+            || has_prefix(after_drive, r"\program files")
+            || has_prefix(after_drive, r"\program files (x86)")
+        {
+            return false;
+        }
+    }
+
+    // Never grant ACLs on `%USERPROFILE%` root itself, its parents, or `%APPDATA%`/`%LOCALAPPDATA%` roots.
+    if let Some(up) = user_profile.filter(|s| !s.trim().is_empty()) {
+        let u = norm(up);
+        if d == u
+            || has_prefix(&u, &d)
+            || d == format!(r"{u}\appdata")
+            || d == format!(r"{u}\appdata\local")
+            || d == format!(r"{u}\appdata\roaming")
+        {
+            return false;
+        }
+    }
+
+    // Never grant read-only ACLs inside the host `%TEMP%` tree (protects sibling test/app temp dirs).
+    if let Some(tmp) = host_temp.filter(|s| !s.trim().is_empty()) {
+        let t = norm(tmp);
+        if has_prefix(&d, &t) || has_prefix(&t, &d) {
+            return false;
+        }
+    }
+
+    true
+}
+
+/// Builds a case-insensitively sorted Windows environment entry list with `TEMP`, `TMP`, `HOME`,
+/// `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, and `npm_config_cache` redirected strictly into
+/// isolated subdirectories under `temp_dir` (plus `npm_config_update_notifier=false`).
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn build_windows_environment_entries<I>(
     vars: I,
@@ -593,6 +786,23 @@ where
         return Err("Isolated AppContainer temp directory path is invalid".to_string());
     }
 
+    let base = temp_dir.trim_end_matches(['\\', '/']);
+    let home_dir = format!(r"{base}\home");
+    let local_appdata = format!(r"{base}\appdata-local");
+    let roaming_appdata = format!(r"{base}\appdata-roaming");
+    let npm_cache = format!(r"{base}\npm-cache");
+
+    const OVERRIDDEN_KEYS: &[&str] = &[
+        "TEMP",
+        "TMP",
+        "HOME",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "NPM_CONFIG_CACHE",
+        "NPM_CONFIG_UPDATE_NOTIFIER",
+    ];
+
     let mut entries: Vec<(String, String)> = vars
         .into_iter()
         .filter(|(k, v)| {
@@ -600,13 +810,21 @@ where
                 && !k.contains('=')
                 && !k.contains('\0')
                 && !v.contains('\0')
-                && !k.eq_ignore_ascii_case("TEMP")
-                && !k.eq_ignore_ascii_case("TMP")
+                && !OVERRIDDEN_KEYS.iter().any(|ov| k.eq_ignore_ascii_case(ov))
         })
         .collect();
 
+    entries.push(("APPDATA".to_string(), roaming_appdata));
+    entries.push(("HOME".to_string(), home_dir.clone()));
+    entries.push(("LOCALAPPDATA".to_string(), local_appdata));
+    entries.push(("npm_config_cache".to_string(), npm_cache));
+    entries.push((
+        "npm_config_update_notifier".to_string(),
+        "false".to_string(),
+    ));
     entries.push(("TEMP".to_string(), temp_dir.to_string()));
     entries.push(("TMP".to_string(), temp_dir.to_string()));
+    entries.push(("USERPROFILE".to_string(), home_dir));
 
     entries.sort_by(|a, b| {
         a.0.to_ascii_uppercase()

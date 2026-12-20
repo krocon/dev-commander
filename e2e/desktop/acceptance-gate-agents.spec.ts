@@ -891,7 +891,11 @@ test.describe('Prompt 030 Acceptance Gate: End-to-End Agent Scenarios (Section 2
               force: true,
             });
           }
-          const gate = (g) => ({ status: String(g?.status), summary: String(g?.summary ?? '') });
+          const gate = (g) => ({
+            status: String(g?.status),
+            summary: String(g?.summary ?? ''),
+            outputTail: String(g?.outputTail ?? ''),
+          });
           return {
             allPassed: Boolean(gateRes.allEnabledPassed),
             integratedOk: Boolean(mergeRes.success ?? mergeRes.merged ?? true),
