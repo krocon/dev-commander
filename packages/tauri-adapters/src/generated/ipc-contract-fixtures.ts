@@ -178,6 +178,8 @@ import type {
   OnboardingImportPreview,
   VcsAccount,
   RemoteRepositoryPage,
+  HostingPullRequestContext,
+  HostingCreatedPullRequest,
 } from './ipc-types';
 
 export interface RustIpcContractFixtures {
@@ -208,7 +210,12 @@ export interface RustIpcContractFixtures {
   };
   diff: { fullDiffResult: FullDiffResult; mergeResult: MergeResult };
   git: { status: GitStatusSummary };
-  gitHosting: { account: VcsAccount; repoPage: RemoteRepositoryPage };
+  gitHosting: {
+    account: VcsAccount;
+    repoPage: RemoteRepositoryPage;
+    prContext: HostingPullRequestContext;
+    createdPr: HostingCreatedPullRequest;
+  };
   shell: { profile: ShellProfile; sessionInfo: ShellSessionInfo };
   workspace: { state: WorkspaceState };
   workspaceSearch: { hit: WorkspaceSearchHit };

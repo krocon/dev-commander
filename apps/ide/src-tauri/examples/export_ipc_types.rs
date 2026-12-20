@@ -2761,7 +2761,7 @@ fn run() -> Result<(), String> {
                WorkspaceState,\n\
                WorkspaceTask,\n\
                WorkspaceTrustState,\n\
-               WorktreeDeletionReport, StructuredTestRunReport, TestRunnerDescriptor, ExtensionHostSnapshot, StaticRegistryIndex, VsixCompatibilityReport, SettingsSyncConfig, SyncRunOutcome, OnboardingStateDto, OnboardingImportPreview, VcsAccount, RemoteRepositoryPage,\n\
+               WorktreeDeletionReport, StructuredTestRunReport, TestRunnerDescriptor, ExtensionHostSnapshot, StaticRegistryIndex, VsixCompatibilityReport, SettingsSyncConfig, SyncRunOutcome, OnboardingStateDto, OnboardingImportPreview, VcsAccount, RemoteRepositoryPage, HostingPullRequestContext, HostingCreatedPullRequest,\n\
              }} from './ipc-types';\n\n\
              export interface RustIpcContractFixtures {{\n\
                ideBackend: {{\n\
@@ -2775,7 +2775,7 @@ fn run() -> Result<(), String> {
                editor: {{ bufferSummary: BufferSummaryDto; viewportFrame: ViewportFrame; derivedEvent: EditorDerivedEvent; textContextLimits: TextContextLimits; textContext: TextContextSlice; compare: {{ source: CompareSource; applyResult: CompareApplyResult; clipboardText: ClipboardText; clipboardEmpty: ClipboardText }}; stickyLines: StickyLine[]; tagDepths: TagLineDepths; vimKeyResponse: VimKeyResponse; spellIssue: SpellIssue }};\n\
                diff: {{ fullDiffResult: FullDiffResult; mergeResult: MergeResult }};\n\
                git: {{ status: GitStatusSummary }};\n\
-               gitHosting: {{ account: VcsAccount; repoPage: RemoteRepositoryPage }};\n\
+               gitHosting: {{ account: VcsAccount; repoPage: RemoteRepositoryPage; prContext: HostingPullRequestContext; createdPr: HostingCreatedPullRequest }};\n\
                shell: {{ profile: ShellProfile; sessionInfo: ShellSessionInfo }};\n\
                workspace: {{ state: WorkspaceState }};\n\
                workspaceSearch: {{ hit: WorkspaceSearchHit }};\n\
