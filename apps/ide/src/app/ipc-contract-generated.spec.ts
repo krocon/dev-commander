@@ -511,13 +511,23 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
   it('6. TauriWorkspaceBackend deserializes real Rust WorkspaceState', async () => {
     const ws = RUST_IPC_CONTRACT_FIXTURES.workspace.state satisfies WorkspaceState;
     mockTauri((cmd) => {
-      if (cmd === 'load_workspace_state') return ws;
+      if (
+        cmd === 'load_workspace_state' ||
+        cmd === 'remove_recent_project' ||
+        cmd === 'clear_recent_projects' ||
+        cmd === 'prune_missing_recent_projects'
+      ) {
+        return ws;
+      }
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
     const backend = new TauriWorkspaceBackend();
     const state = await backend.loadWorkspaceState();
     expect(state.openProjects[0]?.rootPath).toBe('/workspace/sample');
+    expect((await backend.removeRecentProject('proj-sample')).recentProjects).toEqual([]);
+    expect((await backend.pruneMissingRecentProjects()).recentProjects).toEqual([]);
+    expect((await backend.clearRecentProjects()).recentProjects).toEqual([]);
   });
 
   it('7. TauriWorkspaceSearchBackend serializes WorkspaceSearchOptions and deserializes streamed real Rust WorkspaceSearchHit', async () => {

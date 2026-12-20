@@ -567,6 +567,48 @@ pub async fn rename_project(project_id: String, new_name: String) -> DcResult<Wo
 }
 
 #[tauri::command]
+pub async fn remove_recent_project(project_id: String) -> DcResult<WorkspaceState> {
+    let dir = app_config_dir();
+    tokio::task::spawn_blocking(move || {
+        let mut state = dc_core::load_workspace_state(&dir)?;
+        if dc_core::remove_recent_project(&mut state, &project_id) {
+            dc_core::save_workspace_state(&dir, &state)?;
+        }
+        Ok(state)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn clear_recent_projects() -> DcResult<WorkspaceState> {
+    let dir = app_config_dir();
+    tokio::task::spawn_blocking(move || {
+        let mut state = dc_core::load_workspace_state(&dir)?;
+        if dc_core::clear_recent_projects(&mut state) > 0 {
+            dc_core::save_workspace_state(&dir, &state)?;
+        }
+        Ok(state)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn prune_missing_recent_projects() -> DcResult<WorkspaceState> {
+    let dir = app_config_dir();
+    tokio::task::spawn_blocking(move || {
+        let mut state = dc_core::load_workspace_state(&dir)?;
+        if dc_core::prune_missing_recent_projects(&mut state) > 0 {
+            dc_core::save_workspace_state(&dir, &state)?;
+        }
+        Ok(state)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
 pub async fn copy_fs_entry(
     from: String,
     to: String,

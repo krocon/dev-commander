@@ -208,9 +208,10 @@ pub use updater::{
 };
 pub use workspace::{
     DirectoryMark, MAX_RECENT_PROJECTS, ProjectMetadata, WORKSPACE_FILE_NAME, WorkspaceState,
-    attach_project, close_all_projects, close_other_projects, close_project, derive_accent_color,
-    derive_monogram, derive_project_id, load_workspace_state, mark_directory, open_project,
-    rename_project, save_workspace_state,
+    attach_project, clear_recent_projects, close_all_projects, close_other_projects, close_project,
+    derive_accent_color, derive_monogram, derive_project_id, load_workspace_state, mark_directory,
+    open_project, prune_missing_recent_projects, remove_recent_project, rename_project,
+    save_workspace_state,
 };
 pub use workspace_multi::{
     BuildSystemKind, DiscoveredBuildTarget, EnvDiffReport, EnvProfile, EnvVarEntry,

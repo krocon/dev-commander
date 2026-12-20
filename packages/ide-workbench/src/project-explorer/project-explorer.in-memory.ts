@@ -234,6 +234,44 @@ export class BrowserWorkspaceBackendFake implements WorkspaceBackendApi {
     return updated;
   }
 
+  async removeRecentProject(projectId: string): Promise<WorkspaceState> {
+    const trimmed = projectId.trim();
+    if (!trimmed) {
+      return this.state;
+    }
+    const nextRecent = this.state.recentProjects.filter((p) => p.id !== trimmed);
+    if (nextRecent.length !== this.state.recentProjects.length) {
+      this.state = {
+        ...this.state,
+        recentProjects: nextRecent,
+      };
+    }
+    return this.state;
+  }
+
+  async clearRecentProjects(): Promise<WorkspaceState> {
+    if (this.state.recentProjects.length > 0) {
+      this.state = {
+        ...this.state,
+        recentProjects: [],
+      };
+    }
+    return this.state;
+  }
+
+  async pruneMissingRecentProjects(): Promise<WorkspaceState> {
+    const nextRecent = this.state.recentProjects.filter((p) =>
+      this.directories.has(normalizePath(p.rootPath)),
+    );
+    if (nextRecent.length !== this.state.recentProjects.length) {
+      this.state = {
+        ...this.state,
+        recentProjects: nextRecent,
+      };
+    }
+    return this.state;
+  }
+
   async markDirectory(
     projectId: string,
     relativeDir: string,

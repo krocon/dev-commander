@@ -29,6 +29,7 @@ import {
 } from '@dev-commander/super-editor/core';
 import { BreadcrumbSegment, DcIconName, PaletteExtraItem } from '@dev-commander/ui-kit';
 import { BottomToolDescriptor, LeftToolDescriptor } from '../workbench.handles';
+import { WELCOME_RECENT_COMPACT_LIMIT } from './workbench-recent-projects';
 import { WorkbenchHost } from './workbench-host.token';
 import { buildProjectBreadcrumbSegments } from './breadcrumb-path.helper';
 import {
@@ -448,9 +449,14 @@ export class WorkbenchComputedService {
     () => this.wb.activeEditorWorkspacePanel() === null && this.openEditorBufferCount() === 0,
   );
 
-  readonly recentWelcomeProjects = computed(() =>
-    this.wb.explorerService.recentProjects().slice(0, 5),
+  readonly totalRecentProjectsCount = computed<number>(
+    () => this.wb.explorerService.recentProjects().length,
   );
+
+  readonly recentWelcomeProjects = computed(() => {
+    const all = this.wb.explorerService.recentProjects();
+    return this.wb.welcomeShowAllRecent() ? all : all.slice(0, WELCOME_RECENT_COMPACT_LIMIT);
+  });
 
   readonly activeOutlineSymbols = computed<readonly StructureSymbol[]>(() => {
     const fromLsp = this.wb.runtime.lspOutlineSymbols();

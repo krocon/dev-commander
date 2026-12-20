@@ -25,6 +25,12 @@ export class WorkbenchProjectService {
     catalog.registerHandler('file.open', () => void this.openProjectFolder(false));
     catalog.registerHandler('file.attachProject', () => void this.openProjectFolder(true));
     catalog.registerHandler('file.recentProjects', () => this.wb.nav.openQuickNav('recent'));
+    catalog.registerHandler('file.pruneMissingRecentProjects', () => {
+      void this.wb.recentProjects.pruneMissingRecentProjects();
+    });
+    catalog.registerHandler('file.clearRecentProjects', () => {
+      void this.wb.recentProjects.clearRecentProjects();
+    });
     catalog.registerHandler('file.saveAll', () => {
       void this.saveAllBuffers();
     });
@@ -794,9 +800,8 @@ export class WorkbenchProjectService {
       }
     }
 
-    const recent = this.wb.explorerService
-      .recentProjects()
-      .filter((r) => !openProjects.some((o) => o.rootPath === r.rootPath));
+    const allRecent = this.wb.explorerService.recentProjects();
+    const recent = allRecent.filter((r) => !openProjects.some((o) => o.rootPath === r.rootPath));
     if (recent.length > 0) {
       recent.slice(0, 6).forEach((proj, idx) => {
         items.push({
@@ -806,6 +811,13 @@ export class WorkbenchProjectService {
           action: () => void this.loadProjectAtPath(proj.rootPath, false),
         });
       });
+    }
+    const manageRecent = this.wb.recentProjects.buildManageRecentMenuItem(
+      allRecent,
+      recent.length === 0,
+    );
+    if (manageRecent) {
+      items.push(manageRecent);
     }
 
     this.wb.contextMenu.openAt(x, y, items, 'Workspace Projects');

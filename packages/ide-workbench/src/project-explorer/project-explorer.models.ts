@@ -201,6 +201,9 @@ export interface WorkspaceBackendApi {
   closeOtherProjects(keepProjectId: string): Promise<number>;
   closeAllProjects(): Promise<number>;
   renameProject(projectId: string, newName: string): Promise<ProjectMetadata>;
+  removeRecentProject(projectId: string): Promise<WorkspaceState>;
+  clearRecentProjects(): Promise<WorkspaceState>;
+  pruneMissingRecentProjects(): Promise<WorkspaceState>;
   markDirectory(
     projectId: string,
     relativeDir: string,

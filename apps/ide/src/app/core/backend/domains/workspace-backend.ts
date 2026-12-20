@@ -96,6 +96,18 @@ export class TauriWorkspaceBackend implements WorkspaceBackendApi {
     return found;
   }
 
+  async removeRecentProject(projectId: string): Promise<WorkspaceState> {
+    return invokeCommand<WorkspaceState>('remove_recent_project', { projectId });
+  }
+
+  async clearRecentProjects(): Promise<WorkspaceState> {
+    return invokeCommand<WorkspaceState>('clear_recent_projects');
+  }
+
+  async pruneMissingRecentProjects(): Promise<WorkspaceState> {
+    return invokeCommand<WorkspaceState>('prune_missing_recent_projects');
+  }
+
   async markDirectory(
     projectId: string,
     relativeDir: string,

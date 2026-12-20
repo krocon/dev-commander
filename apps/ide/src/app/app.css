@@ -511,6 +511,53 @@
   gap: 6px;
 }
 
+.welcome-recent-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.welcome-recent-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.welcome-recent-header-btn {
+  padding: 2px 6px;
+  min-block-size: 24px;
+  border: 1px solid transparent;
+  border-radius: var(--dc-radius-sm);
+  background: transparent;
+  color: var(--dc-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.welcome-recent-header-btn:hover {
+  background: var(--dc-bg-hover);
+  color: var(--dc-text);
+  border-color: var(--dc-border-subtle);
+}
+
+.welcome-recent-header-btn-danger:hover {
+  color: var(--dc-danger);
+}
+
+.welcome-recent-header-btn:focus-visible,
+.welcome-recent-btn:focus-visible,
+.welcome-recent-remove-btn:focus-visible,
+.welcome-recent-toggle-btn:focus-visible {
+  outline: 2px solid var(--dc-accent);
+  outline-offset: 1px;
+}
+
 .welcome-section-title {
   margin: 0;
   font-size: 11px;
@@ -529,23 +576,105 @@
   gap: 4px;
 }
 
+.welcome-recent-list.expanded {
+  max-height: 260px;
+  overflow-y: auto;
+  padding-inline-end: 2px;
+}
+
+.welcome-recent-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline-end: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.welcome-recent-row:hover,
+.welcome-recent-row:focus-within {
+  background: var(--dc-bg-hover);
+  border-color: var(--dc-border);
+}
+
 .welcome-recent-btn {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 6px 8px;
-  border: 1px solid transparent;
+  border: none;
   border-radius: var(--dc-radius-sm);
-  background: var(--dc-bg-surface);
+  background: transparent;
   color: var(--dc-text);
   text-align: left;
   cursor: pointer;
 }
 
-.welcome-recent-btn:hover {
+.welcome-recent-remove-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--dc-radius-sm);
+  background: transparent;
+  color: var(--dc-text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.welcome-recent-row:hover .welcome-recent-remove-btn,
+.welcome-recent-row:focus-within .welcome-recent-remove-btn,
+.welcome-recent-remove-btn:focus-visible {
+  opacity: 1;
+}
+
+.welcome-recent-remove-btn:hover {
+  background: var(--dc-bg-control);
+  color: var(--dc-danger);
+}
+
+@media (hover: none) {
+  .welcome-recent-remove-btn {
+    opacity: 1;
+  }
+}
+
+@media (pointer: coarse) {
+  .welcome-recent-remove-btn {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+  }
+}
+
+.welcome-recent-toggle-btn {
+  align-self: flex-start;
+  padding: 3px 6px;
+  min-block-size: 24px;
+  border: none;
+  border-radius: var(--dc-radius-sm);
+  background: transparent;
+  color: var(--dc-accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.welcome-recent-toggle-btn:hover {
   background: var(--dc-bg-hover);
-  border-color: var(--dc-border);
+  text-decoration: underline;
 }
 
 .welcome-recent-name {

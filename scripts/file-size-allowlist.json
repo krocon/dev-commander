@@ -45,7 +45,7 @@
     "packages/ide-workbench/src/productivity/productivity.service.ts": 2194,
     "packages/ide-workbench/src/profiler/profiler-panel.component.ts": 1683,
     "packages/ide-workbench/src/project-explorer/project-explorer.component.ts": 1811,
-    "packages/ide-workbench/src/project-explorer/project-explorer.service.ts": 1373,
+    "packages/ide-workbench/src/project-explorer/project-explorer.service.ts": 1074,
     "packages/ide-workbench/src/settings/pages/settings-completion-pages.component.ts": 1627,
     "packages/ide-workbench/src/settings/pages/settings-workspace-pages.component.ts": 1538,
     "packages/ide-workbench/src/testing/test-explorer.component.ts": 1524,
@@ -53,6 +53,6 @@
     "packages/ide-workbench/src/web-studio/web-studio-panel.component.ts": 1739,
     "packages/ide-workbench/src/web-studio/web-studio.service.ts": 1380,
     "packages/shell-console/src/shell-console.component.ts": 1959,
-    "packages/ui-kit/src/actions/action-catalog.service.ts": 1513
+    "packages/ui-kit/src/actions/action-catalog.service.ts": 1334
   }
 }

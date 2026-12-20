@@ -5,6 +5,8 @@ export const DE_ACTIONS_CATALOG: I18nCatalog = {
   'action.file.open': 'Öffnen...',
   'action.file.attachProject': 'Projekt anhängen...',
   'action.file.recentProjects': 'Zuletzt geöffnete Projekte',
+  'action.file.pruneMissingRecentProjects': 'Fehlende zuletzt geöffnete Projekte entfernen',
+  'action.file.clearRecentProjects': 'Zuletzt geöffnete Projekte leeren',
   'action.file.saveAll': 'Alle speichern',
   'action.file.saveAs': 'Speichern unter...',
   'action.file.reloadAllFromDisk': 'Alle von Festplatte neu laden',

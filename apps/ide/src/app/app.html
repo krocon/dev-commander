@@ -62,6 +62,7 @@
                     <button
                       type="button"
                       class="icon-btn run-btn"
+                      data-testid="dc-welcome-open-folder-btn"
                       (click)="wb.openProjectFolder(false)"
                     >
                       <dc-icon name="folder-open" [size]="14" />
@@ -92,24 +93,96 @@
                   </div>
                   @if (wb.recentWelcomeProjects().length > 0) {
                     <div class="welcome-recent">
-                      <h2 class="welcome-section-title">
-                        {{ wb.i18n.t('welcome.recentProjects') }}
-                      </h2>
-                      <ul class="welcome-recent-list">
-                        @for (proj of wb.recentWelcomeProjects(); track proj.rootPath) {
-                          <li>
+                      <div class="welcome-recent-header">
+                        <h2 class="welcome-section-title">
+                          {{ wb.i18n.t('welcome.recentProjects') }}
+                        </h2>
+                        <div
+                          class="welcome-recent-header-actions"
+                          role="group"
+                          [attr.aria-label]="wb.i18n.t('welcome.recentActionsAria')"
+                        >
+                          <button
+                            type="button"
+                            class="welcome-recent-header-btn"
+                            data-testid="dc-welcome-recent-prune-btn"
+                            [title]="wb.i18n.t('welcome.recentRemoveMissingTip')"
+                            (click)="wb.pruneMissingRecentProjects({ restoreFocus: true })"
+                          >
+                            {{ wb.i18n.t('welcome.recentRemoveMissing') }}
+                          </button>
+                          <button
+                            type="button"
+                            class="welcome-recent-header-btn welcome-recent-header-btn-danger"
+                            data-testid="dc-welcome-recent-clear-btn"
+                            [title]="wb.i18n.t('welcome.recentClearTip')"
+                            (click)="wb.clearRecentProjects({ restoreFocus: true })"
+                          >
+                            {{ wb.i18n.t('welcome.recentClear') }}
+                          </button>
+                        </div>
+                      </div>
+                      <ul
+                        class="welcome-recent-list"
+                        [class.expanded]="wb.welcomeShowAllRecent()"
+                        role="list"
+                      >
+                        @for (proj of wb.recentWelcomeProjects(); track proj.id; let idx = $index) {
+                          <li
+                            class="welcome-recent-row"
+                            data-testid="dc-welcome-recent-row"
+                            (contextmenu)="wb.openRecentProjectContextMenu(proj, idx, $event)"
+                          >
                             <button
                               type="button"
                               class="welcome-recent-btn"
+                              data-testid="dc-welcome-recent-open"
+                              [title]="proj.rootPath"
                               (click)="wb.loadProjectAtPath(proj.rootPath, false)"
+                              (keydown)="wb.onWelcomeRecentKeydown(proj, idx, $event)"
                             >
                               <dc-icon name="folder" [size]="14" tone="accent" />
                               <span class="welcome-recent-name">{{ proj.name }}</span>
                               <span class="welcome-recent-path">{{ proj.rootPath }}</span>
                             </button>
+                            <button
+                              type="button"
+                              class="welcome-recent-remove-btn"
+                              data-testid="dc-welcome-recent-remove"
+                              [attr.aria-label]="
+                                wb.i18n.t('welcome.recentRemoveAria', { name: proj.name })
+                              "
+                              [title]="wb.i18n.t('welcome.recentRemoveTip')"
+                              (click)="
+                                wb.removeRecentProject(proj, {
+                                  event: $event,
+                                  rowIndex: idx,
+                                  restoreFocus: true,
+                                })
+                              "
+                            >
+                              <dc-icon name="close" [size]="12" />
+                            </button>
                           </li>
                         }
                       </ul>
+                      @if (wb.totalRecentProjectsCount() > 5) {
+                        <button
+                          type="button"
+                          class="welcome-recent-toggle-btn"
+                          data-testid="dc-welcome-recent-toggle-btn"
+                          [attr.aria-expanded]="wb.welcomeShowAllRecent()"
+                          (click)="wb.toggleWelcomeShowAllRecent()"
+                        >
+                          {{
+                            wb.welcomeShowAllRecent()
+                              ? wb.i18n.t('welcome.recentShowFewer')
+                              : wb.i18n.t('welcome.recentShowAll', {
+                                  count: wb.totalRecentProjectsCount(),
+                                })
+                          }}
+                        </button>
+                      }
                     </div>
                   }
                   <div class="welcome-shortcuts">

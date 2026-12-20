@@ -245,8 +245,8 @@ function extractVerifiedDynamicKeys() {
   const dynamicValid = new Set();
 
   // 1. action.<id> from BUILTIN_ACTIONS
-  // (the Git block of the catalog lives in its own module `actions/git-actions.ts`)
-  for (const actionFile of ['action-catalog.service.ts', 'git-actions.ts']) {
+  // (the File and Git blocks of the catalog live in their own modules under `actions/`)
+  for (const actionFile of ['action-catalog.service.ts', 'file-actions.ts', 'git-actions.ts']) {
     const actionSrc = fs.readFileSync(
       path.join(REPO_ROOT, 'packages/ui-kit/src/actions', actionFile),
       'utf8',

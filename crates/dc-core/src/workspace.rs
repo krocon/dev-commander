@@ -286,6 +286,36 @@ pub fn close_all_projects(state: &mut WorkspaceState) -> usize {
     count
 }
 
+/// Removes a single entry from `recent_projects` by project ID without modifying
+/// `open_projects` or touching any files on disk. Returns `true` if an entry was removed.
+pub fn remove_recent_project(state: &mut WorkspaceState, project_id: &str) -> bool {
+    let trimmed = project_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let before = state.recent_projects.len();
+    state.recent_projects.retain(|item| item.id != trimmed);
+    state.recent_projects.len() < before
+}
+
+/// Clears every entry from `recent_projects` without modifying `open_projects` or
+/// touching any files on disk. Returns the number of removed entries.
+pub fn clear_recent_projects(state: &mut WorkspaceState) -> usize {
+    let count = state.recent_projects.len();
+    state.recent_projects.clear();
+    count
+}
+
+/// Removes entries from `recent_projects` whose `root_path` no longer exists as a
+/// directory on disk without modifying `open_projects`. Returns the number of removed entries.
+pub fn prune_missing_recent_projects(state: &mut WorkspaceState) -> usize {
+    let before = state.recent_projects.len();
+    state
+        .recent_projects
+        .retain(|item| !item.root_path.trim().is_empty() && Path::new(&item.root_path).is_dir());
+    before.saturating_sub(state.recent_projects.len())
+}
+
 /// Renames a project (updating its display name and monogram badge in open and recent lists).
 pub fn rename_project(
     state: &mut WorkspaceState,
@@ -553,5 +583,90 @@ mod tests {
 
         let not_dir = open_project(&mut state, &file_path).expect_err("not dir");
         assert_eq!(not_dir.code, DcErrorCode::InvalidPath);
+    }
+
+    #[test]
+    fn removes_clears_and_prunes_recent_projects_without_touching_open_projects_or_disk() {
+        let config_dir = TempDir::new().expect("config dir");
+        let root = TempDir::new().expect("temp root");
+        let proj_a_dir = root.path().join("alpha");
+        let proj_b_dir = root.path().join("beta");
+        let proj_c_dir = root.path().join("gamma");
+        let regular_file = root.path().join("not-a-folder.txt");
+        fs::create_dir(&proj_a_dir).expect("create alpha");
+        fs::create_dir(&proj_b_dir).expect("create beta");
+        fs::create_dir(&proj_c_dir).expect("create gamma");
+        fs::write(&regular_file, "hello").expect("write file");
+
+        let mut state = WorkspaceState::default();
+        let proj_a = open_project(&mut state, &proj_a_dir).expect("open alpha");
+        let proj_b = attach_project(&mut state, &proj_b_dir).expect("attach beta");
+        let proj_c = attach_project(&mut state, &proj_c_dir).expect("attach gamma");
+        assert_eq!(state.recent_projects.len(), 3);
+        assert_eq!(state.open_projects.len(), 3);
+
+        // Removing an unknown or blank ID is a safe no-op.
+        assert!(!remove_recent_project(&mut state, ""));
+        assert!(!remove_recent_project(&mut state, "   "));
+        assert!(!remove_recent_project(&mut state, "proj-unknown"));
+        assert_eq!(state.recent_projects.len(), 3);
+
+        // Removing a single recent project preserves order, open_projects, active_project_id, and disk.
+        assert!(remove_recent_project(&mut state, &proj_b.id));
+        assert!(!remove_recent_project(&mut state, &proj_b.id));
+        let remaining_ids: Vec<&str> = state
+            .recent_projects
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(remaining_ids, vec![proj_c.id.as_str(), proj_a.id.as_str()]);
+        assert_eq!(state.open_projects.len(), 3);
+        assert_eq!(state.active_project_id.as_deref(), Some(proj_c.id.as_str()));
+        assert!(proj_b_dir.is_dir());
+
+        // Persist and reload: removed entry stays gone.
+        save_workspace_state(config_dir.path(), &state).expect("save");
+        let mut reloaded = load_workspace_state(config_dir.path()).expect("reload");
+        assert_eq!(reloaded.recent_projects.len(), 2);
+        assert!(reloaded.recent_projects.iter().all(|p| p.id != proj_b.id));
+
+        // Simulate deleted directory + regular file entry in recent_projects and prune missing.
+        fs::remove_dir(&proj_c_dir).expect("remove gamma dir");
+        reloaded.recent_projects.push(ProjectMetadata {
+            id: "proj-file-entry".to_string(),
+            name: "not-a-folder".to_string(),
+            root_path: regular_file.to_string_lossy().into_owned(),
+            monogram: "NF".to_string(),
+            accent_color: "#2563eb".to_string(),
+            marks: BTreeMap::new(),
+        });
+        assert_eq!(reloaded.recent_projects.len(), 3);
+
+        let pruned = prune_missing_recent_projects(&mut reloaded);
+        assert_eq!(pruned, 2);
+        assert_eq!(reloaded.recent_projects.len(), 1);
+        assert_eq!(reloaded.recent_projects[0].id, proj_a.id);
+        assert_eq!(reloaded.open_projects.len(), 3);
+
+        // Second prune is a no-op.
+        assert_eq!(prune_missing_recent_projects(&mut reloaded), 0);
+
+        // Clear all recent projects preserves open_projects and active_project_id.
+        let cleared = clear_recent_projects(&mut reloaded);
+        assert_eq!(cleared, 1);
+        assert!(reloaded.recent_projects.is_empty());
+        assert_eq!(reloaded.open_projects.len(), 3);
+        assert_eq!(
+            reloaded.active_project_id.as_deref(),
+            Some(proj_c.id.as_str())
+        );
+        assert_eq!(clear_recent_projects(&mut reloaded), 0);
+        assert!(proj_a_dir.is_dir());
+
+        // Persist cleared state and verify reload stays empty.
+        save_workspace_state(config_dir.path(), &reloaded).expect("save cleared");
+        let final_state = load_workspace_state(config_dir.path()).expect("reload cleared");
+        assert!(final_state.recent_projects.is_empty());
+        assert_eq!(final_state.open_projects.len(), 3);
     }
 }

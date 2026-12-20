@@ -282,18 +282,25 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
 
   it('verifies core workspace, search, packages, editor, diff, git, and shell adapters', async () => {
     const spy = installTauriMock((cmd) => {
-      if (cmd === 'load_workspace_state') {
+      if (
+        cmd === 'load_workspace_state' ||
+        cmd === 'remove_recent_project' ||
+        cmd === 'clear_recent_projects' ||
+        cmd === 'prune_missing_recent_projects'
+      ) {
         return {
           openProjects: [
             {
               id: 'p1',
               name: 'repo',
               rootPath: '/repo',
-              directoryMarks: {},
+              monogram: 'RE',
+              accentColor: '#2563eb',
+              marks: {},
             },
           ],
           activeProjectId: 'p1',
-          recentWorkspaces: ['/repo'],
+          recentProjects: [],
         };
       }
       if (
@@ -333,6 +340,9 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
     const workspace = new TauriWorkspaceBackend();
     const state = await workspace.loadWorkspaceState();
     expect(state.activeProjectId).toBe('p1');
+    await workspace.removeRecentProject('p1');
+    await workspace.pruneMissingRecentProjects();
+    await workspace.clearRecentProjects();
     await workspace.createFile('/repo/a.ts', 'export const a = 1;');
 
     const search = new TauriWorkspaceSearchBackend();
@@ -362,6 +372,9 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
     await shell.detectProfiles();
 
     expect(spy).toHaveBeenCalledWith('load_workspace_state', {}, undefined);
+    expect(spy).toHaveBeenCalledWith('remove_recent_project', { projectId: 'p1' }, undefined);
+    expect(spy).toHaveBeenCalledWith('prune_missing_recent_projects', {}, undefined);
+    expect(spy).toHaveBeenCalledWith('clear_recent_projects', {}, undefined);
     expect(spy).toHaveBeenCalledWith(
       'create_fs_entry',
       { path: '/repo/a.ts', isDir: false },

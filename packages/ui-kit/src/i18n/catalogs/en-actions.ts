@@ -5,6 +5,8 @@ export const EN_ACTIONS_CATALOG: I18nCatalog = {
   'action.file.open': 'Open...',
   'action.file.attachProject': 'Attach Project...',
   'action.file.recentProjects': 'Recent Projects',
+  'action.file.pruneMissingRecentProjects': 'Remove Missing Recent Projects',
+  'action.file.clearRecentProjects': 'Clear Recent Projects',
   'action.file.saveAll': 'Save All',
   'action.file.saveAs': 'Save As...',
   'action.file.reloadAllFromDisk': 'Reload All from Disk',

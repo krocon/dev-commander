@@ -67,6 +67,7 @@ import { WorkbenchComputedService } from './services/workbench-computed.service'
 import { registerWorkbenchEffects } from './services/workbench-effects.helper';
 import { WorkbenchRuntimeState } from './services/workbench-runtime.state';
 import { WorkbenchProjectService } from './services/workbench-project.service';
+import { WorkbenchRecentProjectsService } from './services/workbench-recent-projects';
 import { WorkbenchProjectFilesService } from './services/workbench-project-files.service';
 import { WorkbenchEditorTabsService } from './services/workbench-editor-tabs.service';
 import { WorkbenchEditorActionsService } from './services/workbench-editor-actions.service';
@@ -111,6 +112,7 @@ export {
 export const WORKBENCH_DOMAIN_SERVICES = [
   WorkbenchComputedService,
   WorkbenchProjectService,
+  WorkbenchRecentProjectsService,
   WorkbenchProjectFilesService,
   WorkbenchEditorTabsService,
   WorkbenchEditorActionsService,
@@ -128,6 +130,7 @@ export class IdeWorkbenchController {
   readonly lazyServices = inject(LazyWorkbenchServices);
   readonly computed = inject(WorkbenchComputedService);
   readonly project = inject(WorkbenchProjectService);
+  readonly recentProjects = inject(WorkbenchRecentProjectsService);
   readonly projFiles = inject(WorkbenchProjectFilesService);
   readonly tabs = inject(WorkbenchEditorTabsService);
   readonly actions = inject(WorkbenchEditorActionsService);
@@ -171,6 +174,7 @@ export class IdeWorkbenchController {
   readonly remoteFolderPickerOpen = signal<boolean>(false);
   readonly remoteReconnectDialogOpen = signal<boolean>(false);
   readonly onboardingOpen = signal<boolean>(false);
+  readonly welcomeShowAllRecent = signal<boolean>(false);
   readonly activeSyncConflict = signal<SyncConflictPayloadDto | null>(null);
   readonly remoteStatusBarLabel = computed<string>(() => this.backendConnection.statusLabel());
   readonly architectureService = this.lazyServices.architectureService;
@@ -351,6 +355,7 @@ export class IdeWorkbenchController {
   readonly openEditorBufferCount = this.computed.openEditorBufferCount;
   readonly openTabPaths = this.computed.openTabPaths;
   readonly showWelcomeScreen = this.computed.showWelcomeScreen;
+  readonly totalRecentProjectsCount = this.computed.totalRecentProjectsCount;
   readonly recentWelcomeProjects = this.computed.recentWelcomeProjects;
   readonly activeOutlineSymbols = this.computed.activeOutlineSymbols;
   readonly activeEditorBreakpoints = this.computed.activeEditorBreakpoints;
@@ -394,6 +399,7 @@ export class IdeWorkbenchController {
   constructor() {
     this.computed.attach(this);
     this.project.attach(this);
+    this.recentProjects.attach(this);
     this.projFiles.attach(this);
     this.tabs.attach(this);
     this.actions.attach(this);
@@ -433,6 +439,12 @@ export class IdeWorkbenchController {
   readonly submitFolderModal = bind(this.project, 'submitFolderModal');
   readonly onFolderPathInput = bind(this.project, 'onFolderPathInput');
   readonly loadProjectAtPath = bind(this.project, 'loadProjectAtPath');
+  readonly removeRecentProject = bind(this.recentProjects, 'removeRecentProject');
+  readonly clearRecentProjects = bind(this.recentProjects, 'clearRecentProjects');
+  readonly pruneMissingRecentProjects = bind(this.recentProjects, 'pruneMissingRecentProjects');
+  readonly onWelcomeRecentKeydown = bind(this.recentProjects, 'onWelcomeRecentKeydown');
+  readonly openRecentProjectContextMenu = bind(this.recentProjects, 'openRecentProjectContextMenu');
+  readonly toggleWelcomeShowAllRecent = bind(this.recentProjects, 'toggleWelcomeShowAllRecent');
   readonly openProjectMenu = bind(this.project, 'openProjectMenu');
   readonly openFileInEditor = bind(this.tabs, 'openFileInEditor');
   readonly switchToOpenProject = bind(this.project, 'switchToOpenProject');
