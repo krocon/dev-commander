@@ -80,6 +80,7 @@ import {
 import { GitLogViewComponent } from './git-log-view.component';
 import { GitModalsComponent } from './git-modals.component';
 import { GitStagingViewComponent } from './git-staging-view.component';
+import { GitWorkingCopyHost } from './git-sync-dialogs.models';
 import { GitTopbarComponent } from './git-topbar.component';
 import { GitWorktreesStashViewComponent } from './git-worktrees-stash-view.component';
 
@@ -179,6 +180,8 @@ export class GitBrowserComponent {
   /** Saves unsaved editor files on user actions in the panel (focus, Refresh, stage, commit) as in
    * WebStorm; resolves to how many were saved. `null` in the standalone app. */
   readonly saveBeforeGit = input<(() => Promise<number>) | null>(null);
+  /** Full working-copy contract (033) for mutating dialogs (Merge, Reset HEAD, Tag, Remotes). */
+  readonly workingCopy = input<GitWorkingCopyHost | null>(null);
 
   readonly commitSelected = output<CommitDetail>();
   readonly branchChanged = output<string>();
@@ -636,47 +639,19 @@ export class GitBrowserComponent {
     this.openTagDialog(resolved);
   }
 
-  openMergeDialog(): void {
-    this.setTab('log');
-    const first = this.selectedBranchFilter() || this.mergeableBranches()[0]?.name || '';
-    this.mergeTargetBranch.set(first);
-    this.mergeModalOpen.set(true);
-  }
-
+  openMergeDialog = () => this.ops.openMergeDialog();
   onMergeTargetChange(event: Event): void {
     this.mergeTargetBranch.set((event.target as HTMLSelectElement).value);
   }
-
-  async submitMergeDialog(): Promise<void> {
-    const branch = this.mergeTargetBranch().trim();
-    if (!branch) return;
-    this.mergeModalOpen.set(false);
-    await this.mergeSelectedBranch(branch);
-  }
-
-  openResetHeadDialog(): void {
-    this.setTab('log');
-    const target = this.selectedDetail()?.commit.shortHash || this.status().headHash || 'HEAD';
-    this.resetTargetRef.set(target);
-    this.resetMode.set('mixed');
-    this.resetModalOpen.set(true);
-  }
-
+  submitMergeDialog = () => this.ops.submitMergeDialog();
+  openResetHeadDialog = () => this.ops.openResetHeadDialog();
   onResetTargetInput(event: Event): void {
     this.resetTargetRef.set((event.target as HTMLInputElement).value);
   }
-
   onResetModeChange(event: Event): void {
     this.resetMode.set((event.target as HTMLSelectElement).value as ResetMode);
   }
-
-  submitResetDialog(): void {
-    const target = this.resetTargetRef().trim();
-    if (!target) return;
-    const mode = this.resetMode();
-    this.resetModalOpen.set(false);
-    this.requestResetToCommit(target, mode);
-  }
+  submitResetDialog = () => this.ops.submitResetDialog();
 
   filterByFilePath(filePath: string): void {
     this.setTab('log');

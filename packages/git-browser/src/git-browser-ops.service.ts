@@ -1,20 +1,42 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { DIFF_BACKEND_API, InMemoryDiffBackend } from '@dev-commander/file-compare';
-import { ChangedFileEntry, CommitFilter, GIT_BACKEND_API, ResetMode } from './git-backend.api';
+import { I18nService } from '@dev-commander/ui-kit';
+import {
+  ChangedFileEntry,
+  CommitFilter,
+  GIT_BACKEND_API,
+  GitOperationKind,
+  ResetMode,
+} from './git-backend.api';
 import type { GitBrowserHost } from './git-browser.renderers';
 import { VcsOperationItem } from './git-browser.renderers';
 import type { GitHistoryRestoreEvent } from './git-file-history-tab.component';
+import {
+  errorText,
+  operationInProgress,
+  runOnWorkingCopy,
+  runWithoutSaving,
+} from './git-sync-dialogs.models';
 
 @Injectable()
 export class GitBrowserOpsService {
   private readonly backend = inject(GIT_BACKEND_API);
+  private readonly i18n = inject(I18nService);
   private readonly diffBackend =
     inject(DIFF_BACKEND_API, { optional: true }) ?? new InMemoryDiffBackend();
   private gb!: GitBrowserHost;
   private repoLoadSeq = 0;
   private pendingEditorSave: Promise<number> | null = null;
   private logLoadSeq = 0;
+  private modalLoadSeq = 0;
   private activeResizeCleanup: (() => void) | null = null;
+
+  /** Shared working-copy / stopped-operation state for the legacy Git modals (033 polishing). */
+  readonly modalUnsavedFiles = signal<readonly string[]>([]);
+  readonly modalOperation = signal<GitOperationKind | null>(null);
+  readonly modalBusy = signal<boolean>(false);
+  readonly modalError = signal<string | null>(null);
+  readonly modalNotice = signal<string | null>(null);
 
   attach(host: GitBrowserHost): void {
     this.gb = host;
@@ -366,10 +388,154 @@ export class GitBrowserOpsService {
     ];
   }
 
+  clearModalFeedback(): void {
+    this.modalError.set(null);
+    this.modalNotice.set(null);
+  }
+
+  private async loadModalPreflight(repo: string): Promise<void> {
+    const seq = ++this.modalLoadSeq;
+    const trimmed = repo.trim();
+    if (!trimmed) {
+      this.modalUnsavedFiles.set([]);
+      this.modalOperation.set(null);
+      return;
+    }
+    const [unsaved, operation] = await Promise.all([
+      this.gb.workingCopy()?.unsavedFiles(trimmed) ?? Promise.resolve([]),
+      operationInProgress(this.backend, trimmed),
+    ]);
+    if (seq !== this.modalLoadSeq) return;
+    this.modalUnsavedFiles.set(unsaved);
+    this.modalOperation.set(operation);
+  }
+
+  /**
+   * Saves modified editor buffers before a working-tree Git mutation, matching the 033 sync
+   * dialogs: when `workingCopy` is wired, runs exclusively + saves unsaved buffers + reloads open
+   * editors afterwards. When only `saveBeforeGit` is wired, saves first and aborts if saving fails.
+   */
+  private async runWorkingCopyMutation<T>(repo: string, operation: () => Promise<T>): Promise<T> {
+    const host = this.gb.workingCopy();
+    if (host) {
+      return runOnWorkingCopy(host, repo, operation);
+    }
+    const saveHook = this.gb.saveBeforeGit();
+    if (saveHook) {
+      await saveHook();
+    }
+    return operation();
+  }
+
+  /**
+   * Runs a repository-metadata mutation (tag/remote) under the host's exclusive Git lock when
+   * available, and refreshes repository facts afterwards.
+   */
+  private async runExclusiveMutation<T>(repo: string, operation: () => Promise<T>): Promise<T> {
+    const host = this.gb.workingCopy();
+    if (!host) {
+      return operation();
+    }
+    const result = await host.exclusive(repo, operation);
+    await host.afterWorkingTreeChange(repo).catch(() => undefined);
+    return result;
+  }
+
+  openMergeDialog(): void {
+    this.gb.setTab('log');
+    const first = this.gb.selectedBranchFilter() || this.gb.mergeableBranches()[0]?.name || '';
+    this.gb.mergeTargetBranch.set(first);
+    this.modalBusy.set(false);
+    this.modalUnsavedFiles.set([]);
+    this.modalOperation.set(null);
+    this.clearModalFeedback();
+    this.gb.mergeModalOpen.set(true);
+    void this.loadModalPreflight(this.gb.repoPath());
+  }
+
+  closeMergeDialog(): void {
+    this.gb.mergeModalOpen.set(false);
+    this.clearModalFeedback();
+  }
+
+  async submitMergeDialog(): Promise<void> {
+    const branch = this.gb.mergeTargetBranch().trim();
+    if (!branch || this.modalBusy() || this.modalOperation()) return;
+    const repo = this.gb.repoPath();
+    this.modalBusy.set(true);
+    this.clearModalFeedback();
+    try {
+      const res = await this.runWorkingCopyMutation(repo, () =>
+        this.backend.mergeBranch(repo, branch),
+      );
+      await this.gb.refreshAll();
+      if (res.hasConflicts) {
+        const msg = `Merge conflicts in: ${res.conflictingFiles.join(', ')}. Open File-Compare to resolve.`;
+        this.gb.notify(msg, true);
+        this.modalError.set(res.output || msg);
+        this.modalOperation.set(await operationInProgress(this.backend, repo));
+      } else {
+        this.gb.mergeModalOpen.set(false);
+        this.gb.notify(res.output || `Merged '${branch}'.`, false);
+      }
+    } catch (err: unknown) {
+      const msg = errorText(err);
+      this.modalError.set(msg);
+      this.modalOperation.set(await operationInProgress(this.backend, repo));
+      this.gb.notify(msg, true);
+    } finally {
+      this.modalBusy.set(false);
+    }
+  }
+
+  openResetHeadDialog(): void {
+    this.gb.setTab('log');
+    const target =
+      this.gb.selectedDetail()?.commit.shortHash || this.gb.status().headHash || 'HEAD';
+    this.gb.resetTargetRef.set(target);
+    this.gb.resetMode.set('mixed');
+    this.modalBusy.set(false);
+    this.modalUnsavedFiles.set([]);
+    this.modalOperation.set(null);
+    this.clearModalFeedback();
+    this.gb.resetModalOpen.set(true);
+    void this.loadModalPreflight(this.gb.repoPath());
+  }
+
+  closeResetHeadDialog(): void {
+    this.gb.resetModalOpen.set(false);
+    this.clearModalFeedback();
+  }
+
+  submitResetDialog(): void {
+    const target = this.gb.resetTargetRef().trim();
+    if (!target || this.modalBusy() || this.modalOperation()) return;
+    const mode = this.gb.resetMode();
+    this.gb.resetModalOpen.set(false);
+    this.clearModalFeedback();
+    this.requestResetToCommit(target, mode);
+  }
+
+  resolveConflictsFromModal(): void {
+    this.gb.mergeModalOpen.set(false);
+    this.gb.resetModalOpen.set(false);
+    this.clearModalFeedback();
+    this.gb.setTab('commit');
+  }
+
+  onModalOperationAborted(): void {
+    this.modalOperation.set(null);
+    this.modalError.set(null);
+    this.modalNotice.set(this.i18n.t('git.operation.aborted'));
+    void this.gb.refreshAll();
+  }
+
   async openManageRemotesDialog(): Promise<void> {
     this.gb.setTab('log');
     this.gb.newRemoteName.set('');
     this.gb.newRemoteUrl.set('');
+    this.modalBusy.set(false);
+    this.clearModalFeedback();
     this.gb.remotesModalOpen.set(true);
     const repo = this.gb.repoPath().trim();
     if (!repo) return;
@@ -377,8 +543,15 @@ export class GitBrowserOpsService {
       const list = await this.backend.listRemotes(repo);
       this.gb.remotes.set(list);
     } catch (err) {
-      this.gb.notify(err instanceof Error ? err.message : 'Failed to load remotes', true);
+      const msg = errorText(err);
+      this.modalError.set(msg);
+      this.gb.notify(msg, true);
     }
+  }
+
+  closeRemotesDialog(): void {
+    this.gb.remotesModalOpen.set(false);
+    this.clearModalFeedback();
   }
 
   onNewRemoteNameInput(event: Event): void {
@@ -392,26 +565,42 @@ export class GitBrowserOpsService {
   async addGitRemote(): Promise<void> {
     const name = this.gb.newRemoteName().trim();
     const url = this.gb.newRemoteUrl().trim();
-    if (!name || !url || !this.backend.addRemote) return;
+    if (!name || !url || !this.backend.addRemote || this.modalBusy()) return;
+    const addRemote = this.backend.addRemote.bind(this.backend);
+    const repo = this.gb.repoPath();
+    this.modalBusy.set(true);
+    this.clearModalFeedback();
     try {
-      await this.backend.addRemote(this.gb.repoPath(), name, url);
+      await this.runExclusiveMutation(repo, () => addRemote(repo, name, url));
       this.gb.newRemoteName.set('');
       this.gb.newRemoteUrl.set('');
-      this.gb.remotes.set(await this.backend.listRemotes(this.gb.repoPath()));
+      this.gb.remotes.set(await this.backend.listRemotes(repo));
       this.gb.notify(`Added remote '${name}'.`, false);
     } catch (err) {
-      this.gb.notify(err instanceof Error ? err.message : 'Failed to add remote', true);
+      const msg = errorText(err);
+      this.modalError.set(msg);
+      this.gb.notify(msg, true);
+    } finally {
+      this.modalBusy.set(false);
     }
   }
 
   async removeGitRemote(name: string): Promise<void> {
-    if (!this.backend.removeRemote) return;
+    if (!this.backend.removeRemote || this.modalBusy()) return;
+    const removeRemote = this.backend.removeRemote.bind(this.backend);
+    const repo = this.gb.repoPath();
+    this.modalBusy.set(true);
+    this.clearModalFeedback();
     try {
-      await this.backend.removeRemote(this.gb.repoPath(), name);
-      this.gb.remotes.set(await this.backend.listRemotes(this.gb.repoPath()));
+      await this.runExclusiveMutation(repo, () => removeRemote(repo, name));
+      this.gb.remotes.set(await this.backend.listRemotes(repo));
       this.gb.notify(`Removed remote '${name}'.`, false);
     } catch (err) {
-      this.gb.notify(err instanceof Error ? err.message : 'Failed to remove remote', true);
+      const msg = errorText(err);
+      this.modalError.set(msg);
+      this.gb.notify(msg, true);
+    } finally {
+      this.modalBusy.set(false);
     }
   }
 
@@ -453,10 +642,11 @@ export class GitBrowserOpsService {
   }
 
   requestDeleteBranch(name: string): void {
+    this.clearModalFeedback();
     this.gb.pendingConfirm.set({
-      title: 'Delete Branch',
-      message: `Delete local branch "${name}"?`,
-      confirmLabel: 'Delete Branch',
+      title: this.i18n.t('git.modal.deleteBranch.title'),
+      message: this.i18n.t('git.modal.deleteBranch.message', { name }),
+      confirmLabel: this.i18n.t('git.modal.deleteBranch.confirm'),
       run: async () => {
         await this.backend.deleteBranch(this.gb.repoPath(), name, false);
         await this.gb.refreshAll();
@@ -479,7 +669,14 @@ export class GitBrowserOpsService {
   openTagDialog(commitHash: string): void {
     this.gb.newTagName.set('');
     this.gb.newTagMessage.set('');
+    this.modalBusy.set(false);
+    this.clearModalFeedback();
     this.gb.tagModalTarget.set(commitHash);
+  }
+
+  closeTagDialog(): void {
+    this.gb.tagModalTarget.set(null);
+    this.clearModalFeedback();
   }
 
   onNewTagNameInput(event: Event): void {
@@ -493,19 +690,23 @@ export class GitBrowserOpsService {
   async submitCreateTag(): Promise<void> {
     const target = this.gb.tagModalTarget();
     const name = this.gb.newTagName().trim();
-    if (!target || !name || !this.backend.createTag) return;
+    if (!target || !name || !this.backend.createTag || this.modalBusy()) return;
+    const createTag = this.backend.createTag.bind(this.backend);
+    const repo = this.gb.repoPath();
+    const message = this.gb.newTagMessage().trim() || undefined;
+    this.modalBusy.set(true);
+    this.clearModalFeedback();
     try {
-      await this.backend.createTag(
-        this.gb.repoPath(),
-        name,
-        target,
-        this.gb.newTagMessage().trim() || undefined,
-      );
+      await this.runExclusiveMutation(repo, () => createTag(repo, name, target, message));
       this.gb.tagModalTarget.set(null);
       await this.gb.refreshAll();
       this.gb.notify(`Created tag '${name}' at ${target.slice(0, 7)}.`, false);
     } catch (err) {
-      this.gb.notify(err instanceof Error ? err.message : 'Failed to create tag', true);
+      const msg = errorText(err);
+      this.modalError.set(msg);
+      this.gb.notify(msg, true);
+    } finally {
+      this.modalBusy.set(false);
     }
   }
 
@@ -542,27 +743,39 @@ export class GitBrowserOpsService {
   }
 
   requestResetToCommit(hash: string, mode: ResetMode): void {
+    const target = hash.slice(0, 7);
+    this.clearModalFeedback();
     this.gb.pendingConfirm.set({
-      title: `Git Reset (--${mode})`,
-      message: `Reset current branch to commit ${hash.slice(0, 7)} using --${mode} mode?`,
-      confirmLabel: `Reset --${mode}`,
+      title: this.i18n.t('git.modal.reset.confirmTitle', { mode }),
+      message: this.i18n.t('git.modal.reset.confirmMessage', { target, mode }),
+      confirmLabel: this.i18n.t('git.modal.reset.confirmBtn', { mode }),
       run: async () => {
         if (!this.backend.reset) return;
-        const out = await this.backend.reset(this.gb.repoPath(), hash, mode);
+        const resetFn = this.backend.reset.bind(this.backend);
+        const repo = this.gb.repoPath();
+        // K-1 rule: `--hard` must NOT save unsaved editor buffers into a destructive reset.
+        // `--soft` and `--mixed` preserve working-tree files and save dirty buffers first.
+        const out =
+          mode === 'hard'
+            ? await runWithoutSaving(this.gb.workingCopy(), repo, () => resetFn(repo, hash, mode))
+            : await this.runWorkingCopyMutation(repo, () => resetFn(repo, hash, mode));
         await this.gb.refreshAll();
-        this.gb.notify(out || `Reset HEAD to ${hash.slice(0, 7)} (--${mode}).`, false);
+        this.gb.notify(out || `Reset HEAD to ${target} (--${mode}).`, false);
       },
     });
   }
 
   requestRollbackFile(filePath: string): void {
+    this.clearModalFeedback();
     this.gb.pendingConfirm.set({
-      title: 'Discard Changes',
-      message: `Discard all uncommitted changes in "${filePath}"? This cannot be undone.`,
-      confirmLabel: 'Discard Changes',
+      title: this.i18n.t('git.modal.discardFile.title'),
+      message: this.i18n.t('git.modal.discardFile.message', { path: filePath }),
+      confirmLabel: this.i18n.t('git.modal.discardFile.confirm'),
       run: async () => {
         if (!this.backend.rollbackFile) return;
-        await this.backend.rollbackFile(this.gb.repoPath(), filePath);
+        const rollbackFn = this.backend.rollbackFile.bind(this.backend);
+        const repo = this.gb.repoPath();
+        await runWithoutSaving(this.gb.workingCopy(), repo, () => rollbackFn(repo, filePath));
         if (this.gb.activeWorkingDiff()?.path === filePath) {
           this.gb.activeWorkingDiff.set(null);
           this.gb.activeWorkingHunks.set([]);
@@ -573,14 +786,25 @@ export class GitBrowserOpsService {
     });
   }
 
+  closePendingConfirm(): void {
+    this.gb.pendingConfirm.set(null);
+    this.clearModalFeedback();
+  }
+
   async runConfirmedAction(): Promise<void> {
     const action = this.gb.pendingConfirm();
-    this.gb.pendingConfirm.set(null);
-    if (!action) return;
+    if (!action || this.modalBusy()) return;
+    this.modalBusy.set(true);
+    this.clearModalFeedback();
     try {
       await action.run();
+      this.gb.pendingConfirm.set(null);
     } catch (err) {
-      this.gb.notify(err instanceof Error ? err.message : 'Operation failed', true);
+      const msg = errorText(err);
+      this.modalError.set(msg);
+      this.gb.notify(msg, true);
+    } finally {
+      this.modalBusy.set(false);
     }
   }
 
@@ -626,8 +850,11 @@ export class GitBrowserOpsService {
   }
 
   async mergeSelectedBranch(branch: string): Promise<void> {
+    const repo = this.gb.repoPath();
     try {
-      const res = await this.backend.mergeBranch(this.gb.repoPath(), branch);
+      const res = await this.runWorkingCopyMutation(repo, () =>
+        this.backend.mergeBranch(repo, branch),
+      );
       await this.gb.refreshAll();
       if (res.hasConflicts) {
         this.gb.notify(
@@ -638,7 +865,7 @@ export class GitBrowserOpsService {
         this.gb.notify(res.output || `Merged '${branch}'.`, false);
       }
     } catch (err) {
-      this.gb.notify(err instanceof Error ? err.message : 'Merge failed', true);
+      this.gb.notify(errorText(err), true);
     }
   }
 

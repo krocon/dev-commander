@@ -60,6 +60,7 @@ import type { FileCompareHandle, GitBrowserHandle } from './workbench.handles';
                 [repoPath]="wb.activeProjectRoot()"
                 [signCommits]="wb.settingsStore.committed().versionControl.signCommits"
                 [saveBeforeGit]="wb.saveEditorFilesForGit"
+                [workingCopy]="wb.gitWorkingCopy"
                 [aiAvailable]="wb.aiAssistantService.hasConfiguredProvider()"
                 (branchChanged)="wb.gitBranchLabel.set($event)"
                 (statusChanged)="wb.onGitBrowserStatusChanged($event)"

@@ -75,6 +75,7 @@ import { WorkbenchClipboardCompareService } from './services/workbench-clipboard
 import { WorkbenchCloneService } from './services/workbench-clone.service';
 import { WorkbenchGitContextActionsService } from './services/workbench-git-context-actions.service';
 import { WorkbenchGitService } from './services/workbench-git.service';
+import { WorkbenchGitWorkingCopy } from './services/workbench-git-working-copy';
 import { WorkbenchRunDebugService } from './services/workbench-run-debug.service';
 import { WorkbenchToolsService } from './services/workbench-tools.service';
 import { LazyWorkbenchServices } from './services/lazy-workbench-services';
@@ -207,6 +208,8 @@ export class IdeWorkbenchController {
   /** Git panel hook: saves unsaved editor files with a path before Git reads or commits. */
   readonly saveEditorFilesForGit = async (): Promise<number> =>
     (await this.editorRef()?.saveAllBuffers({ withPathOnly: true })) ?? 0;
+  /** Shared working-copy host (033) for Git Browser & sync dialogs. */
+  readonly gitWorkingCopy = new WorkbenchGitWorkingCopy(this, this.i18n);
   readonly commandPaletteOpen = signal<boolean>(false);
   readonly generatorOpen = signal<boolean>(false);
   readonly inlineAiOpen = signal<boolean>(false);

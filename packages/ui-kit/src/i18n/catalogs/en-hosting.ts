@@ -91,6 +91,7 @@ export const EN_HOSTING_CATALOG: I18nCatalog = {
     'Single Sign-On (SSO) authorization is required for this organization. Authorize your token on the host first.',
   'errors.hosting.rateLimited': 'API rate limit reached. Wait a moment and try again.',
   'errors.hosting.notFound': 'The requested server endpoint or account could not be found.',
+  'errors.hosting.validationFailed': 'Validation failed: {detail}',
   'errors.hosting.network':
     'Could not reach the hosting server. Check the server URL and network connection.',
   'errors.hosting.invalidServerUrl':

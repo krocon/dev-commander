@@ -94,6 +94,7 @@ export const DE_HOSTING_CATALOG: I18nCatalog = {
     'API-Rate-Limit erreicht. Bitte warten Sie einen Moment und versuchen Sie es erneut.',
   'errors.hosting.notFound':
     'Der angeforderte Server-Endpunkt oder das Konto wurde nicht gefunden.',
+  'errors.hosting.validationFailed': 'Validierung fehlgeschlagen: {detail}',
   'errors.hosting.network':
     'Der Hosting-Server ist nicht erreichbar. Prüfen Sie die Server-URL und Ihre Netzwerkverbindung.',
   'errors.hosting.invalidServerUrl':
