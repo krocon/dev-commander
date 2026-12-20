@@ -1,36 +1,21 @@
-import { createLazyBackendProxy } from '@dev-commander/ui-kit';
 import { WorkbenchServiceRegistry } from '../runtime/lazy-service-registry';
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
 import {
   AI_BACKEND_API,
-  ActiveRuleEntry,
-  AiBackendApi,
   AiChatSession,
-  AiMarkdownSegment,
-  AiProviderKind,
-  AiSendChatRequest,
-  AiStreamChunk,
-  ApiProviderConfig,
-  ChatContentBlock,
   ChatMessage,
   ChatSearchHit,
-  ChatToolEvent,
   ClaudeLoginMode,
   CliAgentLaunchRequest,
   CliAgentMode,
   CliAgentProfile,
   CliAuthStatus,
-  ContextBundle,
   ContextItem,
   ContextItemKind,
   DiscoveredModelsResult,
   ExternalMcpImportCandidate,
-  IdeMcpApprovalRequest,
-  IdeMcpCallLogEntry,
   IdeMcpClientConfigSnippet,
   IdeMcpServerConfig,
-  IdeMcpServerEvent,
-  IdeMcpServerStatus,
   InlineCodeProposal,
   InlineCompletionMode,
   InlineCompletionRequest,
@@ -39,29 +24,20 @@ import {
   InlineEditStreamEvent,
   LocalFimModelInfo,
   McpAuthKind,
-  McpClientEvent,
   McpClientSnippetKind,
-  McpElicitationRequest,
   McpElicitationResponse,
-  McpIdeToolDescriptor,
   McpOAuthStartResult,
   McpPromptGetResult,
-  McpPromptInfo,
   McpResourceContent,
-  McpResourceInfo,
   McpServerConfig,
   McpServerStatus,
-  McpToolInfo,
   McpTransportKind,
   MemoryProposal,
   MentionCandidate,
   MentionKind,
-  ModelCatalogEntry,
   NextEditMode,
   NextEditRequest,
   NextEditResponse,
-  PersistedChatSession,
-  PersistedChatSessionSummary,
   ProjectMcpServerEntry,
   ProjectMemoryNote,
   QuickAiActionKind,
@@ -70,20 +46,88 @@ import {
   SaveProjectMemoryRequest,
   StreamInlineEditRequest,
   TerminalErrorFixResult,
-  ThinkingConfig,
   ThinkingEffort,
   UserRuleEntry,
 } from './ai.models';
 import { DcDragContextPayload } from './context-drag.models';
+import { AiAssistantStateBase } from './ai-assistant-state.base';
 import {
-  OFFLINE_MODEL_CATALOG,
-  defaultCapabilitiesForKind,
-  findCatalogModel,
-  formatContextWindow,
-  getCatalogModelsForProviderKind,
-  getDefaultModelForProviderKind,
-  resolveProviderCapabilities,
-} from './ai-model-catalog';
+  cancelClaudeBrowserLoginOp,
+  detectLocalFimModelsOp,
+  discoverModelsForProviderOp,
+  explainAndFixTerminalOutputOp,
+  predictNextEditOp,
+  refreshClaudeAuthStatusOp,
+  refreshInlineCompletionStatusOp,
+  refreshModelsForActiveProviderOp,
+  removeProviderApiKeyOp,
+  requestInlineCompletionOp,
+  saveProviderApiKeyOp,
+  signInWithClaudeBrowserOp,
+  signOutClaudeOp,
+  streamInlineEditOp,
+} from './ai-auth-inline.controller';
+import {
+  confirmMemoryProposalOp,
+  deletePersistedChatSessionOp,
+  deleteProjectMemoryOp,
+  hydratePersistedChatSessionsOp,
+  listMentionCandidatesOp,
+  loadUserRulesOp,
+  openPersistedChatSessionOp,
+  persistSessionOp,
+  proposeProjectMemoryOp,
+  refreshActiveRulesOp,
+  refreshProjectMemoriesOp,
+  resolveAndAttachMentionOp,
+  resolveMentionOnlyOp,
+  saveProjectMemoryOp,
+  saveUserRulesOp,
+  searchPersistedChatsOp,
+} from './ai-context-engine.controller';
+import {
+  applyStreamChunkToSessions,
+  buildCliLaunchRequestHelper,
+  buildQuickPrompt,
+  DEFAULT_IDE_MCP_TOOLS,
+  dragPayloadToMentionRequest,
+  estimateContextTokens,
+  formatAiError,
+  formatContextBytes,
+  formatContextTokens,
+  getContextKindTag,
+  getProviderConsoleUrl,
+  getProviderKindLabel,
+  MODELS_BY_PROVIDER_KIND,
+  parseMarkdownSegments,
+  resolveProviderIdForSetting,
+  utf8ByteLength,
+} from './ai-formatters';
+import {
+  addMcpServerFullOp,
+  approveProjectMcpServerOp,
+  ensureMcpEventSubscriptionsOp,
+  executeMcpPromptOp,
+  importExternalMcpServersOp,
+  loadIdeMcpClientSnippetOp,
+  logoutMcpOAuthOp,
+  persistMcpServersOp,
+  readMcpResourceContentOp,
+  refreshExposedIdeToolsOp,
+  refreshIdeMcpStateOp,
+  refreshMcpStatusesOp,
+  refreshProjectMcpServersOp,
+  removeMcpServerOp,
+  respondIdeMcpApprovalOp,
+  respondMcpElicitationOp,
+  scanExternalMcpImportsOp,
+  setIdeMcpWriteToolsOp,
+  startIdeMcpServerOp,
+  startMcpOAuthOp,
+  startMcpServerOp,
+  stopIdeMcpServerOp,
+  stopMcpServerOp,
+} from './ai-mcp.controller';
 
 export {
   OFFLINE_MODEL_CATALOG,
@@ -95,620 +139,29 @@ export {
   resolveProviderCapabilities,
 } from './ai-model-catalog';
 
-/**
- * Offline model IDs per provider kind, derived directly from the shared versioned JSON catalog
- * (`crates/dc-ai/data/model-catalog.json`).
- */
-export const MODELS_BY_PROVIDER_KIND: Readonly<Record<AiProviderKind, readonly string[]>> = {
-  claudeCodeCli: getCatalogModelsForProviderKind('claudeCodeCli').map((m) => m.id),
-  anthropic: getCatalogModelsForProviderKind('anthropic').map((m) => m.id),
-  openAi: getCatalogModelsForProviderKind('openAi').map((m) => m.id),
-  gemini: getCatalogModelsForProviderKind('gemini').map((m) => m.id),
-  localOpenAi: getCatalogModelsForProviderKind('localOpenAi').map((m) => m.id),
+export {
+  DEFAULT_IDE_MCP_TOOLS,
+  MODELS_BY_PROVIDER_KIND,
+  estimateContextTokens,
+  formatContextBytes,
+  formatContextTokens,
+  getContextKindTag,
+  getProviderConsoleUrl,
+  getProviderKindLabel,
+  parseMarkdownSegments,
+  utf8ByteLength,
 };
 
-export function getProviderConsoleUrl(kind: AiProviderKind): string | null {
-  switch (kind) {
-    case 'claudeCodeCli':
-      return 'https://claude.ai';
-    case 'anthropic':
-      return 'https://console.anthropic.com/settings/keys';
-    case 'openAi':
-      return 'https://platform.openai.com/api-keys';
-    case 'gemini':
-      return 'https://aistudio.google.com/apikey';
-    case 'localOpenAi':
-      return null;
-  }
-}
-
-export const DEFAULT_IDE_MCP_TOOLS: readonly McpIdeToolDescriptor[] = [
-  {
-    name: 'ide_get_open_files',
-    title: 'Read Open Editor Files',
-    description:
-      'Lists currently open editor tabs and returns bounded previews of active workspace buffers.',
-    readOnly: true,
-    requiresOptIn: true,
-  },
-  {
-    name: 'ide_get_diagnostics',
-    title: 'Read LSP Diagnostics',
-    description:
-      'Returns current compiler, TypeScript, and Rust Clippy diagnostics for open workspace files.',
-    readOnly: true,
-    requiresOptIn: true,
-  },
-  {
-    name: 'ide_get_selection',
-    title: 'Read Active Selection',
-    description:
-      'Returns the active editor selection and surrounding line numbers for targeted assistance.',
-    readOnly: true,
-    requiresOptIn: true,
-  },
-  {
-    name: 'ide_get_git_diff',
-    title: 'Read Working Tree Diff',
-    description: 'Returns staged or unstaged git diff hunks for the active workspace repository.',
-    readOnly: true,
-    requiresOptIn: true,
-  },
-];
-
-export function getProviderKindLabel(kind: AiProviderKind): string {
-  switch (kind) {
-    case 'claudeCodeCli':
-      return 'Claude Code (CLI / Login)';
-    case 'anthropic':
-      return 'Anthropic Claude';
-    case 'openAi':
-      return 'OpenAI ChatGPT / Codex';
-    case 'gemini':
-      return 'Google Gemini';
-    case 'localOpenAi':
-      return 'Local Ollama / OpenAI';
-  }
-}
-
-export function getContextKindTag(kind: ContextItemKind): string {
-  switch (kind) {
-    case 'selection':
-      return '@selection';
-    case 'openFile':
-      return '@file';
-    case 'folder':
-      return '@folder';
-    case 'symbol':
-      return '@symbol';
-    case 'openTabs':
-      return '@open-tabs';
-    case 'diagnostics':
-      return '@problems';
-    case 'gitDiff':
-      return '@git-diff';
-    case 'commit':
-      return '@commit';
-    case 'terminalError':
-      return '@terminal';
-    case 'testFailures':
-      return '@test-failures';
-    case 'url':
-      return '@url';
-    case 'image':
-      return '@image';
-    case 'mcpResource':
-      return '@mcp';
-    case 'projectRules':
-      return '@rules';
-    case 'projectMemory':
-      return '@memory';
-  }
-}
-
-export function estimateContextTokens(text: string): number {
-  const len = text.length;
-  return len === 0 ? 0 : Math.ceil(len / 4);
-}
-
-export function formatContextTokens(tokens: number): string {
-  if (tokens < 1000) {
-    return `${tokens} tok`;
-  }
-  return `${(tokens / 1000).toFixed(1)}k tok`;
-}
-
-export function formatContextBytes(byteLen: number): string {
-  if (byteLen < 1024) {
-    return `${byteLen} B`;
-  }
-  return `${(byteLen / 1024).toFixed(1)} KiB`;
-}
-
-/**
- * Splits assistant Markdown into plain-text blocks and fenced code blocks without using `innerHTML`.
- */
-export function parseMarkdownSegments(markdown: string): readonly AiMarkdownSegment[] {
-  const segments: AiMarkdownSegment[] = [];
-  const fenceRegex = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
-  let lastIndex = 0;
-  let match = fenceRegex.exec(markdown);
-
-  while (match !== null) {
-    if (match.index > lastIndex) {
-      const text = markdown.slice(lastIndex, match.index).trim();
-      if (text.length > 0) {
-        segments.push({ kind: 'text', text });
-      }
-    }
-    const language = (match[1] ?? '').trim() || 'text';
-    const code = (match[2] ?? '').replace(/\n$/, '');
-    segments.push({ kind: 'code', language, code });
-    lastIndex = match.index + match[0].length;
-    match = fenceRegex.exec(markdown);
-  }
-
-  if (lastIndex < markdown.length) {
-    const trailing = markdown.slice(lastIndex).trim();
-    if (trailing.length > 0) {
-      segments.push({ kind: 'text', text: trailing });
-    }
-  }
-
-  return segments.length > 0 ? segments : [{ kind: 'text', text: markdown }];
-}
-
-export function utf8ByteLength(text: string): number {
-  return new TextEncoder().encode(text).length;
-}
-
 @Injectable({ providedIn: 'root' })
-export class AiAssistantService {
+export class AiAssistantService extends AiAssistantStateBase {
   constructor() {
+    super(inject(AI_BACKEND_API, { optional: true }));
     try {
       inject(WorkbenchServiceRegistry).register('aiAssistant', this);
     } catch {
       // Instantiated outside Angular DI (e.g. direct unit test).
     }
   }
-  private readonly injectedBackend = inject(AI_BACKEND_API, { optional: true });
-  private readonly fallbackBackend = createLazyBackendProxy<AiBackendApi>(
-    () => import('./ai.in-memory').then((m) => new m.BrowserAiBackendFake()),
-    {
-      saveProviders: undefined,
-      startMcpServer: undefined,
-      stopMcpServer: undefined,
-      listMcpStatuses: undefined,
-      listMcpTools: undefined,
-      callMcpTool: undefined,
-      listMcpResources: undefined,
-      readMcpResource: undefined,
-      listMcpPrompts: undefined,
-      getMcpPrompt: undefined,
-      subscribeMcpClientEvents: undefined,
-      respondMcpElicitation: undefined,
-      startMcpOAuth: undefined,
-      logoutMcpOAuth: undefined,
-      discoverProjectMcpServers: undefined,
-      approveProjectMcpServer: undefined,
-      scanExternalMcpImports: undefined,
-      importExternalMcpServers: undefined,
-      startIdeMcpServer: undefined,
-      stopIdeMcpServer: undefined,
-      setIdeMcpServerWriteTools: undefined,
-      subscribeIdeMcpServerEvents: undefined,
-      getIdeMcpServerCallLog: undefined,
-      respondIdeMcpApproval: undefined,
-    },
-  );
-
-  private activeAbortController: AbortController | null = null;
-  private idCounter = 1;
-  private credentialEpoch = 0;
-  private mcpServersEpoch = 0;
-
-  private get backend(): AiBackendApi {
-    return this.injectedBackend ?? this.fallbackBackend;
-  }
-
-  private readonly providersSignal = signal<readonly ApiProviderConfig[]>([]);
-  private readonly activeProviderIdSignal = signal<string>('anthropic-claude');
-  private readonly activeModelSignal = signal<string>(getDefaultModelForProviderKind('anthropic'));
-  private readonly discoveredModelsByProviderSignal = signal<
-    Readonly<Record<string, DiscoveredModelsResult>>
-  >({});
-  private readonly modelsLoadingSignal = signal<boolean>(false);
-  private readonly thinkingEnabledSignal = signal<boolean>(false);
-  private readonly thinkingEffortSignal = signal<ThinkingEffort>('medium');
-  private readonly customSystemPromptSignal = signal<string>('');
-  private readonly enableReadToolsSignal = signal<boolean>(true);
-  private readonly cliAgentsSignal = signal<readonly CliAgentProfile[]>([]);
-  private readonly contextItemsSignal = signal<readonly ContextItem[]>([]);
-  private readonly sessionsSignal = signal<readonly AiChatSession[]>([
-    {
-      id: 'session-1',
-      title: 'Chat 1',
-      providerId: 'anthropic-claude',
-      model: getDefaultModelForProviderKind('anthropic'),
-      createdAt: new Date().toISOString(),
-      messages: [],
-    },
-  ]);
-  private readonly activeSessionIdSignal = signal<string>('session-1');
-  private readonly isStreamingSignal = signal<boolean>(false);
-  private readonly lastUsageTokensSignal = signal<number | null>(null);
-  private readonly lastInputTokensSignal = signal<number | null>(null);
-  private readonly lastOutputTokensSignal = signal<number | null>(null);
-  private readonly lastCacheCreationTokensSignal = signal<number | null>(null);
-  private readonly lastCacheReadTokensSignal = signal<number | null>(null);
-  private readonly lastThinkingTokensSignal = signal<number | null>(null);
-  private readonly lastEstimatedCostUsdSignal = signal<number | null>(null);
-  private readonly lastCostKnownSignal = signal<boolean | null>(null);
-  private readonly workspaceRootSignal = signal<string>('');
-  private readonly mcpServersSignal = signal<readonly McpServerConfig[]>([]);
-  private readonly mcpStatusesSignal = signal<readonly McpServerStatus[]>([]);
-  private readonly mcpToolsByServerSignal = signal<
-    Readonly<Record<string, readonly McpToolInfo[]>>
-  >({});
-  private readonly mcpPromptsByServerSignal = signal<
-    Readonly<Record<string, readonly McpPromptInfo[]>>
-  >({});
-  private readonly mcpResourcesByServerSignal = signal<
-    Readonly<Record<string, readonly McpResourceInfo[]>>
-  >({});
-  private readonly exposedIdeToolsSignal = signal<readonly McpIdeToolDescriptor[]>([]);
-  private readonly ideMcpStatusSignal = signal<IdeMcpServerStatus>({
-    running: false,
-    port: null,
-    url: null,
-    protocolVersion: '2025-11-25',
-    allowWriteTools: false,
-    lockfilePath: null,
-    exposedToolCount: 18,
-    connectedClients: [],
-    totalCalls: 0,
-  });
-  private readonly ideMcpCallLogSignal = signal<readonly IdeMcpCallLogEntry[]>([]);
-  private readonly pendingIdeMcpApprovalSignal = signal<IdeMcpApprovalRequest | null>(null);
-  private readonly pendingMcpElicitationSignal = signal<McpElicitationRequest | null>(null);
-  private readonly ideMcpSnippetSignal = signal<IdeMcpClientConfigSnippet | null>(null);
-  private readonly projectMcpServersSignal = signal<readonly ProjectMcpServerEntry[]>([]);
-  private readonly externalMcpImportsSignal = signal<readonly ExternalMcpImportCandidate[]>([]);
-  private readonly lastOAuthStartSignal = signal<McpOAuthStartResult | null>(null);
-  private readonly ideMcpOpenFileEventSignal = signal<{
-    readonly path: string;
-    readonly line?: number | null;
-    readonly column?: number | null;
-    readonly seq: number;
-  } | null>(null);
-  private readonly ideMcpShowDiffEventSignal = signal<{
-    readonly title: string;
-    readonly leftLabel: string;
-    readonly rightLabel: string;
-    readonly leftContent: string;
-    readonly rightContent: string;
-    readonly filePath?: string | null;
-    readonly seq: number;
-  } | null>(null);
-  private ideMcpEventsSubscribed = false;
-  private mcpClientEventsSubscribed = false;
-  private ideMcpUiEventSeq = 0;
-  private readonly claudeAuthStatusSignal = signal<CliAuthStatus | null>(null);
-  private readonly claudeAuthBusySignal = signal<boolean>(false);
-  private readonly keychainBusySignal = signal<boolean>(false);
-  private readonly errorMessageSignal = signal<string | null>(null);
-  private readonly statusMessageSignal = signal<string | null>(null);
-  private readonly inlineCompletionModeSignal = signal<InlineCompletionMode>('localFim');
-  private readonly localFimModelSignal = signal<string>('qwen2.5-coder:1.5b');
-  private readonly localFimBaseUrlSignal = signal<string>('http://127.0.0.1:11434');
-  private readonly localFimModelsSignal = signal<readonly LocalFimModelInfo[]>([]);
-  private readonly inlineCompletionStatusSignal = signal<InlineCompletionStatusDto | null>(null);
-  private readonly nextEditModeSignal = signal<NextEditMode>('disabled');
-  private readonly nextEditModelSignal = signal<string>('');
-  private readonly nextEditBaseUrlSignal = signal<string>('http://127.0.0.1:11434');
-
-  readonly providers = this.providersSignal.asReadonly();
-  readonly activeProviderId = this.activeProviderIdSignal.asReadonly();
-  readonly activeModel = this.activeModelSignal.asReadonly();
-  readonly discoveredModelsByProvider = this.discoveredModelsByProviderSignal.asReadonly();
-  readonly modelsLoading = this.modelsLoadingSignal.asReadonly();
-  readonly thinkingEnabled = this.thinkingEnabledSignal.asReadonly();
-  readonly thinkingEffort = this.thinkingEffortSignal.asReadonly();
-  readonly customSystemPrompt = this.customSystemPromptSignal.asReadonly();
-  readonly enableReadTools = this.enableReadToolsSignal.asReadonly();
-  readonly cliAgents = this.cliAgentsSignal.asReadonly();
-  readonly contextItems = this.contextItemsSignal.asReadonly();
-  readonly sessions = this.sessionsSignal.asReadonly();
-  readonly activeSessionId = this.activeSessionIdSignal.asReadonly();
-  readonly isStreaming = this.isStreamingSignal.asReadonly();
-  readonly lastUsageTokens = this.lastUsageTokensSignal.asReadonly();
-  readonly lastInputTokens = this.lastInputTokensSignal.asReadonly();
-  readonly lastOutputTokens = this.lastOutputTokensSignal.asReadonly();
-  readonly lastCacheCreationTokens = this.lastCacheCreationTokensSignal.asReadonly();
-  readonly lastCacheReadTokens = this.lastCacheReadTokensSignal.asReadonly();
-  readonly lastThinkingTokens = this.lastThinkingTokensSignal.asReadonly();
-  readonly lastEstimatedCostUsd = this.lastEstimatedCostUsdSignal.asReadonly();
-  readonly lastCostKnown = this.lastCostKnownSignal.asReadonly();
-  readonly mcpServers = this.mcpServersSignal.asReadonly();
-  readonly mcpStatuses = this.mcpStatusesSignal.asReadonly();
-  readonly mcpToolsByServer = this.mcpToolsByServerSignal.asReadonly();
-  readonly mcpPromptsByServer = this.mcpPromptsByServerSignal.asReadonly();
-  readonly mcpResourcesByServer = this.mcpResourcesByServerSignal.asReadonly();
-  readonly allMcpPrompts = computed<readonly McpPromptInfo[]>(() =>
-    Object.values(this.mcpPromptsByServerSignal()).flat(),
-  );
-  readonly exposedIdeTools = this.exposedIdeToolsSignal.asReadonly();
-  readonly ideMcpStatus = this.ideMcpStatusSignal.asReadonly();
-  readonly ideMcpCallLog = this.ideMcpCallLogSignal.asReadonly();
-  readonly pendingIdeMcpApproval = this.pendingIdeMcpApprovalSignal.asReadonly();
-  readonly pendingMcpElicitation = this.pendingMcpElicitationSignal.asReadonly();
-  readonly ideMcpSnippet = this.ideMcpSnippetSignal.asReadonly();
-  readonly projectMcpServers = this.projectMcpServersSignal.asReadonly();
-  readonly externalMcpImports = this.externalMcpImportsSignal.asReadonly();
-  readonly lastOAuthStart = this.lastOAuthStartSignal.asReadonly();
-  readonly ideMcpOpenFileEvent = this.ideMcpOpenFileEventSignal.asReadonly();
-  readonly ideMcpShowDiffEvent = this.ideMcpShowDiffEventSignal.asReadonly();
-  readonly claudeAuthStatus = this.claudeAuthStatusSignal.asReadonly();
-  readonly claudeAuthBusy = this.claudeAuthBusySignal.asReadonly();
-  readonly keychainBusy = this.keychainBusySignal.asReadonly();
-  readonly errorMessage = this.errorMessageSignal.asReadonly();
-  readonly statusMessage = this.statusMessageSignal.asReadonly();
-  readonly inlineCompletionMode = this.inlineCompletionModeSignal.asReadonly();
-  readonly localFimModel = this.localFimModelSignal.asReadonly();
-  readonly localFimBaseUrl = this.localFimBaseUrlSignal.asReadonly();
-  readonly localFimModels = this.localFimModelsSignal.asReadonly();
-  readonly inlineCompletionStatus = this.inlineCompletionStatusSignal.asReadonly();
-  readonly nextEditMode = this.nextEditModeSignal.asReadonly();
-  readonly nextEditModel = this.nextEditModelSignal.asReadonly();
-  readonly nextEditBaseUrl = this.nextEditBaseUrlSignal.asReadonly();
-
-  /**
-   * Honest signal reporting whether at least one real AI provider is configured and usable.
-   * Disables AI Git & Terminal actions when no cloud key, Claude CLI login, or reachable/custom
-   * local model is configured instead of generating fake templates.
-   */
-  readonly hasConfiguredProvider = computed<boolean>(() => {
-    const providers = this.providersSignal();
-    const discovered = this.discoveredModelsByProviderSignal();
-    const status = this.inlineCompletionStatusSignal();
-    const localCount = Math.max(this.localFimModelsSignal().length, status?.localModelsCount ?? 0);
-
-    for (const p of providers) {
-      if (!p.enabled) continue;
-      if (p.kind === 'claudeCodeCli') {
-        if (this.claudeCodeLoggedIn()) {
-          return true;
-        }
-        continue;
-      }
-      if (p.kind === 'localOpenAi') {
-        const normalizedUrl = p.baseUrl.trim().replace(/\/+$/, '');
-        const isDefaultOllama =
-          normalizedUrl === 'http://127.0.0.1:11434' ||
-          normalizedUrl === 'http://localhost:11434' ||
-          normalizedUrl === 'http://127.0.0.1:11434/v1' ||
-          normalizedUrl === 'http://localhost:11434/v1';
-        if (localCount > 0 || !isDefaultOllama || discovered[p.id]?.fromDiscovery === true) {
-          return true;
-        }
-        continue;
-      }
-      if (p.hasCredentials === true && p.ready !== false) {
-        return true;
-      }
-    }
-    return false;
-  });
-
-  readonly claudeCodeProvider = computed<ApiProviderConfig | null>(
-    () => this.providersSignal().find((p) => p.kind === 'claudeCodeCli') ?? null,
-  );
-
-  readonly claudeCodeInstalled = computed<boolean>(() => {
-    const auth = this.claudeAuthStatusSignal();
-    if (auth) {
-      return auth.installed;
-    }
-    return this.cliAgentsSignal().some((a) => a.kind === 'claudeCode' && a.available);
-  });
-
-  readonly claudeCodeLoggedIn = computed<boolean>(() => {
-    const auth = this.claudeAuthStatusSignal();
-    if (auth) {
-      return auth.installed && auth.loggedIn;
-    }
-    const provider = this.claudeCodeProvider();
-    return Boolean(provider && provider.ready === true && provider.hasCredentials === true);
-  });
-
-  readonly activeProviderHasStoredKey = computed<boolean>(() =>
-    (this.activeProvider()?.credentialSource ?? '').startsWith('keyring:'),
-  );
-
-  readonly activeProvider = computed<ApiProviderConfig | null>(() => {
-    const id = this.activeProviderIdSignal();
-    const list = this.providersSignal();
-    return list.find((p) => p.id === id) ?? list[0] ?? null;
-  });
-
-  readonly activeProviderReady = computed<boolean>(() => {
-    const provider = this.activeProvider();
-    if (!provider) {
-      return false;
-    }
-    return provider.ready !== false && provider.hasCredentials !== false;
-  });
-
-  readonly activeProviderNeedsSetup = computed<boolean>(() => {
-    const providers = this.providersSignal();
-    if (providers.length === 0) {
-      return false;
-    }
-    return !this.activeProviderReady();
-  });
-
-  readonly activeProviderDiscovery = computed<DiscoveredModelsResult | null>(() => {
-    const provider = this.activeProvider();
-    if (!provider) {
-      return null;
-    }
-    return this.discoveredModelsByProviderSignal()[provider.id] ?? null;
-  });
-
-  readonly availableModelEntriesForActiveProvider = computed<readonly ModelCatalogEntry[]>(() => {
-    const provider = this.activeProvider();
-    if (!provider) {
-      return [];
-    }
-    const discovered = this.discoveredModelsByProviderSignal()[provider.id]?.models;
-    const baseEntries =
-      discovered && discovered.length > 0
-        ? discovered
-        : getCatalogModelsForProviderKind(provider.kind);
-    if (baseEntries.some((entry) => entry.id === provider.model)) {
-      return baseEntries;
-    }
-    const customFallback: ModelCatalogEntry = {
-      id: provider.model,
-      providerKind: provider.kind,
-      displayName: provider.model,
-      family: 'custom',
-      contextWindow: 128_000,
-      maxOutputTokens: 16_384,
-      defaultMaxTokens: 8_192,
-      apiMode:
-        provider.kind === 'anthropic'
-          ? 'anthropicMessages'
-          : provider.kind === 'openAi'
-            ? 'openAiResponses'
-            : provider.kind === 'gemini'
-              ? 'geminiGenerateContent'
-              : provider.kind === 'claudeCodeCli'
-                ? 'cli'
-                : 'openAiChatCompletions',
-      supportsTemperature: provider.kind !== 'openAi',
-      supportsTools: !resolveProviderCapabilities(provider).isCli,
-      supportsStreamingTools: !resolveProviderCapabilities(provider).isCli,
-      supportsPromptCaching: provider.kind !== 'localOpenAi',
-      thinkingMode: 'none',
-      allowedThinkingEfforts: [],
-      pricing: null,
-      discovered: false,
-    };
-    return [customFallback, ...baseEntries];
-  });
-
-  readonly availableModelsForActiveProvider = computed<readonly string[]>(() =>
-    this.availableModelEntriesForActiveProvider().map((entry) => entry.id),
-  );
-
-  readonly activeModelEntry = computed<ModelCatalogEntry | null>(() => {
-    const modelId = this.activeModelSignal();
-    const entries = this.availableModelEntriesForActiveProvider();
-    const direct = entries.find((entry) => entry.id === modelId);
-    if (direct) {
-      return direct;
-    }
-    const provider = this.activeProvider();
-    return provider ? findCatalogModel(provider.kind, modelId) : null;
-  });
-
-  readonly activeModelSupportsThinking = computed<boolean>(() => {
-    const entry = this.activeModelEntry();
-    return Boolean(entry && entry.thinkingMode !== 'none');
-  });
-
-  readonly activeModelRequiresThinking = computed<boolean>(() => {
-    const mode = this.activeModelEntry()?.thinkingMode;
-    return mode === 'adaptiveRequired' || mode === 'openAiReasoningRequired';
-  });
-
-  readonly activeModelAllowedEfforts = computed<readonly ThinkingEffort[]>(() => {
-    const entry = this.activeModelEntry();
-    if (!entry || entry.thinkingMode === 'none') {
-      return [];
-    }
-    if (entry.allowedThinkingEfforts.length > 0) {
-      return entry.allowedThinkingEfforts;
-    }
-    return ['low', 'medium', 'high'];
-  });
-
-  readonly activeProviderSupportsReadTools = computed<boolean>(() => {
-    const provider = this.activeProvider();
-    return provider ? resolveProviderCapabilities(provider).supportsTools : false;
-  });
-
-  readonly effectiveThinkingConfig = computed<ThinkingConfig | null>(() => {
-    if (!this.activeModelSupportsThinking()) {
-      return null;
-    }
-    const effort = this.thinkingEffortSignal();
-    if (this.activeModelRequiresThinking()) {
-      return {
-        enabled: true,
-        effort: effort === 'off' ? 'medium' : effort,
-      };
-    }
-    if (!this.thinkingEnabledSignal() || effort === 'off') {
-      return null;
-    }
-    return {
-      enabled: true,
-      effort,
-    };
-  });
-
-  readonly activeSession = computed<AiChatSession>(() => {
-    const id = this.activeSessionIdSignal();
-    const list = this.sessionsSignal();
-    return list.find((s) => s.id === id) ?? list[0];
-  });
-
-  readonly includedContextItems = computed<readonly ContextItem[]>(() =>
-    this.contextItemsSignal().filter((item) => item.included),
-  );
-
-  readonly includedContextBytes = computed<number>(() =>
-    this.includedContextItems().reduce((sum, item) => sum + item.byteLen, 0),
-  );
-
-  readonly contextBundle = computed<ContextBundle>(() => ({
-    items: this.contextItemsSignal(),
-    totalBytes: this.includedContextBytes(),
-  }));
-
-  readonly mcpOptInActive = computed<boolean>(() =>
-    this.mcpServersSignal().some((srv) => srv.enabled && srv.exposeIdeContextOptIn),
-  );
-
-  // --- Context Engine State (Prompt 016: Active Rules, Persistent Chat, Project Memory) ---
-  private readonly activeRulesReportSignal = signal<ResolvedRulesReport>({
-    rules: [],
-    totalBytes: 0,
-    totalTokens: 0,
-  });
-  private readonly userRulesSignal = signal<readonly UserRuleEntry[]>([]);
-  private readonly savedChatSummariesSignal = signal<readonly PersistedChatSessionSummary[]>([]);
-  private readonly chatSearchHitsSignal = signal<readonly ChatSearchHit[]>([]);
-  private readonly projectMemoriesSignal = signal<readonly ProjectMemoryNote[]>([]);
-  private readonly pendingMemoryProposalsSignal = signal<readonly MemoryProposal[]>([]);
-  private readonly mentionBusySignal = signal<boolean>(false);
-
-  readonly activeRulesReport = this.activeRulesReportSignal.asReadonly();
-  readonly userRules = this.userRulesSignal.asReadonly();
-  readonly savedChatSummaries = this.savedChatSummariesSignal.asReadonly();
-  readonly chatSearchHits = this.chatSearchHitsSignal.asReadonly();
-  readonly projectMemories = this.projectMemoriesSignal.asReadonly();
-  readonly pendingMemoryProposals = this.pendingMemoryProposalsSignal.asReadonly();
-  readonly mentionBusy = this.mentionBusySignal.asReadonly();
-
-  readonly totalContextTokens = computed<number>(() =>
-    this.includedContextItems().reduce(
-      (sum, item) => sum + (item.tokenEstimate ?? estimateContextTokens(item.content)),
-      0,
-    ),
-  );
 
   async initialize(workspaceRoot = '/workspace/dev-commander'): Promise<void> {
     this.workspaceRootSignal.set(workspaceRoot);
@@ -729,7 +182,7 @@ export class AiAssistantService {
         this.claudeAuthStatusSignal.set(claudeAuth);
         this.providersSignal.set(providers);
         if (providers.length > 0) {
-          const preferredId = this.resolveProviderIdForSetting(
+          const preferredId = resolveProviderIdForSetting(
             this.preferredProviderSettingSignal(),
             providers,
           );
@@ -752,25 +205,21 @@ export class AiAssistantService {
       }
 
       this.cliAgentsSignal.set(cliAgents);
-      // Do NOT inject legacy root-only ProjectRules into chat contextItems; multi-format rules
-      // (root + nested AGENTS/CLAUDE/GEMINI, .cursor/rules/*, .github/instructions/*, user rules)
-      // are resolved authoritatively via `refreshActiveRules()` and Rust `resolve_effective_rules`.
       this.replaceProjectRulesContext([]);
       if (mcpEpoch === this.mcpServersEpoch) {
         this.mcpServersSignal.set(mcpServers);
       }
-      // Hydrate Prompt 016 Context Engine state (multi-format rules, user rules, memories, saved chats)
       void this.refreshActiveRules();
       void this.loadUserRules();
       void this.refreshProjectMemories();
       void this.hydratePersistedChatSessions();
-      await this.refreshExposedIdeTools();
+      await refreshExposedIdeToolsOp(this.mcpPort);
       await this.refreshMcpStatuses();
       await this.ensureMcpEventSubscriptions();
       await this.refreshIdeMcpState();
       await this.refreshProjectMcpServers();
     } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
+      this.errorMessageSignal.set(formatAiError(err));
     }
   }
 
@@ -790,197 +239,39 @@ export class AiAssistantService {
     }
   }
 
-  async refreshClaudeAuthStatus(): Promise<CliAuthStatus | null> {
-    if (!this.backend.getClaudeAuthStatus) {
-      return null;
-    }
-    this.credentialEpoch += 1;
-    try {
-      const status = await this.backend.getClaudeAuthStatus();
-      this.claudeAuthStatusSignal.set(status);
-      const updated = await this.backend.listProviders();
-      if (updated.length > 0) {
-        this.providersSignal.set(updated);
-      }
-      return status;
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-      return null;
-    }
+  refreshClaudeAuthStatus(): Promise<CliAuthStatus | null> {
+    return refreshClaudeAuthStatusOp(this.authInlinePort);
   }
 
-  async signInWithClaudeBrowser(mode: ClaudeLoginMode = 'claudeAi'): Promise<CliAuthStatus | null> {
-    if (!this.backend.loginClaudeAuth || this.claudeAuthBusySignal()) {
-      return null;
-    }
-    this.credentialEpoch += 1;
-    this.errorMessageSignal.set(null);
-    this.claudeAuthBusySignal.set(true);
-    this.statusMessageSignal.set(
-      'Browser opened for Claude sign-in. Complete authentication in your browser...',
-    );
-    try {
-      const status = await this.backend.loginClaudeAuth(mode);
-      this.claudeAuthStatusSignal.set(status);
-      const updated = await this.backend.listProviders();
-      if (updated.length > 0) {
-        this.providersSignal.set(updated);
-      }
-      if (status.loggedIn) {
-        const cliProvider = this.providersSignal().find((p) => p.kind === 'claudeCodeCli');
-        if (cliProvider) {
-          this.selectProvider(cliProvider.id);
-        }
-        const acct = status.accountLabel ?? status.subscription ?? 'Claude Code';
-        this.statusMessageSignal.set(`Connected to Claude Code (${acct}).`);
-      } else {
-        this.statusMessageSignal.set(
-          status.detail ?? 'Claude login finished, but no active session was detected.',
-        );
-      }
-      return status;
-    } catch (err) {
-      this.statusMessageSignal.set(null);
-      this.errorMessageSignal.set(this.formatError(err));
-      return null;
-    } finally {
-      this.claudeAuthBusySignal.set(false);
-    }
+  signInWithClaudeBrowser(mode: ClaudeLoginMode = 'claudeAi'): Promise<CliAuthStatus | null> {
+    return signInWithClaudeBrowserOp(this.authInlinePort, mode);
   }
 
-  async cancelClaudeBrowserLogin(): Promise<void> {
-    if (!this.backend.cancelClaudeAuthLogin) {
-      return;
-    }
-    try {
-      await this.backend.cancelClaudeAuthLogin();
-      this.statusMessageSignal.set('Claude browser login cancelled.');
-    } finally {
-      this.claudeAuthBusySignal.set(false);
-    }
+  cancelClaudeBrowserLogin(): Promise<void> {
+    return cancelClaudeBrowserLoginOp(this.authInlinePort);
   }
 
-  async signOutClaude(): Promise<void> {
-    if (!this.backend.logoutClaudeAuth || this.claudeAuthBusySignal()) {
-      return;
-    }
-    this.credentialEpoch += 1;
-    this.errorMessageSignal.set(null);
-    this.claudeAuthBusySignal.set(true);
-    try {
-      const status = await this.backend.logoutClaudeAuth();
-      this.claudeAuthStatusSignal.set(status);
-      const updated = await this.backend.listProviders();
-      if (updated.length > 0) {
-        this.providersSignal.set(updated);
-      }
-      this.statusMessageSignal.set('Signed out of Claude Code.');
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-    } finally {
-      this.claudeAuthBusySignal.set(false);
-    }
+  signOutClaude(): Promise<void> {
+    return signOutClaudeOp(this.authInlinePort);
   }
 
-  async saveProviderApiKey(providerId: string, apiKey: string): Promise<boolean> {
-    const trimmed = apiKey.trim();
-    if (!trimmed) {
-      this.errorMessageSignal.set('Please enter a non-empty API key.');
-      return false;
-    }
-    if (!this.backend.setProviderApiKey) {
-      this.errorMessageSignal.set('OS Keychain storage requires Dev Commander desktop runtime.');
-      return false;
-    }
-    this.credentialEpoch += 1;
-    this.errorMessageSignal.set(null);
-    this.keychainBusySignal.set(true);
-    try {
-      const updated = await this.backend.setProviderApiKey(providerId, trimmed);
-      if (updated.length > 0) {
-        this.providersSignal.set(updated);
-      }
-      const target = this.providersSignal().find((p) => p.id === providerId);
-      if (target) {
-        this.selectProvider(target.id);
-      }
-      void this.discoverModelsForProvider(providerId, true);
-      this.statusMessageSignal.set(
-        `Saved API key for ${target?.label ?? providerId} securely in OS Keychain.`,
-      );
-      return true;
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-      return false;
-    } finally {
-      this.keychainBusySignal.set(false);
-    }
+  saveProviderApiKey(providerId: string, apiKey: string): Promise<boolean> {
+    return saveProviderApiKeyOp(this.authInlinePort, providerId, apiKey);
   }
 
-  async removeProviderApiKey(providerId: string): Promise<boolean> {
-    if (!this.backend.deleteProviderApiKey) {
-      return false;
-    }
-    this.credentialEpoch += 1;
-    this.errorMessageSignal.set(null);
-    this.keychainBusySignal.set(true);
-    try {
-      const updated = await this.backend.deleteProviderApiKey(providerId);
-      if (updated.length > 0) {
-        this.providersSignal.set(updated);
-      }
-      const target = this.providersSignal().find((p) => p.id === providerId);
-      this.statusMessageSignal.set(
-        `Removed stored OS Keychain key for ${target?.label ?? providerId}.`,
-      );
-      return true;
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-      return false;
-    } finally {
-      this.keychainBusySignal.set(false);
-    }
+  removeProviderApiKey(providerId: string): Promise<boolean> {
+    return removeProviderApiKeyOp(this.authInlinePort, providerId);
   }
-
-  private readonly preferredProviderSettingSignal = signal<
-    'claude-code' | 'gemini-cli' | 'codex' | null
-  >(null);
-  readonly preferredProviderSetting = this.preferredProviderSettingSignal.asReadonly();
 
   applyDefaultProviderSetting(setting: 'claude-code' | 'gemini-cli' | 'codex'): void {
     this.preferredProviderSettingSignal.set(setting);
-    const providers = this.providersSignal();
-    const targetId = this.resolveProviderIdForSetting(setting, providers);
+    const targetId = resolveProviderIdForSetting(setting, this.providersSignal());
     if (targetId) {
       this.selectProvider(targetId);
     }
   }
 
-  private resolveProviderIdForSetting(
-    setting: 'claude-code' | 'gemini-cli' | 'codex' | null,
-    providers: readonly ApiProviderConfig[],
-  ): string | null {
-    if (!setting || providers.length === 0) {
-      return null;
-    }
-    const kindMatch: Record<
-      'claude-code' | 'gemini-cli' | 'codex',
-      readonly ApiProviderConfig['kind'][]
-    > = {
-      'claude-code': ['claudeCodeCli', 'anthropic'],
-      'gemini-cli': ['gemini'],
-      codex: ['openAi'],
-    };
-    const desiredKinds = kindMatch[setting];
-    const readyMatch = providers.find((p) => desiredKinds.includes(p.kind) && p.ready === true);
-    if (readyMatch) {
-      return readyMatch.id;
-    }
-    const match = providers.find((p) => desiredKinds.includes(p.kind));
-    return match?.id ?? null;
-  }
-
-  selectProvider(providerId: string): void {
+  override selectProvider(providerId: string): void {
     const target = this.providersSignal().find((p) => p.id === providerId);
     if (!target) {
       return;
@@ -998,47 +289,15 @@ export class AiAssistantService {
     }
   }
 
-  async discoverModelsForProvider(
+  discoverModelsForProvider(
     providerId: string,
     forceRefresh = false,
   ): Promise<DiscoveredModelsResult | null> {
-    if (!this.backend.discoverModels || !providerId.trim()) {
-      return null;
-    }
-    this.modelsLoadingSignal.set(true);
-    try {
-      const result = await this.backend.discoverModels(providerId, forceRefresh);
-      if (result && Array.isArray(result.models) && result.models.length > 0) {
-        this.discoveredModelsByProviderSignal.update((prev) => ({
-          ...prev,
-          [providerId]: result,
-        }));
-        return result;
-      }
-      return null;
-    } catch {
-      return null;
-    } finally {
-      this.modelsLoadingSignal.set(false);
-    }
+    return discoverModelsForProviderOp(this.authInlinePort, providerId, forceRefresh);
   }
 
-  async refreshModelsForActiveProvider(): Promise<void> {
-    const provider = this.activeProvider();
-    if (!provider) {
-      return;
-    }
-    const result = await this.discoverModelsForProvider(provider.id, true);
-    if (result) {
-      const source = result.fromDiscovery
-        ? `live (${result.models.length} models)`
-        : `offline catalog (${result.models.length} models)`;
-      this.statusMessageSignal.set(
-        result.warning
-          ? `Refreshed ${provider.label} models via ${source}: ${result.warning}`
-          : `Refreshed ${provider.label} models via ${source}.`,
-      );
-    }
+  refreshModelsForActiveProvider(): Promise<void> {
+    return refreshModelsForActiveProviderOp(this.authInlinePort);
   }
 
   setThinkingEnabled(enabled: boolean): void {
@@ -1082,39 +341,7 @@ export class AiAssistantService {
     }
     this.activeModelSignal.set(trimmed);
     this.clampThinkingEffortForActiveModel();
-    this.updateActiveSession((session) => ({
-      ...session,
-      model: trimmed,
-    }));
-  }
-
-  private clampThinkingEffortForActiveModel(): void {
-    if (!this.activeModelSupportsThinking()) {
-      return;
-    }
-    const allowed = this.activeModelAllowedEfforts().filter((effort) => effort !== 'off');
-    if (allowed.length === 0) {
-      return;
-    }
-    const current = this.thinkingEffortSignal();
-    if (current === 'off') {
-      if (this.activeModelRequiresThinking()) {
-        this.thinkingEnabledSignal.set(true);
-        this.thinkingEffortSignal.set(allowed.includes('medium') ? 'medium' : allowed[0]);
-      }
-      return;
-    }
-    if (allowed.includes(current)) {
-      return;
-    }
-    const fallbackOrder: readonly Exclude<ThinkingEffort, 'off'>[] =
-      current === 'xhigh' || current === 'max'
-        ? ['xhigh', 'high', 'medium', 'low', 'minimal']
-        : current === 'minimal'
-          ? ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-          : ['medium', 'high', 'low', 'minimal', 'xhigh', 'max'];
-    const clamped = fallbackOrder.find((effort) => allowed.includes(effort)) ?? allowed[0];
-    this.thinkingEffortSignal.set(clamped);
+    this.updateActiveSession((session) => ({ ...session, model: trimmed }));
   }
 
   createSession(): AiChatSession {
@@ -1193,7 +420,7 @@ export class AiAssistantService {
     return item;
   }
 
-  attachResolvedContextItem(item: ContextItem): ContextItem {
+  override attachResolvedContextItem(item: ContextItem): ContextItem {
     this.contextItemsSignal.update((list) => [
       ...list.filter((existing) => existing.id !== item.id),
       item,
@@ -1204,366 +431,77 @@ export class AiAssistantService {
     return item;
   }
 
-  /**
-   * Resolves a mention via Rust WITHOUT mutating the AI Chat context chip list.
-   * Used by the AI Agent panel so Agent attachments never leak into AI Chat.
-   */
-  async resolveMentionOnly(request: ResolveMentionRequest): Promise<ContextItem | null> {
-    if (!this.backend.resolveMention) {
-      this.errorMessageSignal.set('Mention resolver backend is unavailable.');
-      return null;
-    }
-    this.mentionBusySignal.set(true);
-    this.errorMessageSignal.set(null);
-    try {
-      const ws = this.workspaceRootSignal().trim() || null;
-      return await this.backend.resolveMention(ws, request);
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-      return null;
-    } finally {
-      this.mentionBusySignal.set(false);
-    }
+  resolveMentionOnly(request: ResolveMentionRequest): Promise<ContextItem | null> {
+    return resolveMentionOnlyOp(this.contextEnginePort, request);
   }
 
-  async resolveAndAttachMention(request: ResolveMentionRequest): Promise<ContextItem | null> {
-    const item = await this.resolveMentionOnly(request);
-    if (!item) {
-      return null;
-    }
-    this.attachResolvedContextItem(item);
-    if (item.truncated && item.truncationNotice) {
-      this.statusMessageSignal.set(`${item.label}: ${item.truncationNotice}`);
-    } else {
-      this.statusMessageSignal.set(
-        `Attached ${item.label} (${formatContextTokens(item.tokenEstimate ?? estimateContextTokens(item.content))})`,
-      );
-    }
-    return item;
+  resolveAndAttachMention(request: ResolveMentionRequest): Promise<ContextItem | null> {
+    return resolveAndAttachMentionOp(this.contextEnginePort, request);
   }
 
-  async listMentionCandidates(
+  listMentionCandidates(
     kind: MentionKind,
     query: string,
     limit = 20,
   ): Promise<readonly MentionCandidate[]> {
-    if (!this.backend.listMentionCandidates) {
-      return [];
-    }
-    try {
-      const ws = this.workspaceRootSignal().trim() || null;
-      return await this.backend.listMentionCandidates(ws, kind, query, limit);
-    } catch {
-      return [];
-    }
+    return listMentionCandidatesOp(this.contextEnginePort, kind, query, limit);
   }
 
-  private dragPayloadToMentionRequest(payload: DcDragContextPayload): ResolveMentionRequest {
-    switch (payload.kind) {
-      case 'file':
-        return {
-          kind: 'file',
-          target: payload.path,
-          label: payload.label ?? null,
-        };
-      case 'folder':
-        return {
-          kind: 'folder',
-          target: payload.path,
-          label: payload.label ?? null,
-        };
-      case 'problems': {
-        const detailLines: string[] = [];
-        if (payload.path) {
-          detailLines.push(
-            payload.line !== undefined ? `${payload.path}:${payload.line}` : payload.path,
-          );
-        }
-        if (payload.message) {
-          detailLines.push(payload.message);
-        }
-        return {
-          kind: 'problems',
-          target: payload.path ?? null,
-          label: payload.label ?? null,
-          inlinePayload: detailLines.length > 0 ? detailLines.join(' - ') : null,
-        };
-      }
-      case 'commit':
-        return {
-          kind: 'commit',
-          target: payload.hash,
-          label: payload.label ?? `@commit:${payload.hash.slice(0, 7)}`,
-        };
-    }
+  resolveDroppedContextOnly(payload: DcDragContextPayload): Promise<ContextItem | null> {
+    return this.resolveMentionOnly(dragPayloadToMentionRequest(payload));
   }
 
-  async resolveDroppedContextOnly(payload: DcDragContextPayload): Promise<ContextItem | null> {
-    return this.resolveMentionOnly(this.dragPayloadToMentionRequest(payload));
+  attachDroppedContext(payload: DcDragContextPayload): Promise<ContextItem | null> {
+    return this.resolveAndAttachMention(dragPayloadToMentionRequest(payload));
   }
 
-  async attachDroppedContext(payload: DcDragContextPayload): Promise<ContextItem | null> {
-    return this.resolveAndAttachMention(this.dragPayloadToMentionRequest(payload));
+  refreshActiveRules(extraReferencedPaths: readonly string[] = []): Promise<ResolvedRulesReport> {
+    return refreshActiveRulesOp(this.contextEnginePort, extraReferencedPaths);
   }
 
-  async refreshActiveRules(
-    extraReferencedPaths: readonly string[] = [],
-  ): Promise<ResolvedRulesReport> {
-    if (!this.backend.resolveEffectiveRules) {
-      return this.activeRulesReportSignal();
-    }
-    const ws = this.workspaceRootSignal().trim() || null;
-    const refs = new Set<string>();
-    for (const p of extraReferencedPaths) {
-      const clean = p.trim();
-      if (clean) {
-        refs.add(clean);
-      }
-    }
-    for (const item of this.contextItemsSignal()) {
-      if (item.included && item.path && item.kind !== 'projectRules') {
-        refs.add(item.path);
-      }
-    }
-    try {
-      const report = await this.backend.resolveEffectiveRules(ws, Array.from(refs));
-      if (report && Array.isArray(report.rules)) {
-        this.activeRulesReportSignal.set(report);
-        return report;
-      }
-      return this.activeRulesReportSignal();
-    } catch {
-      return this.activeRulesReportSignal();
-    }
+  loadUserRules(): Promise<readonly UserRuleEntry[]> {
+    return loadUserRulesOp(this.contextEnginePort);
   }
 
-  async loadUserRules(): Promise<readonly UserRuleEntry[]> {
-    if (!this.backend.loadUserRules) {
-      return this.userRulesSignal();
-    }
-    try {
-      const loaded = await this.backend.loadUserRules();
-      if (Array.isArray(loaded)) {
-        this.userRulesSignal.set(loaded);
-        return loaded;
-      }
-      return this.userRulesSignal();
-    } catch {
-      return this.userRulesSignal();
-    }
+  saveUserRules(rules: readonly UserRuleEntry[]): Promise<readonly UserRuleEntry[]> {
+    return saveUserRulesOp(this.contextEnginePort, rules);
   }
 
-  async saveUserRules(rules: readonly UserRuleEntry[]): Promise<readonly UserRuleEntry[]> {
-    if (!this.backend.saveUserRules) {
-      this.userRulesSignal.set(rules);
-      return rules;
-    }
-    const saved = await this.backend.saveUserRules(rules);
-    this.userRulesSignal.set(saved);
-    await this.refreshActiveRules();
-    return saved;
+  hydratePersistedChatSessions(): Promise<void> {
+    return hydratePersistedChatSessionsOp(this.contextEnginePort);
   }
 
-  async hydratePersistedChatSessions(): Promise<void> {
-    if (!this.backend.listChatSessions) {
-      return;
-    }
-    const ws = this.workspaceRootSignal().trim() || null;
-    try {
-      const summaries = await this.backend.listChatSessions(ws, 100);
-      if (!Array.isArray(summaries)) {
-        return;
-      }
-      this.savedChatSummariesSignal.set(summaries);
-      const current = this.sessionsSignal();
-      const hasOnlyEmptyDefault = current.length === 1 && current[0].messages.length === 0;
-      if (hasOnlyEmptyDefault && summaries.length > 0 && this.backend.loadChatSession) {
-        const latest = await this.backend.loadChatSession(ws, summaries[0].id);
-        if (latest) {
-          const restored: AiChatSession = {
-            id: latest.id,
-            title: latest.title,
-            providerId: (latest.providerId as AiProviderKind) || this.activeProviderIdSignal(),
-            model: latest.model || this.activeModelSignal(),
-            createdAt: new Date(latest.createdAtMs || Date.now()).toISOString(),
-            messages: latest.messages.map((m) => ({
-              id: m.id,
-              role: m.role,
-              content: m.content,
-              timestamp: m.timestamp,
-              ...(m.blocks && m.blocks.length > 0 ? { blocks: m.blocks } : {}),
-            })),
-          };
-          this.sessionsSignal.set([restored]);
-          this.activeSessionIdSignal.set(restored.id);
-        }
-      }
-    } catch {
-      // Keep in-memory session when store cannot be read.
-    }
+  persistSession(sessionId?: string): Promise<void> {
+    return persistSessionOp(this.contextEnginePort, sessionId);
   }
 
-  async persistSession(sessionId?: string): Promise<void> {
-    if (!this.backend.saveChatSession) {
-      return;
-    }
-    const targetId = sessionId ?? this.activeSession().id;
-    const session = this.sessionsSignal().find((s) => s.id === targetId);
-    if (!session || session.messages.length === 0) {
-      return;
-    }
-    const ws = this.workspaceRootSignal().trim() || null;
-    const createdMs = Date.parse(session.createdAt) || Date.now();
-    const payload: PersistedChatSession = {
-      id: session.id,
-      title: session.title,
-      workspaceRoot: ws ?? '',
-      providerId: this.activeProviderIdSignal(),
-      model: this.activeModelSignal(),
-      createdAtMs: createdMs,
-      updatedAtMs: Date.now(),
-      messages: session.messages.map((m) => ({
-        id: m.id,
-        role: m.role,
-        content: m.content,
-        timestamp: m.timestamp,
-        blocks: m.blocks ? [...m.blocks] : [],
-        usage: null,
-      })),
-    };
-    try {
-      const summary = await this.backend.saveChatSession(ws, payload);
-      if (summary && typeof summary.id === 'string') {
-        this.savedChatSummariesSignal.update((list) => [
-          summary,
-          ...list.filter((item) => item.id !== summary.id),
-        ]);
-      }
-    } catch {
-      // Persistence failure should not interrupt active chat UX.
-    }
+  openPersistedChatSession(sessionId: string): Promise<boolean> {
+    return openPersistedChatSessionOp(this.contextEnginePort, sessionId);
   }
 
-  async openPersistedChatSession(sessionId: string): Promise<boolean> {
-    const existing = this.sessionsSignal().find((s) => s.id === sessionId);
-    if (existing) {
-      this.activeSessionIdSignal.set(existing.id);
-      return true;
-    }
-    if (!this.backend.loadChatSession) {
-      return false;
-    }
-    const ws = this.workspaceRootSignal().trim() || null;
-    const loaded = await this.backend.loadChatSession(ws, sessionId);
-    if (!loaded) {
-      return false;
-    }
-    const restored: AiChatSession = {
-      id: loaded.id,
-      title: loaded.title,
-      providerId: (loaded.providerId as AiProviderKind) || this.activeProviderIdSignal(),
-      model: loaded.model || this.activeModelSignal(),
-      createdAt: new Date(loaded.createdAtMs || Date.now()).toISOString(),
-      messages: loaded.messages.map((m) => ({
-        id: m.id,
-        role: m.role,
-        content: m.content,
-        timestamp: m.timestamp,
-        ...(m.blocks && m.blocks.length > 0 ? { blocks: m.blocks } : {}),
-      })),
-    };
-    this.sessionsSignal.update((list) => [...list.filter((s) => s.id !== restored.id), restored]);
-    this.activeSessionIdSignal.set(restored.id);
-    return true;
+  deletePersistedChatSession(sessionId: string): Promise<void> {
+    return deletePersistedChatSessionOp(this.contextEnginePort, sessionId);
   }
 
-  async deletePersistedChatSession(sessionId: string): Promise<void> {
-    this.sessionsSignal.update((list) => {
-      const remaining = list.filter((s) => s.id !== sessionId);
-      if (remaining.length > 0) {
-        return remaining;
-      }
-      return [
-        {
-          id: `chat-${Date.now()}`,
-          title: 'New Chat',
-          providerId: this.activeProviderIdSignal(),
-          model: this.activeModelSignal(),
-          createdAt: new Date().toISOString(),
-          messages: [],
-        },
-      ];
-    });
-    if (this.activeSessionIdSignal() === sessionId) {
-      const first = this.sessionsSignal()[0];
-      if (first) {
-        this.activeSessionIdSignal.set(first.id);
-      }
-    }
-    if (this.backend.deleteChatSession) {
-      const ws = this.workspaceRootSignal().trim() || null;
-      await this.backend.deleteChatSession(ws, sessionId).catch(() => false);
-    }
-    this.savedChatSummariesSignal.update((list) => list.filter((s) => s.id !== sessionId));
+  searchPersistedChats(query: string): Promise<readonly ChatSearchHit[]> {
+    return searchPersistedChatsOp(this.contextEnginePort, query);
   }
 
-  async searchPersistedChats(query: string): Promise<readonly ChatSearchHit[]> {
-    const q = query.trim();
-    if (!q || !this.backend.searchChatSessions) {
-      this.chatSearchHitsSignal.set([]);
-      return [];
-    }
-    const ws = this.workspaceRootSignal().trim() || null;
-    try {
-      const hits = await this.backend.searchChatSessions(ws, q, 30);
-      this.chatSearchHitsSignal.set(hits);
-      return hits;
-    } catch {
-      this.chatSearchHitsSignal.set([]);
-      return [];
-    }
-  }
-
-  async refreshProjectMemories(): Promise<readonly ProjectMemoryNote[]> {
-    const ws = this.workspaceRootSignal().trim();
-    if (!ws || !this.backend.listProjectMemories) {
-      return this.projectMemoriesSignal();
-    }
-    try {
-      const notes = await this.backend.listProjectMemories(ws);
-      if (Array.isArray(notes)) {
-        this.projectMemoriesSignal.set(notes);
-        return notes;
-      }
-      return this.projectMemoriesSignal();
-    } catch {
-      return this.projectMemoriesSignal();
-    }
+  refreshProjectMemories(): Promise<readonly ProjectMemoryNote[]> {
+    return refreshProjectMemoriesOp(this.contextEnginePort);
   }
 
   proposeProjectMemory(
     proposal: Omit<MemoryProposal, 'id'> & { readonly id?: string },
   ): MemoryProposal {
-    const entry: MemoryProposal = {
-      id: proposal.id ?? this.nextId('memprop'),
-      suggestedSlug: proposal.suggestedSlug,
-      title: proposal.title,
-      content: proposal.content,
-      tags: proposal.tags,
-      rationale: proposal.rationale,
-    };
-    this.pendingMemoryProposalsSignal.update((list) => [
-      entry,
-      ...list.filter((existing) => existing.id !== entry.id),
-    ]);
-    return entry;
+    return proposeProjectMemoryOp(this.contextEnginePort, proposal);
   }
 
   dismissMemoryProposal(proposalId: string): void {
     this.pendingMemoryProposalsSignal.update((list) => list.filter((p) => p.id !== proposalId));
   }
 
-  async confirmMemoryProposal(
+  confirmMemoryProposal(
     proposalId: string,
     overrides?: {
       readonly title?: string;
@@ -1571,60 +509,15 @@ export class AiAssistantService {
       readonly tags?: readonly string[];
     },
   ): Promise<ProjectMemoryNote | null> {
-    const prop = this.pendingMemoryProposalsSignal().find((p) => p.id === proposalId);
-    if (!prop) {
-      return null;
-    }
-    const saved = await this.saveProjectMemory({
-      slug: prop.suggestedSlug,
-      title: overrides?.title?.trim() || prop.title,
-      content: overrides?.content?.trim() || prop.content,
-      tags: overrides?.tags ?? prop.tags,
-      source: 'agent-confirmed',
-    });
-    if (saved) {
-      this.dismissMemoryProposal(proposalId);
-    }
-    return saved;
+    return confirmMemoryProposalOp(this.contextEnginePort, proposalId, overrides);
   }
 
-  async saveProjectMemory(request: SaveProjectMemoryRequest): Promise<ProjectMemoryNote | null> {
-    const ws = this.workspaceRootSignal().trim();
-    if (!ws || !this.backend.saveProjectMemory) {
-      this.errorMessageSignal.set('Open a trusted workspace to save project memories.');
-      return null;
-    }
-    this.errorMessageSignal.set(null);
-    try {
-      const saved = await this.backend.saveProjectMemory(ws, request);
-      this.projectMemoriesSignal.update((list) => [
-        saved,
-        ...list.filter((n) => n.slug !== saved.slug),
-      ]);
-      this.statusMessageSignal.set(`Saved project memory to ${saved.relPath}`);
-      return saved;
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-      return null;
-    }
+  saveProjectMemory(request: SaveProjectMemoryRequest): Promise<ProjectMemoryNote | null> {
+    return saveProjectMemoryOp(this.contextEnginePort, request);
   }
 
-  async deleteProjectMemory(slug: string): Promise<boolean> {
-    const ws = this.workspaceRootSignal().trim();
-    if (!ws || !this.backend.deleteProjectMemory) {
-      return false;
-    }
-    try {
-      const deleted = await this.backend.deleteProjectMemory(ws, slug);
-      if (deleted) {
-        this.projectMemoriesSignal.update((list) => list.filter((n) => n.slug !== slug));
-        this.statusMessageSignal.set(`Deleted project memory '${slug}'`);
-      }
-      return deleted;
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-      return false;
-    }
+  deleteProjectMemory(slug: string): Promise<boolean> {
+    return deleteProjectMemoryOp(this.contextEnginePort, slug);
   }
 
   toggleContextItem(id: string): void {
@@ -1703,7 +596,9 @@ export class AiAssistantService {
           enableReadTools: this.enableReadToolsSignal(),
         },
         (chunk) => {
-          this.applyStreamChunk(sessionId, assistantMessageId, chunk);
+          this.sessionsSignal.update((sessions) =>
+            applyStreamChunkToSessions(sessions, sessionId, assistantMessageId, chunk),
+          );
           if (chunk.usageTokens !== null) {
             this.lastUsageTokensSignal.set(chunk.usageTokens);
           }
@@ -1737,7 +632,7 @@ export class AiAssistantService {
         abortController.signal,
       );
     } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
+      this.errorMessageSignal.set(formatAiError(err));
     } finally {
       this.isStreamingSignal.set(false);
       this.activeAbortController = null;
@@ -1757,14 +652,13 @@ export class AiAssistantService {
     snippet: string,
     extraContext?: string,
   ): Promise<string> {
-    const prompt = this.buildQuickPrompt(action, snippet, extraContext);
-    await this.sendMessage(prompt);
+    await this.sendMessage(buildQuickPrompt(action, snippet, extraContext));
     const messages = this.activeSession().messages;
     const latest = messages[messages.length - 1];
     return latest?.role === 'assistant' ? latest.content : '';
   }
 
-  async generateInlineCode(
+  generateInlineCode(
     filePath: string,
     language: string,
     originalCode: string,
@@ -1810,110 +704,34 @@ export class AiAssistantService {
     }
   }
 
-  async refreshInlineCompletionStatus(
+  refreshInlineCompletionStatus(
     configuredMode: InlineCompletionMode,
     cloudOptInAccepted: boolean,
     localBaseUrl?: string | null,
     configuredLocalModel?: string | null,
   ): Promise<InlineCompletionStatusDto | null> {
-    if (!this.backend.getInlineCompletionStatus) {
-      return null;
-    }
-    try {
-      const status = await this.backend.getInlineCompletionStatus(
-        configuredMode,
-        cloudOptInAccepted,
-        localBaseUrl ?? this.localFimBaseUrlSignal(),
-        configuredLocalModel ?? (this.localFimModelSignal() || null),
-      );
-      this.inlineCompletionStatusSignal.set(status);
-      return status;
-    } catch {
-      return null;
-    }
+    return refreshInlineCompletionStatusOp(
+      this.authInlinePort,
+      configuredMode,
+      cloudOptInAccepted,
+      localBaseUrl,
+      configuredLocalModel,
+    );
   }
 
-  async predictNextEdit(request: NextEditRequest, signal?: AbortSignal): Promise<NextEditResponse> {
-    const effectiveMode = request.mode ?? this.nextEditModeSignal();
-    if (effectiveMode === 'disabled' || signal?.aborted || !this.backend.predictNextEdit) {
-      return {
-        requestId: request.requestId,
-        proposal: null,
-        cancelled: Boolean(signal?.aborted),
-        stale: false,
-        excludedByIgnore: false,
-        redactedSecrets: 0,
-        latencyMs: 0,
-      };
-    }
-    const enriched: NextEditRequest = {
-      ...request,
-      mode: effectiveMode,
-      model:
-        request.model ??
-        (this.nextEditModelSignal() ||
-          (effectiveMode === 'localEditModel'
-            ? this.localFimModelSignal()
-            : this.activeModelSignal())),
-      providerId:
-        request.providerId ??
-        (effectiveMode === 'cloudFastModel' ? this.activeProviderIdSignal() : null),
-      baseUrl:
-        request.baseUrl ??
-        (effectiveMode === 'localEditModel' ? this.nextEditBaseUrlSignal() : null),
-      workspaceRoot: request.workspaceRoot ?? (this.workspaceRootSignal() || null),
-    };
-    try {
-      return await this.backend.predictNextEdit(enriched, signal);
-    } catch {
-      return {
-        requestId: request.requestId,
-        proposal: null,
-        cancelled: Boolean(signal?.aborted),
-        stale: false,
-        excludedByIgnore: false,
-        redactedSecrets: 0,
-        latencyMs: 0,
-      };
-    }
+  predictNextEdit(request: NextEditRequest, signal?: AbortSignal): Promise<NextEditResponse> {
+    return predictNextEditOp(this.authInlinePort, request, signal);
   }
 
-  async streamInlineEdit(
+  streamInlineEdit(
     request: StreamInlineEditRequest,
     onEvent: (event: InlineEditStreamEvent) => void,
     signal?: AbortSignal,
   ): Promise<InlineCodeProposal> {
-    this.errorMessageSignal.set(null);
-    const enriched: StreamInlineEditRequest = {
-      ...request,
-      providerId: request.providerId ?? this.activeProviderIdSignal(),
-      model: request.model ?? this.activeModelSignal(),
-      workspaceRoot: request.workspaceRoot ?? (this.workspaceRootSignal() || null),
-    };
-    if (this.backend.streamInlineEdit) {
-      return this.backend.streamInlineEdit(enriched, onEvent, signal);
-    }
-    const fallback = await this.backend.generateInlineCode({
-      providerId: enriched.providerId ?? this.activeProviderIdSignal(),
-      model: enriched.model ?? this.activeModelSignal(),
-      filePath: enriched.filePath,
-      language: enriched.language,
-      originalCode: enriched.originalCode,
-      prompt: enriched.prompt,
-    });
-    onEvent({
-      streamId: enriched.streamId ?? 'fallback',
-      deltaText: fallback.proposedCode,
-      fullText: fallback.proposedCode,
-      done: true,
-      providerLabel: fallback.providerLabel,
-      model: fallback.model,
-      activeRulesCount: 0,
-    });
-    return fallback;
+    return streamInlineEditOp(this.authInlinePort, request, onEvent, signal);
   }
 
-  async explainAndFixTerminalOutput(request: {
+  explainAndFixTerminalOutput(request: {
     readonly selectedOutput: string;
     readonly lastCommand?: string | null;
     readonly exitCode?: number | null;
@@ -1921,79 +739,18 @@ export class AiAssistantService {
     readonly os: string;
     readonly cwd?: string | null;
   }): Promise<TerminalErrorFixResult> {
-    if (!this.backend.explainAndFixTerminalOutput) {
-      throw new Error('Terminal AI explain/fix backend is not available.');
-    }
-    return this.backend.explainAndFixTerminalOutput({
-      ...request,
-      providerId: this.activeProviderIdSignal(),
-      model: this.activeModelSignal(),
-    });
+    return explainAndFixTerminalOutputOp(this.authInlinePort, request);
   }
 
-  async detectLocalFimModels(baseUrl?: string | null): Promise<readonly LocalFimModelInfo[]> {
-    if (!this.backend.detectLocalFimModels) {
-      return [];
-    }
-    try {
-      const models = await this.backend.detectLocalFimModels(
-        baseUrl ?? this.localFimBaseUrlSignal(),
-      );
-      this.localFimModelsSignal.set(models);
-      const preferred =
-        models.find((m) => m.recommended) ?? models.find((m) => m.supportsNativeFim);
-      if (preferred) {
-        this.localFimModelSignal.set(preferred.name);
-      }
-      return models;
-    } catch {
-      return [];
-    }
+  detectLocalFimModels(baseUrl?: string | null): Promise<readonly LocalFimModelInfo[]> {
+    return detectLocalFimModelsOp(this.authInlinePort, baseUrl);
   }
 
-  async requestInlineCompletion(
+  requestInlineCompletion(
     request: InlineCompletionRequest,
     signal?: AbortSignal,
   ): Promise<InlineCompletionResponse> {
-    const effectiveMode = request.mode ?? this.inlineCompletionModeSignal();
-    if (effectiveMode === 'disabled' || signal?.aborted || !this.backend.requestInlineCompletion) {
-      return {
-        requestId: request.requestId,
-        candidates: [],
-        cancelled: Boolean(signal?.aborted),
-        fromCache: false,
-        excludedByIgnore: false,
-        redactedSecrets: 0,
-        latencyMs: 0,
-      };
-    }
-
-    const enriched: InlineCompletionRequest = {
-      ...request,
-      mode: effectiveMode,
-      model:
-        request.model ??
-        (effectiveMode === 'localFim' ? this.localFimModelSignal() : this.activeModelSignal()),
-      providerId:
-        request.providerId ?? (effectiveMode === 'cloudFim' ? this.activeProviderIdSignal() : null),
-      baseUrl:
-        request.baseUrl ?? (effectiveMode === 'localFim' ? this.localFimBaseUrlSignal() : null),
-      workspaceRoot: request.workspaceRoot ?? (this.workspaceRootSignal() || null),
-    };
-
-    try {
-      return await this.backend.requestInlineCompletion(enriched, signal);
-    } catch {
-      return {
-        requestId: request.requestId,
-        candidates: [],
-        cancelled: Boolean(signal?.aborted),
-        fromCache: false,
-        excludedByIgnore: false,
-        redactedSecrets: 0,
-        latencyMs: 0,
-      };
-    }
+    return requestInlineCompletionOp(this.authInlinePort, request, signal);
   }
 
   async cancelInlineCompletion(requestId: string): Promise<void> {
@@ -2013,54 +770,28 @@ export class AiAssistantService {
     workspaceRoot: string | null = null,
     prompt?: string,
   ): CliAgentLaunchRequest {
-    const args = [...profile.defaultArgs];
-    const trimmedPrompt = prompt?.trim() ?? '';
-    if (mode === 'interactive') {
-      if (trimmedPrompt) {
-        args.push(trimmedPrompt);
-      }
-    } else if (trimmedPrompt) {
-      if (profile.kind === 'claudeCode') {
-        args.push('-p', trimmedPrompt, '--output-format', 'stream-json', '--verbose');
-      } else if (profile.kind === 'geminiCli') {
-        args.push('-p', trimmedPrompt, '--output-format', 'stream-json');
-      } else {
-        args.push('exec', '--json', trimmedPrompt);
-      }
-    }
-    return {
-      profile,
-      mode,
-      program: profile.binary,
-      args,
-      cwd: workspaceRoot,
-    };
+    return buildCliLaunchRequestHelper(profile, mode, workspaceRoot, prompt);
   }
 
-  async toggleMcpServerEnabled(serverId: string): Promise<void> {
+  toggleMcpServerEnabled(serverId: string): Promise<void> {
     const next = this.mcpServersSignal().map((srv) =>
       srv.id === serverId ? { ...srv, enabled: !srv.enabled } : srv,
     );
-    await this.persistMcpServers(next);
+    return persistMcpServersOp(this.mcpPort, next);
   }
 
-  async toggleMcpServerOptIn(serverId: string): Promise<void> {
+  toggleMcpServerOptIn(serverId: string): Promise<void> {
     const next = this.mcpServersSignal().map((srv) =>
       srv.id === serverId ? { ...srv, exposeIdeContextOptIn: !srv.exposeIdeContextOptIn } : srv,
     );
-    await this.persistMcpServers(next);
+    return persistMcpServersOp(this.mcpPort, next);
   }
 
-  async addMcpServer(name: string, command: string, args: readonly string[]): Promise<void> {
-    await this.addMcpServerFull({
-      name,
-      transport: 'stdio',
-      command,
-      args,
-    });
+  addMcpServer(name: string, command: string, args: readonly string[]): Promise<void> {
+    return addMcpServerFullOp(this.mcpPort, { name, transport: 'stdio', command, args });
   }
 
-  async addMcpServerFull(spec: {
+  addMcpServerFull(spec: {
     readonly name: string;
     readonly transport: McpTransportKind;
     readonly command?: string;
@@ -2070,623 +801,96 @@ export class AiAssistantService {
     readonly authKind?: McpAuthKind;
     readonly bearerTokenEnvVar?: string | null;
   }): Promise<void> {
-    const trimmedName = spec.name.trim();
-    if (!trimmedName) {
-      return;
-    }
-    const isHttp = spec.transport === 'streamableHttp' || spec.transport === 'sse';
-    const trimmedCmd = (spec.command ?? '').trim();
-    const trimmedUrl = (spec.url ?? '').trim();
-    if (!isHttp && !trimmedCmd) {
-      return;
-    }
-    if (isHttp && !trimmedUrl) {
-      return;
-    }
-    const server: McpServerConfig = {
-      id: this.nextId('mcp'),
-      name: trimmedName,
-      command: isHttp ? '' : trimmedCmd,
-      args: isHttp ? [] : (spec.args ?? []).map((a) => a.trim()).filter((a) => a.length > 0),
-      enabled: true,
-      exposeIdeContextOptIn: false,
-      transport: spec.transport,
-      url: isHttp ? trimmedUrl : null,
-      headers: spec.headers && Object.keys(spec.headers).length > 0 ? spec.headers : undefined,
-      authKind: spec.authKind ?? 'none',
-      bearerTokenEnvVar: spec.bearerTokenEnvVar?.trim() || null,
-      source: 'user',
-    };
-    await this.persistMcpServers([...this.mcpServersSignal(), server]);
+    return addMcpServerFullOp(this.mcpPort, spec);
   }
 
-  async removeMcpServer(serverId: string): Promise<void> {
-    if (this.backend.stopMcpServer) {
-      await this.backend.stopMcpServer(serverId).catch(() => undefined);
-    }
-    const next = this.mcpServersSignal().filter((srv) => srv.id !== serverId);
-    await this.persistMcpServers(next);
-    await this.refreshMcpStatuses();
+  removeMcpServer(serverId: string): Promise<void> {
+    return removeMcpServerOp(this.mcpPort, serverId);
   }
 
-  async startMcpServer(serverId: string): Promise<void> {
-    if (!this.backend.startMcpServer) {
-      this.statusMessageSignal.set('MCP process spawning requires Dev Commander desktop runtime.');
-      return;
-    }
-    this.errorMessageSignal.set(null);
-    try {
-      const status = await this.backend.startMcpServer(serverId, this.workspaceRootSignal() || '.');
-      await this.refreshMcpStatuses();
-      if (this.backend.listMcpTools) {
-        const tools = await this.backend.listMcpTools(serverId).catch(() => []);
-        this.mcpToolsByServerSignal.update((map) => ({ ...map, [serverId]: tools }));
-      }
-      if (this.backend.listMcpPrompts) {
-        const prompts = await this.backend.listMcpPrompts(serverId).catch(() => []);
-        this.mcpPromptsByServerSignal.update((map) => ({ ...map, [serverId]: prompts }));
-      }
-      if (this.backend.listMcpResources) {
-        const resources = await this.backend.listMcpResources(serverId).catch(() => []);
-        this.mcpResourcesByServerSignal.update((map) => ({ ...map, [serverId]: resources }));
-      }
-      this.statusMessageSignal.set(
-        `MCP server "${status.serverName ?? serverId}" running (${status.toolCount} tools, ${status.promptCount ?? 0} prompts).`,
-      );
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-      await this.refreshMcpStatuses();
-    }
+  startMcpServer(serverId: string): Promise<void> {
+    return startMcpServerOp(this.mcpPort, serverId);
   }
 
-  async stopMcpServer(serverId: string): Promise<void> {
-    if (!this.backend.stopMcpServer) {
-      return;
-    }
-    this.errorMessageSignal.set(null);
-    try {
-      await this.backend.stopMcpServer(serverId);
-      this.mcpToolsByServerSignal.update((map) => {
-        const copy = { ...map };
-        delete copy[serverId];
-        return copy;
-      });
-      this.mcpPromptsByServerSignal.update((map) => {
-        const copy = { ...map };
-        delete copy[serverId];
-        return copy;
-      });
-      this.mcpResourcesByServerSignal.update((map) => {
-        const copy = { ...map };
-        delete copy[serverId];
-        return copy;
-      });
-      await this.refreshMcpStatuses();
-      this.statusMessageSignal.set(`MCP server "${serverId}" stopped.`);
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-    }
+  stopMcpServer(serverId: string): Promise<void> {
+    return stopMcpServerOp(this.mcpPort, serverId);
   }
 
-  async ensureMcpEventSubscriptions(): Promise<void> {
-    if (!this.ideMcpEventsSubscribed && this.backend.subscribeIdeMcpServerEvents) {
-      this.ideMcpEventsSubscribed = true;
-      try {
-        const initial = await this.backend.subscribeIdeMcpServerEvents((event) => {
-          this.handleIdeMcpServerEvent(event);
-        });
-        if (initial) {
-          this.ideMcpStatusSignal.set(initial);
-        }
-      } catch {
-        this.ideMcpEventsSubscribed = false;
-      }
-    }
-    if (!this.mcpClientEventsSubscribed && this.backend.subscribeMcpClientEvents) {
-      this.mcpClientEventsSubscribed = true;
-      try {
-        await this.backend.subscribeMcpClientEvents((event) => {
-          this.handleMcpClientEvent(event);
-        });
-      } catch {
-        this.mcpClientEventsSubscribed = false;
-      }
-    }
+  ensureMcpEventSubscriptions(): Promise<void> {
+    return ensureMcpEventSubscriptionsOp(this.mcpPort);
   }
 
-  private handleIdeMcpServerEvent(event: IdeMcpServerEvent): void {
-    switch (event.kind) {
-      case 'statusChanged':
-        this.ideMcpStatusSignal.set(event.status);
-        break;
-      case 'callLogged':
-        this.ideMcpCallLogSignal.update((existing) => [event.entry, ...existing].slice(0, 200));
-        void this.refreshIdeMcpStatusOnly();
-        break;
-      case 'approvalRequested':
-        this.pendingIdeMcpApprovalSignal.set(event.request);
-        break;
-      case 'openFileRequested':
-        this.ideMcpOpenFileEventSignal.set({
-          path: event.path,
-          line: event.line ?? null,
-          column: event.column ?? null,
-          seq: ++this.ideMcpUiEventSeq,
-        });
-        break;
-      case 'showDiffRequested':
-        this.ideMcpShowDiffEventSignal.set({
-          title: event.title,
-          leftLabel: event.leftLabel,
-          rightLabel: event.rightLabel,
-          leftContent: event.leftContent,
-          rightContent: event.rightContent,
-          filePath: event.filePath ?? null,
-          seq: ++this.ideMcpUiEventSeq,
-        });
-        break;
-    }
+  refreshIdeMcpState(): Promise<void> {
+    return refreshIdeMcpStateOp(this.mcpPort);
   }
 
-  private handleMcpClientEvent(event: McpClientEvent): void {
-    switch (event.kind) {
-      case 'toolsListChanged':
-        this.mcpToolsByServerSignal.update((map) => ({
-          ...map,
-          [event.serverId]: event.tools,
-        }));
-        break;
-      case 'promptsListChanged':
-        this.mcpPromptsByServerSignal.update((map) => ({
-          ...map,
-          [event.serverId]: event.prompts,
-        }));
-        break;
-      case 'resourcesListChanged':
-        this.mcpResourcesByServerSignal.update((map) => ({
-          ...map,
-          [event.serverId]: event.resources,
-        }));
-        break;
-      case 'elicitationRequested':
-        this.pendingMcpElicitationSignal.set(event.request);
-        break;
-      case 'serverStatusChanged':
-        this.mcpStatusesSignal.update((existing) => {
-          const rest = existing.filter((s) => s.serverId !== event.status.serverId);
-          return [...rest, event.status].sort((a, b) => a.serverId.localeCompare(b.serverId));
-        });
-        break;
-    }
+  startIdeMcpServer(config?: IdeMcpServerConfig): Promise<void> {
+    return startIdeMcpServerOp(this.mcpPort, config);
   }
 
-  private async refreshIdeMcpStatusOnly(): Promise<void> {
-    if (!this.backend.getIdeMcpServerStatus) {
-      return;
-    }
-    try {
-      const status = await this.backend.getIdeMcpServerStatus();
-      this.ideMcpStatusSignal.set(status);
-    } catch {
-      // ignore transient refresh failure
-    }
+  stopIdeMcpServer(): Promise<void> {
+    return stopIdeMcpServerOp(this.mcpPort);
   }
 
-  async refreshIdeMcpState(): Promise<void> {
-    await this.refreshIdeMcpStatusOnly();
-    if (this.backend.getIdeMcpServerCallLog) {
-      try {
-        const log = await this.backend.getIdeMcpServerCallLog();
-        this.ideMcpCallLogSignal.set(log);
-      } catch {
-        // ignore transient refresh failure
-      }
-    }
+  setIdeMcpWriteTools(enabled: boolean): Promise<void> {
+    return setIdeMcpWriteToolsOp(this.mcpPort, enabled);
   }
 
-  async startIdeMcpServer(config?: IdeMcpServerConfig): Promise<void> {
-    if (!this.backend.startIdeMcpServer) {
-      return;
-    }
-    this.errorMessageSignal.set(null);
-    try {
-      const status = await this.backend.startIdeMcpServer(config);
-      this.ideMcpStatusSignal.set(status);
-      this.statusMessageSignal.set(
-        status.port
-          ? `IDE MCP Server listening on 127.0.0.1:${status.port}.`
-          : 'IDE MCP Server started.',
-      );
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-    }
+  respondIdeMcpApproval(approved: boolean): Promise<void> {
+    return respondIdeMcpApprovalOp(this.mcpPort, approved);
   }
 
-  async stopIdeMcpServer(): Promise<void> {
-    if (!this.backend.stopIdeMcpServer) {
-      return;
-    }
-    this.errorMessageSignal.set(null);
-    try {
-      const status = await this.backend.stopIdeMcpServer();
-      this.ideMcpStatusSignal.set(status);
-      this.statusMessageSignal.set('IDE MCP Server stopped.');
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-    }
-  }
-
-  async setIdeMcpWriteTools(enabled: boolean): Promise<void> {
-    if (!this.backend.setIdeMcpServerWriteTools) {
-      return;
-    }
-    this.errorMessageSignal.set(null);
-    try {
-      const status = await this.backend.setIdeMcpServerWriteTools(enabled);
-      this.ideMcpStatusSignal.set(status);
-      this.statusMessageSignal.set(
-        enabled
-          ? 'IDE MCP write/execute tools enabled (approval required per call).'
-          : 'IDE MCP server switched to read-only mode.',
-      );
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-    }
-  }
-
-  async respondIdeMcpApproval(approved: boolean): Promise<void> {
-    const req = this.pendingIdeMcpApprovalSignal();
-    this.pendingIdeMcpApprovalSignal.set(null);
-    if (!req || !this.backend.respondIdeMcpApproval) {
-      return;
-    }
-    try {
-      await this.backend.respondIdeMcpApproval(req.requestId, approved);
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-    }
-  }
-
-  async loadIdeMcpClientSnippet(
+  loadIdeMcpClientSnippet(
     clientKind: McpClientSnippetKind,
   ): Promise<IdeMcpClientConfigSnippet | null> {
-    if (!this.backend.getIdeMcpClientConfigSnippet) {
-      return null;
-    }
-    try {
-      const snippet = await this.backend.getIdeMcpClientConfigSnippet(clientKind);
-      this.ideMcpSnippetSignal.set(snippet);
-      return snippet;
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-      return null;
-    }
+    return loadIdeMcpClientSnippetOp(this.mcpPort, clientKind);
   }
 
-  async respondMcpElicitation(response: McpElicitationResponse): Promise<void> {
-    const req = this.pendingMcpElicitationSignal();
-    this.pendingMcpElicitationSignal.set(null);
-    if (!req || !this.backend.respondMcpElicitation) {
-      return;
-    }
-    try {
-      await this.backend.respondMcpElicitation(req.requestId, response);
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-    }
+  respondMcpElicitation(response: McpElicitationResponse): Promise<void> {
+    return respondMcpElicitationOp(this.mcpPort, response);
   }
 
-  async startMcpOAuth(serverId: string): Promise<McpOAuthStartResult | null> {
-    if (!this.backend.startMcpOAuth) {
-      return null;
-    }
-    this.errorMessageSignal.set(null);
-    try {
-      const res = await this.backend.startMcpOAuth(serverId, this.workspaceRootSignal() || '.');
-      this.lastOAuthStartSignal.set(res);
-      this.statusMessageSignal.set(res.message ?? 'OAuth 2.1 browser authorization started.');
-      return res;
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-      return null;
-    }
+  startMcpOAuth(serverId: string): Promise<McpOAuthStartResult | null> {
+    return startMcpOAuthOp(this.mcpPort, serverId);
   }
 
-  async logoutMcpOAuth(serverId: string): Promise<void> {
-    if (!this.backend.logoutMcpOAuth) {
-      return;
-    }
-    try {
-      await this.backend.logoutMcpOAuth(serverId);
-      await this.refreshMcpStatuses();
-      this.statusMessageSignal.set('Cleared OAuth tokens from OS Keychain.');
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-    }
+  logoutMcpOAuth(serverId: string): Promise<void> {
+    return logoutMcpOAuthOp(this.mcpPort, serverId);
   }
 
-  async refreshProjectMcpServers(): Promise<void> {
-    const root = this.workspaceRootSignal().trim();
-    if (!root || !this.backend.discoverProjectMcpServers) {
-      return;
-    }
-    try {
-      const entries = await this.backend.discoverProjectMcpServers(root);
-      this.projectMcpServersSignal.set(entries);
-    } catch {
-      // ignore if workspace not yet ready
-    }
+  refreshProjectMcpServers(): Promise<void> {
+    return refreshProjectMcpServersOp(this.mcpPort);
   }
 
-  async approveProjectMcpServer(entry: ProjectMcpServerEntry): Promise<void> {
-    const root = this.workspaceRootSignal().trim();
-    if (!root || !this.backend.approveProjectMcpServer) {
-      return;
-    }
-    this.errorMessageSignal.set(null);
-    try {
-      await this.backend.approveProjectMcpServer(root, entry.config.id, entry.signatureSha256);
-      await this.refreshProjectMcpServers();
-      this.statusMessageSignal.set(`Approved project MCP server "${entry.config.name}".`);
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-    }
+  approveProjectMcpServer(entry: ProjectMcpServerEntry): Promise<void> {
+    return approveProjectMcpServerOp(this.mcpPort, entry);
   }
 
-  async scanExternalMcpImports(): Promise<readonly ExternalMcpImportCandidate[]> {
-    if (!this.backend.scanExternalMcpImports) {
-      return [];
-    }
-    try {
-      const candidates = await this.backend.scanExternalMcpImports();
-      this.externalMcpImportsSignal.set(candidates);
-      return candidates;
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-      return [];
-    }
+  scanExternalMcpImports(): Promise<readonly ExternalMcpImportCandidate[]> {
+    return scanExternalMcpImportsOp(this.mcpPort);
   }
 
-  async importExternalMcpServers(candidates: readonly McpServerConfig[]): Promise<void> {
-    if (!this.backend.importExternalMcpServers || candidates.length === 0) {
-      return;
-    }
-    this.mcpServersEpoch += 1;
-    this.errorMessageSignal.set(null);
-    try {
-      const updated = await this.backend.importExternalMcpServers(candidates);
-      this.mcpServersSignal.set(updated);
-      this.externalMcpImportsSignal.set([]);
-      this.statusMessageSignal.set(`Imported ${candidates.length} external MCP server(s).`);
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-    }
+  importExternalMcpServers(candidates: readonly McpServerConfig[]): Promise<void> {
+    return importExternalMcpServersOp(this.mcpPort, candidates);
   }
 
-  async executeMcpPrompt(
+  executeMcpPrompt(
     serverId: string,
     promptName: string,
     args: Record<string, unknown> = {},
   ): Promise<McpPromptGetResult | null> {
-    if (!this.backend.getMcpPrompt) {
-      return null;
-    }
-    this.errorMessageSignal.set(null);
-    try {
-      return await this.backend.getMcpPrompt(
-        serverId,
-        promptName,
-        args,
-        this.workspaceRootSignal() || '.',
-      );
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-      return null;
-    }
+    return executeMcpPromptOp(this.mcpPort, serverId, promptName, args);
   }
 
-  async readMcpResourceContent(serverId: string, uri: string): Promise<McpResourceContent | null> {
-    if (!this.backend.readMcpResource) {
-      return null;
-    }
-    this.errorMessageSignal.set(null);
-    try {
-      return await this.backend.readMcpResource(serverId, uri, this.workspaceRootSignal() || '.');
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-      return null;
-    }
+  readMcpResourceContent(serverId: string, uri: string): Promise<McpResourceContent | null> {
+    return readMcpResourceContentOp(this.mcpPort, serverId, uri);
   }
 
-  async refreshMcpStatuses(): Promise<void> {
-    if (!this.backend.listMcpStatuses) {
-      return;
-    }
-    try {
-      const statuses = await this.backend.listMcpStatuses();
-      this.mcpStatusesSignal.set(statuses);
-    } catch {
-      // Ignore transient status refresh failures.
-    }
+  refreshMcpStatuses(): Promise<void> {
+    return refreshMcpStatusesOp(this.mcpPort);
   }
 
   mcpStatusFor(serverId: string): McpServerStatus | null {
     return this.mcpStatusesSignal().find((s) => s.serverId === serverId) ?? null;
-  }
-
-  private async persistMcpServers(servers: readonly McpServerConfig[]): Promise<void> {
-    this.mcpServersEpoch += 1;
-    this.errorMessageSignal.set(null);
-    try {
-      const saved = await this.backend.saveMcpServers(servers);
-      this.mcpServersSignal.set(saved);
-      await this.refreshExposedIdeTools();
-      this.statusMessageSignal.set('MCP server configuration saved.');
-    } catch (err) {
-      this.errorMessageSignal.set(this.formatError(err));
-    }
-  }
-
-  private async refreshExposedIdeTools(): Promise<void> {
-    const tools = await this.backend.listExposedIdeTools(this.mcpOptInActive());
-    this.exposedIdeToolsSignal.set(tools);
-  }
-
-  private replaceProjectRulesContext(incoming: readonly ContextItem[]): void {
-    this.contextItemsSignal.update((existing) => {
-      const nonRules = existing.filter((item) => item.kind !== 'projectRules');
-      const ids = new Set(nonRules.map((item) => item.id));
-      const fresh = incoming.filter((item) => !ids.has(item.id));
-      return [...nonRules, ...fresh];
-    });
-  }
-
-  private applyStreamChunk(sessionId: string, messageId: string, chunk: AiStreamChunk): void {
-    const hasText = chunk.deltaText.length > 0;
-    const hasThinking = Boolean(chunk.deltaThinking && chunk.deltaThinking.length > 0);
-    const hasSignature = Boolean(chunk.thinkingSignature && chunk.thinkingSignature.length > 0);
-    const hasRedacted = Boolean(chunk.redactedThinking && chunk.redactedThinking.length > 0);
-    const hasToolEvent = Boolean(chunk.toolExecutionEvent);
-    if (!hasText && !hasThinking && !hasSignature && !hasRedacted && !hasToolEvent) {
-      return;
-    }
-
-    this.sessionsSignal.update((sessions) =>
-      sessions.map((session) => {
-        if (session.id !== sessionId) {
-          return session;
-        }
-        return {
-          ...session,
-          messages: session.messages.map((msg) => {
-            if (msg.id !== messageId) {
-              return msg;
-            }
-            const blocks: ChatContentBlock[] = msg.blocks ? [...msg.blocks] : [];
-            let thinkingText = msg.thinkingText ?? '';
-            let redactedThinkingCount = msg.redactedThinkingCount ?? 0;
-            let content = msg.content;
-            let toolEvents: ChatToolEvent[] = msg.toolEvents ? [...msg.toolEvents] : [];
-
-            if (hasThinking && chunk.deltaThinking) {
-              thinkingText += chunk.deltaThinking;
-              const last = blocks[blocks.length - 1];
-              if (last && last.type === 'thinking' && !last.signature) {
-                blocks[blocks.length - 1] = {
-                  ...last,
-                  thinking: last.thinking + chunk.deltaThinking,
-                };
-              } else {
-                blocks.push({
-                  type: 'thinking',
-                  thinking: chunk.deltaThinking,
-                  signature: null,
-                });
-              }
-            }
-
-            if (hasSignature && chunk.thinkingSignature) {
-              const last = blocks[blocks.length - 1];
-              if (last && last.type === 'thinking') {
-                blocks[blocks.length - 1] = {
-                  ...last,
-                  signature: (last.signature ?? '') + chunk.thinkingSignature,
-                };
-              } else {
-                blocks.push({
-                  type: 'thinking',
-                  thinking: '',
-                  signature: chunk.thinkingSignature,
-                });
-              }
-            }
-
-            if (hasRedacted && chunk.redactedThinking) {
-              redactedThinkingCount += 1;
-              blocks.push({
-                type: 'redactedThinking',
-                data: chunk.redactedThinking,
-              });
-            }
-
-            if (hasText) {
-              content += chunk.deltaText;
-              const last = blocks[blocks.length - 1];
-              if (last && last.type === 'text') {
-                blocks[blocks.length - 1] = {
-                  type: 'text',
-                  text: last.text + chunk.deltaText,
-                };
-              } else {
-                blocks.push({
-                  type: 'text',
-                  text: chunk.deltaText,
-                });
-              }
-            }
-
-            if (hasToolEvent && chunk.toolExecutionEvent) {
-              const ev = chunk.toolExecutionEvent;
-              const existingIdx = toolEvents.findIndex((item) => item.callId === ev.callId);
-              if (existingIdx >= 0) {
-                toolEvents = toolEvents.map((item, idx) => (idx === existingIdx ? ev : item));
-              } else {
-                toolEvents = [...toolEvents, ev];
-              }
-            }
-
-            return {
-              ...msg,
-              content,
-              blocks,
-              ...(thinkingText.length > 0 ? { thinkingText } : {}),
-              ...(redactedThinkingCount > 0 ? { redactedThinkingCount } : {}),
-              ...(toolEvents.length > 0 ? { toolEvents } : {}),
-            };
-          }),
-        };
-      }),
-    );
-  }
-
-  private updateActiveSession(updater: (session: AiChatSession) => AiChatSession): void {
-    const activeId = this.activeSession().id;
-    this.sessionsSignal.update((list) =>
-      list.map((session) => (session.id === activeId ? updater(session) : session)),
-    );
-  }
-
-  private buildQuickPrompt(
-    action: QuickAiActionKind,
-    snippet: string,
-    extraContext?: string,
-  ): string {
-    const code = snippet.trim() || '// active editor selection';
-    const extra = extraContext?.trim() ? `\n\nContext: ${extraContext.trim()}` : '';
-    switch (action) {
-      case 'explainCode':
-        return `Explain this code clearly, covering control flow and edge cases:\n\n\`\`\`\n${code}\n\`\`\`${extra}`;
-      case 'fixDiagnostic':
-        return `Fix the reported diagnostic error in this code:\n\n\`\`\`\n${code}\n\`\`\`${extra}`;
-      case 'generateUnitTests':
-        return `Generate unit tests for this code:\n\n\`\`\`\n${code}\n\`\`\`${extra}`;
-      case 'generateCommitMessage':
-        return `Generate a Conventional Commit message for the current git diff:${extra}\n\n\`\`\`diff\n${code}\n\`\`\``;
-      case 'generateInlineCode':
-        return `Generate inline code update:\n\n\`\`\`\n${code}\n\`\`\`${extra}`;
-    }
-  }
-
-  private nextId(prefix: string): string {
-    const value = `${prefix}-${this.idCounter}`;
-    this.idCounter += 1;
-    return value;
-  }
-
-  private formatError(err: unknown): string {
-    if (err instanceof Error) {
-      return err.message;
-    }
-    return String(err);
   }
 }
