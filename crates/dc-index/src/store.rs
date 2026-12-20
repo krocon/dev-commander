@@ -1,4 +1,5 @@
-use crate::chunks::{CodeChunkRecord, extract_code_chunks};
+use crate::batch_writer::{delete_file_rows, sqlite_disk_bytes, upsert_parsed_file_single};
+use crate::chunks::CodeChunkRecord;
 use crate::embeddings::{
     EmbeddingConfig, EmbeddingProviderKind, MAX_EXACT_VECTOR_SCAN_CHUNKS, SemanticIndexMode,
     SemanticIndexStatus, decode_vector_f32, embed_texts, encode_vector_f32,
@@ -8,20 +9,19 @@ use crate::models::{
     CssVariableRecord, FullTextQueryHit, ImportEdgeRecord, IndexProgressEvent, IndexStats,
     IndexedFileRecord, IndexedSymbol, SymbolQueryHit,
 };
+use crate::parallel::{
+    ParsedFileData, WorkerParser, current_unix_secs, extract_mtime, run_parallel_workspace_index,
+};
 use crate::parser::{
-    DEFAULT_MAX_INDEX_FILE_BYTES, count_lines, detect_language, extract_css_variables,
-    extract_imports, extract_symbols, is_binary_bytes, normalize_rel_path, sha256_hex,
-    walk_workspace_paths,
+    DEFAULT_MAX_INDEX_FILE_BYTES, count_lines, detect_language, is_binary_bytes,
+    normalize_rel_path, sha256_hex,
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use std::collections::{HashMap, HashSet};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::AtomicBool;
 
 const MAX_WORKER_THREADS: usize = 8;
-const STREAM_COMMIT_BATCH_SIZE: usize = 100;
 
 /// Persistent SQLite + FTS5 workspace index store.
 ///
@@ -33,37 +33,6 @@ pub struct WorkspaceIndexStore {
     worker_threads: usize,
     max_file_bytes: u64,
     access_seq: i64,
-}
-
-#[derive(Debug, Clone)]
-struct ExistingFileMeta {
-    mtime_secs: i64,
-    mtime_nanos: i64,
-    size_bytes: u64,
-    content_hash: String,
-}
-
-#[derive(Debug)]
-struct ParsedFileData {
-    rel_path: String,
-    language: String,
-    size_bytes: u64,
-    mtime_secs: i64,
-    mtime_nanos: i64,
-    content_hash: String,
-    line_count: u32,
-    content: String,
-    symbols: Vec<IndexedSymbol>,
-    imports: Vec<ImportEdgeRecord>,
-    css_vars: Vec<CssVariableRecord>,
-    chunks: Vec<CodeChunkRecord>,
-    is_update: bool,
-}
-
-enum WorkerItemOutcome {
-    Unchanged,
-    SkippedBinaryOrLarge(String),
-    Indexed(Box<ParsedFileData>),
 }
 
 impl WorkspaceIndexStore {
@@ -135,169 +104,24 @@ impl WorkspaceIndexStore {
         self.index_workspace_cancellable(workspace_root, None, progress)
     }
 
-    /// Streaming, cooperatively cancellable workspace indexer committing in bounded batches
-    /// of 100 files per SQLite transaction.
+    /// Streaming, cooperatively cancellable workspace indexer using persistent parallel workers
+    /// and pipelined deterministic SQLite batch transactions.
     pub fn index_workspace_cancellable(
         &mut self,
         workspace_root: &Path,
         cancel: Option<&AtomicBool>,
         progress: Option<&dyn Fn(IndexProgressEvent)>,
     ) -> DcResult<IndexStats> {
-        let started = Instant::now();
-        emit_progress(progress, "scanning", 0, 0, None, started);
-
-        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-            return Err(DcError::new(
-                DcErrorCode::Cancelled,
-                "Workspace indexing cancelled",
-            ));
-        }
-
-        let discovered = walk_workspace_paths(workspace_root)?;
-        let total_files = u64::try_from(discovered.len()).unwrap_or(u64::MAX);
-        let existing = load_existing_file_meta(&self.conn)?;
-
-        let mut discovered_set = HashSet::with_capacity(discovered.len());
-        for (rel, _) in &discovered {
-            discovered_set.insert(rel.as_str());
-        }
-
-        let removed_missing: Vec<String> = existing
-            .keys()
-            .filter(|rel| !discovered_set.contains(rel.as_str()))
-            .cloned()
-            .collect();
-
-        let now_secs = current_unix_secs();
-        let mut next_seq = self.access_seq;
-        let mut indexed_count: u64 = 0;
-        let mut skipped_files: u64 = 0;
-        let mut removed_count: u64 = u64::try_from(removed_missing.len()).unwrap_or(u64::MAX);
-        let mut processed_files: u64 = 0;
-        let max_file_bytes = self.max_file_bytes;
-
-        if !removed_missing.is_empty() {
-            let tx = self
-                .conn
-                .transaction()
-                .map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
-            for rel in &removed_missing {
-                delete_file_rows(&tx, rel)?;
-            }
-            tx.commit()
-                .map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
-        }
-
-        // Stream parse + SQLite commit in bounded 100-file batches so peak RAM stays flat!
-        for batch in discovered.chunks(STREAM_COMMIT_BATCH_SIZE) {
-            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-                self.access_seq = next_seq;
-                return Err(DcError::new(
-                    DcErrorCode::Cancelled,
-                    "Workspace indexing cancelled",
-                ));
-            }
-
-            let worker_count = self.worker_threads.min(batch.len().max(1));
-            let chunk_len = batch.len().div_ceil(worker_count);
-
-            let batch_outcomes: Vec<Vec<WorkerItemOutcome>> = std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(worker_count);
-                for slice in batch.chunks(chunk_len) {
-                    let existing_ref = &existing;
-                    handles.push(scope.spawn(move || {
-                        let mut local = Vec::with_capacity(slice.len());
-                        for (rel, abs) in slice {
-                            local.push(process_file_for_index(
-                                rel,
-                                abs,
-                                existing_ref.get(rel.as_str()),
-                                max_file_bytes,
-                            ));
-                        }
-                        local
-                    }));
-                }
-
-                let mut collected = Vec::with_capacity(handles.len());
-                for handle in handles {
-                    if let Ok(items) = handle.join() {
-                        collected.push(items);
-                    }
-                }
-                collected
-            });
-
-            let mut batch_parsed: Vec<ParsedFileData> = Vec::with_capacity(batch.len());
-            let mut batch_removed: Vec<String> = Vec::new();
-
-            for group in batch_outcomes {
-                for outcome in group {
-                    processed_files += 1;
-                    match outcome {
-                        WorkerItemOutcome::Unchanged => {
-                            skipped_files += 1;
-                        }
-                        WorkerItemOutcome::SkippedBinaryOrLarge(rel) => {
-                            skipped_files += 1;
-                            if existing.contains_key(&rel) {
-                                batch_removed.push(rel);
-                                removed_count += 1;
-                            }
-                        }
-                        WorkerItemOutcome::Indexed(data) => {
-                            batch_parsed.push(*data);
-                        }
-                    }
-                }
-            }
-
-            if !batch_parsed.is_empty() || !batch_removed.is_empty() {
-                let tx = self
-                    .conn
-                    .transaction()
-                    .map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
-                for rel in &batch_removed {
-                    delete_file_rows(&tx, rel)?;
-                }
-                for parsed in &batch_parsed {
-                    next_seq += 1;
-                    indexed_count += 1;
-                    upsert_parsed_file(&tx, parsed, now_secs, next_seq)?;
-                }
-                tx.commit()
-                    .map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
-            }
-            // `batch_parsed` drops immediately at end of loop iteration, keeping RAM bounded.
-
-            let last_file = batch.last().map(|(rel, _)| rel.clone());
-            emit_progress(
-                progress,
-                "indexing",
-                processed_files,
-                total_files,
-                last_file,
-                started,
-            );
-        }
-
-        self.access_seq = next_seq;
-
-        let mut stats = self.collect_stats_counts()?;
-        stats.indexed_files = indexed_count;
-        stats.skipped_files = skipped_files;
-        stats.removed_files = removed_count;
-        stats.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-
-        emit_progress(
+        run_parallel_workspace_index(
+            &mut self.conn,
+            self.db_path.as_deref(),
+            self.worker_threads,
+            self.max_file_bytes,
+            &mut self.access_seq,
+            workspace_root,
+            cancel,
             progress,
-            "complete",
-            total_files,
-            total_files,
-            None,
-            started,
-        );
-        Ok(stats)
+        )
     }
 
     /// Incrementally re-indexes a single workspace file or cleans it up if deleted.
@@ -395,10 +219,9 @@ impl WorkspaceIndexStore {
         })?;
         let language = detect_language(&norm_rel).to_string();
         let line_count = count_lines(&content);
-        let symbols = extract_symbols(&norm_rel, &language, &content);
-        let imports = extract_imports(&norm_rel, &language, &content);
-        let css_vars = extract_css_variables(&norm_rel, &language, &content);
-        let chunks = extract_code_chunks(&norm_rel, &language, &content);
+        let mut parser = WorkerParser::new();
+        let (symbols, imports, css_vars, chunks) =
+            parser.extract_all(&norm_rel, &language, &content);
 
         let parsed = ParsedFileData {
             rel_path: norm_rel,
@@ -422,7 +245,7 @@ impl WorkspaceIndexStore {
             .conn
             .transaction()
             .map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
-        upsert_parsed_file(&tx, &parsed, now_secs, next_seq)?;
+        upsert_parsed_file_single(&tx, &parsed, now_secs, next_seq, self.db_path.as_deref())?;
         tx.commit()
             .map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
         Ok(true)
@@ -832,7 +655,6 @@ impl WorkspaceIndexStore {
              DELETE FROM imports;
              DELETE FROM css_vars;
              DELETE FROM files_fts;
-             DELETE FROM chunks_fts;
              DELETE FROM code_chunks;
              DELETE FROM chunk_embeddings;
              DELETE FROM files;",
@@ -918,12 +740,7 @@ impl WorkspaceIndexStore {
         let total_symbols = query_count(&self.conn, "SELECT COUNT(*) FROM symbols")?;
         let total_imports = query_count(&self.conn, "SELECT COUNT(*) FROM imports")?;
         let total_css_variables = query_count(&self.conn, "SELECT COUNT(*) FROM css_vars")?;
-        let db_size_bytes = self
-            .db_path
-            .as_deref()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .map(|m| m.len())
-            .unwrap_or(0);
+        let db_size_bytes = sqlite_disk_bytes(self.db_path.as_deref());
 
         Ok(IndexStats {
             indexed_files,
@@ -998,7 +815,7 @@ impl WorkspaceIndexStore {
                 "SELECT c.chunk_id, c.rel_path, c.symbol_name, c.symbol_kind, c.start_line, c.end_line,
                         c.language, c.content, c.content_hash, bm25(chunks_fts) AS rank
                  FROM chunks_fts fts
-                 JOIN code_chunks c ON c.chunk_id = fts.chunk_id
+                 JOIN code_chunks c ON c.rowid = fts.rowid
                  WHERE chunks_fts MATCH ?1
                  ORDER BY rank ASC, c.rel_path ASC, c.start_line ASC
                  LIMIT ?2",
@@ -1351,12 +1168,15 @@ pub async fn embed_pending_chunks_async(
 }
 
 fn configure_and_init_schema(conn: &Connection, db_path: Option<&Path>) -> DcResult<()> {
+    // Increase page_size for brand-new databases (no-op on already-initialized DBs).
+    let _ = conn.execute_batch("PRAGMA page_size = 8192;");
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -32000;
+         PRAGMA cache_size = -131072;
+         PRAGMA mmap_size = 268435456;
 
          CREATE TABLE IF NOT EXISTS files (
              rel_path TEXT PRIMARY KEY,
@@ -1406,7 +1226,8 @@ fn configure_and_init_schema(conn: &Connection, db_path: Option<&Path>) -> DcRes
          CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
              rel_path UNINDEXED,
              content,
-             tokenize='unicode61 tokenchars ''_-'''
+             tokenize='unicode61 tokenchars ''_-''',
+             detail=none
          );
 
          CREATE TABLE IF NOT EXISTS code_chunks (
@@ -1437,8 +1258,21 @@ fn configure_and_init_schema(conn: &Connection, db_path: Option<&Path>) -> DcRes
              rel_path,
              symbol_name,
              content,
-             tokenize='unicode61 tokenchars ''_-'''
+             content='code_chunks',
+             content_rowid='rowid',
+             tokenize='unicode61 tokenchars ''_-''',
+             detail=column
          );
+
+         CREATE TRIGGER IF NOT EXISTS trg_code_chunks_ai AFTER INSERT ON code_chunks BEGIN
+             INSERT INTO chunks_fts(rowid, chunk_id, rel_path, symbol_name, content)
+             VALUES (new.rowid, new.chunk_id, new.rel_path, coalesce(new.symbol_name, ''), new.content);
+         END;
+
+         CREATE TRIGGER IF NOT EXISTS trg_code_chunks_ad AFTER DELETE ON code_chunks BEGIN
+             INSERT INTO chunks_fts(chunks_fts, rowid, chunk_id, rel_path, symbol_name, content)
+             VALUES ('delete', old.rowid, old.chunk_id, old.rel_path, coalesce(old.symbol_name, ''), old.content);
+         END;
 
          CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name COLLATE NOCASE);
          CREATE INDEX IF NOT EXISTS idx_symbols_path ON symbols(rel_path);
@@ -1450,6 +1284,48 @@ fn configure_and_init_schema(conn: &Connection, db_path: Option<&Path>) -> DcRes
          CREATE INDEX IF NOT EXISTS idx_chunk_embeddings_model ON chunk_embeddings(model);",
     )
     .map_err(|err| map_sqlite_err(err, db_path))?;
+    migrate_legacy_chunks_fts_if_needed(conn, db_path)?;
+    Ok(())
+}
+
+fn migrate_legacy_chunks_fts_if_needed(conn: &Connection, db_path: Option<&Path>) -> DcResult<()> {
+    let sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'chunks_fts'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err(err, db_path))?;
+    if let Some(def) = sql
+        && !def.contains("content='code_chunks'")
+    {
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS trg_code_chunks_ai;
+             DROP TRIGGER IF EXISTS trg_code_chunks_ad;
+             DROP TABLE IF EXISTS chunks_fts;
+             CREATE VIRTUAL TABLE chunks_fts USING fts5(
+                 chunk_id UNINDEXED,
+                 rel_path,
+                 symbol_name,
+                 content,
+                 content='code_chunks',
+                 content_rowid='rowid',
+                 tokenize='unicode61 tokenchars ''_-''',
+                 detail=column
+             );
+             INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild');
+             CREATE TRIGGER trg_code_chunks_ai AFTER INSERT ON code_chunks BEGIN
+                 INSERT INTO chunks_fts(rowid, chunk_id, rel_path, symbol_name, content)
+                 VALUES (new.rowid, new.chunk_id, new.rel_path, coalesce(new.symbol_name, ''), new.content);
+             END;
+             CREATE TRIGGER trg_code_chunks_ad AFTER DELETE ON code_chunks BEGIN
+                 INSERT INTO chunks_fts(chunks_fts, rowid, chunk_id, rel_path, symbol_name, content)
+                 VALUES ('delete', old.rowid, old.chunk_id, old.rel_path, coalesce(old.symbol_name, ''), old.content);
+             END;",
+        )
+        .map_err(|err| map_sqlite_err(err, db_path))?;
+    }
     Ok(())
 }
 
@@ -1458,303 +1334,6 @@ fn load_max_access_seq(conn: &Connection) -> DcResult<i64> {
         .query_row("SELECT MAX(access_seq) FROM files", [], |row| row.get(0))
         .map_err(|err| map_sqlite_err(err, None))?;
     Ok(val.unwrap_or(0))
-}
-
-fn load_existing_file_meta(conn: &Connection) -> DcResult<HashMap<String, ExistingFileMeta>> {
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT rel_path, mtime_secs, mtime_nanos, size_bytes, content_hash FROM files",
-        )
-        .map_err(|err| map_sqlite_err(err, None))?;
-    let rows = stmt
-        .query_map([], |row| {
-            let rel: String = row.get(0)?;
-            let mtime_secs: i64 = row.get(1)?;
-            let mtime_nanos: i64 = row.get(2)?;
-            let size_bytes: i64 = row.get(3)?;
-            let content_hash: String = row.get(4)?;
-            Ok((
-                rel,
-                ExistingFileMeta {
-                    mtime_secs,
-                    mtime_nanos,
-                    size_bytes: u64::try_from(size_bytes.max(0)).unwrap_or(0),
-                    content_hash,
-                },
-            ))
-        })
-        .map_err(|err| map_sqlite_err(err, None))?;
-
-    let mut map = HashMap::new();
-    for row in rows {
-        let (rel, meta) = row.map_err(|err| map_sqlite_err(err, None))?;
-        map.insert(rel, meta);
-    }
-    Ok(map)
-}
-
-fn process_file_for_index(
-    rel: &str,
-    abs: &Path,
-    existing: Option<&ExistingFileMeta>,
-    max_file_bytes: u64,
-) -> WorkerItemOutcome {
-    let Ok(meta) = std::fs::metadata(abs) else {
-        return WorkerItemOutcome::SkippedBinaryOrLarge(rel.to_string());
-    };
-    let size_bytes = meta.len();
-    if size_bytes > max_file_bytes {
-        return WorkerItemOutcome::SkippedBinaryOrLarge(rel.to_string());
-    }
-    let (mtime_secs, mtime_nanos) = extract_mtime(&meta);
-
-    if let Some(prev) = existing
-        && prev.size_bytes == size_bytes
-        && prev.mtime_secs == mtime_secs
-        && prev.mtime_nanos == mtime_nanos
-        && mtime_nanos != 0
-    {
-        return WorkerItemOutcome::Unchanged;
-    }
-
-    let Ok(bytes) = std::fs::read(abs) else {
-        return WorkerItemOutcome::SkippedBinaryOrLarge(rel.to_string());
-    };
-    if is_binary_bytes(&bytes) {
-        return WorkerItemOutcome::SkippedBinaryOrLarge(rel.to_string());
-    }
-    let content_hash = sha256_hex(&bytes);
-    if let Some(prev) = existing
-        && prev.content_hash == content_hash
-    {
-        return WorkerItemOutcome::Unchanged;
-    }
-
-    let Ok(content) = String::from_utf8(bytes) else {
-        return WorkerItemOutcome::SkippedBinaryOrLarge(rel.to_string());
-    };
-    let language = detect_language(rel).to_string();
-    let line_count = count_lines(&content);
-    let symbols = extract_symbols(rel, &language, &content);
-    let imports = extract_imports(rel, &language, &content);
-    let css_vars = extract_css_variables(rel, &language, &content);
-    let chunks = extract_code_chunks(rel, &language, &content);
-
-    WorkerItemOutcome::Indexed(Box::new(ParsedFileData {
-        rel_path: rel.to_string(),
-        language,
-        size_bytes,
-        mtime_secs,
-        mtime_nanos,
-        content_hash,
-        line_count,
-        content,
-        symbols,
-        imports,
-        css_vars,
-        chunks,
-        is_update: existing.is_some(),
-    }))
-}
-
-fn delete_file_rows(tx: &Transaction<'_>, rel_path: &str) -> DcResult<()> {
-    tx.prepare_cached("DELETE FROM files_fts WHERE rel_path = ?1")
-        .map_err(|err| map_sqlite_err(err, None))?
-        .execute(params![rel_path])
-        .map_err(|err| map_sqlite_err(err, None))?;
-    tx.prepare_cached(
-        "DELETE FROM chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM code_chunks WHERE rel_path = ?1)",
-    )
-    .map_err(|err| map_sqlite_err(err, None))?
-    .execute(params![rel_path])
-    .map_err(|err| map_sqlite_err(err, None))?;
-    tx.prepare_cached("DELETE FROM code_chunks WHERE rel_path = ?1")
-        .map_err(|err| map_sqlite_err(err, None))?
-        .execute(params![rel_path])
-        .map_err(|err| map_sqlite_err(err, None))?;
-    tx.prepare_cached("DELETE FROM files WHERE rel_path = ?1")
-        .map_err(|err| map_sqlite_err(err, None))?
-        .execute(params![rel_path])
-        .map_err(|err| map_sqlite_err(err, None))?;
-    Ok(())
-}
-
-fn upsert_parsed_file(
-    tx: &Transaction<'_>,
-    parsed: &ParsedFileData,
-    now_secs: i64,
-    access_seq: i64,
-) -> DcResult<()> {
-    if parsed.is_update {
-        tx.prepare_cached("DELETE FROM symbols WHERE rel_path = ?1")
-            .map_err(|err| map_sqlite_err(err, None))?
-            .execute(params![&parsed.rel_path])
-            .map_err(|err| map_sqlite_err(err, None))?;
-        tx.prepare_cached("DELETE FROM imports WHERE source_path = ?1")
-            .map_err(|err| map_sqlite_err(err, None))?
-            .execute(params![&parsed.rel_path])
-            .map_err(|err| map_sqlite_err(err, None))?;
-        tx.prepare_cached("DELETE FROM css_vars WHERE rel_path = ?1")
-            .map_err(|err| map_sqlite_err(err, None))?
-            .execute(params![&parsed.rel_path])
-            .map_err(|err| map_sqlite_err(err, None))?;
-        tx.prepare_cached("DELETE FROM files_fts WHERE rel_path = ?1")
-            .map_err(|err| map_sqlite_err(err, None))?
-            .execute(params![&parsed.rel_path])
-            .map_err(|err| map_sqlite_err(err, None))?;
-        tx.prepare_cached(
-            "DELETE FROM chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM code_chunks WHERE rel_path = ?1)",
-        )
-        .map_err(|err| map_sqlite_err(err, None))?
-        .execute(params![&parsed.rel_path])
-        .map_err(|err| map_sqlite_err(err, None))?;
-        tx.prepare_cached("DELETE FROM code_chunks WHERE rel_path = ?1")
-            .map_err(|err| map_sqlite_err(err, None))?
-            .execute(params![&parsed.rel_path])
-            .map_err(|err| map_sqlite_err(err, None))?;
-    }
-
-    tx.prepare_cached(
-        "INSERT INTO files (
-             rel_path, language, size_bytes, mtime_secs, mtime_nanos,
-             content_hash, line_count, last_indexed_at, access_seq
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-         ON CONFLICT(rel_path) DO UPDATE SET
-             language = excluded.language,
-             size_bytes = excluded.size_bytes,
-             mtime_secs = excluded.mtime_secs,
-             mtime_nanos = excluded.mtime_nanos,
-             content_hash = excluded.content_hash,
-             line_count = excluded.line_count,
-             last_indexed_at = excluded.last_indexed_at,
-             access_seq = excluded.access_seq",
-    )
-    .map_err(|err| map_sqlite_err(err, None))?
-    .execute(params![
-        &parsed.rel_path,
-        &parsed.language,
-        i64::try_from(parsed.size_bytes).unwrap_or(i64::MAX),
-        parsed.mtime_secs,
-        parsed.mtime_nanos,
-        &parsed.content_hash,
-        parsed.line_count,
-        now_secs,
-        access_seq,
-    ])
-    .map_err(|err| map_sqlite_err(err, None))?;
-
-    tx.prepare_cached("INSERT INTO files_fts (rel_path, content) VALUES (?1, ?2)")
-        .map_err(|err| map_sqlite_err(err, None))?
-        .execute(params![&parsed.rel_path, &parsed.content])
-        .map_err(|err| map_sqlite_err(err, None))?;
-
-    if !parsed.symbols.is_empty() {
-        let mut sym_stmt = tx
-            .prepare_cached(
-                "INSERT INTO symbols (rel_path, name, kind, container, signature, line, column, exported)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )
-            .map_err(|err| map_sqlite_err(err, None))?;
-        for sym in &parsed.symbols {
-            sym_stmt
-                .execute(params![
-                    &sym.rel_path,
-                    &sym.name,
-                    &sym.kind,
-                    &sym.container,
-                    &sym.signature,
-                    sym.line,
-                    sym.column,
-                    i64::from(sym.exported),
-                ])
-                .map_err(|err| map_sqlite_err(err, None))?;
-        }
-    }
-
-    if !parsed.imports.is_empty() {
-        let mut imp_stmt = tx
-            .prepare_cached(
-                "INSERT INTO imports (source_path, specifier, kind, line, imported_names_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )
-            .map_err(|err| map_sqlite_err(err, None))?;
-        for imp in &parsed.imports {
-            let names_json =
-                serde_json::to_string(&imp.imported_names).unwrap_or_else(|_| "[]".to_string());
-            imp_stmt
-                .execute(params![
-                    &imp.source_path,
-                    &imp.specifier,
-                    &imp.kind,
-                    imp.line,
-                    &names_json,
-                ])
-                .map_err(|err| map_sqlite_err(err, None))?;
-        }
-    }
-
-    if !parsed.css_vars.is_empty() {
-        let mut css_stmt = tx
-            .prepare_cached(
-                "INSERT INTO css_vars (name, value, rel_path, line, selector)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )
-            .map_err(|err| map_sqlite_err(err, None))?;
-        for var in &parsed.css_vars {
-            css_stmt
-                .execute(params![
-                    &var.name,
-                    &var.value,
-                    &var.rel_path,
-                    var.line,
-                    &var.selector,
-                ])
-                .map_err(|err| map_sqlite_err(err, None))?;
-        }
-    }
-
-    if !parsed.chunks.is_empty() {
-        let mut chunk_stmt = tx
-            .prepare_cached(
-                "INSERT INTO code_chunks (
-                     chunk_id, rel_path, symbol_name, symbol_kind, start_line, end_line,
-                     language, content, content_hash, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            )
-            .map_err(|err| map_sqlite_err(err, None))?;
-        let mut chunk_fts_stmt = tx
-            .prepare_cached(
-                "INSERT INTO chunks_fts (chunk_id, rel_path, symbol_name, content)
-                 VALUES (?1, ?2, ?3, ?4)",
-            )
-            .map_err(|err| map_sqlite_err(err, None))?;
-        for ch in &parsed.chunks {
-            chunk_stmt
-                .execute(params![
-                    &ch.chunk_id,
-                    &ch.rel_path,
-                    &ch.symbol_name,
-                    &ch.symbol_kind,
-                    ch.start_line,
-                    ch.end_line,
-                    &ch.language,
-                    &ch.content,
-                    &ch.content_hash,
-                    now_secs,
-                ])
-                .map_err(|err| map_sqlite_err(err, None))?;
-            chunk_fts_stmt
-                .execute(params![
-                    &ch.chunk_id,
-                    &ch.rel_path,
-                    ch.symbol_name.as_deref().unwrap_or(""),
-                    &ch.content,
-                ])
-                .map_err(|err| map_sqlite_err(err, None))?;
-        }
-    }
-
-    Ok(())
 }
 
 fn row_to_code_chunk(row: &rusqlite::Row<'_>) -> rusqlite::Result<CodeChunkRecord> {
@@ -1791,49 +1370,10 @@ fn query_count(conn: &Connection, sql: &str) -> DcResult<u64> {
     Ok(u64::try_from(val.max(0)).unwrap_or(0))
 }
 
-fn emit_progress(
-    progress: Option<&dyn Fn(IndexProgressEvent)>,
-    phase: &str,
-    processed_files: u64,
-    total_files: u64,
-    current_file: Option<String>,
-    started: Instant,
-) {
-    if let Some(cb) = progress {
-        cb(IndexProgressEvent {
-            phase: phase.to_string(),
-            processed_files,
-            total_files,
-            current_file,
-            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        });
-    }
-}
-
 fn default_worker_threads() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get().clamp(1, MAX_WORKER_THREADS))
         .unwrap_or(4)
-}
-
-fn extract_mtime(meta: &std::fs::Metadata) -> (i64, i64) {
-    match meta.modified().and_then(|t| {
-        t.duration_since(UNIX_EPOCH)
-            .map_err(|e| std::io::Error::other(e.to_string()))
-    }) {
-        Ok(dur) => (
-            i64::try_from(dur.as_secs()).unwrap_or(0),
-            i64::from(dur.subsec_nanos()),
-        ),
-        Err(_) => (0, 0),
-    }
-}
-
-fn current_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
-        .unwrap_or(0)
 }
 
 fn map_sqlite_err(err: rusqlite::Error, path: Option<&Path>) -> DcError {

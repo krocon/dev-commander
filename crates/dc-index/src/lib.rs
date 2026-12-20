@@ -3,10 +3,12 @@
 
 pub mod analysis;
 pub mod background;
+pub(crate) mod batch_writer;
 pub mod chunks;
 pub mod embeddings;
 pub mod hybrid;
 pub mod models;
+pub(crate) mod parallel;
 pub mod parser;
 pub mod store;
 pub mod ts_symbols;

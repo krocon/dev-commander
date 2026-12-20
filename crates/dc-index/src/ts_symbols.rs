@@ -10,11 +10,29 @@ use tree_sitter::{Language, Node, Parser};
 
 const MAX_SIGNATURE_CHARS: usize = 160;
 
+/// Extracts AST-accurate symbols from an already-parsed native Tree-sitter tree.
+pub(crate) fn extract_symbols_from_native_tree(
+    rel_path: &str,
+    language: &str,
+    text: &str,
+    tree: &tree_sitter::Tree,
+) -> Option<Vec<IndexedSymbol>> {
+    let root = tree.root_node();
+    let mut symbols = Vec::new();
+    match language {
+        "typescript" | "javascript" => walk_ts_js(rel_path, text, root, None, false, &mut symbols),
+        "java" => walk_java(rel_path, text, root, None, &mut symbols),
+        "rust" => walk_rust(rel_path, text, root, None, &mut symbols),
+        "python" => walk_python(rel_path, text, root, None, &mut symbols),
+        "sql" => walk_sql(rel_path, text, root, &mut symbols),
+        "css" | "scss" => walk_css(rel_path, text, root, &mut symbols),
+        _ => return None,
+    }
+    Some(symbols)
+}
+
 /// Extracts AST-accurate symbols using `tree-sitter` grammars (native walkers for core
 /// languages, generic `outline.scm` query extraction for all WASM & extension language packs).
-///
-/// Returns `Some(symbols)` when a grammar or language pack handles `(rel_path, language)`,
-/// or `None` for unsupported languages so callers can fall back cleanly.
 pub fn extract_symbols_treesitter(
     rel_path: &str,
     language: &str,
@@ -24,31 +42,7 @@ pub fn extract_symbols_treesitter(
         let mut parser = Parser::new();
         parser.set_language(&ts_lang).ok()?;
         let tree = parser.parse(text, None)?;
-        let root = tree.root_node();
-
-        let mut symbols = Vec::new();
-        match language {
-            "typescript" | "javascript" => {
-                walk_ts_js(rel_path, text, root, None, false, &mut symbols);
-            }
-            "java" => {
-                walk_java(rel_path, text, root, None, &mut symbols);
-            }
-            "rust" => {
-                walk_rust(rel_path, text, root, None, &mut symbols);
-            }
-            "python" => {
-                walk_python(rel_path, text, root, None, &mut symbols);
-            }
-            "sql" => {
-                walk_sql(rel_path, text, root, &mut symbols);
-            }
-            "css" | "scss" => {
-                walk_css(rel_path, text, root, &mut symbols);
-            }
-            _ => return None,
-        }
-        return Some(symbols);
+        return extract_symbols_from_native_tree(rel_path, language, text, &tree);
     }
 
     // Generic language-pack outline.scm extraction (covers all 19 WASM packs + dc-ext packs).

@@ -1,8 +1,9 @@
 //! Tree-sitter AST-aware code chunker with line-window fallback for semantic indexing (`crates/dc-index`).
 
-use crate::parser::{normalize_rel_path, sha256_hex};
+use crate::parser::normalize_rel_path;
 use serde::{Deserialize, Serialize};
-use tree_sitter::{Language, Node, Parser};
+use sha2::{Digest, Sha256};
+use tree_sitter::{Language, Node, Parser, Tree};
 
 /// Maximum lines per single semantic chunk before sub-splitting with overlap.
 pub const MAX_CHUNK_LINES: usize = 120;
@@ -40,6 +41,26 @@ pub fn extract_code_chunks(rel_path: &str, language: &str, text: &str) -> Vec<Co
     if text.trim().is_empty() {
         return Vec::new();
     }
+    let parsed_tree = resolve_chunk_language(&norm_path, language).and_then(|ts_lang| {
+        let mut parser = Parser::new();
+        parser.set_language(&ts_lang).ok()?;
+        parser.parse(text, None)
+    });
+    extract_code_chunks_with_tree(&norm_path, language, text, parsed_tree.as_ref())
+}
+
+/// Extracts semantic code chunks reusing a pre-parsed Tree-sitter [`Tree`] when available,
+/// eliminating duplicate parsing during parallel workspace indexing.
+pub(crate) fn extract_code_chunks_with_tree(
+    rel_path: &str,
+    language: &str,
+    text: &str,
+    parsed_tree: Option<&Tree>,
+) -> Vec<CodeChunkRecord> {
+    let norm_path = normalize_rel_path(rel_path);
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
 
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {
@@ -47,13 +68,8 @@ pub fn extract_code_chunks(rel_path: &str, language: &str, text: &str) -> Vec<Co
     }
 
     let mut raw_spans: Vec<(Option<String>, Option<String>, usize, usize)> = Vec::new();
-    if let Some(ts_lang) = resolve_chunk_language(&norm_path, language) {
-        let mut parser = Parser::new();
-        if parser.set_language(&ts_lang).is_ok()
-            && let Some(tree) = parser.parse(text, None)
-        {
-            collect_ast_chunk_spans(language, text, tree.root_node(), None, &mut raw_spans);
-        }
+    if let Some(tree) = parsed_tree {
+        collect_ast_chunk_spans(language, text, tree.root_node(), None, &mut raw_spans);
     }
 
     let mut out = Vec::new();
@@ -175,11 +191,7 @@ fn emit_windowed_chunks(
         if !trimmed.is_empty() {
             let start_line = u32::try_from(cursor + 1).unwrap_or(u32::MAX);
             let end_line = u32::try_from(slice_end).unwrap_or(u32::MAX);
-            let hash_input = format!(
-                "{language}\n{}\n{content}",
-                symbol_name.as_deref().unwrap_or("")
-            );
-            let content_hash = sha256_hex(hash_input.as_bytes());
+            let content_hash = hash_chunk_parts(language, symbol_name.as_deref(), &content);
             let chunk_id = format!("{rel_path}#{start_line}-{end_line}#{}", *chunk_index);
             *chunk_index += 1;
 
@@ -205,6 +217,25 @@ fn emit_windowed_chunks(
             .max(1);
         cursor += step;
     }
+}
+
+fn hash_chunk_parts(language: &str, symbol_name: Option<&str>, content: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(language.as_bytes());
+    hasher.update(b"\n");
+    if let Some(sym) = symbol_name {
+        hasher.update(sym.as_bytes());
+    }
+    hasher.update(b"\n");
+    hasher.update(content.as_bytes());
+    let digest = hasher.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn resolve_chunk_language(rel_path: &str, language: &str) -> Option<Language> {
