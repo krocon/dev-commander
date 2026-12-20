@@ -436,6 +436,14 @@ export class GitCreatePrDialogComponent {
       if (!isOpen) return;
       untracked(() => this.resetFromContext(ctx));
     });
+
+    effect(() => {
+      const pr = this.createdPr();
+      const btn = this.createdOpenBtnRef()?.nativeElement;
+      if (pr && btn) {
+        queueMicrotask(() => btn.focus());
+      }
+    });
   }
 
   accountLabel(account: VcsAccount): string {
@@ -518,7 +526,6 @@ export class GitCreatePrDialogComponent {
       });
       this.createdPr.set(pr);
       this.created.emit(pr);
-      queueMicrotask(() => this.createdOpenBtnRef()?.nativeElement.focus());
     } catch (err: unknown) {
       this.apiError.set(hostingErrorInfo(err));
     } finally {

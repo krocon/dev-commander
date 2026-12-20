@@ -299,6 +299,7 @@ fn run_in_appcontainer_blocking(
 
     // SAFETY: Both `job.0` and `child_proc.0` are valid handles; assign before resuming thread.
     if unsafe { AssignProcessToJobObject(job.0, child_proc.0) } == 0 {
+        let os_err = std::io::Error::last_os_error();
         // SAFETY: `child_proc.0` was not assigned to `job`, so terminate the suspended child
         // process directly via `TerminateProcess` to prevent leaving an orphan process alive.
         unsafe {
@@ -306,22 +307,19 @@ fn run_in_appcontainer_blocking(
             WaitForSingleObject(child_proc.0, 2_000);
         }
         return Err(format!(
-            "AssignProcessToJobObject(AppContainer) failed: {}",
-            std::io::Error::last_os_error()
+            "AssignProcessToJobObject(AppContainer) failed: {os_err}"
         ));
     }
 
     // SAFETY: `child_thread.0` is suspended inside the assigned Job Object and ready to resume.
     if unsafe { ResumeThread(child_thread.0) } == u32::MAX {
+        let os_err = std::io::Error::last_os_error();
         // SAFETY: Terminate job if resuming primary thread fails.
         unsafe {
             TerminateJobObject(job.0, 1);
             WaitForSingleObject(child_proc.0, 2_000);
         }
-        return Err(format!(
-            "ResumeThread(AppContainer) failed: {}",
-            std::io::Error::last_os_error()
-        ));
+        return Err(format!("ResumeThread(AppContainer) failed: {os_err}"));
     }
 
     if let Some(tx) = started_tx.and_then(Option::take) {

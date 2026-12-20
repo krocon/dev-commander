@@ -412,16 +412,14 @@ fn run_in_restricted_job_blocking(
     // 5. Assign suspended process to Job Object before resuming its primary thread.
     // SAFETY: Both `job.0` and `child_proc.0` are valid handles.
     if unsafe { AssignProcessToJobObject(job.0, child_proc.0) } == 0 {
+        let os_err = std::io::Error::last_os_error();
         // SAFETY: `child_proc.0` was not assigned to `job`, so terminate the suspended child
         // directly via `TerminateProcess` to prevent leaving an orphan process alive.
         unsafe {
             TerminateProcess(child_proc.0, 1);
             WaitForSingleObject(child_proc.0, 2_000);
         }
-        return Err(format!(
-            "AssignProcessToJobObject failed: {}",
-            std::io::Error::last_os_error()
-        ));
+        return Err(format!("AssignProcessToJobObject failed: {os_err}"));
     }
 
     // SAFETY: `child_thread.0` is suspended and ready to resume after job assignment.

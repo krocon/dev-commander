@@ -156,6 +156,7 @@ describe('Paket C - GitCreatePrDialogComponent & Create Pull/Merge Request flow'
     expect(confirmation.getAttribute('role')).toBe('status');
     expect(queryEl(fixture, 'git-pr-created-heading').textContent).toContain('#101');
     expect(queryEl(fixture, 'git-pr-created-draft').textContent?.trim()).toBe('Draft');
+    expect(document.activeElement).toBe(queryEl(fixture, 'git-pr-created-open'));
 
     queryEl<HTMLButtonElement>(fixture, 'git-pr-created-link').click();
     expect(openedUrls).toEqual([created[0].url]);

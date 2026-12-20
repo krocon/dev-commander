@@ -37,18 +37,18 @@ use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ACCESS_RIGHTS, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE,
 };
-
-/// Least-privilege NTFS Modify mask for the sandboxed AppContainer workspace root: grants read,
-/// write, create, delete, and execute while explicitly excluding `WRITE_DAC` and `WRITE_OWNER` so
-/// untrusted code cannot alter workspace ACLs or persist unauthorized ACEs.
-const WORKSPACE_MODIFY_ACCESS: FILE_ACCESS_RIGHTS =
-    FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE | FILE_DELETE_CHILD;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
     UpdateProcThreadAttribute,
 };
+
+/// Least-privilege NTFS Modify mask for the sandboxed AppContainer workspace root: grants read,
+/// write, create, delete, and execute while explicitly excluding `WRITE_DAC` and `WRITE_OWNER` so
+/// untrusted code cannot alter workspace ACLs or persist unauthorized ACEs.
+const WORKSPACE_MODIFY_ACCESS: FILE_ACCESS_RIGHTS =
+    FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE | FILE_DELETE_CHILD;
 
 /// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)` (`0x800700B7`).
 const HRESULT_ERROR_ALREADY_EXISTS: i32 = 0x8007_00B7_u32 as i32;
@@ -268,8 +268,9 @@ fn apply_directory_dacl_entry(
     Ok(())
 }
 
-/// Temporarily grants `FILE_ALL_ACCESS` (inheritable to subcontainers and objects) for a single
-/// ephemeral AppContainer SID on `canonical_root`, and revokes ONLY that SID's ACE on `Drop`.
+/// Temporarily grants `WORKSPACE_MODIFY_ACCESS` (inheritable NTFS Modify without
+/// `WRITE_DAC`/`WRITE_OWNER`) for a single ephemeral AppContainer SID on `canonical_root`, and
+/// revokes ONLY that SID's ACE on `Drop`.
 pub(super) struct WorkspaceAclGuard<'a> {
     path_wide: Vec<u16>,
     profile: &'a AppContainerProfile,

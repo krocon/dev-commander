@@ -523,17 +523,22 @@ export class GitModalsComponent {
     });
 
     effect(() => {
-      if (this.gb.mergeModalOpen()) {
-        queueMicrotask(() => this.mergeBranchSelectRef()?.nativeElement.focus());
+      const open = this.gb.mergeModalOpen();
+      const ready = !this.ops.modalLoading() && this.ops.modalOperation() === null;
+      const el = this.mergeBranchSelectRef()?.nativeElement;
+      if (open && ready && el) {
+        queueMicrotask(() => el.focus());
       }
     });
 
     effect(() => {
-      if (this.gb.resetModalOpen()) {
+      const open = this.gb.resetModalOpen();
+      const ready = !this.ops.modalLoading() && this.ops.modalOperation() === null;
+      const el = this.resetTargetInputRef()?.nativeElement;
+      if (open && ready && el) {
         queueMicrotask(() => {
-          const el = this.resetTargetInputRef()?.nativeElement;
-          el?.focus();
-          el?.select();
+          el.focus();
+          el.select();
         });
       }
     });
