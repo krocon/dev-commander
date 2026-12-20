@@ -11,6 +11,7 @@ import {
   READ_BUFFERS,
   clickGitHostingEntry,
   openGitSubmenu,
+  typeInEditor,
   waitForGitEntry,
 } from './git-menu-driver';
 
@@ -198,11 +199,11 @@ test.describe('Paket C - In-IDE PR/MR Creation & Legacy Git Modals Polishing (re
       );
       expect(connected.username).toBe(TEST_USER);
 
-      const readmePath = path.join(fixture.rootDir, 'README.md');
-      await waitForGitEntry(app, readmePath, 'GitHub', true);
+      const featureFilePath = path.join(fixture.rootDir, 'PR_FEATURE.md');
+      await waitForGitEntry(app, featureFilePath, 'GitHub', true);
 
       // ===== 1. Connected account -> In-IDE Create Pull Request dialog ==========================
-      await openGitSubmenu(app, readmePath);
+      await openGitSubmenu(app, featureFilePath);
       await clickGitHostingEntry(app, 'GitHub', 'Create Pull Request...');
 
       await app.waitFor(
@@ -275,8 +276,8 @@ test.describe('Paket C - In-IDE PR/MR Creation & Legacy Git Modals Polishing (re
         'origin',
         `https://github.com/${TEST_USER}/${TEST_REPO}.git`,
       ]);
-      await waitForGitEntry(app, readmePath, 'GitHub', true);
-      await openGitSubmenu(app, readmePath);
+      await waitForGitEntry(app, featureFilePath, 'GitHub', true);
+      await openGitSubmenu(app, featureFilePath);
       await clickGitHostingEntry(app, 'GitHub', 'Create Pull Request...');
 
       await expect
@@ -318,19 +319,7 @@ test.describe('Paket C - In-IDE PR/MR Creation & Legacy Git Modals Polishing (re
       await app.waitFor(`${READ_BUFFERS} return !!bufferByPath('src/app.ts');`, {}, 15_000);
 
       const dirtyMarker = '// unsaved-before-legacy-merge-paket-c\n';
-      await app.evalAsync(
-        `
-          ${READ_BUFFERS}
-          const b = bufferByPath('src/app.ts');
-          await invoke('editor_apply_edit', {
-            bufferId: b.id,
-            startByte: 0,
-            endByte: 0,
-            insertText: args.marker,
-          });
-        `,
-        { marker: dirtyMarker },
-      );
+      await typeInEditor(app, dirtyMarker);
       await app.waitFor(
         `${READ_BUFFERS} const b = bufferByPath('src/app.ts'); return !!b && b.dirty;`,
         {},
