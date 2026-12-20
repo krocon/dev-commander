@@ -1,5 +1,8 @@
 import type { GitRollbackCompletedEvent, GitSyncCompletedEvent } from '@dev-commander/git-browser';
-import type { GitStatusSummary } from '@dev-commander/git-browser/backend';
+import type {
+  GitStatusSummary,
+  HostingCreatedPullRequest,
+} from '@dev-commander/git-browser/backend';
 import {
   GitPathContext,
   ProjectExplorerActionEvent,
@@ -121,6 +124,11 @@ export class GitContextActionOps {
     ev: GitSyncCompletedEvent,
   ): Promise<void> {
     await (await this.sync()).onSyncCompleted(request, ev);
+  }
+
+  /** Toast and status update after an In-IDE PR/MR was created. */
+  async onPullRequestCreated(ev: HostingCreatedPullRequest): Promise<void> {
+    (await this.sync()).onPullRequestCreated(ev);
   }
 
   /**

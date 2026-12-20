@@ -253,6 +253,7 @@ const HOSTING_FAILURE_KINDS: readonly HostingFailureKind[] = [
   'ssoRequired',
   'rateLimited',
   'notFound',
+  'validationFailed',
   'network',
   'invalidServerUrl',
   'other',

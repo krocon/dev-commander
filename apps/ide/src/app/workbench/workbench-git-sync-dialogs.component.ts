@@ -1,5 +1,6 @@
 import { Component, inject } from '@angular/core';
 import {
+  GitCreatePrDialogComponent,
   GitOperationDialogComponent,
   GitPullDialogComponent,
   GitPushDialogComponent,
@@ -7,9 +8,7 @@ import {
   GitStashDialogComponent,
   GitUnstashDialogComponent,
 } from '@dev-commander/git-browser';
-import { I18nService } from '@dev-commander/ui-kit';
 import { IdeWorkbenchController } from './ide-workbench.controller';
-import { WorkbenchGitWorkingCopy } from './services/workbench-git-working-copy';
 
 /**
  * Hosts the dialogs behind `Git > Push...`, `Pull...`, `Rebase...`, `Stash Changes...` and
@@ -20,6 +19,7 @@ import { WorkbenchGitWorkingCopy } from './services/workbench-git-working-copy';
 @Component({
   selector: 'dc-workbench-git-sync-dialogs',
   imports: [
+    GitCreatePrDialogComponent,
     GitOperationDialogComponent,
     GitPullDialogComponent,
     GitPushDialogComponent,
@@ -95,13 +95,27 @@ import { WorkbenchGitWorkingCopy } from './services/workbench-git-working-copy';
             (closed)="close()"
           />
         }
+        @case ('createPullRequest') {
+          @if (request.prContext; as prContext) {
+            @defer (when request.kind === 'createPullRequest') {
+              <dc-git-create-pr-dialog
+                [open]="true"
+                [repoPath]="request.repoPath"
+                [context]="prContext"
+                (created)="wb.gitActions.onPullRequestCreated($event)"
+                (openExternalUrl)="wb.openExternalUrl($event)"
+                (closed)="close()"
+              />
+            }
+          }
+        }
       }
     }
   `,
 })
 export class WorkbenchGitSyncDialogsComponent {
   readonly wb = inject(IdeWorkbenchController);
-  readonly workingCopy = new WorkbenchGitWorkingCopy(this.wb, inject(I18nService));
+  readonly workingCopy = this.wb.gitWorkingCopy;
 
   close(): void {
     this.wb.gitActions.syncRequest.set(null);

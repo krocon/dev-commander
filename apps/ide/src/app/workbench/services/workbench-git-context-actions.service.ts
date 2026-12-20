@@ -6,6 +6,8 @@ import type {
 import type {
   GitFileDiffPair,
   GitOperationKind,
+  HostingCreatedPullRequest,
+  HostingPullRequestContext,
   WorkingTreeFile,
 } from '@dev-commander/git-browser/backend';
 import { ProjectExplorerActionEvent } from '@dev-commander/ide-workbench/tokens';
@@ -59,13 +61,16 @@ export type GitCompareRequest =
       readonly refLabel: string;
     };
 
-/** The open Push, Pull, Rebase, Stash or Unstash dialog (`null` while none is open). */
+/** The open Push, Pull, Rebase, Stash, Unstash, or In-IDE PR/MR dialog (`null` while closed). */
 export interface GitSyncDialogRequest {
   /** `operation`: Git is stopped in a merge/rebase/...; shown instead of the requested action. */
-  readonly kind: 'push' | 'pull' | 'rebase' | 'stash' | 'unstash' | 'operation';
+  readonly kind:
+    'push' | 'pull' | 'rebase' | 'stash' | 'unstash' | 'operation' | 'createPullRequest';
   readonly repoPath: string;
   /** For `operation`: what Git stopped in. */
   readonly operation?: GitOperationKind;
+  /** For `createPullRequest`: matched hosting accounts & repository coordinates. */
+  readonly prContext?: HostingPullRequestContext;
 }
 
 /** What a Git compare dialog reported: a picked revision/ref or a file of the directory diff. */
@@ -186,6 +191,11 @@ export class WorkbenchGitContextActionsService {
       this.syncRequest.set(null);
     }
     this.run((ops) => ops.onSyncCompleted(request, ev));
+  }
+
+  /** Called after an In-IDE PR/MR is created; keeps the dialog open to show the confirmation link. */
+  onPullRequestCreated(ev: HostingCreatedPullRequest): void {
+    this.run((ops) => ops.onPullRequestCreated(ev));
   }
 
   /** Refreshes the working trees of attached projects other than the active one. */

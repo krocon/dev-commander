@@ -1,5 +1,8 @@
 import type {
   GitHostingApi,
+  HostingCreatePullRequestRequest,
+  HostingCreatedPullRequest,
+  HostingPullRequestContext,
   RemoteRepositoryPage,
   VcsAccount,
   VcsHostingProvider,
@@ -57,6 +60,20 @@ export class TauriGitHostingBackend implements GitHostingApi {
       accountId,
       query: query ?? null,
       cursor: cursor ?? null,
+    });
+  }
+
+  prepareHostingPullRequest(repoPath: string): Promise<HostingPullRequestContext | null> {
+    return invokeCommand<HostingPullRequestContext | null>('git_hosting_prepare_pull_request', {
+      repoPath,
+    });
+  }
+
+  createHostingPullRequest(
+    request: HostingCreatePullRequestRequest,
+  ): Promise<HostingCreatedPullRequest> {
+    return invokeCommand<HostingCreatedPullRequest>('git_hosting_create_pull_request', {
+      request,
     });
   }
 }

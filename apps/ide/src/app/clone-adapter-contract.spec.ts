@@ -1,6 +1,10 @@
 import { TauriGitBackend } from '@dev-commander/tauri-adapters/git';
 import { RUST_IPC_CONTRACT_FIXTURES } from '@dev-commander/tauri-adapters/ipc-fixtures';
 import type {
+  HostingCreatedPullRequest,
+  HostingPullRequestContext,
+} from '@dev-commander/git-browser/backend';
+import type {
   CloneProgressEvent,
   CloneTargetValidation,
   RemoteRepositoryPage,
@@ -47,6 +51,21 @@ describe('Prompts 034 & 035 - TauriGitBackend clone & hosting contract', () => {
         if (cmd === 'git_hosting_list_repositories') {
           return { items: [], nextCursor: null, rateLimitResetAt: null };
         }
+        if (cmd === 'git_hosting_prepare_pull_request') {
+          return null;
+        }
+        if (cmd === 'git_hosting_create_pull_request') {
+          return {
+            provider: 'github',
+            number: 42,
+            title: 'feat: pr',
+            url: 'https://github.com/octo/repo/pull/42',
+            headBranch: 'feat/pr',
+            baseBranch: 'main',
+            draft: true,
+            repositoryPath: 'octo/repo',
+          };
+        }
         return null;
       }),
     };
@@ -83,6 +102,17 @@ describe('Prompts 034 & 035 - TauriGitBackend clone & hosting contract', () => {
     await git.removeHostingAccount('github:github.com:octo');
     await git.revalidateHostingAccount('github:github.com:octo');
     await git.listHostingRepositories('github:github.com:octo', 'dev', '2');
+    await git.prepareHostingPullRequest('/repo');
+    await git.createHostingPullRequest({
+      repoPath: '/repo',
+      accountId: 'github:github.com:octo',
+      remoteName: 'origin',
+      title: 'feat: pr',
+      description: 'body',
+      headBranch: 'feat/pr',
+      baseBranch: 'main',
+      draft: true,
+    });
 
     const [first, second, ...rest] = invoked;
     expect(first.cmd).toBe('git_clone_start');
@@ -125,6 +155,22 @@ describe('Prompts 034 & 035 - TauriGitBackend clone & hosting contract', () => {
         'git_hosting_list_repositories',
         { accountId: 'github:github.com:octo', query: 'dev', cursor: '2' },
       ],
+      ['git_hosting_prepare_pull_request', { repoPath: '/repo' }],
+      [
+        'git_hosting_create_pull_request',
+        {
+          request: {
+            repoPath: '/repo',
+            accountId: 'github:github.com:octo',
+            remoteName: 'origin',
+            title: 'feat: pr',
+            description: 'body',
+            headBranch: 'feat/pr',
+            baseBranch: 'main',
+            draft: true,
+          },
+        },
+      ],
     ]);
     // The pre-034 command is gone.
     expect(invoked.some((e) => e.cmd === 'git_clone')).toBe(false);
@@ -140,10 +186,12 @@ describe('Prompts 034 & 035 - TauriGitBackend clone & hosting contract', () => {
       AssertNoSecretField<VcsAccount>,
       AssertNoSecretField<RemoteRepositorySummary>,
       AssertNoSecretField<RemoteRepositoryPage>,
+      AssertNoSecretField<HostingPullRequestContext>,
+      AssertNoSecretField<HostingCreatedPullRequest>,
       AssertNoSecretField<CloneTargetValidation>,
       AssertNoSecretField<CloneProgressEvent>,
-    ] = [true, true, true, true, true];
-    expect(checks).toEqual([true, true, true, true, true]);
+    ] = [true, true, true, true, true, true, true];
+    expect(checks).toEqual([true, true, true, true, true, true, true]);
 
     const serialized = JSON.stringify(RUST_IPC_CONTRACT_FIXTURES.gitHosting);
     expect(serialized).not.toMatch(/"(token|password|secret|apiKey|accessToken|authHeader)"\s*:/i);

@@ -1,5 +1,8 @@
-import type { GitRemoteWebLink } from '@dev-commander/git-browser/backend';
-import { errorText, runOnWorkingCopy } from '@dev-commander/git-browser';
+import type {
+  GitRemoteWebLink,
+  HostingCreatedPullRequest,
+} from '@dev-commander/git-browser/backend';
+import { errorText, hostingErrorInfo, runOnWorkingCopy } from '@dev-commander/git-browser';
 import { ClipboardUnavailableError } from '@dev-commander/tauri-adapters/clipboard';
 import type { GitSyncCompletedEvent } from '@dev-commander/git-browser';
 import { sameFsPath } from '@dev-commander/ide-workbench/tokens';
@@ -300,6 +303,23 @@ export class GitSyncActionOps {
   }
 
   async createPullRequest(target: GitSyncTarget): Promise<void> {
+    if (this.wb.gitBackend.prepareHostingPullRequest) {
+      try {
+        const prContext = await this.wb.gitBackend.prepareHostingPullRequest(target.root);
+        if (prContext && prContext.accounts.length > 0) {
+          this.syncRequest.set({
+            kind: 'createPullRequest',
+            repoPath: target.root,
+            prContext,
+          });
+          return;
+        }
+      } catch (err: unknown) {
+        if (hostingErrorInfo(err).isRestrictedMode) {
+          return this.linkFailed(err);
+        }
+      }
+    }
     let link: GitRemoteWebLink;
     try {
       link = await this.buildLink({ ...target, rel: '', isDir: true }, false);
@@ -311,6 +331,19 @@ export class GitSyncActionOps {
       return;
     }
     await this.wb.openExternalUrl(pullRequestUrl(link, link.upstreamBranch));
+  }
+
+  onPullRequestCreated(pr: HostingCreatedPullRequest): void {
+    const key =
+      pr.provider === 'gitlab'
+        ? 'git.prCreate.toastCreated.gitlab'
+        : 'git.prCreate.toastCreated.github';
+    const message = this.i18n.t(key, { number: pr.number });
+    this.wb.toastService.show(message, {
+      detail: pr.title || undefined,
+      severity: 'success',
+    });
+    this.wb.lastRunMessage.set(message);
   }
 
   /** Opens the existing Create Gist dialog with the file's (editor or disk) content. */

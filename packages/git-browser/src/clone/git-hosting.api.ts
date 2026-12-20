@@ -17,6 +17,7 @@ export type HostingFailureKind =
   | 'ssoRequired'
   | 'rateLimited'
   | 'notFound'
+  | 'validationFailed'
   | 'network'
   | 'invalidServerUrl'
   | 'other';
@@ -54,6 +55,42 @@ export interface RemoteRepositoryPage {
   readonly rateLimitResetAt?: number | null;
 }
 
+export interface HostingPullRequestContext {
+  readonly remoteName: string;
+  readonly provider: VcsHostingProvider;
+  readonly host: string;
+  readonly repositoryPath: string;
+  readonly repoWebUrl: string;
+  readonly accounts: readonly VcsAccount[];
+  readonly currentBranch?: string | null;
+  readonly upstreamBranch?: string | null;
+  readonly defaultBaseBranch?: string | null;
+  readonly candidateBranches: readonly string[];
+  readonly suggestedTitle?: string | null;
+}
+
+export interface HostingCreatePullRequestRequest {
+  readonly repoPath: string;
+  readonly accountId: string;
+  readonly remoteName?: string | null;
+  readonly title: string;
+  readonly description: string;
+  readonly headBranch: string;
+  readonly baseBranch: string;
+  readonly draft: boolean;
+}
+
+export interface HostingCreatedPullRequest {
+  readonly provider: VcsHostingProvider;
+  readonly number: number;
+  readonly title: string;
+  readonly url: string;
+  readonly headBranch: string;
+  readonly baseBranch: string;
+  readonly draft: boolean;
+  readonly repositoryPath: string;
+}
+
 export interface GitHostingApi {
   listHostingAccounts(): Promise<readonly VcsAccount[]>;
   discoverCliHostingAccounts(): Promise<readonly VcsAccount[]>;
@@ -74,4 +111,8 @@ export interface GitHostingApi {
     query?: string | null,
     cursor?: string | null,
   ): Promise<RemoteRepositoryPage>;
+  prepareHostingPullRequest?(repoPath: string): Promise<HostingPullRequestContext | null>;
+  createHostingPullRequest?(
+    request: HostingCreatePullRequestRequest,
+  ): Promise<HostingCreatedPullRequest>;
 }

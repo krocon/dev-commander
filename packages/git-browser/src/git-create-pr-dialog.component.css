@@ -1,0 +1,182 @@
+/* Styles for the lazy-loaded In-IDE Pull Request / Merge Request Creation Dialog (Paket C). */
+
+.dc-pr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--dc-border-subtle);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+}
+
+.dc-pr-repo-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dc-pr-repo-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.dc-pr-repo-label {
+  font-size: 11px;
+  color: var(--dc-text-muted);
+}
+
+.dc-pr-repo-name {
+  font-family: var(--dc-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dc-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dc-pr-host-pill {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--dc-border);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface);
+  color: var(--dc-text-muted);
+  font-family: var(--dc-font-mono);
+  font-size: 11px;
+}
+
+.dc-pr-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dc-pr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dc-pr-field-error {
+  color: var(--dc-danger);
+  font-size: 12px;
+}
+
+.dc-pr-input-invalid {
+  border-color: var(--dc-danger);
+}
+
+.dc-pr-textarea {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 92px;
+  padding: 6px 8px;
+  border: 1px solid var(--dc-border);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+  color: var(--dc-text);
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+
+.dc-pr-textarea:focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}
+
+.dc-pr-branch-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.dc-pr-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--dc-warning);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+  font-size: 12px;
+  color: var(--dc-text);
+}
+
+.dc-pr-created-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--dc-success);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface-alt);
+}
+
+.dc-pr-created-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.dc-pr-created-subject {
+  font-size: 13px;
+  color: var(--dc-text);
+  overflow-wrap: anywhere;
+}
+
+.dc-pr-created-route {
+  font-family: var(--dc-font-mono);
+  font-size: 12px;
+  color: var(--dc-text-muted);
+}
+
+.dc-pr-url-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 4px 8px;
+  border: 1px solid var(--dc-border);
+  border-radius: var(--dc-radius-sm);
+  background: var(--dc-bg-surface);
+  color: var(--dc-accent);
+  font-family: var(--dc-font-mono);
+  font-size: 12px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.dc-pr-url-btn:hover {
+  background: var(--dc-bg-hover);
+}
+
+.dc-pr-url-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}
+
+.dc-pr-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.dc-pr-footer-right {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}

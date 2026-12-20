@@ -61,6 +61,8 @@ const ENFORCED_TEMPLATES = [
   'packages/git-browser/src/git-rebase-dialog.component.ts',
   'packages/git-browser/src/git-stash-dialogs.component.ts',
   'packages/git-browser/src/git-sync-dialog-parts.component.ts',
+  'packages/git-browser/src/git-modals.component.ts',
+  'packages/git-browser/src/git-create-pr-dialog.component.ts',
   'apps/ide/src/app/workbench/workbench-git-sync-dialogs.component.ts',
   'apps/ide/src/app/workbench/workbench-clone-dialog.component.ts',
   'packages/git-browser/src/clone/clone-repository-dialog.component.ts',
