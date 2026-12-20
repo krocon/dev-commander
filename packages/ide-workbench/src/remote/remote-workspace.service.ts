@@ -14,7 +14,6 @@ import {
   KubeContextOption,
   REMOTE_K8S_BACKEND_API,
   RemoteFileCompareRequest,
-  RemoteK8sBackendApi,
   RemotePanelTab,
   RemoteSshTerminalRequest,
   RemoteWorkspaceFileDelegate,
@@ -29,205 +28,16 @@ import {
   INITIAL_SFTP_ENTRIES,
   INITIAL_SSH_HOSTS,
   INITIAL_SSH_TUNNELS,
+  INITIAL_HELM_RELEASES,
+  INITIAL_KUBE_CONTEXTS,
+  INITIAL_SECRETS,
+  INITIAL_WORKLOADS,
 } from './remote-demo-fixtures';
-
-const INITIAL_KUBE_CONTEXTS: readonly KubeContextOption[] = [
-  {
-    name: 'kind-dev-local',
-    cluster: 'kind-dev-local',
-    user: 'kind-dev',
-    defaultNamespace: 'dev-commander',
-    namespaces: ['dev-commander', 'default', 'kube-system'],
-    isProduction: false,
-    serverUrl: 'https://127.0.0.1:6443',
-  },
-  {
-    name: 'staging-eu-west',
-    cluster: 'eks-staging-eu-west-1',
-    user: 'arn:aws:eks:eu-west-1:staging-dev',
-    defaultNamespace: 'staging',
-    namespaces: ['staging', 'observability', 'default'],
-    isProduction: false,
-    serverUrl: 'https://staging.eks.internal:6443',
-  },
-  {
-    name: 'prod-eu-central',
-    cluster: 'eks-prod-eu-central-1',
-    user: 'arn:aws:eks:eu-central-1:prod-ops',
-    defaultNamespace: 'production',
-    namespaces: ['production', 'ingress-nginx', 'monitoring'],
-    isProduction: true,
-    serverUrl: 'https://prod.eks.internal:6443',
-  },
-];
-
-const INITIAL_WORKLOADS: readonly K8sWorkloadRow[] = [
-  {
-    id: 'wl-api-pod-1',
-    name: 'dc-api-gateway-7b6f9d8c4-x9k2p',
-    kind: 'Pod',
-    namespace: 'dev-commander',
-    status: 'Running',
-    ready: '2/2',
-    restarts: 0,
-    cpu: '48m',
-    memory: '124Mi',
-    age: '3d',
-    node: 'kind-worker-1',
-    replicas: 2,
-    containers: ['api-gateway', 'envoy-sidecar'],
-    ports: [8080, 9090],
-  },
-  {
-    id: 'wl-worker-pod-1',
-    name: 'dc-index-worker-5c4d2a1b-m4q8r',
-    kind: 'Pod',
-    namespace: 'dev-commander',
-    status: 'Running',
-    ready: '1/1',
-    restarts: 1,
-    cpu: '112m',
-    memory: '286Mi',
-    age: '18h',
-    node: 'kind-worker-2',
-    replicas: 1,
-    containers: ['index-worker'],
-    ports: [7070],
-  },
-  {
-    id: 'wl-api-deploy',
-    name: 'dc-api-gateway',
-    kind: 'Deployment',
-    namespace: 'dev-commander',
-    status: 'Running',
-    ready: '2/2',
-    restarts: 0,
-    cpu: '96m',
-    memory: '248Mi',
-    age: '14d',
-    node: 'cluster-wide',
-    replicas: 2,
-    containers: ['api-gateway'],
-    ports: [8080],
-  },
-  {
-    id: 'wl-api-svc',
-    name: 'dc-api-gateway-svc',
-    kind: 'Service',
-    namespace: 'dev-commander',
-    status: 'Active',
-    ready: '2 endpoints',
-    restarts: 0,
-    cpu: '-',
-    memory: '-',
-    age: '14d',
-    node: 'ClusterIP',
-    replicas: 2,
-    containers: ['api-gateway'],
-    ports: [80, 8080],
-  },
-  {
-    id: 'wl-prod-api',
-    name: 'dc-api-gateway-prod-9a2f-p1',
-    kind: 'Pod',
-    namespace: 'production',
-    status: 'Running',
-    ready: '2/2',
-    restarts: 0,
-    cpu: '240m',
-    memory: '512Mi',
-    age: '21d',
-    node: 'ip-10-0-14-82',
-    replicas: 4,
-    containers: ['api-gateway', 'otel-collector'],
-    ports: [8080],
-  },
-  {
-    id: 'wl-staging-api',
-    name: 'dc-api-staging-6d8c-s1',
-    kind: 'Deployment',
-    namespace: 'staging',
-    status: 'Degraded',
-    ready: '1/2',
-    restarts: 3,
-    cpu: '64m',
-    memory: '190Mi',
-    age: '6h',
-    node: 'staging-node-2',
-    replicas: 2,
-    containers: ['api-gateway'],
-    ports: [8080],
-  },
-];
-
-const INITIAL_SECRETS: readonly K8sSecretRow[] = [
-  {
-    id: 'sec-db-url',
-    name: 'dc-postgres-credentials',
-    namespace: 'dev-commander',
-    secretType: 'Opaque',
-    key: 'DATABASE_URL',
-    maskedValue: '••••••••••••••••••••••••',
-    decodedPreview: 'postgres://dev_user:***@postgres.dev-commander.svc:5432/dc_dev',
-    revealed: false,
-    age: '14d',
-  },
-  {
-    id: 'sec-tls-crt',
-    name: 'dc-ingress-tls',
-    namespace: 'dev-commander',
-    secretType: 'kubernetes.io/tls',
-    key: 'tls.crt',
-    maskedValue: '••••••••••••••••••••••••',
-    decodedPreview: '-----BEGIN CERTIFICATE----- (CN=dev-commander.local, valid 365d)',
-    revealed: false,
-    age: '14d',
-  },
-  {
-    id: 'sec-prod-jwt',
-    name: 'prod-signing-keys',
-    namespace: 'production',
-    secretType: 'Opaque',
-    key: 'JWT_SIGNING_KID',
-    maskedValue: '••••••••••••••••••••••••',
-    decodedPreview: 'kid-eu-central-2026-12-rotated',
-    revealed: false,
-    age: '21d',
-  },
-];
-
-const INITIAL_HELM_RELEASES: readonly HelmReleaseRow[] = [
-  {
-    name: 'dc-platform',
-    namespace: 'dev-commander',
-    chart: 'dev-commander-stack',
-    chartVersion: '1.12.0',
-    appVersion: '0.1.0',
-    revision: 7,
-    status: 'deployed',
-    updatedAt: '2026-12-03 18:40 UTC',
-  },
-  {
-    name: 'postgres-ha',
-    namespace: 'dev-commander',
-    chart: 'bitnami/postgresql',
-    chartVersion: '15.5.3',
-    appVersion: '16.4',
-    revision: 3,
-    status: 'deployed',
-    updatedAt: '2026-11-28 09:15 UTC',
-  },
-  {
-    name: 'dc-prod-release',
-    namespace: 'production',
-    chart: 'dev-commander-stack',
-    chartVersion: '1.11.4',
-    appVersion: '0.1.0',
-    revision: 19,
-    status: 'deployed',
-    updatedAt: '2026-12-01 06:00 UTC',
-  },
-];
+import {
+  buildDevContainerTemplateItem,
+  buildLiveYamlDiffHelper,
+  generateMockPodLogsHelper,
+} from './remote-workspace.helper';
 
 @Injectable({ providedIn: 'root' })
 export class RemoteWorkspaceService {
@@ -622,7 +432,7 @@ export class RemoteWorkspaceService {
           this.statusMessage.set(`Failed to start SSH tunnel: ${msg}`);
         });
       } else if (!nextActive) {
-        void this.backend.stopSshTunnel(tunnelId).catch(() => {});
+        void this.backend.stopSshTunnel(tunnelId).catch(() => undefined);
       }
     }
   }
@@ -807,62 +617,13 @@ export class RemoteWorkspaceService {
 
   generateTemplate(kind: DevContainerTemplateKind): DevContainerItem {
     const id = `dc-tpl-${kind}-${this.templateSeq++}`;
-    const map: Record<
-      DevContainerTemplateKind,
-      {
-        readonly name: string;
-        readonly image: string;
-        readonly ports: readonly number[];
-        readonly postCreate: string;
-      }
-    > = {
-      'node-ts': {
-        name: 'node-typescript-24',
-        image: 'mcr.microsoft.com/devcontainers/typescript-node:24',
-        ports: [1460, 9229],
-        postCreate: 'pnpm install',
-      },
-      rust: {
-        name: 'rust-stable-cargo',
-        image: 'mcr.microsoft.com/devcontainers/rust:1-bookworm',
-        ports: [8080],
-        postCreate: 'cargo fetch',
-      },
-      fullstack: {
-        name: 'fullstack-rust-angular',
-        image: 'ghcr.io/krocon/dc-fullstack:latest',
-        ports: [1460, 5432, 8080],
-        postCreate: 'pnpm install && cargo fetch',
-      },
-    };
-    const spec = map[kind];
-    const cleanRoot = this.workspaceRootPath.replace(/\\/g, '/').replace(/\/+$/, '');
-    const folderName =
-      cleanRoot && cleanRoot !== '.' ? (cleanRoot.split('/').pop() ?? 'project') : 'project';
-    const created: DevContainerItem = {
+    const { created, defaultJson, cleanRoot } = buildDevContainerTemplateItem(
+      kind,
       id,
-      name: spec.name,
-      configPath: `.devcontainer/${spec.name}/devcontainer.json`,
-      sourceKind: 'image',
-      imageOrService: spec.image,
-      workspaceFolder: `/workspaces/${folderName}`,
-      forwardPorts: spec.ports,
-      postCreateCommand: spec.postCreate,
-      status: 'stopped',
-    };
+      this.workspaceRootPath,
+    );
     this.devContainers.update((list) => [...list, created]);
     this.selectedDevContainerId.set(created.id);
-    const defaultJson = JSON.stringify(
-      {
-        name: created.name,
-        image: created.imageOrService,
-        workspaceFolder: created.workspaceFolder,
-        forwardPorts: created.forwardPorts,
-        postCreateCommand: created.postCreateCommand,
-      },
-      null,
-      2,
-    );
     if (this.workspaceFileDelegate && cleanRoot && cleanRoot !== '.') {
       const targetPath = `${cleanRoot}/${created.configPath}`;
       const writeContent = async (): Promise<void> => {
@@ -1021,7 +782,7 @@ export class RemoteWorkspaceService {
     this.podLogsPrevious.set(previous);
     if (this.backend) {
       if (this.activeLogStreamId) {
-        void this.backend.stopPodLogsStream(this.activeLogStreamId).catch(() => {});
+        void this.backend.stopPodLogsStream(this.activeLogStreamId).catch(() => undefined);
       }
       const streamId = `k8s-log-${Date.now()}`;
       this.activeLogStreamId = streamId;
@@ -1058,7 +819,7 @@ export class RemoteWorkspaceService {
   closePodLogs(): void {
     this.podLogsOpen.set(false);
     if (this.backend && this.activeLogStreamId) {
-      void this.backend.stopPodLogsStream(this.activeLogStreamId).catch(() => {});
+      void this.backend.stopPodLogsStream(this.activeLogStreamId).catch(() => undefined);
       this.activeLogStreamId = null;
     }
   }
@@ -1102,25 +863,7 @@ export class RemoteWorkspaceService {
   }
 
   buildLiveYamlDiff(workload: K8sWorkloadRow): K8sYamlDiffRequest {
-    const ctx = this.activeContextName();
-    const liveYaml = [
-      'apiVersion: apps/v1',
-      `kind: ${workload.kind}`,
-      'metadata:',
-      `  name: ${workload.name}`,
-      `  namespace: ${workload.namespace}`,
-      'spec:',
-      `  replicas: ${workload.replicas}`,
-    ].join('\n');
-
-    return {
-      title: `Live Manifest: ${ctx}/${workload.namespace}/${workload.name}`,
-      context: ctx,
-      namespace: workload.namespace,
-      resourceName: workload.name,
-      liveYaml,
-      proposedYaml: liveYaml,
-    };
+    return buildLiveYamlDiffHelper(this.activeContextName(), workload);
   }
 
   async buildLiveYamlDiffAsync(workload: K8sWorkloadRow): Promise<K8sYamlDiffRequest> {
@@ -1163,17 +906,6 @@ export class RemoteWorkspaceService {
     container: string,
     previous: boolean,
   ): readonly string[] {
-    if (previous) {
-      return [
-        `2026-12-04T21:14:02Z [previous/${container}] WARN Graceful shutdown signal SIGTERM received on ${podName}`,
-        `2026-12-04T21:14:03Z [previous/${container}] INFO Drained 14 active HTTP/2 streams cleanly`,
-        `2026-12-04T21:14:04Z [previous/${container}] INFO Process exited with code 0`,
-      ];
-    }
-    return [
-      `2026-12-04T22:45:10Z [${container}] INFO Listening on 0.0.0.0:8080 (pod=${podName})`,
-      `2026-12-04T22:46:18Z [${container}] INFO Health probe /readyz -> 200 OK (1.2ms)`,
-      `2026-12-04T22:48:04Z [${container}] INFO Connected to upstream cluster service mesh`,
-    ];
+    return generateMockPodLogsHelper(podName, container, previous);
   }
 }
