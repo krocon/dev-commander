@@ -1815,7 +1815,8 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         10_000,
       );
 
-      // Wait until Rust atomically writes the applied edit to disk
+      // Wait until Rust atomically writes the applied edit to disk AND the apply IPC finishes
+      // registering the apply checkpoint in the UI (avoiding racing on the 0-file pre-message anchor).
       const deadlineApply = Date.now() + 10_000;
       while (
         Date.now() < deadlineApply &&
@@ -1825,7 +1826,7 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
       }
       expect(fixture.readFile('src/math.ts')).toContain('export function multiply');
 
-      // Switch back to Agent tab -> click Restore Checkpoint -> verify Rollback on disk!
+      // Switch back to Agent tab -> wait for the apply checkpoint (1 file(s)) -> click Restore -> verify Rollback on disk!
       await app.evalAsync(
         `
           const agentTab = document.querySelector('#dc-ag-tab-agent');
@@ -1837,8 +1838,13 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
       await app.waitFor(
         `
           const panel = document.querySelector('dc-ai-agent-panel');
-          const restoreBtn = Array.from(panel.querySelectorAll('.dc-ag-cp-row button')).find((b) => (b.textContent || '').includes('Restore'));
-          if (!restoreBtn) return false;
+          if (!panel) return false;
+          const rows = Array.from(panel.querySelectorAll('.dc-ag-cp-row'));
+          const applyRow = rows.find((row) => (row.textContent || '').includes('1 file(s)'));
+          const restoreBtn = applyRow
+            ? Array.from(applyRow.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Restore'))
+            : null;
+          if (!restoreBtn || restoreBtn.disabled) return false;
           restoreBtn.click();
           return true;
         `,
@@ -1853,6 +1859,15 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         fixture.readFile('src/math.ts').includes('multiply')
       ) {
         await new Promise((r) => setTimeout(r, 150));
+      }
+      if (fixture.readFile('src/math.ts') !== originalMath) {
+        const snapshot = await app.evalAsync<string>(
+          `return JSON.stringify({
+            rows: Array.from(document.querySelectorAll('dc-ai-agent-panel .dc-ag-cp-row')).map((r) => r.textContent?.trim()),
+            status: document.querySelector('dc-ai-agent-panel')?.textContent?.slice(0, 800),
+          });`,
+        );
+        throw new Error(`Rollback did not restore src/math.ts.\n[WF9 rollback snapshot] ${snapshot}`);
       }
       expect(fixture.readFile('src/math.ts')).toBe(originalMath);
     } finally {

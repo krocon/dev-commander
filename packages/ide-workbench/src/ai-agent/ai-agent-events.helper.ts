@@ -280,7 +280,7 @@ export function applyBackendAgentEvent(
           sessionId: ev.checkpoint.sessionId ?? port.activePersistedSessionId(),
           messageId: ev.checkpoint.messageId ?? null,
         },
-        ...list,
+        ...list.filter((cp) => cp.id !== ev.checkpoint.id),
       ]);
       break;
     case 'thinkingDelta':

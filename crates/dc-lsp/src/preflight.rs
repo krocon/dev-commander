@@ -223,6 +223,10 @@ pub fn classify_probe_output(
         return PreFlightOutcome::Available { version };
     }
 
+    if !is_rustup_proxied_lsp_binary(binary) && is_node_lsp_missing_transport_message(&lower) {
+        return PreFlightOutcome::Available { version: None };
+    }
+
     PreFlightOutcome::Unavailable(PreFlightFailure {
         kind: PreFlightFailureKind::NonZeroExit,
         binary: binary.to_path_buf(),
@@ -231,6 +235,24 @@ pub fn classify_probe_output(
             .unwrap_or_else(|| "binary exited with non-zero status".to_owned()),
         install_hint: hint,
     })
+}
+
+fn is_node_lsp_missing_transport_message(lower: &str) -> bool {
+    lower.contains("connection input stream is not set")
+        && (lower.contains("--stdio") || lower.contains("--node-ipc"))
+}
+
+fn sibling_version_cli(binary: &Path) -> Option<PathBuf> {
+    let stem = binary.file_stem()?.to_str()?;
+    let sibling_name = if stem.eq_ignore_ascii_case("basedpyright-langserver") {
+        "basedpyright"
+    } else if stem.eq_ignore_ascii_case("pyright-langserver") {
+        "pyright"
+    } else {
+        return None;
+    };
+    let parent = binary.parent()?;
+    resolve_executable_in_dir(parent, sibling_name)
 }
 
 fn is_rustup_missing_component_message(lower: &str) -> bool {
@@ -358,8 +380,9 @@ pub fn probe_server_binary_with_timeout(
     timeout: Duration,
 ) -> PreFlightOutcome {
     let hint = install_hint_for(kind, binary);
+    let probe_target = sibling_version_cli(binary).unwrap_or_else(|| binary.to_path_buf());
 
-    let mut cmd = Command::new(binary);
+    let mut cmd = Command::new(&probe_target);
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

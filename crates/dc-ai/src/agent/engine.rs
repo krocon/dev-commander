@@ -536,6 +536,36 @@ impl AgentSessionEngine {
         list
     }
 
+    /// Collects all unique workspace-relative file paths affected by `checkpoint_id` and any
+    /// subsequent checkpoints for the same session so callers can reload open editor buffers.
+    pub fn affected_paths_from_checkpoint(
+        &self,
+        checkpoint_id: &str,
+        session_id: Option<&str>,
+    ) -> Vec<String> {
+        let Some(target) = self.get_checkpoint(checkpoint_id) else {
+            return Vec::new();
+        };
+        let eff_sid = session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(target.session_id.as_deref());
+        let mut paths = BTreeSet::new();
+        for entry in &target.files {
+            paths.insert(entry.relative_path.clone());
+        }
+        for cp in self.list_checkpoints() {
+            if cp.created_at_ms >= target.created_at_ms
+                && (cp.session_id.is_none() || cp.session_id.as_deref() == eff_sid)
+            {
+                for entry in &cp.files {
+                    paths.insert(entry.relative_path.clone());
+                }
+            }
+        }
+        paths.into_iter().collect()
+    }
+
     /// Atomically applies all accepted files/hunks in `change_set` after recording a
     /// persistent [`LocalHistoryStore`] checkpoint so the entire round can be rolled back in one click.
     pub fn apply_change_set(

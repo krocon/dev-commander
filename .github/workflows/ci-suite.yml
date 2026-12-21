@@ -525,7 +525,10 @@ jobs:
           set -euo pipefail
           typescript-language-server --version
           rust-analyzer --version
-          basedpyright-langserver --version
+          basedpyright --version
+          BASEDPYRIGHT_LSP="$(command -v basedpyright-langserver)"
+          test -x "$BASEDPYRIGHT_LSP"
+          echo "basedpyright-langserver: $BASEDPYRIGHT_LSP"
           ruff --version
           python3 -m debugpy --version
           gopls version

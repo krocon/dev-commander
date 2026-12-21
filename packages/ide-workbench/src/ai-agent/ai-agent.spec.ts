@@ -979,4 +979,108 @@ describe('AI Agent Mode, Multi-File Diff Review, Code Review & Codebase Q&A (Bac
     await flushMicrotasks();
     expect('Acme Remote Agent' in service.acpRegistrySettings().agentServers).toBe(false);
   });
+
+  it('preserves concurrently applied checkpoints when runAgent resolves after the completed stream event', async () => {
+    type RunResult = Awaited<ReturnType<AiAgentBackendApi['runAgent']>>;
+    let resolveRun!: (value: RunResult) => void;
+    const runPromise = new Promise<RunResult>((res) => {
+      resolveRun = res;
+    });
+
+    const cs: BackendAiChangeSet = {
+      id: 'cs-race-1',
+      title: 'Add multiply',
+      description: 'Add multiply helper',
+      createdAtMs: 1_733_600_000_000,
+      files: [
+        {
+          filePath: 'src/math.ts',
+          originalContent: 'export const a = 1;\n',
+          proposedContent: 'export const a = 1;\nexport const b = 2;\n',
+          addedLines: 1,
+          removedLines: 0,
+          status: 'pending',
+          hunks: [
+            {
+              id: 'h-1',
+              oldStart: 1,
+              oldLines: 1,
+              newStart: 1,
+              newLines: 2,
+              oldText: 'export const a = 1;\n',
+              newText: 'export const a = 1;\nexport const b = 2;\n',
+              status: 'pending',
+            },
+          ],
+        },
+      ],
+    };
+
+    const { backend } = createFakeAiAgentBackend({
+      runAgent: async (_req, onEvent) => {
+        onEvent({
+          kind: 'checkpointCreated',
+          checkpoint: {
+            id: 'cp-anchor-1',
+            label: 'Before message: Add multiply',
+            createdAtMs: 1000,
+            files: [],
+            sessionId: 'sess-race-1',
+          },
+        });
+        onEvent({ kind: 'changeSetProposed', changeSet: cs });
+        onEvent({ kind: 'completed', summary: 'Proposed multiply helper.' });
+        return runPromise;
+      },
+      applyChangeSet: async () => ({
+        id: 'cp-apply-1',
+        label: 'AI Agent: Add multiply',
+        createdAtMs: 2000,
+        files: [{ relativePath: 'src/math.ts', existedBefore: true, snapshotId: 'snap-1' }],
+        sessionId: 'sess-race-1',
+      }),
+    });
+
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: AI_AGENT_BACKEND_API, useValue: backend },
+      ],
+    });
+    const service = TestBed.inject(AiAgentService);
+    await flushMicrotasks();
+    service.setWorkspaceRoot('/tmp/ws-race');
+
+    service.runGoal('Add multiply');
+    await flushMicrotasks();
+
+    // User applies accepted changes as soon as `completed` stream event arrives (before runAgent promise returns).
+    service.keepAll();
+    expect(await service.applyAcceptedChanges()).toBe(true);
+    expect(service.checkpoints().map((c) => c.id)).toEqual(['cp-apply-1', 'cp-anchor-1']);
+
+    // Now runAgent resolves with only the anchor checkpoint -> must NOT drop `cp-apply-1`.
+    resolveRun({
+      sessionId: 'sess-race-1',
+      assistantSummary: 'Proposed multiply helper.',
+      plan: [],
+      events: [],
+      usage: { totalTokens: 20 },
+      budget: { usedTokens: 20, maxTokens: 10000, excludedByIgnore: 0, redactedSecrets: 0 },
+      blockedTools: [],
+      cancelled: false,
+      checkpoints: [
+        {
+          id: 'cp-anchor-1',
+          label: 'Before message: Add multiply',
+          createdAtMs: 1000,
+          files: [],
+          sessionId: 'sess-race-1',
+        },
+      ],
+    });
+    await flushMicrotasks();
+
+    expect(service.checkpoints().map((c) => c.id)).toEqual(['cp-apply-1', 'cp-anchor-1']);
+  });
 });

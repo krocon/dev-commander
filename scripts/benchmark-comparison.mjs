@@ -840,20 +840,76 @@ async function main() {
     );
 
     if (opts.soakMinutes > 0) {
-      console.log(`[bench] Running ${opts.soakMinutes}-minute idle RSS soak...`);
-      const samples = [{ minute: 0, ...idleRss }];
+      console.log(
+        `[bench] Running ${opts.soakMinutes}-minute active+idle RSS soak (search, symbols, git status, buffer switch/edit)...`,
+      );
+      const soakFiles = [
+        path.join(REPO_ROOT, 'package.json'),
+        path.join(REPO_ROOT, 'Cargo.toml'),
+        path.join(REPO_ROOT, 'AGENTS.md'),
+      ];
+      const soakQueries = ['WorkspaceIndexStore', 'ViewportFrame', 'EditorSession', 'SuperEditorComponent'];
+      const samples = [{ minute: 0, ...idleRss, workloadOk: true }];
+      let workloadTicks = 0;
+      let workloadErrors = 0;
       for (let m = 1; m <= opts.soakMinutes; m += 1) {
         await new Promise((r) => setTimeout(r, 60_000));
+        const targetFile = soakFiles[(m - 1) % soakFiles.length];
+        const query = soakQueries[(m - 1) % soakQueries.length];
+        let workloadOk = true;
+        try {
+          await p1Session.evalAsync(
+            `
+              const opened = await window.__TAURI_INTERNALS__.invoke('editor_open_file', {
+                path: args.targetFile,
+              });
+              const bufId = opened?.bufferId ?? opened?.buffer_id ?? opened?.id ?? null;
+              if (bufId) {
+                await window.__TAURI_INTERNALS__.invoke('editor_get_frame', {
+                  bufferId: bufId,
+                  firstLine: 0,
+                  visibleRows: 40,
+                });
+                await window.__TAURI_INTERNALS__.invoke('editor_close_buffer', { bufferId: bufId });
+              }
+              await window.__TAURI_INTERNALS__.invoke('index_search_symbols', {
+                workspaceRoot: args.workspaceRoot,
+                query: args.query,
+                limit: 20,
+              });
+              await window.__TAURI_INTERNALS__.invoke('git_status', {
+                repoPath: args.workspaceRoot,
+              });
+              return true;
+            `,
+            { workspaceRoot: REPO_ROOT, targetFile, query },
+            20_000,
+          );
+          workloadTicks += 1;
+        } catch (err) {
+          workloadOk = false;
+          workloadErrors += 1;
+          console.log(`[bench] Soak minute ${m} workload warning: ${String(err).slice(0, 160)}`);
+        }
         const sample = p1Session.measureRss();
-        samples.push({ minute: m, ...sample });
-        console.log(`[bench] Soak minute ${m}/${opts.soakMinutes}: ${formatRssSummary(sample)}`);
+        samples.push({ minute: m, ...sample, workloadOk });
+        console.log(
+          `[bench] Soak minute ${m}/${opts.soakMinutes}: ${formatRssSummary(sample)} (workload=${workloadOk ? 'ok' : 'warn'})`,
+        );
       }
       soakReport = {
         executed: true,
         requestedMinutes: opts.soakMinutes,
+        workloadMode: 'active-per-minute (open/frame/close + symbol search + git status)',
+        workloadTicks,
+        workloadErrors,
         startRssMb: samples[0]?.totalRssMb ?? null,
         peakRssMb: Math.max(...samples.map((s) => s.totalRssMb ?? 0)),
         endRssMb: samples[samples.length - 1]?.totalRssMb ?? null,
+        startMainRssMb: samples[0]?.mainRssMb ?? null,
+        endMainRssMb: samples[samples.length - 1]?.mainRssMb ?? null,
+        startWebKitXpcRssMb: samples[0]?.webkitXpcRssMb ?? null,
+        endWebKitXpcRssMb: samples[samples.length - 1]?.webkitXpcRssMb ?? null,
         samples,
       };
     }

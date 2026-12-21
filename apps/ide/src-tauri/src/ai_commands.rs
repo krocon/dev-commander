@@ -1301,14 +1301,12 @@ pub async fn ai_agent_rollback_to_checkpoint(
                 AgentApprovalPolicy::Ask,
             )?),
         };
-        let cp_files = engine
-            .get_checkpoint(&checkpoint_id)
-            .map(|cp| cp.files)
-            .unwrap_or_default();
+        let reload_paths =
+            engine.affected_paths_from_checkpoint(&checkpoint_id, session_id.as_deref());
         let store = AgentSessionStore::new(&sessions_dir);
         let res = store.rollback_to_checkpoint(engine, session_id.as_deref(), &checkpoint_id)?;
-        for entry in &cp_files {
-            let abs = ws_path.join(&entry.relative_path);
+        for rel in &reload_paths {
+            let abs = ws_path.join(rel);
             crate::acp_commands::reload_open_buffers_for_path(&editors, &lsp, &abs, None);
         }
         Ok(res)

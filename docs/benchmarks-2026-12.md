@@ -58,7 +58,7 @@ node scripts/benchmark-comparison.mjs --runs=3
 | **Projekt oeffnen bis erste Diagnose (Python)** | Python-Dienst-Fixture | **Nicht lokal messbar** (`basedpyright`/`pyright`/`ruff` nicht auf Host installiert; s. 1.3) | Offen (manuell) | Offen (manuell) | Offen (manuell) |
 | **Speicherverbrauch Leerlauf (Projekt 1, TS-Monorepo)** | `dev-commander` | **172,5 MB** RSS (Hauptprozess `dev-commander-ide`) [1] | Offen (manuell) | Offen (manuell) | Offen (manuell) |
 | **Speicherverbrauch Leerlauf (Projekt 3, Python-Dienst)** | Python-Dienst-Fixture | **181,3 MB** RSS (Hauptprozess `dev-commander-ide`) [1] | Offen (manuell) | Offen (manuell) | Offen (manuell) |
-| **Speicherverbrauch nach 30 Minuten (Soak)** | `dev-commander` | **Offen (noch nicht im automatisierten Lauf ausgefuehrt)** - reproduzierbar via `node scripts/benchmark-comparison.mjs --soak-minutes=30` | Offen (manuell) | Offen (manuell) | Offen (manuell) |
+| **Speicherverbrauch nach 30 Minuten (Soak)** | `dev-commander` | **`646,0 MB` gesamt** (`431,4 MB` Hauptprozess + `214,6 MB` WebKit XPC; Peak `646,9 MB`; Drift Min 1 -> Min 30 unter 30/30 Aktiv-Ticks: `+3,7 MB`, `0` Fehler; siehe Abschnitt 6) | Offen (manuell) | Offen (manuell) | Offen (manuell) |
 | **Find in Files ueber das gesamte Monorepo** | `dev-commander` (`WorkspaceIndexStore`, 76 Treffer) | **113 ms** (`125 / 113 / 107 ms`) | Offen (manuell) | Offen (manuell) | Offen (manuell) |
 | **Find in Files ueber Rust-Workspace (`*.rs`)** | `dev-commander` (`ViewportFrame`, 81 Treffer, 25 Crates) | **58 ms** (`57 / 58 / 62 ms`) | Offen (manuell) | Offen (manuell) | Offen (manuell) |
 | **Find in Files im Python-Dienst (`*.py`)** | Python-Dienst-Fixture (`calculate_invoice_total`, 15 Treffer) | **6 ms** (`6 / 6 / 6 ms`) | Offen (manuell) | Offen (manuell) | Offen (manuell) |
@@ -138,3 +138,24 @@ Alle nachfolgenden Werte wurden am **2026-12-20** auf demselben Apple M1 Max (`6
 | **Open-to-First-Diagnostic (TypeScript live)** | `597 ms` (Desktop) | **`362 ms`** (direkter `dc-lsp`-Test `polyglot_live_diagnostics`) / **`532 ms`** (Desktop-Benchmark) | `crates/dc-lsp/tests/polyglot_live_diagnostics.rs` + `.github/workflows/ci-suite.yml` (`polyglot-live-lsp-dap` fuer TS, Rust, Python, Go, Java) |
 | **Automatisierter Nightly-Regression-Check** | Nicht vorhanden | **Aktiv** (`scripts/benchmark-regression-check.mjs` + `scripts/benchmark-budgets.json`, 7/7 Budgets gruen) | `.github/workflows/nightly.yml` (`benchmark-regression` & `polyglot-live-lsp-dap`, Push-Gate `ci.yml` bleibt unveraendert schnell) |
 | **IDE-Initial-Bundle (`@dev-commander/ide`)** | `1,48-1,50 MB` raw | **`1.284.421` Bytes (`1,28 MB` raw**: `main` `1,24 MB`, `styles` `43,64 kB`) | `pnpm build` (`65,6 kB` unter 1,35-MB-Ziel / `195,6 kB` unter 1,48-MB-Warnschwelle) |
+
+---
+
+## 6. Nachtrag 2026-12-21: Automatisierter 30-Minuten-Active+Idle-Soak-Test (macOS inkl. WebKit XPC)
+
+Real ausgefuehrt am **2026-12-21** auf Apple M1 Max (`10 Kerne, 64 GB RAM, macOS 27.3 / 26C62`) gegen das kompilierte Desktop-Build (`target/debug/dev-commander-ide --features desktop-e2e`) im gesamten Monorepo (`1.918` indexierte Dateien / `39.521` Symbole) via:
+```bash
+node scripts/benchmark-comparison.mjs --runs=1 --soak-minutes=30 --skip-perf-gate
+```
+
+Jede Minute der 30-Minuten-Phase fuehrte einen aktiven Workload-Tick ueber echte Tauri-IPC-Kommandos aus (`editor_open_file` -> `editor_get_frame` -> `editor_close_buffer` ueber rotierende Projektdateien + `index_search_symbols` + `git_status`), gefolgt von einer RSS-Messung des Hauptprozesses und aller WebKit-XPC-Kindprozesse (`scripts/macos-rss.mjs`, Methode `macos_baseline_pid_delta+lsof_partial`, `caveat: null`):
+
+| Messpunkt | Gesamt-RSS | Hauptprozess (`dev-commander-ide`) | WebKit XPC gesamt | WebKit-Aufschluesselung | Workload-Status |
+|---|---:|---:|---:|---|---|
+| **Minute 0 (Kaltstart-Leerlauf, vor Index)** | `373,4 MB` | `162,9 MB` | `210,5 MB` | `WebContent 157,8 MB`, `GPU 41,9 MB`, `Networking 10,9 MB` | Initial |
+| **Minute 1 (nach Voll-Index 1.918 Dateien / 39.521 Symbole)** | `642,3 MB` | `428,2 MB` | `214,1 MB` | `WebContent 159,9 MB`, `GPU 43,4 MB`, `Networking 10,8 MB` | `ok` (1/30) |
+| **Minute 15** | `643,3 MB` | `428,8 MB` | `214,5 MB` | `WebContent 160,3 MB`, `GPU 43,4 MB`, `Networking 10,8 MB` | `ok` (15/30) |
+| **Minute 30 (Ende Soak)** | **`646,0 MB`** | **`431,4 MB`** | **`214,6 MB`** | `WebContent 160,4 MB`, `GPU 43,4 MB`, `Networking 10,8 MB` | `ok` (30/30) |
+| **Peak (Min 0-30)** | `646,9 MB` | - | - | - | `30/30 ok`, `0` Fehler, `0` Haenger |
+| **Netto-Drift (Min 1 -> Min 30)** | **`+3,7 MB`** | **`+3,2 MB`** | **`+0,5 MB`** | Stabil (kein Speicherleck ueber 30 aktive Minuten) | - |
+

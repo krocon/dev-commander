@@ -364,3 +364,62 @@ fn windows_cargo_home_path_comparison_and_kind_filtered_discovery_work() {
         1
     );
 }
+
+#[test]
+fn basedpyright_langserver_preflight_uses_sibling_cli_or_handles_missing_transport() {
+    let tmp = TempDir::new().expect("tempdir");
+
+    // Case 1: Standalone `basedpyright-langserver` rejecting `--version` with vscode-languageserver's
+    // "Connection input stream is not set" error (no sibling `basedpyright` CLI present).
+    let no_sibling_dir = tmp.path().join("no-sibling");
+    let lsp_only = write_test_script(
+        &no_sibling_dir,
+        "basedpyright-langserver",
+        "echo \"Error: Connection input stream is not set. Use arguments of createConnection or set command line parameters: '--node-ipc', '--stdio' or '--socket={number}'\" >&2\nexit 1",
+        "echo Error: Connection input stream is not set. Use arguments of createConnection or set command line parameters: '--node-ipc', '--stdio' or '--socket={number}' 1>&2\r\nexit /b 1",
+    );
+    let outcome_only = probe_server_binary(
+        LspServerKind::Python,
+        &lsp_only,
+        Some(tmp.path()),
+        &BTreeMap::new(),
+    );
+    assert!(
+        outcome_only.is_available(),
+        "basedpyright-langserver transport-flag error must be treated as available: {outcome_only:?}"
+    );
+
+    // Case 2: Sibling `basedpyright` CLI exists alongside `basedpyright-langserver` -> returns version!
+    let with_sibling_dir = tmp.path().join("with-sibling");
+    let lsp_with_sibling = write_test_script(
+        &with_sibling_dir,
+        "basedpyright-langserver",
+        "echo \"Error: Connection input stream is not set. --stdio\" >&2\nexit 1",
+        "echo Error: Connection input stream is not set. --stdio 1>&2\r\nexit /b 1",
+    );
+    let _cli = write_test_script(
+        &with_sibling_dir,
+        "basedpyright",
+        "echo 'basedpyright 1.29.1'\nexit 0",
+        "echo basedpyright 1.29.1\r\nexit /b 0",
+    );
+    let outcome_sibling = probe_server_binary(
+        LspServerKind::Python,
+        &lsp_with_sibling,
+        Some(tmp.path()),
+        &BTreeMap::new(),
+    );
+    match outcome_sibling {
+        PreFlightOutcome::Available { version } => {
+            assert!(
+                version
+                    .as_deref()
+                    .is_some_and(|v| v.contains("basedpyright 1.29.1")),
+                "expected sibling basedpyright version, got {version:?}"
+            );
+        }
+        PreFlightOutcome::Unavailable(err) => {
+            panic!("expected available via sibling CLI, got {err:?}")
+        }
+    }
+}

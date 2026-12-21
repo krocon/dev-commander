@@ -2378,3 +2378,100 @@ async fn background_stop_command_kills_grandchild_process_group_quickly() {
         "process-group kill took too long ({elapsed:?}), grandchild may have leaked"
     );
 }
+
+// ---------------------------------------------------------------------------
+// 17. Regression: Rollback to 0-file pre-message anchor unwinds unindexed apply checkpoint
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rollback_to_anchor_unwinds_unindexed_apply_checkpoint() {
+    let ws = TempDir::new().expect("ws");
+    let hist = TempDir::new().expect("hist");
+    let sessions_dir = TempDir::new().expect("sessions");
+    let orig_math = "export function add(a: number, b: number) { return a + b; }\n";
+    fs::create_dir_all(ws.path().join("src")).expect("src dir");
+    fs::write(ws.path().join("src/math.ts"), orig_math).expect("write math");
+
+    let engine = AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Ask)
+        .expect("engine");
+    let store = AgentSessionStore::new(sessions_dir.path());
+
+    // Simulate Message 1 pre-message anchor checkpoint (0 files) saved into session.
+    let anchor_cp = engine
+        .create_message_checkpoint(
+            "Before message: Add multiply",
+            &[],
+            Some("race-sess-1".to_string()),
+            Some("user-msg-1".to_string()),
+            Some(0),
+            Some(0),
+        )
+        .expect("anchor cp");
+    let mut sess = dc_ai::PersistedAgentSession {
+        id: "race-sess-1".to_string(),
+        workspace_root: ws.path().to_string_lossy().into_owned(),
+        title: "Add multiply".to_string(),
+        created_at_ms: anchor_cp.created_at_ms,
+        updated_at_ms: anchor_cp.created_at_ms,
+        provider_id: None,
+        model: None,
+        mode: dc_ai::AgentMode::Execute,
+        plan_state: dc_ai::AgentPlanState::None,
+        status: dc_ai::AgentSessionStatus::Completed,
+        messages: Vec::new(),
+        transcript: Vec::new(),
+        plan: Vec::new(),
+        proposed_plan_summary: None,
+        tool_calls: Vec::new(),
+        change_set: None,
+        usage: dc_ai::AiUsageMetrics::default(),
+        budget_config: dc_ai::AgentBudgetConfig::default(),
+        budget_status: dc_ai::AgentBudgetStatus::default(),
+        checkpoints: vec![anchor_cp.clone()],
+        blocked_tools: Vec::new(),
+        touched_files: Vec::new(),
+    };
+    store.save_session(&sess).expect("save session");
+    let _ = &mut sess;
+
+    // Simulate applyChangeSet writing `src/math.ts` & creating an engine checkpoint WITHOUT
+    // updating `sess.checkpoints` yet (e.g. concurrent apply/save race).
+    let mut cs = dc_ai::AiChangeSet::new(
+        "Add multiply",
+        "Add multiply helper",
+        vec![dc_ai::AiFilePatch::from_contents(
+            "src/math.ts",
+            orig_math,
+            format!(
+                "{orig_math}export function multiply(a: number, b: number) {{ return a * b; }}\n"
+            ),
+        )],
+    );
+    cs.accept_all();
+    let _apply_cp = engine
+        .apply_change_set_with_metadata(
+            &mut cs,
+            Some("AI Agent: Add multiply"),
+            Some("race-sess-1".to_string()),
+            None,
+            None,
+            None,
+        )
+        .expect("apply");
+    assert!(
+        fs::read_to_string(ws.path().join("src/math.ts"))
+            .unwrap()
+            .contains("multiply")
+    );
+
+    // Rolling back to the 0-file anchor checkpoint MUST still unwind the later apply checkpoint.
+    let rb = store
+        .rollback_to_checkpoint(&engine, Some("race-sess-1"), &anchor_cp.id)
+        .expect("rollback to anchor");
+    assert_eq!(rb.restored_files, 1);
+    assert_eq!(
+        fs::read_to_string(ws.path().join("src/math.ts")).unwrap(),
+        orig_math,
+        "src/math.ts must be restored even when apply checkpoint was not yet indexed in session"
+    );
+}

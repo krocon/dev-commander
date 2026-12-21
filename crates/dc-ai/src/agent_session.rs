@@ -526,13 +526,33 @@ impl AgentSessionStore {
                 .position(|cp| cp.id == checkpoint_id)
             {
                 // Unwind ALL checkpoints from the latest back down to `target_idx` (inclusive)
-                // in strict reverse order so files created/modified in later turns are completely
-                // reverted before restoring earlier snapshots.
-                let unwind_ids: Vec<String> = sess.checkpoints[target_idx..]
-                    .iter()
-                    .rev()
-                    .map(|cp| cp.id.clone())
-                    .collect();
+                // in strict reverse order — including any apply checkpoints recorded in `engine`
+                // at/after `target_checkpoint` that were not yet persisted into `sess.checkpoints`
+                // (for example if an apply ran concurrently with session persistence).
+                let mut seen_ids: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                let mut unwind_ids: Vec<String> = Vec::new();
+
+                for cp in engine.list_checkpoints() {
+                    let belongs_to_session = cp.session_id.is_none()
+                        || cp.session_id.as_deref() == effective_session_id.as_deref();
+                    if belongs_to_session
+                        && cp.id != checkpoint_id
+                        && cp.created_at_ms >= target_checkpoint.created_at_ms
+                        && !sess.checkpoints[target_idx..]
+                            .iter()
+                            .any(|sc| sc.id == cp.id)
+                        && seen_ids.insert(cp.id.clone())
+                    {
+                        unwind_ids.push(cp.id);
+                    }
+                }
+
+                for cp in sess.checkpoints[target_idx..].iter().rev() {
+                    if seen_ids.insert(cp.id.clone()) {
+                        unwind_ids.push(cp.id.clone());
+                    }
+                }
 
                 for cp_id in &unwind_ids {
                     if let Some(cp_rec) = engine.get_checkpoint(cp_id) {
@@ -557,14 +577,32 @@ impl AgentSessionStore {
                 sess.checkpoints.truncate(target_idx);
             } else {
                 // Target checkpoint not yet indexed in `sess.checkpoints` — unwind any session
-                // checkpoints strictly newer than `target_checkpoint`, then restore `target_checkpoint`.
-                let later_ids: Vec<String> = sess
+                // checkpoints (and engine checkpoints for this session) strictly newer than
+                // `target_checkpoint`, then restore `target_checkpoint`.
+                let mut seen_ids: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                let mut later_ids: Vec<String> = Vec::new();
+                for cp in engine.list_checkpoints() {
+                    let belongs_to_session = cp.session_id.is_none()
+                        || cp.session_id.as_deref() == effective_session_id.as_deref();
+                    if belongs_to_session
+                        && cp.id != checkpoint_id
+                        && cp.created_at_ms >= target_checkpoint.created_at_ms
+                        && seen_ids.insert(cp.id.clone())
+                    {
+                        later_ids.push(cp.id);
+                    }
+                }
+                for cp in sess
                     .checkpoints
                     .iter()
                     .rev()
                     .filter(|cp| cp.created_at_ms >= target_checkpoint.created_at_ms)
-                    .map(|cp| cp.id.clone())
-                    .collect();
+                {
+                    if cp.id != checkpoint_id && seen_ids.insert(cp.id.clone()) {
+                        later_ids.push(cp.id.clone());
+                    }
+                }
                 for cp_id in &later_ids {
                     if let Some(cp_rec) = engine.get_checkpoint(cp_id) {
                         engine.restore_checkpoint(cp_id)?;
@@ -596,6 +634,25 @@ impl AgentSessionStore {
             sess.updated_at_ms = now_epoch_ms();
             self.save_session(sess)?;
         } else {
+            let mut later_ids: Vec<String> = Vec::new();
+            for cp in engine.list_checkpoints() {
+                let belongs_to_session = cp.session_id.is_none()
+                    || cp.session_id.as_deref() == effective_session_id.as_deref();
+                if belongs_to_session
+                    && cp.id != checkpoint_id
+                    && cp.created_at_ms >= target_checkpoint.created_at_ms
+                {
+                    later_ids.push(cp.id);
+                }
+            }
+            for cp_id in &later_ids {
+                if let Some(cp_rec) = engine.get_checkpoint(cp_id) {
+                    engine.restore_checkpoint(cp_id)?;
+                    for f in &cp_rec.files {
+                        restored_paths.insert(f.relative_path.clone());
+                    }
+                }
+            }
             let count = engine.restore_checkpoint(checkpoint_id)?;
             for f in &target_checkpoint.files {
                 restored_paths.insert(f.relative_path.clone());

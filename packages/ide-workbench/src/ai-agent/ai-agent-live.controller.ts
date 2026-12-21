@@ -256,18 +256,28 @@ export async function runGoalLiveOp(port: AiAgentStatePort, goal: string): Promi
       port.transcript.set(result.transcript);
     }
     if (result.checkpoints && result.checkpoints.length > 0) {
-      port.checkpoints.set(
-        [...result.checkpoints].reverse().map((cp) => ({
-          id: cp.id,
-          label: cp.label,
-          createdAt: new Date(cp.createdAtMs).toTimeString().slice(0, 8),
-          filesAffected: cp.files.length,
-          goalSummary: goal,
-          restored: false,
-          sessionId: cp.sessionId ?? result.sessionId ?? null,
-          messageId: cp.messageId ?? null,
-        })),
-      );
+      const fromResult: AiCheckpointItem[] = [...result.checkpoints].reverse().map((cp) => ({
+        id: cp.id,
+        label: cp.label,
+        createdAt: new Date(cp.createdAtMs).toTimeString().slice(0, 8),
+        filesAffected: cp.files.length,
+        goalSummary: goal,
+        restored: false,
+        sessionId: cp.sessionId ?? result.sessionId ?? null,
+        messageId: cp.messageId ?? null,
+      }));
+      // Merge instead of blindly replacing so checkpoints recorded concurrently (e.g. an
+      // applyChangeSet triggered right after the `completed` stream event) are never dropped.
+      port.checkpoints.update((existing) => {
+        const resultIds = new Set(fromResult.map((c) => c.id));
+        const preservedExtra = existing.filter((c) => !resultIds.has(c.id));
+        const restoredMap = new Map(existing.map((c) => [c.id, c.restored]));
+        const mergedResult = fromResult.map((c) => ({
+          ...c,
+          restored: restoredMap.get(c.id) ?? c.restored,
+        }));
+        return [...preservedExtra, ...mergedResult];
+      });
     }
     port.streamingAssistantText.set('');
     port.streamingThinkingText.set('');
@@ -364,7 +374,7 @@ export async function applyAcceptedChangesOp(port: AiAgentStatePort): Promise<bo
       sessionId: cp.sessionId ?? currentSid,
       messageId: cp.messageId ?? latestEntryId ?? null,
     };
-    port.checkpoints.update((list) => [uiCp, ...list]);
+    port.checkpoints.update((list) => [uiCp, ...list.filter((c) => c.id !== uiCp.id)]);
     if (latestEntryId) {
       port.transcript.update((entries) =>
         entries.map((e) => (e.id === latestEntryId ? { ...e, checkpointId: cp.id } : e)),
