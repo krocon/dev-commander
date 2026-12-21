@@ -357,6 +357,13 @@ const DANGEROUS_COMMANDS = new Set([
   'settings_sync_resolve_conflict',
   'onboarding_apply_editor_import',
   'onboarding_save_provider_key',
+  // Jupyter Notebooks (Follow-up 037 / Design 038)
+  'notebook_save',
+  'notebook_start_kernel',
+  'notebook_execute_cell',
+  'notebook_interrupt_kernel',
+  'notebook_restart_kernel',
+  'notebook_shutdown_kernel',
 ]);
 
 const TRUST_MANAGEMENT_COMMANDS = new Set([

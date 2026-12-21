@@ -1,0 +1,26 @@
+[package]
+name = "dc-notebook"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Tauri-free Jupyter Notebook (.ipynb) parser, kernel discovery, and pure-Rust ZMTP 3.0 kernel client for Dev Commander"
+
+[dependencies]
+dc-core = { workspace = true }
+base64 = { workspace = true }
+getrandom = { workspace = true }
+ring = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+ts-rs = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

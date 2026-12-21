@@ -704,4 +704,13 @@ permissions = [
   "allow-onboarding-preview-editor-import",
   "allow-onboarding-apply-editor-import",
   "allow-onboarding-save-provider-key",
+  "allow-notebook-load",
+  "allow-notebook-save",
+  "allow-notebook-discover-kernels",
+  "allow-notebook-start-kernel",
+  "allow-notebook-execute-cell",
+  "allow-notebook-interrupt-kernel",
+  "allow-notebook-restart-kernel",
+  "allow-notebook-shutdown-kernel",
+  "allow-notebook-session-status",
 ]

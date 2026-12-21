@@ -19,18 +19,20 @@ import {
   isUnsupportedBinaryError,
   isUnsupportedBinaryPath,
 } from '@dev-commander/super-editor/core';
+import { NotebookActionBridgeService } from '@dev-commander/super-editor/notebook-token';
 import {
   ActionCatalogService,
   BreadcrumbPickerEntry,
   BreadcrumbSegment,
   MarkdownViewMode,
 } from '@dev-commander/ui-kit';
-import { Injectable } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
 import { WorkbenchHost } from './workbench-host.token';
 import { basenameOf, mapLspDocSymbolToStructure } from './workbench-helpers';
 
 @Injectable({ providedIn: 'root' })
 export class WorkbenchEditorTabsService {
+  private readonly notebookActions = inject(NotebookActionBridgeService);
   private wb!: WorkbenchHost;
 
   attach(host: WorkbenchHost): void {
@@ -288,6 +290,26 @@ export class WorkbenchEditorTabsService {
     catalog.registerHandler('editor.readCurrentLine', () => {
       this.wb.editorRef()?.readCurrentLineAloud();
     });
+
+    // --- Jupyter Notebooks (delegated to lazy @defer <dc-notebook-editor>) ---
+    const notebookIds = [
+      'notebook.runCell',
+      'notebook.runCellInPlace',
+      'notebook.runAll',
+      'notebook.interruptKernel',
+      'notebook.restartKernel',
+      'notebook.addCodeCell',
+      'notebook.addMarkdownCell',
+      'notebook.clearOutputs',
+      'notebook.toggleRawSource',
+    ] as const;
+    for (const actionId of notebookIds) {
+      catalog.registerHandler(actionId, () => {
+        if (!this.notebookActions.dispatch(actionId)) {
+          this.wb.toastService.show('Open a .ipynb notebook first', { severity: 'info' });
+        }
+      });
+    }
     catalog.registerHandler('editor.readLineDiagnostics', () => {
       this.wb.editorRef()?.readCurrentLineDiagnosticsAloud();
     });

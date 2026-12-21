@@ -5,8 +5,8 @@ use dev_commander_ide_lib::ipc_dtos::{
     ArchRulesCheckResult, BufferSummaryDto, StaticServerInfo, WasmSecurityProbeResult,
     WorkspaceSsrMatch, build_release_ipc_fixture, collab_ipc_golden_fixtures,
     collab_ipc_ts_declarations, extension_ipc_golden_fixtures, extension_ipc_ts_declarations,
-    remote_ipc_golden_fixtures, remote_ipc_ts_declarations, sync_onboarding_ipc_golden_fixtures,
-    sync_onboarding_ipc_ts_declarations,
+    notebook_ipc_ts_declarations, remote_ipc_golden_fixtures, remote_ipc_ts_declarations,
+    sync_onboarding_ipc_golden_fixtures, sync_onboarding_ipc_ts_declarations,
 };
 use dev_commander_ide_lib::test_runner_helpers::build_prompt025_test_fixtures;
 use serde_json::{Value, json};
@@ -469,7 +469,6 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_collab::CollabChatMessage>();
     c.register::<dc_collab::CollabSessionSnapshot>();
     c.register::<dc_collab::CollabLiveEvent>();
-
     if let Some(err) = c.collision_error {
         return Err(err);
     }
@@ -479,6 +478,7 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     out.extend(extension_ipc_ts_declarations());
     out.extend(collab_ipc_ts_declarations());
     out.extend(sync_onboarding_ipc_ts_declarations());
+    out.extend(notebook_ipc_ts_declarations());
     Ok(out)
 }
 

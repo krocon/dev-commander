@@ -1374,6 +1374,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dc-notebook"
+version = "1.4.0"
+dependencies = [
+ "base64 0.22.1",
+ "dc-core",
+ "getrandom 0.3.4",
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "ts-rs",
+]
+
+[[package]]
 name = "dc-profile"
 version = "1.4.0"
 dependencies = [
@@ -1572,6 +1589,7 @@ dependencies = [
  "dc-k8s",
  "dc-lsp",
  "dc-mcp",
+ "dc-notebook",
  "dc-profile",
  "dc-remote",
  "dc-shell",

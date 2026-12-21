@@ -215,6 +215,8 @@
 
             <dc-super-editor
               [hidden]="wb.showWelcomeScreen() || wb.activeEditorWorkspacePanel() !== null"
+              [workspaceRoot]="wb.activeProjectRoot()"
+              [workspaceTrusted]="wb.securityService.workspaceTrusted()"
               [showStatusBar]="false"
               [allowEmpty]="wb.allowEmptyEditor"
               [initialBuffers]="wb.initialEditorBuffers"

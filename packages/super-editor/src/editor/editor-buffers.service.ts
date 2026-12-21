@@ -804,7 +804,11 @@ export class EditorBuffersService {
     await this.se.intellisenseSvc.refreshBufferList();
     if (this.se.activeBufferId() === bufferId) {
       await this.refreshPrimaryFrame();
-      if (this.se.render.isMarkdownActiveBuffer() || this.se.render.isSvgActiveBuffer()) {
+      if (
+        this.se.render.isMarkdownActiveBuffer() ||
+        this.se.render.isSvgActiveBuffer() ||
+        this.se.render.isNotebookActiveBuffer()
+      ) {
         await this.syncActiveBufferText();
       }
     }

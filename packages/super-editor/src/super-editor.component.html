@@ -57,9 +57,40 @@
     }
   }
 
-  <!-- Main Editor Area (Single, Split, or SVG Split-Preview) -->
+  @if (isNotebookActiveBuffer() && notebookViewMode() === 'source') {
+    <div class="se-notebook-raw-bar">
+      <span>Raw .ipynb JSON</span>
+      <button
+        type="button"
+        class="se-notebook-raw-btn"
+        data-testid="nb-back-to-notebook"
+        (click)="toggleNotebookViewMode()"
+      >
+        Notebook View
+      </button>
+    </div>
+  }
+
+  <!-- Main Editor Area (Single, Split, Notebook, or SVG/Markdown Preview) -->
   <div class="se-workspace">
-    @if (isImageActiveBuffer() && !splitEnabled()) {
+    @if (isNotebookActiveBuffer() && notebookViewMode() === 'notebook' && !splitEnabled()) {
+      <div class="se-pane se-pane-primary">
+        @defer (when isNotebookActiveBuffer()) {
+          <dc-notebook-editor
+            [filePath]="activeBuffer()?.path ?? activeBuffer()?.title ?? null"
+            [workspaceRoot]="workspaceRoot()"
+            [workspaceTrusted]="workspaceTrusted()"
+            [rawSource]="activeBufferFullText()"
+            [readOnly]="activeBuffer()?.readOnly ?? false"
+            (sourceChange)="replaceActiveBufferContent($event)"
+            (saved)="onNotebookSaved($event)"
+            (toggleRawSourceRequested)="toggleNotebookViewMode()"
+          />
+        } @placeholder {
+          <div class="se-notebook-loading">Loading Jupyter Notebook...</div>
+        }
+      </div>
+    } @else if (isImageActiveBuffer() && !splitEnabled()) {
       <div class="se-pane se-pane-primary">
         @defer (on immediate) {
           <dc-editor-image-viewer

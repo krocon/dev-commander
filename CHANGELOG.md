@@ -2,6 +2,21 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
+## [Unreleased]
+
+### Highlights
+
+- **Jupyter Notebooks (`.ipynb`) & Interactive Output Cells (Follow-up 037 / Design 038):**
+  - Added Tauri-free Rust crate `crates/dc-notebook` with lossless nbformat v4 parsing & atomic revision-checked saving (32 MiB cap, preserving unknown metadata/attachments/extra fields), Workspace-Trust-aware kernel discovery (`jupyter kernelspec list`, OS kernelspec directories, trusted `.venv` interpreters, `ipykernel`), and a pure-Rust async Tokio ZMTP 3.0 + Jupyter Wire Protocol v5.3 HMAC-SHA256 kernel client (zero native C `libzmq` dependency).
+  - Added 9 async Tauri IPC commands (`notebook_*`) with `ts-rs` type generation, streaming outputs via `tauri::ipc::Channel`, non-blocking interrupt/restart/shutdown (plus `RunEvent::Exit` cleanup), and strict Workspace Trust fail-closed guards on all 6 mutating/executing commands (`DANGEROUS_COMMANDS`).
+  - Added lazy `@defer`-loaded Angular 22 `<dc-notebook-editor>` inside Super-Editor (keeping the IDE initial bundle at **1.30 MB raw**), with code/markdown/raw cell CRUD (add, delete, move, split, toggle type), execution counts (`[n]` / `[*]`), kernel selector, Action Catalog shortcuts (`Shift+Enter`, `Ctrl/Cmd+Enter`), EN/DE i18n, canonical theme tokens (WCAG AA across light, dark, and high-contrast themes), and safe XSS-free output renderers (ANSI SGR logs, sanitized HTML tables & Markdown, collapsible JSON, validated PNG/JPEG, DOM-sanitized SVG, explicit blocking of untrusted JS).
+
+### Fixes, CI & Benchmarks
+
+- **Polyglot Nightly CI & `dc-lsp` Pre-Flight:** Fixed `basedpyright-langserver --version` failing without a transport flag in `.github/workflows/ci-suite.yml` and hardened `crates/dc-lsp/src/preflight.rs` with sibling CLI probing (`basedpyright`/`pyright --version`) and missing-transport detection; updated `crates/dc-debug/tests/real_adapters.rs` so LLVM 21 `lldb-dap` step-over deterministically stops at line 5.
+- **Agent Checkpoint Rollback Race Condition:** Fixed a 3-layer race in Ubuntu Desktop E2E (`workflows.spec.ts` Test 9) where restoring an anchor checkpoint before `applyChangeSet` synced could leave applied edits on disk (`crates/dc-ai/src/agent_session.rs` now unwinds unindexed engine checkpoints for the same session and reloads open editor buffers; `ai-agent-live.controller.ts` merges checkpoints instead of clobbering concurrent applies).
+- **30-Minute Active+Idle Desktop Soak Test:** Extended `scripts/benchmark-comparison.mjs --soak-minutes=N` with real per-minute IPC workloads and documented a full 30-minute macOS soak in `docs/benchmarks-2026-12.md` (`642.3 MB -> 646.0 MB` total RSS including WebKit XPC child processes, `+3.7 MB` net drift, 30/30 workloads ok, 0 errors).
+
 ## [1.4.0] - 2026-12-20
 
 Major feature, platform hardening, and performance release on top of `v1.3.1`: Git Hosting Accounts & Repository Browser (Prompt 035), Compare with Clipboard Apply & Navigation (Prompt 037), In-IDE Pull/Merge Request creation & legacy Git modal polishing, native Windows AppContainer sandboxing, parallel Release indexing, full macOS WebKit XPC RSS benchmarks, and a 62.6% legacy allowlist reduction.

@@ -47,6 +47,9 @@ mod lsp_commands;
 pub mod macos_activity;
 mod mcp_commands;
 mod menu;
+mod notebook_commands;
+#[cfg(test)]
+mod notebook_trust_tests;
 mod platform_wave4_commands;
 mod release_commands;
 mod remote_commands;
@@ -75,6 +78,7 @@ pub mod ipc_dtos {
         extension_ipc_golden_fixtures, extension_ipc_ts_declarations,
     };
     pub use crate::indexer_arch_commands::{ArchRulesCheckResult, WorkspaceSsrMatch};
+    pub use crate::notebook_commands::notebook_ipc_ts_declarations;
     pub use crate::platform_wave4_commands::WasmSecurityProbeResult;
     pub use crate::release_commands::build_release_ipc_fixture;
     pub use crate::remote_commands::{remote_ipc_golden_fixtures, remote_ipc_ts_declarations};
@@ -859,6 +863,15 @@ pub fn run() {
             sync_onboarding_commands::onboarding_preview_editor_import,
             sync_onboarding_commands::onboarding_apply_editor_import,
             sync_onboarding_commands::onboarding_save_provider_key,
+            notebook_commands::notebook_load,
+            notebook_commands::notebook_save,
+            notebook_commands::notebook_discover_kernels,
+            notebook_commands::notebook_start_kernel,
+            notebook_commands::notebook_execute_cell,
+            notebook_commands::notebook_interrupt_kernel,
+            notebook_commands::notebook_restart_kernel,
+            notebook_commands::notebook_shutdown_kernel,
+            notebook_commands::notebook_session_status,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {
@@ -872,6 +885,7 @@ pub fn run() {
                 state.acp_manager.stop_all_sync();
                 state.ai_registry.mcp_manager.stop_all_sync();
                 state.ide_mcp_server.stop_sync();
+                state.notebooks.shutdown_all_sync();
                 git_clone_commands::cancel_all_clones_on_exit();
                 app_handle
                     .state::<macos_activity::AppActivityManager>()

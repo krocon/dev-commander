@@ -24,6 +24,7 @@ members = [
     "crates/dc-arch",
     "crates/dc-collab",
     "crates/dc-collab-relay",
+    "crates/dc-notebook",
     "crates/dc-cli",
     "apps/tauri-bridge",
     "apps/ide/src-tauri",
@@ -70,6 +71,7 @@ dc-k8s = { path = "crates/dc-k8s" }
 dc-arch = { path = "crates/dc-arch" }
 dc-collab = { path = "crates/dc-collab" }
 dc-collab-relay = { path = "crates/dc-collab-relay" }
+dc-notebook = { path = "crates/dc-notebook" }
 dc-tauri-bridge = { path = "apps/tauri-bridge" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

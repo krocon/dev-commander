@@ -702,4 +702,13 @@ pub const APP_COMMANDS: &[&str] = &[
     "onboarding_preview_editor_import",
     "onboarding_apply_editor_import",
     "onboarding_save_provider_key",
+    "notebook_load",
+    "notebook_save",
+    "notebook_discover_kernels",
+    "notebook_start_kernel",
+    "notebook_execute_cell",
+    "notebook_interrupt_kernel",
+    "notebook_restart_kernel",
+    "notebook_shutdown_kernel",
+    "notebook_session_status",
 ];

@@ -322,6 +322,13 @@ export class EditorRenderStateService {
     return target.endsWith('.md') || target.endsWith('.markdown') || target.endsWith('.mdx');
   });
 
+  readonly isNotebookActiveBuffer = computed(() => {
+    const buf = this.activeBuffer();
+    if (!buf) return false;
+    const target = (buf.path ?? buf.title ?? '').toLowerCase();
+    return target.endsWith('.ipynb');
+  });
+
   readonly fileTypePickerBuffer = computed(() => {
     const id = this.se.fileTypePickerBufferId();
     if (!id) return null;

@@ -101,6 +101,7 @@ import type { SvgPreviewMode } from './editor-svg-preview.component';
 import { FoldRange, LineNumberMode } from './ide-features';
 import { ImageAssetLoader, PreviewImageLoader } from './preview-images';
 import { EditorMarkdownPreviewComponent } from './editor-markdown-preview.component';
+import { NotebookEditorComponent } from './notebook/notebook-editor.component';
 import { registerSuperEditorEffects } from './editor/editor-effects.helper';
 import {
   ClosedTabRecord,
@@ -143,6 +144,7 @@ export type { MarkdownPreviewMode };
     EditorClipboardPopupComponent,
     EditorImageViewerComponent,
     EditorMarkdownPreviewComponent,
+    NotebookEditorComponent,
     EditorSvgPreviewComponent,
     EditorFileTypePickerComponent,
     EditorEncodingPickerComponent,
@@ -647,6 +649,13 @@ export class SuperEditorComponent {
   readonly activeImageByteSizeLabel = this.render.activeImageByteSizeLabel;
   readonly isSvgActiveBuffer = this.render.isSvgActiveBuffer;
   readonly isMarkdownActiveBuffer = this.render.isMarkdownActiveBuffer;
+  readonly isNotebookActiveBuffer = this.render.isNotebookActiveBuffer;
+  readonly workspaceRoot = input<string>('');
+  readonly workspaceTrusted = input<boolean>(true);
+  readonly notebookViewMode = signal<'notebook' | 'source'>('notebook');
+  toggleNotebookViewMode(): void {
+    this.notebookViewMode.update((m) => (m === 'notebook' ? 'source' : 'notebook'));
+  }
   readonly fileTypePickerBuffer = this.render.fileTypePickerBuffer;
   readonly activeBufferHasFileTypeOverride = this.render.activeBufferHasFileTypeOverride;
   readonly secondaryBufferIsMoved = this.render.secondaryBufferIsMoved;
@@ -770,6 +779,11 @@ export class SuperEditorComponent {
   readonly saveActiveBuffer = this.buffersSvc.saveActiveBuffer.bind(this.buffersSvc);
   readonly saveBufferById = this.buffersSvc.saveBufferById.bind(this.buffersSvc);
   readonly reloadBufferContent = this.buffersSvc.reloadBufferContent.bind(this.buffersSvc);
+  onNotebookSaved(serializedJson: string): void {
+    const id = this.activeBufferId();
+    if (!id) return;
+    void this.reloadBufferContent(id, serializedJson);
+  }
   readonly reloadBufferContentIfClean = this.buffersSvc.reloadBufferContentIfClean.bind(
     this.buffersSvc,
   );

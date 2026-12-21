@@ -53,6 +53,7 @@ dc-remote.workspace = true
 dc-k8s.workspace = true
 dc-arch.workspace = true
 dc-collab.workspace = true
+dc-notebook.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ts-rs.workspace = true

@@ -32,6 +32,12 @@
       "@dev-commander/super-editor/core": [
         "../../packages/super-editor/src/core.ts"
       ],
+      "@dev-commander/super-editor/notebook": [
+        "../../packages/super-editor/src/notebook/index.ts"
+      ],
+      "@dev-commander/super-editor/notebook-token": [
+        "../../packages/super-editor/src/notebook/notebook.models.ts"
+      ],
       "@dev-commander/ui-kit/command-palette": [
         "../../packages/ui-kit/src/components/command-palette.component.ts"
       ],

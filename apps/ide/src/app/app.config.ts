@@ -45,6 +45,7 @@ import {
 } from '@dev-commander/super-editor/core';
 import { TauriClipboardBackend } from '@dev-commander/tauri-adapters/clipboard';
 import { EDITOR_BACKEND_API } from '@dev-commander/super-editor/token';
+import { NOTEBOOK_BACKEND_API } from '@dev-commander/super-editor/notebook-token';
 import { createEditorBackend } from '@dev-commander/tauri-adapters/editor';
 import { isDesktopRuntime, registerIpcErrorFormatter } from '@dev-commander/tauri-adapters/ipc';
 import {
@@ -457,6 +458,17 @@ export const appConfig: ApplicationConfig = {
           import('./core/backend/domains/sync-onboarding-backend').then((m) =>
             m.createSyncOnboardingBackend(),
           ),
+        ),
+    },
+    {
+      provide: NOTEBOOK_BACKEND_API,
+      useFactory: () =>
+        lazyDesktopBackend(
+          () =>
+            import('./core/backend/domains/notebook-backend').then(
+              (m) => new m.TauriNotebookBackend(),
+            ),
+          { isBrowserFake: false },
         ),
     },
   ],

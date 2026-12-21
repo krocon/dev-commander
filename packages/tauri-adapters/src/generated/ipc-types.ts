@@ -701,6 +701,15 @@ export const IDE_IPC_COMMANDS = [
   'onboarding_preview_editor_import',
   'onboarding_apply_editor_import',
   'onboarding_save_provider_key',
+  'notebook_load',
+  'notebook_save',
+  'notebook_discover_kernels',
+  'notebook_start_kernel',
+  'notebook_execute_cell',
+  'notebook_interrupt_kernel',
+  'notebook_restart_kernel',
+  'notebook_shutdown_kernel',
+  'notebook_session_status',
 ] as const;
 
 export type IdeIpcCommandName = (typeof IDE_IPC_COMMANDS)[number];
@@ -5562,6 +5571,139 @@ export interface NextEditResponse {
   redactedSecrets: number;
   latencyMs: number;
 }
+
+export interface NotebookCell {
+  id: string;
+  cellType: NotebookCellType;
+  source: string;
+  executionCount?: number | null;
+  outputs: NotebookOutput[];
+  metadata: Record<string, JsonValue>;
+  attachments?: Record<string, JsonValue> | null;
+  /**
+   * Any non-standard cell-level fields preserved losslessly on roundtrip.
+   */
+  extra: Record<string, JsonValue>;
+}
+
+export type NotebookCellType = 'code' | 'markdown' | 'raw';
+
+export interface NotebookDocument {
+  path: string;
+  nbformat: number;
+  nbformatMinor: number;
+  revision: string;
+  cells: NotebookCell[];
+  metadata: Record<string, JsonValue>;
+  /**
+   * Any non-standard top-level fields preserved losslessly on roundtrip.
+   */
+  extra: Record<string, JsonValue>;
+  /**
+   * Suggested default kernel name from `metadata.kernelspec.name`.
+   */
+  kernelspecName?: string | null;
+  /**
+   * Suggested language from `metadata.language_info.name` or `metadata.kernelspec.language`.
+   */
+  language?: string | null;
+}
+
+export interface NotebookExecutionResult {
+  sessionId: string;
+  cellId: string;
+  status: string;
+  executionCount?: number | null;
+  outputs: NotebookOutput[];
+  durationMs: number;
+}
+
+export type NotebookExecutionState = 'starting' | 'idle' | 'busy' | 'disconnected' | 'error';
+
+export type NotebookKernelSource =
+  'jupyterKernelspec' | 'workspaceVenv' | 'systemPython' | 'customExtraDir';
+
+export interface NotebookKernelSpec {
+  id: string;
+  name: string;
+  displayName: string;
+  language: string;
+  argv: string[];
+  env: Record<string, string>;
+  specDir: string;
+  source: NotebookKernelSource;
+  workspaceLocal: boolean;
+}
+
+export interface NotebookOutput {
+  kind: NotebookOutputKind;
+  /**
+   * For `Stream` outputs: `"stdout"` or `"stderr"`.
+   */
+  name?: string | null;
+  /**
+   * Joined text content for `Stream` outputs.
+   */
+  text?: string | null;
+  /**
+   * MIME-keyed data bundle for `ExecuteResult` / `DisplayData` (values are strings or JSON).
+   */
+  data: Record<string, JsonValue>;
+  /**
+   * Optional per-MIME metadata preserved across roundtrips.
+   */
+  metadata: Record<string, JsonValue>;
+  /**
+   * Execution count for `ExecuteResult` outputs.
+   */
+  executionCount?: number | null;
+  /**
+   * Error class name for `Error` outputs (e.g. `"ZeroDivisionError"`).
+   */
+  ename?: string | null;
+  /**
+   * Error message value for `Error` outputs.
+   */
+  evalue?: string | null;
+  /**
+   * Traceback lines for `Error` outputs.
+   */
+  traceback: string[];
+}
+
+export type NotebookOutputKind = 'stream' | 'executeResult' | 'displayData' | 'error';
+
+export interface NotebookSaveResult {
+  path: string;
+  revision: string;
+  bytesWritten: number;
+}
+
+export interface NotebookSessionInfo {
+  sessionId: string;
+  kernelId: string;
+  kernelName: string;
+  displayName: string;
+  language: string;
+  notebookPath: string;
+  workspaceRoot: string;
+  state: NotebookExecutionState;
+  executionCount: number;
+}
+
+export type NotebookStreamEvent =
+  | { kind: 'statusChanged'; sessionId: string; cellId: string; state: NotebookExecutionState }
+  | { kind: 'outputAppended'; sessionId: string; cellId: string; output: NotebookOutput }
+  | { kind: 'clearOutput'; sessionId: string; cellId: string; wait: boolean }
+  | {
+      kind: 'executionFinished';
+      sessionId: string;
+      cellId: string;
+      status: string;
+      executionCount?: number | null;
+      durationMs: number;
+    }
+  | { kind: 'kernelError'; sessionId: string; cellId: string; message: string };
 
 export interface OnboardingAcpAgentSummary {
   id: string;

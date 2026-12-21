@@ -2,9 +2,8 @@ import { Injectable, computed, signal } from '@angular/core';
 import { ActionCategory, ActionDefinition } from './action-catalog.models';
 import { FILE_ACTIONS } from './file-actions';
 import { GIT_ACTIONS } from './git-actions';
-
+import { NOTEBOOK_ACTIONS } from './notebook-actions';
 export * from './action-catalog.models';
-
 export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
   ...FILE_ACTIONS,
 
@@ -1111,7 +1110,7 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
   },
 
   ...GIT_ACTIONS,
-
+  ...NOTEBOOK_ACTIONS,
   // --- Accessibility & Modal Editing ---
   {
     id: 'editor.toggleScreenReaderMode',

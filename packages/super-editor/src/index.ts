@@ -43,3 +43,5 @@ export * from './safe-html';
 export * from './safe-html.directive';
 export * from './structured-modes';
 export * from './structured-editor.component';
+export * from './notebook/notebook.models';
+export * from './notebook/notebook-in-memory.backend';

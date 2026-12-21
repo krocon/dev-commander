@@ -1,0 +1,376 @@
+<div class="nb-root" data-testid="notebook-editor">
+  <!-- Top Toolbar -->
+  <div class="nb-toolbar" role="toolbar" [attr.aria-label]="i18n.t('notebook.toolbar.label')">
+    <div class="nb-toolbar-group">
+      <button
+        type="button"
+        class="nb-btn nb-btn-primary"
+        data-testid="nb-run-all"
+        [disabled]="!canExecute() || busy()"
+        (click)="runAllCells()"
+      >
+        <dc-icon name="play" [size]="12" />
+        <span>{{ i18n.t('notebook.toolbar.runAll') }}</span>
+      </button>
+      <button
+        type="button"
+        class="nb-btn"
+        data-testid="nb-interrupt"
+        [disabled]="!session() || !busy()"
+        (click)="interruptKernel()"
+      >
+        <dc-icon name="stop" [size]="12" />
+        <span>{{ i18n.t('notebook.toolbar.interrupt') }}</span>
+      </button>
+      <button
+        type="button"
+        class="nb-btn"
+        data-testid="nb-restart"
+        [disabled]="!session() || !canExecute()"
+        (click)="restartKernel()"
+      >
+        <dc-icon name="refresh" [size]="12" />
+        <span>{{ i18n.t('notebook.toolbar.restart') }}</span>
+      </button>
+    </div>
+
+    <div class="nb-toolbar-group">
+      <button
+        type="button"
+        class="nb-btn"
+        data-testid="nb-add-code"
+        [disabled]="readOnly()"
+        (click)="insertCellBelow('code')"
+      >
+        <dc-icon name="plus" [size]="12" />
+        <span>{{ i18n.t('notebook.toolbar.addCode') }}</span>
+      </button>
+      <button
+        type="button"
+        class="nb-btn"
+        data-testid="nb-add-markdown"
+        [disabled]="readOnly()"
+        (click)="insertCellBelow('markdown')"
+      >
+        <dc-icon name="file-text" [size]="12" />
+        <span>{{ i18n.t('notebook.toolbar.addMarkdown') }}</span>
+      </button>
+      <button
+        type="button"
+        class="nb-btn"
+        data-testid="nb-clear-outputs"
+        [disabled]="readOnly() || !hasAnyOutputs()"
+        (click)="clearAllOutputs()"
+      >
+        <dc-icon name="trash" [size]="12" />
+        <span>{{ i18n.t('notebook.toolbar.clearOutputs') }}</span>
+      </button>
+      <button
+        type="button"
+        class="nb-btn"
+        data-testid="nb-save"
+        [disabled]="readOnly() || !dirty()"
+        (click)="saveNotebook()"
+      >
+        <dc-icon name="save" [size]="12" />
+        <span>{{ i18n.t('notebook.toolbar.save') }}</span>
+      </button>
+    </div>
+
+    <div class="nb-toolbar-spacer"></div>
+
+    <div class="nb-toolbar-group">
+      <label class="nb-sr-only" for="nb-kernel-select">{{
+        i18n.t('notebook.toolbar.kernel')
+      }}</label>
+      <select
+        id="nb-kernel-select"
+        class="nb-kernel-select"
+        data-testid="nb-kernel-select"
+        [value]="selectedKernelId()"
+        [disabled]="kernels().length === 0 || !canExecute()"
+        (change)="onKernelSelectChange($event)"
+      >
+        @if (kernels().length === 0) {
+          <option value="">{{ i18n.t('notebook.toolbar.noKernels') }}</option>
+        } @else {
+          @for (kernel of kernels(); track kernel.id) {
+            <option [value]="kernel.id">{{ kernel.displayName }} ({{ kernel.language }})</option>
+          }
+        }
+      </select>
+      <button
+        type="button"
+        class="nb-icon-btn"
+        [title]="i18n.t('notebook.toolbar.refreshKernels')"
+        [attr.aria-label]="i18n.t('notebook.toolbar.refreshKernels')"
+        (click)="refreshKernels()"
+      >
+        <dc-icon name="refresh" [size]="12" />
+      </button>
+      <span class="nb-status-pill" [attr.data-state]="kernelState()" data-testid="nb-kernel-status">
+        {{ kernelStateLabel() }}
+      </span>
+      <button
+        type="button"
+        class="nb-btn"
+        data-testid="nb-toggle-raw"
+        (click)="toggleRawSourceRequested.emit()"
+      >
+        <dc-icon name="file-json" [size]="12" />
+        <span>{{ i18n.t('notebook.toolbar.rawJson') }}</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Honest Security / Runtime Banners -->
+  @if (!workspaceTrusted()) {
+    <div class="nb-banner nb-banner-warning" role="status" data-testid="nb-restricted-banner">
+      <dc-icon name="shield-alert" [size]="14" />
+      <span>{{ i18n.t('notebook.restrictedBanner') }}</span>
+    </div>
+  } @else if (backend.isBrowserFake) {
+    <div class="nb-banner nb-banner-info" role="status">
+      <span>{{ i18n.t('notebook.browserRuntimeHint') }}</span>
+    </div>
+  }
+
+  @if (errorMessage(); as errMsg) {
+    <div class="nb-banner nb-banner-error" role="alert" data-testid="nb-error-banner">
+      <span>{{ errMsg }}</span>
+      <button
+        type="button"
+        class="nb-icon-btn"
+        aria-label="Dismiss error"
+        (click)="errorMessage.set(null)"
+      >
+        <dc-icon name="close" [size]="12" />
+      </button>
+    </div>
+  }
+
+  <!-- Cell List -->
+  <div class="nb-cells" role="list" aria-label="Notebook cells">
+    @if (cells().length === 0) {
+      <div class="nb-empty-state">
+        <p>{{ i18n.t('notebook.empty') }}</p>
+        <div class="nb-empty-actions">
+          <button
+            type="button"
+            class="nb-btn nb-btn-primary"
+            [disabled]="readOnly()"
+            (click)="insertCellBelow('code')"
+          >
+            {{ i18n.t('notebook.toolbar.addCode') }}
+          </button>
+          <button
+            type="button"
+            class="nb-btn"
+            [disabled]="readOnly()"
+            (click)="insertCellBelow('markdown')"
+          >
+            {{ i18n.t('notebook.toolbar.addMarkdown') }}
+          </button>
+        </div>
+      </div>
+    } @else {
+      @for (cell of cells(); track cell.id; let idx = $index) {
+        <article
+          class="nb-cell"
+          role="listitem"
+          [class.nb-cell-selected]="selectedCellId() === cell.id"
+          [class.nb-cell-running]="runningCellId() === cell.id"
+          [class.nb-cell-deferred]="idx >= 6"
+          [attr.data-cell-id]="cell.id"
+          [attr.data-cell-type]="cell.cellType"
+          (click)="selectCell(cell.id)"
+        >
+          <header class="nb-cell-head">
+            <span class="nb-exec-count" [attr.aria-label]="'Execution count'">
+              @if (cell.cellType === 'code') {
+                @if (runningCellId() === cell.id) {
+                  [*]
+                } @else if (cell.executionCount !== null && cell.executionCount !== undefined) {
+                  [{{ cell.executionCount }}]
+                } @else {
+                  [ ]
+                }
+              } @else {
+                {{ cell.cellType === 'markdown' ? 'MD' : 'RAW' }}
+              }
+            </span>
+
+            <span class="nb-cell-badge">{{ cellTypeLabel(cell.cellType) }}</span>
+
+            <div class="nb-cell-actions">
+              @if (cell.cellType === 'code') {
+                <button
+                  type="button"
+                  class="nb-icon-btn nb-run-cell-btn"
+                  data-testid="nb-cell-run"
+                  [title]="i18n.t('notebook.cell.run')"
+                  [attr.aria-label]="i18n.t('notebook.cell.run')"
+                  [disabled]="!canExecute() || busy()"
+                  (click)="onRunCellClick($event, cell.id, false)"
+                >
+                  <dc-icon name="play" [size]="12" />
+                </button>
+              } @else if (cell.cellType === 'markdown') {
+                <button
+                  type="button"
+                  class="nb-icon-btn"
+                  data-testid="nb-cell-md-toggle"
+                  [title]="
+                    isMarkdownEditing(cell.id)
+                      ? i18n.t('notebook.cell.previewMarkdown')
+                      : i18n.t('notebook.cell.editMarkdown')
+                  "
+                  [attr.aria-label]="
+                    isMarkdownEditing(cell.id)
+                      ? i18n.t('notebook.cell.previewMarkdown')
+                      : i18n.t('notebook.cell.editMarkdown')
+                  "
+                  (click)="toggleMarkdownEdit($event, cell.id)"
+                >
+                  <dc-icon
+                    [name]="isMarkdownEditing(cell.id) ? 'check' : 'file-text'"
+                    [size]="12"
+                  />
+                </button>
+              }
+              <button
+                type="button"
+                class="nb-icon-btn"
+                data-testid="nb-cell-toggle-type"
+                [title]="i18n.t('notebook.cell.toggleType')"
+                [attr.aria-label]="i18n.t('notebook.cell.toggleType')"
+                [disabled]="readOnly()"
+                (click)="cycleCellType($event, cell.id)"
+              >
+                <dc-icon name="file-code" [size]="12" />
+              </button>
+              <button
+                type="button"
+                class="nb-icon-btn"
+                data-testid="nb-cell-move-up"
+                [title]="i18n.t('notebook.cell.moveUp')"
+                [attr.aria-label]="i18n.t('notebook.cell.moveUp')"
+                [disabled]="readOnly() || idx === 0"
+                (click)="moveCell($event, idx, -1)"
+              >
+                <dc-icon name="arrow-up" [size]="12" />
+              </button>
+              <button
+                type="button"
+                class="nb-icon-btn"
+                data-testid="nb-cell-move-down"
+                [title]="i18n.t('notebook.cell.moveDown')"
+                [attr.aria-label]="i18n.t('notebook.cell.moveDown')"
+                [disabled]="readOnly() || idx === cells().length - 1"
+                (click)="moveCell($event, idx, 1)"
+              >
+                <dc-icon name="arrow-down" [size]="12" />
+              </button>
+              <button
+                type="button"
+                class="nb-icon-btn"
+                data-testid="nb-cell-split"
+                [title]="i18n.t('notebook.cell.split')"
+                [attr.aria-label]="i18n.t('notebook.cell.split')"
+                [disabled]="readOnly()"
+                (click)="splitCell($event, cell.id)"
+              >
+                <dc-icon name="split-vertical" [size]="12" />
+              </button>
+              <button
+                type="button"
+                class="nb-icon-btn nb-icon-danger"
+                data-testid="nb-cell-delete"
+                [title]="i18n.t('notebook.cell.delete')"
+                [attr.aria-label]="i18n.t('notebook.cell.delete')"
+                [disabled]="readOnly()"
+                (click)="deleteCell($event, cell.id)"
+              >
+                <dc-icon name="trash" [size]="12" />
+              </button>
+            </div>
+          </header>
+
+          <!-- Cell Source Area -->
+          <div class="nb-cell-body">
+            @if (cell.cellType === 'markdown' && !isMarkdownEditing(cell.id)) {
+              <div
+                class="nb-md-preview"
+                role="button"
+                tabindex="0"
+                [attr.aria-label]="i18n.t('notebook.cell.editMarkdown')"
+                (dblclick)="enterMarkdownEdit(cell.id)"
+                (keydown.enter)="enterMarkdownEdit(cell.id)"
+              >
+                @if (cell.source.trim().length > 0) {
+                  <div [dcSafeHtml]="renderMarkdown(cell.source)"></div>
+                } @else {
+                  <p class="nb-md-placeholder">{{ i18n.t('notebook.cell.emptyMarkdown') }}</p>
+                }
+              </div>
+            } @else {
+              <textarea
+                class="nb-cell-editor"
+                [attr.data-cell-editor]="cell.id"
+                [attr.aria-label]="cellTypeLabel(cell.cellType) + ' cell ' + (idx + 1)"
+                [value]="cell.source"
+                [readOnly]="readOnly()"
+                [rows]="computeRows(cell.source)"
+                spellcheck="false"
+                (input)="onCellSourceInput(cell.id, $event)"
+                (focus)="selectCell(cell.id)"
+                (keydown)="onCellEditorKeydown($event, cell)"
+              ></textarea>
+            }
+          </div>
+
+          <!-- Cell Outputs -->
+          @if (cell.cellType === 'code' && cell.outputs.length > 0) {
+            <div class="nb-cell-outputs" [attr.data-cell-outputs]="cell.id">
+              <div class="nb-outputs-bar">
+                <button
+                  type="button"
+                  class="nb-mini-link"
+                  (click)="toggleOutputCollapsed($event, cell.id)"
+                >
+                  <dc-icon
+                    [name]="isOutputCollapsed(cell.id) ? 'chevron-right' : 'chevron-down'"
+                    [size]="11"
+                  />
+                  <span>
+                    {{
+                      isOutputCollapsed(cell.id)
+                        ? i18n.t('notebook.cell.expandOutput')
+                        : i18n.t('notebook.cell.collapseOutput')
+                    }}
+                    ({{ cell.outputs.length }})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="nb-mini-link"
+                  [disabled]="readOnly()"
+                  (click)="clearCellOutputs($event, cell.id)"
+                >
+                  {{ i18n.t('notebook.cell.clearOutput') }}
+                </button>
+              </div>
+              @if (!isOutputCollapsed(cell.id)) {
+                <div class="nb-outputs-list">
+                  @for (out of cell.outputs; track $index) {
+                    <dc-notebook-output-renderer [output]="out" />
+                  }
+                </div>
+              }
+            </div>
+          }
+        </article>
+      }
+    }
+  </div>
+</div>

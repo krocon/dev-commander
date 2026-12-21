@@ -17,7 +17,9 @@
     "./structured": "./src/structured-editor.component.ts",
     "./jsdoc": "./src/jsdoc.helper.ts",
     "./completion-helpers": "./src/completion-helpers.ts",
-    "./compare-clipboard": "./src/editor-compare-clipboard.helper.ts"
+    "./compare-clipboard": "./src/editor-compare-clipboard.helper.ts",
+    "./notebook-token": "./src/notebook/notebook.models.ts",
+    "./notebook": "./src/notebook/index.ts"
   },
   "dependencies": {
     "@dev-commander/ui-kit": "workspace:*"
