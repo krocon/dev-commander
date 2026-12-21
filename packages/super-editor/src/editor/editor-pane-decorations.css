@@ -29,7 +29,7 @@
 
 .se-gutter {
   position: relative;
-  z-index: 2;
+  z-index: 4;
   flex: 0 0 74px;
   display: inline-flex;
   align-items: flex-start;
@@ -137,6 +137,8 @@
 }
 
 .se-wrap-row {
+  position: relative;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   min-height: var(--se-line-height-px, 21.45px);
@@ -146,6 +148,7 @@
 
 .se-snippet-tabstop {
   position: absolute;
+  z-index: 1;
   top: 0;
   border-radius: 2px;
   border: 1px dashed var(--ed-snippet-tabstop);
@@ -274,7 +277,7 @@
   top: 100%;
   left: 0;
   right: 0;
-  z-index: 4;
+  z-index: 5;
   padding: 0 12px;
   color: var(--ed-ghost-fg, var(--dc-text-muted));
   background: color-mix(in srgb, var(--ed-bg) 92%, var(--dc-bg-elevated));
@@ -332,6 +335,7 @@
 }
 
 .se-remote-sel {
+  z-index: 1;
   background: color-mix(in srgb, var(--se-remote-color, var(--dc-collab-1)) 24%, transparent);
   border-radius: 2px;
 }
@@ -339,7 +343,7 @@
 .se-remote-caret {
   width: 2px;
   background: var(--se-remote-color, var(--dc-collab-1));
-  z-index: 4;
+  z-index: 5;
 }
 
 .se-remote-flag {

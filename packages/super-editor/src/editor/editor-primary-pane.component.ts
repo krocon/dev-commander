@@ -29,6 +29,7 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
           id="se-primary-viewport"
           class="se-viewport"
           [class.se-nav-modifier]="se.navModifierActive()"
+          [class.se-viewport-unfocused]="!se.editorFocused()"
           [class.se-pane-focused]="
             se.splitEnabled() && se.activePane() === 'primary' && se.editorFocused()
           "

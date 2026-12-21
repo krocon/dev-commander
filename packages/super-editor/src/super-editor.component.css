@@ -61,10 +61,6 @@
   background: var(--ed-bg);
 }
 
-:host(.se-unfocused) .se-sel-rect {
-  background: var(--ed-selection-inactive);
-}
-
 :host([data-show-line-numbers='false']) .se-linenum,
 :host([data-show-color-previews='false']) .se-color-swatch {
   display: none;

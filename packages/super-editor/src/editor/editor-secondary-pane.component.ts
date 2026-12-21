@@ -63,6 +63,7 @@ import { SUPER_EDITOR_HOST } from './editor-host.token';
             #secondaryViewport
             id="se-secondary-viewport"
             class="se-viewport"
+            [class.se-viewport-unfocused]="!se.secondaryFocused()"
             [class.se-pane-focused]="
               se.splitEnabled() && se.activePane() === 'secondary' && se.secondaryFocused()
             "

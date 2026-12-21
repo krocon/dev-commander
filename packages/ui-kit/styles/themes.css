@@ -739,6 +739,7 @@
 
 /* Coupled to Editor Scheme Mode: Terminal 16-Color ANSI Palette & Minimap Slider */
 :root[data-ed-scheme-mode='dark'] {
+  --ed-selection-inactive: rgba(148, 163, 184, 0.22);
   --ed-minimap-slider: rgba(148, 163, 184, 0.22);
   --ed-diff-added: rgba(87, 171, 90, 0.2);
   --ed-diff-removed: rgba(244, 112, 103, 0.2);
@@ -956,7 +957,7 @@
   --ed-text: #dfe3ec;
   --ed-caret: #ffffff;
   --ed-line-highlight: rgba(255, 255, 255, 0.05);
-  --ed-selection: #264f78;
+  --ed-selection: #204266;
   --ed-diff-added: rgba(87, 171, 90, 0.22);
   --ed-diff-removed: rgba(244, 112, 103, 0.22);
   --ed-diff-modified: rgba(99, 149, 255, 0.22);
@@ -985,6 +986,7 @@
 :root[data-ed-scheme='high-contrast-dark'] {
   --ed-bg: #0a0a0a;
   --ed-text: #ffffff;
+  --ed-selection: #1a426b;
   --syn-operator: #ffffff;
 }
 
@@ -995,7 +997,7 @@
   --ed-text: #e2cca9;
   --ed-caret: #e2cca9;
   --ed-line-highlight: #32302f;
-  --ed-selection: #504945;
+  --ed-selection: #463f3b;
   --ed-diff-added: rgba(169, 182, 101, 0.22);
   --ed-diff-removed: rgba(234, 105, 98, 0.22);
   --ed-diff-modified: rgba(125, 174, 163, 0.22);
@@ -1100,7 +1102,7 @@
   --ed-text: #fcfcfa;
   --ed-caret: #fcfcfa;
   --ed-line-highlight: #383539;
-  --ed-selection: #524d54;
+  --ed-selection: #474249;
   --ed-diff-added: rgba(169, 220, 118, 0.2);
   --ed-diff-removed: rgba(255, 97, 136, 0.22);
   --ed-diff-modified: rgba(120, 220, 232, 0.2);

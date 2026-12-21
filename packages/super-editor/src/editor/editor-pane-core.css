@@ -311,9 +311,14 @@
 
 .se-sel-rect {
   position: absolute;
+  z-index: 1;
   background: var(--ed-selection);
   border-radius: 2px;
   pointer-events: none;
+}
+
+.se-viewport.se-viewport-unfocused .se-sel-rect {
+  background: var(--ed-selection-inactive);
 }
 
 .se-debug-inline {
@@ -333,6 +338,7 @@
 .se-caret {
   --se-caret-opacity: 1;
   position: absolute;
+  z-index: 3;
   width: 2px;
   background: var(--ed-caret);
   opacity: var(--se-caret-opacity);
@@ -587,7 +593,8 @@
 
 .deco-search-hit {
   color: var(--ed-search-match, inherit);
-  background: var(--ed-search-match-bg, var(--ed-selection));
+  background: var(--ed-search-match-bg, color-mix(in srgb, var(--dc-warning) 28%, transparent));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dc-warning) 62%, transparent);
   border-radius: 2px;
 }
 
@@ -643,6 +650,12 @@
   .se-tab.active {
     border: 1px solid CanvasText;
     border-bottom: 2px solid Highlight;
+  }
+
+  .se-sel-rect {
+    forced-color-adjust: none;
+    background: Highlight;
+    opacity: 0.35;
   }
 }
 
