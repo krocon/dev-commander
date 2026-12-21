@@ -211,7 +211,7 @@ async fn real_rust_lldb_dap_breakpoint_step_variables_evaluate() {
     let bin_path = temp.path().join("sample_bin");
     std::fs::write(
         &src_path,
-        "#[inline(never)]\nfn compute(a: i32, b: i32) -> i32 {\n    let sum = a + b;\n    let doubled = sum * 2;\n    doubled\n}\nfn main() {\n    let res = compute(19, 23);\n    println!(\"RUST_RESULT={res}\");\n}\n",
+        "#[inline(never)]\nfn compute(a: i32, b: i32) -> i32 {\n    let sum = a + b;\n    let doubled = sum * 2;\n    let final_val = doubled + 1;\n    final_val\n}\nfn main() {\n    let res = compute(19, 23);\n    println!(\"RUST_RESULT={res}\");\n}\n",
     )
     .expect("write sample.rs");
 
