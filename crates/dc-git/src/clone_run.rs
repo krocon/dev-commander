@@ -208,18 +208,32 @@ impl CloneCleanup {
         });
         let empty = std::fs::read_dir(&work).is_ok_and(|mut e| e.next().is_none());
         if empty && self.created_destination {
-            if still_ours() {
-                let _ = std::fs::remove_dir(&work);
-            }
+            with_retries(|| {
+                if still_ours() {
+                    std::fs::remove_dir(&work)
+                } else {
+                    Ok(())
+                }
+            });
             return if matches!(probe_path(&work), PathProbe::Missing) {
                 None
             } else {
                 Some(Leftover::new(work, LeftoverReason::Failed))
             };
         }
+        // On Windows, NTFS / real-time scanners can transiently hold a directory handle right
+        // after `.git` deletion; retry moving the private folder back to `dest` briefly unless
+        // another entry already appeared at `dest`.
         let restored = in_place
-            || (matches!(probe_path(dest), PathProbe::Missing)
-                && std::fs::rename(&work, dest).is_ok());
+            || retry_restore(|| {
+                if !matches!(probe_path(dest), PathProbe::Missing) {
+                    return Err(std::io::Error::new(
+                        ErrorKind::AlreadyExists,
+                        "destination reappeared before restore",
+                    ));
+                }
+                std::fs::rename(&work, dest)
+            });
         if !restored {
             // Could not be moved back: say where it is instead of leaving it there silently.
             return Some(Leftover::new(work, LeftoverReason::Failed));
@@ -322,6 +336,24 @@ fn with_retries(mut op: impl FnMut() -> std::io::Result<()>) {
             Err(_) => return,
         }
     }
+}
+
+/// Retries restoring the private cleanup folder back to `dest` on transient Windows sharing locks,
+/// stopping immediately if `dest` reappeared (`AlreadyExists`) or `work` disappeared (`NotFound`).
+fn retry_restore(mut op: impl FnMut() -> std::io::Result<()>) -> bool {
+    for attempt in 0..15 {
+        match op() {
+            Ok(()) => return true,
+            Err(err) if matches!(err.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound) => {
+                return false;
+            }
+            Err(_) if attempt < 14 && cfg!(windows) => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 #[cfg(unix)]

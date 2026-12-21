@@ -470,7 +470,9 @@ fn cancel_keeps_files_someone_else_wrote_into_the_destination() {
         });
         assert_eq!(err.code, dc_core::DcErrorCode::Cancelled);
         assert_eq!(
-            std::fs::read_to_string(dest.join("foreign-note.txt")).expect("kept"),
+            std::fs::read_to_string(dest.join("foreign-note.txt")).unwrap_or_else(|io| panic!(
+                "kept (pre_existing={pre_existing}, err={err:?}): {io}"
+            )),
             "not from git"
         );
         assert!(
