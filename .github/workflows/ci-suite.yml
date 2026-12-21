@@ -460,6 +460,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           npm install --global typescript typescript-language-server
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
 
       - name: Install Python LSP (basedpyright, ruff) and DAP (debugpy)
         run: |
@@ -481,7 +482,8 @@ jobs:
           set -euo pipefail
           JDTLS_DIR="$RUNNER_TEMP/jdtls"
           mkdir -p "$JDTLS_DIR" "$RUNNER_TEMP/polyglot-bin"
-          curl -fsSL "https://download.eclipse.org/jdtls/snapshots/jdt-language-server-latest.tar.gz" \
+          # Pin JDK 21-compatible milestone so rolling snapshot BREE bumps cannot break the JDK 21 runner.
+          curl -fsSL "https://download.eclipse.org/jdtls/milestones/1.43.0/jdt-language-server-1.43.0-202412191447.tar.gz" \
             -o "$RUNNER_TEMP/jdtls.tar.gz"
           tar -xzf "$RUNNER_TEMP/jdtls.tar.gz" -C "$JDTLS_DIR"
           if [ -f "$JDTLS_DIR/bin/jdtls" ]; then

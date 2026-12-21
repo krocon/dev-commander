@@ -370,6 +370,23 @@ fn setup_typescript_fixture(root: &Path) -> (PathBuf, String) {
         r#"{"name":"dc-polyglot-ts","private":true,"version":"1.0.0"}"#,
     )
     .expect("write package.json");
+    // Link workspace-root `node_modules/typescript` into the temp fixture so
+    // `typescript-language-server` resolves `tsserver.js` deterministically even when
+    // installed globally without NODE_PATH propagation.
+    let repo_ts = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("node_modules")
+        .join("typescript");
+    if repo_ts.is_dir() {
+        let nm = root.join("node_modules");
+        let _ = std::fs::create_dir_all(&nm);
+        let target = nm.join("typescript");
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(&repo_ts, &target);
+        #[cfg(windows)]
+        let _ = std::os::windows::fs::symlink_dir(&repo_ts, &target);
+    }
     std::fs::write(
         root.join("tsconfig.json"),
         r#"{
