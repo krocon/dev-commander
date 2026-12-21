@@ -660,6 +660,7 @@ export class EditorRenderStateService {
       foldRanges: this.foldingDisabledByProfile() ? [] : this.foldRanges(),
       collapsedStarts: this.se.collapsedFoldStarts(),
       gitHunks: this.se.gitHunks(),
+      bookmarks: this.se.bookmarks(),
       breakpoints: this.se.breakpoints(),
       coverageLines: this.se.coverageLines(),
       testMarkers: this.se.testMarkers(),

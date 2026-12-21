@@ -273,6 +273,8 @@ pub fn run() {
             commands::list_bookmarks,
             commands::toggle_bookmark,
             commands::set_bookmark_mnemonic,
+            commands::set_line_bookmark_mnemonic,
+            commands::update_bookmark_description,
             commands::remove_bookmark,
             commands::diff_compute,
             commands::diff_merge_three_way,

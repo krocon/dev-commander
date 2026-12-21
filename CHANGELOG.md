@@ -6,6 +6,12 @@ All notable changes to **Dev Commander** are documented in this file.
 
 ### Highlights
 
+- **IntelliJ-Style Mnemonic Bookmarks (Design 039):**
+  - Extended `dc-core::BookmarkStore` with atomic `upsert_mnemonic_bookmark` (single-lock create/update + unique mnemonic reassignment) and exposed `set_line_bookmark_mnemonic` and `update_bookmark_description` via async Tauri IPC alongside native EN/DE OS menu entries.
+  - Added conflict-free bookmark actions across all 3 keymap presets (`webstorm-macos`, `webstorm-win-linux`, `vscode`): `edit.toggleBookmarkWithMnemonic` (`Alt+F3` / `Ctrl+F11` / `Ctrl+Alt+K`), `navigate.showBookmarks` (`Cmd+F3` / `Alt+Shift+F11`), `navigate.goToBookmark.1..9` (`Ctrl+1`..`Ctrl+9`), plus bindable `navigate.goToBookmark.0`, `navigate.nextBookmark`, and `navigate.previousBookmark`.
+  - Added `@defer`-lazy Mnemonic Picker (`0-9`/`A-Z` grid with 1-key instant assignment, occupancy tooltips, `Backspace`/`Delete` removal, `Escape` cancel + editor focus restore) and Bookmarks Overview dialog (filter, tabs, `Arrow`/`Enter`/`F2` rename/`Delete`, code snippet preview, open in Bookmarks tool window) with full EN/DE i18n and WCAG 2.1 AA contrast (`1.31 MB` raw initial bundle).
+  - Integrated reactive Super-Editor gutter bookmark badges (mnemonic pills and anonymous icons with click/Shift-click and gutter context menu), verified by Rust unit tests, Vitest, Playwright AXE (`e2e/bookmarks-a11y.spec.ts`), and Real Desktop E2E (`e2e/desktop/mnemonic-bookmarks.spec.ts`).
+
 - **Jupyter Notebooks (`.ipynb`) & Interactive Output Cells (Follow-up 037 / Design 038):**
   - Added Tauri-free Rust crate `crates/dc-notebook` with lossless nbformat v4 parsing & atomic revision-checked saving (32 MiB cap, preserving unknown metadata/attachments/extra fields), Workspace-Trust-aware kernel discovery (`jupyter kernelspec list`, OS kernelspec directories, trusted `.venv` interpreters, `ipykernel`), and a pure-Rust async Tokio ZMTP 3.0 + Jupyter Wire Protocol v5.3 HMAC-SHA256 kernel client (zero native C `libzmq` dependency).
   - Added 9 async Tauri IPC commands (`notebook_*`) with `ts-rs` type generation, streaming outputs via `tauri::ipc::Channel`, non-blocking interrupt/restart/shutdown (plus `RunEvent::Exit` cleanup), and strict Workspace Trust fail-closed guards on all 6 mutating/executing commands (`DANGEROUS_COMMANDS`).

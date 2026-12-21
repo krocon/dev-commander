@@ -12,6 +12,10 @@ import {
   RecentLocationsComponent,
   SwitcherModalComponent,
 } from '@dev-commander/ide-workbench/productivity';
+import {
+  BookmarksOverviewDialogComponent,
+  MnemonicPickerDialogComponent,
+} from '@dev-commander/ide-workbench/bookmarks-modals';
 import { QuickNavComponent } from '@dev-commander/ide-workbench/search';
 import { OnboardingWizardComponent } from '@dev-commander/ide-workbench/onboarding';
 import { SettingsDialogComponent } from '@dev-commander/ide-workbench/settings';
@@ -36,6 +40,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
 @Component({
   selector: 'dc-workbench-modals-host',
   imports: [
+    BookmarksOverviewDialogComponent,
     CommandPaletteComponent,
     CopyPathDialogComponent,
     CreateGistDialogComponent,
@@ -46,6 +51,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     LocalHistoryDialogComponent,
     LocalHistoryLabelDialogComponent,
     McpApprovalElicitationModalsComponent,
+    MnemonicPickerDialogComponent,
     OnboardingWizardComponent,
     QuickNavComponent,
     RecentLocationsComponent,
@@ -205,6 +211,33 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           [activeRelPath]="wb.activeFileDisplayPath()"
           (navigate)="wb.onQuickNavNavigate($event)"
           (closed)="wb.quickNavOpen.set(false)"
+        />
+      }
+    }
+
+    @if (wb.bookmarks.mnemonicPickerOpen()) {
+      @defer (when wb.bookmarks.mnemonicPickerOpen()) {
+        <dc-mnemonic-picker-dialog
+          [open]="wb.bookmarks.mnemonicPickerOpen()"
+          [filePath]="wb.bookmarks.mnemonicPickerFilePath()"
+          [line]="wb.bookmarks.mnemonicPickerLine()"
+          [description]="wb.bookmarks.mnemonicPickerDescription()"
+          (assigned)="wb.bookmarks.onMnemonicAssigned($event)"
+          (mnemonicCleared)="wb.bookmarks.onMnemonicCleared($event)"
+          (removed)="wb.bookmarks.onMnemonicBookmarkRemoved()"
+          (closed)="wb.bookmarks.closeMnemonicPicker()"
+        />
+      }
+    }
+
+    @if (wb.bookmarks.bookmarksOverviewOpen()) {
+      @defer (when wb.bookmarks.bookmarksOverviewOpen()) {
+        <dc-bookmarks-overview-dialog
+          [open]="wb.bookmarks.bookmarksOverviewOpen()"
+          (bookmarkSelected)="wb.bookmarks.onOverviewBookmarkSelected($event)"
+          (openToolWindowRequested)="wb.bookmarks.onOverviewOpenToolWindow()"
+          (assignMnemonicRequested)="wb.bookmarks.onOverviewAssignMnemonic($event)"
+          (closed)="wb.bookmarks.closeBookmarksOverview()"
         />
       }
     }

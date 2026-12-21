@@ -106,6 +106,36 @@
   align-items: center;
 }
 
+.se-bm-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 3px;
+  border: 1px solid var(--dc-accent);
+  background: var(--dc-bg-selected);
+  color: var(--dc-text);
+  font-family: var(--dc-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.se-bm-badge.mnemonic {
+  background: var(--dc-accent);
+  color: var(--dc-accent-fg);
+  border-color: var(--dc-accent);
+}
+
+.se-bm-badge:focus-visible {
+  outline: 2px solid var(--dc-accent);
+  outline-offset: 1px;
+}
+
 .se-wrap-row {
   display: inline-flex;
   align-items: center;

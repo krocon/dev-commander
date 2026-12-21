@@ -1,5 +1,6 @@
 import { Component, ElementRef, ViewEncapsulation, inject, viewChild } from '@angular/core';
-import { DcIconComponent } from '@dev-commander/ui-kit';
+import { DcIconComponent, I18nService } from '@dev-commander/ui-kit';
+import { EditorBookmarkMarker } from '../editor-intelligence.models';
 import { EditorInlineEditZoneComponent } from '../editor-inline-edit-zone.component';
 import { EditorMinimapComponent } from '../editor-minimap.component';
 import { EditorNextEditBannerComponent } from '../editor-next-edit-banner.component';
@@ -136,6 +137,26 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
                 }
                 <span class="se-linenum">{{ line.displayLineNumber }}</span>
                 <span class="se-gutter-actions">
+                  @if (line.bookmark; as bm) {
+                    <button
+                      type="button"
+                      class="se-bm-badge"
+                      [class.mnemonic]="!!bm.mnemonic"
+                      data-testid="editor-gutter-bookmark"
+                      [attr.data-mnemonic]="bm.mnemonic ?? null"
+                      [attr.data-anonymous]="bm.mnemonic ? null : 'true'"
+                      [attr.aria-label]="bookmarkAriaLabel(bm)"
+                      [title]="bookmarkTooltip(bm)"
+                      (pointerdown)="$event.stopPropagation()"
+                      (click)="onGutterBookmarkClick($event, bm.lineNumber)"
+                    >
+                      @if (bm.mnemonic) {
+                        {{ bm.mnemonic }}
+                      } @else {
+                        <dc-icon name="bookmark" [size]="10" tone="accent" />
+                      }
+                    </button>
+                  }
                   @if (line.breakpoint; as bp) {
                     <span
                       class="se-bp-dot"
@@ -568,9 +589,33 @@ import { EditorInlineEditZoneHandle, SUPER_EDITOR_HOST } from './editor-host.tok
 })
 export class EditorPrimaryPaneComponent {
   readonly se = inject(SUPER_EDITOR_HOST);
+  private readonly i18n = inject(I18nService);
   readonly imeInput = viewChild<ElementRef<HTMLTextAreaElement>>('imeInput');
   readonly primaryViewport = viewChild<ElementRef<HTMLElement>>('primaryViewport');
   readonly inlineEditZoneRef = viewChild<EditorInlineEditZoneHandle>('inlineEditZone');
+
+  bookmarkAriaLabel(bm: EditorBookmarkMarker): string {
+    return bm.mnemonic
+      ? this.i18n.t('bookmarks.gutter.badgeMnemonicAria', {
+          mnemonic: bm.mnemonic,
+          line: bm.lineNumber,
+        })
+      : this.i18n.t('bookmarks.gutter.badgeAnonymousAria', { line: bm.lineNumber });
+  }
+
+  bookmarkTooltip(bm: EditorBookmarkMarker): string {
+    const label = this.bookmarkAriaLabel(bm);
+    return bm.description ? `${label} - ${bm.description}` : label;
+  }
+
+  onGutterBookmarkClick(event: MouseEvent, lineNumber: number): void {
+    event.stopPropagation();
+    if (event.shiftKey) {
+      this.se.bookmarkToggled.emit(lineNumber);
+    } else {
+      this.se.bookmarkMnemonicRequested.emit(lineNumber);
+    }
+  }
 
   testIcon(status?: string): 'test-pass' | 'test-fail' | 'test-skip' | 'spinner' | 'play' {
     if (status === 'passed') return 'test-pass';

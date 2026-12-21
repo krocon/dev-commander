@@ -77,6 +77,9 @@ const ENFORCED_TEMPLATES = [
   // Prompt 036: Compare with Clipboard dialog and its IDE host.
   'packages/file-compare/src/compare-clipboard-dialog.component.ts',
   'apps/ide/src/app/workbench/workbench-clipboard-compare-dialog.component.ts',
+  // Design 039: Mnemonic Bookmarks lazy modal dialogs.
+  'packages/ide-workbench/src/search/mnemonic-picker-dialog.component.ts',
+  'packages/ide-workbench/src/search/bookmarks-overview-dialog.component.ts',
 ];
 
 function collectFiles(dirPath, exts, out = []) {
@@ -246,7 +249,13 @@ function extractVerifiedDynamicKeys() {
 
   // 1. action.<id> from BUILTIN_ACTIONS
   // (the File and Git blocks of the catalog live in their own modules under `actions/`)
-  for (const actionFile of ['action-catalog.service.ts', 'file-actions.ts', 'git-actions.ts']) {
+  for (const actionFile of [
+    'action-catalog.service.ts',
+    'bookmark-actions.ts',
+    'file-actions.ts',
+    'git-actions.ts',
+    'notebook-actions.ts',
+  ]) {
     const actionSrc = fs.readFileSync(
       path.join(REPO_ROOT, 'packages/ui-kit/src/actions', actionFile),
       'utf8',
@@ -254,6 +263,9 @@ function extractVerifiedDynamicKeys() {
     for (const m of actionSrc.matchAll(/\bid:\s*'([a-zA-Z0-9_.-]+)'/g)) {
       dynamicValid.add(`action.${m[1]}`);
     }
+  }
+  for (let d = 0; d <= 9; d++) {
+    dynamicValid.add(`action.navigate.goToBookmark.${d}`);
   }
 
   // 2. menu.cat.<Category> from ACTION_CATEGORIES

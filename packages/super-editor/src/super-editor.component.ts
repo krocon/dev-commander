@@ -54,6 +54,7 @@ import type { ActiveColorPickerRequest } from './editor-color-picker.component';
 import {
   EDITOR_INTELLIGENCE_PROVIDER,
   EditorBlameAnnotation,
+  EditorBookmarkMarker,
   EditorBreakpoint,
   EditorCodeActionItem,
   EditorCodeLens,
@@ -234,6 +235,7 @@ export class SuperEditorComponent {
   readonly gitContextResolver = input<EditorGitContextResolver | null>(null);
   readonly gitHunks = input<readonly EditorGitHunk[]>([]);
   readonly blameAnnotations = input<readonly EditorBlameAnnotation[]>([]);
+  readonly bookmarks = input<readonly EditorBookmarkMarker[]>([]);
   readonly breakpoints = input<readonly EditorBreakpoint[]>([]);
   readonly inlineDebugValues = input<readonly EditorInlineDebugValue[]>([]);
   readonly activeDebugLine = input<number | null>(null);
@@ -342,6 +344,9 @@ export class SuperEditorComponent {
   }>();
   readonly breadcrumbSelected = output<BreadcrumbSegment>();
   readonly breakpointToggled = output<number>();
+  readonly bookmarkToggled = output<number>();
+  readonly bookmarkMnemonicRequested = output<number>();
+  readonly bookmarksOverviewRequested = output<void>();
   readonly stageGitHunk = output<EditorGitHunk>();
   readonly revertGitHunk = output<EditorGitHunk>();
   readonly codeLensActivated = output<EditorCodeLens>();

@@ -1,5 +1,6 @@
 import { I18nCatalog } from '../i18n.models';
 import { EN_ACTIONS_CATALOG } from './en-actions';
+import { EN_BOOKMARKS_CATALOG } from './en-bookmarks';
 import { EN_CLONE_CATALOG } from './en-clone';
 import { EN_COMPARE_CATALOG } from './en-compare';
 import { EN_CORE_CATALOG } from './en-core';
@@ -12,6 +13,7 @@ import { EN_WORKBENCH_CATALOG } from './en-workbench';
 export const EN_CATALOG: I18nCatalog = {
   ...EN_CORE_CATALOG,
   ...EN_ACTIONS_CATALOG,
+  ...EN_BOOKMARKS_CATALOG,
   ...EN_WORKBENCH_CATALOG,
   ...EN_GIT_CATALOG,
   ...EN_CLONE_CATALOG,

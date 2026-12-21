@@ -72,6 +72,7 @@ import { WorkbenchProjectFilesService } from './services/workbench-project-files
 import { WorkbenchEditorTabsService } from './services/workbench-editor-tabs.service';
 import { WorkbenchEditorActionsService } from './services/workbench-editor-actions.service';
 import { WorkbenchNavigationService } from './services/workbench-navigation.service';
+import { WorkbenchBookmarksService } from './services/workbench-bookmarks.service';
 import { WorkbenchClipboardCompareService } from './services/workbench-clipboard-compare.service';
 import { WorkbenchCloneService } from './services/workbench-clone.service';
 import { WorkbenchGitContextActionsService } from './services/workbench-git-context-actions.service';
@@ -117,6 +118,7 @@ export const WORKBENCH_DOMAIN_SERVICES = [
   WorkbenchEditorTabsService,
   WorkbenchEditorActionsService,
   WorkbenchNavigationService,
+  WorkbenchBookmarksService,
   WorkbenchGitService,
   WorkbenchGitContextActionsService,
   WorkbenchRunDebugService,
@@ -135,6 +137,7 @@ export class IdeWorkbenchController {
   readonly tabs = inject(WorkbenchEditorTabsService);
   readonly actions = inject(WorkbenchEditorActionsService);
   readonly nav = inject(WorkbenchNavigationService);
+  readonly bookmarks = inject(WorkbenchBookmarksService);
   readonly git = inject(WorkbenchGitService);
   readonly gitActions = inject(WorkbenchGitContextActionsService);
   readonly cloneService = inject(WorkbenchCloneService);
@@ -358,6 +361,7 @@ export class IdeWorkbenchController {
   readonly totalRecentProjectsCount = this.computed.totalRecentProjectsCount;
   readonly recentWelcomeProjects = this.computed.recentWelcomeProjects;
   readonly activeOutlineSymbols = this.computed.activeOutlineSymbols;
+  readonly activeEditorBookmarks = this.computed.activeEditorBookmarks;
   readonly activeEditorBreakpoints = this.computed.activeEditorBreakpoints;
   readonly activeEditorInlineDebugValues = this.computed.activeEditorInlineDebugValues;
   readonly activeEditorDebugLine = this.computed.activeEditorDebugLine;
@@ -404,6 +408,7 @@ export class IdeWorkbenchController {
     this.tabs.attach(this);
     this.actions.attach(this);
     this.nav.attach(this);
+    this.bookmarks.attach(this);
     this.git.attach(this);
     this.gitActions.attach(this);
     this.cloneService.attach(this);
@@ -418,6 +423,7 @@ export class IdeWorkbenchController {
     this.project.registerActions(this.actionCatalog);
     this.tabs.registerActions(this.actionCatalog);
     this.nav.registerActions(this.actionCatalog);
+    this.bookmarks.registerActions(this.actionCatalog);
     this.git.registerActions(this.actionCatalog);
     this.gitActions.registerActions(this.actionCatalog);
     this.cloneService.registerActions(this.actionCatalog);
@@ -728,6 +734,8 @@ export class IdeWorkbenchController {
       this.generatorOpen() ||
       this.commandPaletteOpen() ||
       this.quickNavOpen() ||
+      this.bookmarks.mnemonicPickerOpen() ||
+      this.bookmarks.bookmarksOverviewOpen() ||
       this.switcherOpen() ||
       this.recentLocationsOpen() ||
       this.copyPathDialogOpen() ||

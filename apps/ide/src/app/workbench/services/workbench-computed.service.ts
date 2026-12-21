@@ -14,6 +14,7 @@ import type {
   TerminalSharedMode,
 } from '@dev-commander/shell-console/ai-agent';
 import {
+  EditorBookmarkMarker,
   EditorBreakpoint,
   EditorCoverageLine,
   EditorInlineDebugValue,
@@ -466,6 +467,22 @@ export class WorkbenchComputedService {
     const text = this.wb.activeBufferText();
     const lang = detectLanguageFromPath(this.activeFileDisplayPath());
     return extractOutlineClient(text, lang);
+  });
+
+  readonly activeEditorBookmarks = computed<readonly EditorBookmarkMarker[]>(() => {
+    const path = this.activeFileDisplayPath();
+    if (!path) {
+      return [];
+    }
+    return this.wb.searchService
+      .bookmarks()
+      .filter((bm) => sameFsPath(bm.filePath, path))
+      .map((bm) => ({
+        id: bm.id,
+        lineNumber: bm.line,
+        mnemonic: bm.mnemonic,
+        description: bm.description || undefined,
+      }));
   });
 
   readonly activeEditorBreakpoints = computed<readonly EditorBreakpoint[]>(() => {

@@ -464,6 +464,48 @@ export class BrowserWorkspaceSearchFake implements WorkspaceSearchApi {
     return updated;
   }
 
+  async setLineBookmarkMnemonic(
+    filePath: string,
+    line: number,
+    mnemonic: string,
+    description = '',
+  ): Promise<BookmarkEntry> {
+    const normalized = normalizeMnemonic(mnemonic);
+    if (!normalized) {
+      throw new Error(`Bookmark mnemonic must be 0-9 or A-Z, got '${mnemonic}'`);
+    }
+    const clean = searchNormalizePath(filePath);
+    const existing = this.bookmarks.find(
+      (b) => searchNormalizePath(b.filePath) === clean && b.line === line,
+    );
+    if (existing) {
+      return this.setBookmarkMnemonic(existing.id, normalized);
+    }
+    const created: BookmarkEntry = {
+      id: `bm-fake-${this.bookmarkSeq++}`,
+      filePath: clean,
+      line,
+      mnemonic: normalized,
+      description: description.trim(),
+      createdAtMs: Date.now(),
+    };
+    this.bookmarks = sortBookmarks([
+      ...this.bookmarks.map((b) => (b.mnemonic === normalized ? { ...b, mnemonic: undefined } : b)),
+      created,
+    ]);
+    return created;
+  }
+
+  async updateBookmarkDescription(bookmarkId: string, description: string): Promise<BookmarkEntry> {
+    const target = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!target) {
+      throw new Error(`Bookmark not found: ${bookmarkId}`);
+    }
+    const updated: BookmarkEntry = { ...target, description: description.trim() };
+    this.bookmarks = this.bookmarks.map((b) => (b.id === bookmarkId ? updated : b));
+    return updated;
+  }
+
   async removeBookmark(bookmarkId: string): Promise<boolean> {
     const before = this.bookmarks.length;
     this.bookmarks = this.bookmarks.filter((b) => b.id !== bookmarkId);

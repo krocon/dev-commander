@@ -388,6 +388,27 @@ export class TauriWorkspaceSearchBackend implements WorkspaceSearchApi {
     return invokeCommand<BookmarkEntry>('set_bookmark_mnemonic', { bookmarkId, mnemonic });
   }
 
+  async setLineBookmarkMnemonic(
+    filePath: string,
+    line: number,
+    mnemonic: string,
+    description?: string,
+  ): Promise<BookmarkEntry> {
+    return invokeCommand<BookmarkEntry>('set_line_bookmark_mnemonic', {
+      filePath,
+      line,
+      mnemonic,
+      description: description ?? null,
+    });
+  }
+
+  async updateBookmarkDescription(bookmarkId: string, description: string): Promise<BookmarkEntry> {
+    return invokeCommand<BookmarkEntry>('update_bookmark_description', {
+      bookmarkId,
+      description,
+    });
+  }
+
   async removeBookmark(bookmarkId: string): Promise<boolean> {
     return invokeCommand<boolean>('remove_bookmark', { bookmarkId });
   }

@@ -250,6 +250,47 @@ pub async fn set_bookmark_mnemonic(
 }
 
 #[tauri::command]
+pub async fn set_line_bookmark_mnemonic(
+    file_path: String,
+    line: usize,
+    mnemonic: String,
+    description: Option<String>,
+) -> DcResult<BookmarkEntry> {
+    let trimmed = mnemonic.trim();
+    let mut chars = trimmed.chars();
+    let ch = match (chars.next(), chars.next()) {
+        (Some(c), None) => c,
+        _ => {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!(
+                    "Bookmark mnemonic must be a single 0-9 or A-Z character, got '{mnemonic}'"
+                ),
+            ));
+        }
+    };
+    let dir = app_config_dir();
+    tokio::task::spawn_blocking(move || {
+        BookmarkStore::new(&dir).upsert_mnemonic_bookmark(&file_path, line, ch, description)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn update_bookmark_description(
+    bookmark_id: String,
+    description: String,
+) -> DcResult<BookmarkEntry> {
+    let dir = app_config_dir();
+    tokio::task::spawn_blocking(move || {
+        BookmarkStore::new(&dir).update_description(&bookmark_id, description)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
 pub async fn remove_bookmark(bookmark_id: String) -> DcResult<bool> {
     let dir = app_config_dir();
     tokio::task::spawn_blocking(move || BookmarkStore::new(&dir).remove_bookmark(&bookmark_id))

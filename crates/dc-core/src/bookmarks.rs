@@ -100,6 +100,66 @@ impl BookmarkStore {
         Ok(Some(entry))
     }
 
+    /// Atomically creates or updates a bookmark at `(file_path, line)` and assigns `mnemonic`
+    /// (`'0'-'9'` or `'A'-'Z'`), clearing the same mnemonic from any other bookmark.
+    pub fn upsert_mnemonic_bookmark(
+        &self,
+        file_path: &str,
+        line: usize,
+        mnemonic: char,
+        description: Option<String>,
+    ) -> DcResult<BookmarkEntry> {
+        let normalized = normalize_bookmark_path(file_path)?;
+        if line == 0 {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "Bookmark line number must be >= 1",
+            ));
+        }
+        let normalized_mnemonic = validate_mnemonic(mnemonic)?;
+
+        let _guard = self.acquire_lock()?;
+        let mut data = self.load_locked()?;
+
+        let target_idx = if let Some(pos) = data
+            .bookmarks
+            .iter()
+            .position(|b| b.file_path == normalized && b.line == line)
+        {
+            if let Some(desc) = description {
+                let trimmed = desc.trim();
+                if !trimmed.is_empty() && data.bookmarks[pos].description.is_empty() {
+                    data.bookmarks[pos].description = trimmed.to_string();
+                }
+            }
+            pos
+        } else {
+            let now = current_epoch_ms();
+            let seq = BOOKMARK_SEQ.fetch_add(1, Ordering::Relaxed);
+            data.bookmarks.push(BookmarkEntry {
+                id: format!("bm-{now}-{seq}"),
+                file_path: normalized,
+                line,
+                mnemonic: None,
+                description: description.unwrap_or_default().trim().to_string(),
+                created_at_ms: now,
+            });
+            data.bookmarks.len() - 1
+        };
+
+        for (idx, item) in data.bookmarks.iter_mut().enumerate() {
+            if idx != target_idx && item.mnemonic == Some(normalized_mnemonic) {
+                item.mnemonic = None;
+            }
+        }
+
+        data.bookmarks[target_idx].mnemonic = Some(normalized_mnemonic);
+        let updated = data.bookmarks[target_idx].clone();
+        sort_bookmarks(&mut data.bookmarks);
+        self.save_locked(&data)?;
+        Ok(updated)
+    }
+
     /// Assigns or clears a mnemonic (`'0'-'9'` or `'A'-'Z'`) on `bookmark_id`.
     /// If another bookmark holds the same mnemonic, it is reassigned cleanly.
     pub fn set_mnemonic(
@@ -326,6 +386,76 @@ mod tests {
             !store
                 .remove_bookmark("non-existent")
                 .expect("remove missing")
+        );
+    }
+
+    #[test]
+    fn upserts_mnemonic_bookmark_atomically_and_updates_description() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = BookmarkStore::new(dir.path());
+
+        // Upserting on a line without a bookmark creates it with the normalized mnemonic.
+        let created = store
+            .upsert_mnemonic_bookmark("src\\main.rs", 15, '3', Some(" Main entry ".to_string()))
+            .expect("upsert 3");
+        assert_eq!(created.file_path, "src/main.rs");
+        assert_eq!(created.line, 15);
+        assert_eq!(created.mnemonic, Some('3'));
+        assert_eq!(created.description, "Main entry");
+
+        // Upserting on an existing anonymous bookmark preserves its id and description.
+        let anon = store
+            .toggle_bookmark("src/lib.rs", 40, Some("Keep desc".to_string()))
+            .expect("toggle anon")
+            .expect("created anon");
+        let promoted = store
+            .upsert_mnemonic_bookmark("src/lib.rs", 40, 'b', Some("Ignored".to_string()))
+            .expect("promote b");
+        assert_eq!(promoted.id, anon.id);
+        assert_eq!(promoted.mnemonic, Some('B'));
+        assert_eq!(promoted.description, "Keep desc");
+
+        // Reassigning '3' to another file/line clears '3' from the previous bookmark.
+        let moved = store
+            .upsert_mnemonic_bookmark("src/other.rs", 8, '3', None)
+            .expect("move 3");
+        assert_eq!(moved.mnemonic, Some('3'));
+        let list = store.list_bookmarks().expect("list all");
+        assert_eq!(list.len(), 3);
+        let old = list.iter().find(|b| b.id == created.id).expect("old entry");
+        assert_eq!(old.mnemonic, None);
+        assert_eq!(
+            store
+                .find_by_mnemonic('3')
+                .expect("find 3")
+                .map(|entry| entry.id),
+            Some(moved.id.clone())
+        );
+
+        // Updating description persists trimmed text and rejects unknown ids.
+        let renamed = store
+            .update_description(&moved.id, "  Important handler  ".to_string())
+            .expect("update description");
+        assert_eq!(renamed.description, "Important handler");
+        let err = store
+            .update_description("missing-id", "x".to_string())
+            .expect_err("missing id");
+        assert_eq!(err.code, DcErrorCode::NotFound);
+
+        // Invalid line / mnemonic rejected.
+        assert_eq!(
+            store
+                .upsert_mnemonic_bookmark("src/a.rs", 0, '1', None)
+                .expect_err("line 0")
+                .code,
+            DcErrorCode::InvalidInput
+        );
+        assert_eq!(
+            store
+                .upsert_mnemonic_bookmark("src/a.rs", 1, '!', None)
+                .expect_err("invalid char")
+                .code,
+            DcErrorCode::InvalidInput
         );
     }
 }

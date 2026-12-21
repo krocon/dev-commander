@@ -111,6 +111,8 @@ export const IDE_IPC_COMMANDS = [
   'list_bookmarks',
   'toggle_bookmark',
   'set_bookmark_mnemonic',
+  'set_line_bookmark_mnemonic',
+  'update_bookmark_description',
   'remove_bookmark',
   'diff_compute',
   'diff_merge_three_way',

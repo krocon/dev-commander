@@ -149,6 +149,13 @@ export interface WorkspaceSearchApi {
     description?: string,
   ): Promise<BookmarkEntry | null>;
   setBookmarkMnemonic(bookmarkId: string, mnemonic: string | null): Promise<BookmarkEntry>;
+  setLineBookmarkMnemonic?(
+    filePath: string,
+    line: number,
+    mnemonic: string,
+    description?: string,
+  ): Promise<BookmarkEntry>;
+  updateBookmarkDescription?(bookmarkId: string, description: string): Promise<BookmarkEntry>;
   removeBookmark(bookmarkId: string): Promise<boolean>;
 }
 
@@ -715,6 +722,60 @@ export class SearchReplaceService {
     return updated;
   }
 
+  async setLineBookmarkMnemonic(
+    filePath: string,
+    line: number,
+    mnemonic: string,
+    description = '',
+  ): Promise<BookmarkEntry> {
+    const normalized = normalizeMnemonic(mnemonic);
+    if (!normalized) {
+      throw new Error(`Bookmark mnemonic must be 0-9 or A-Z, got '${mnemonic}'`);
+    }
+    if (this.api.setLineBookmarkMnemonic) {
+      const updated = await this.api.setLineBookmarkMnemonic(
+        filePath,
+        line,
+        normalized,
+        description,
+      );
+      await this.loadBookmarks();
+      return updated;
+    }
+    const existing = this.findBookmarkAt(filePath, line);
+    if (existing) {
+      return this.setBookmarkMnemonic(existing.id, normalized);
+    }
+    const created = await this.api.toggleBookmark(filePath, line, description);
+    if (!created) {
+      await this.loadBookmarks();
+      const reloaded = this.findBookmarkAt(filePath, line);
+      if (reloaded) {
+        return this.setBookmarkMnemonic(reloaded.id, normalized);
+      }
+      throw new Error(`Failed to create bookmark at ${filePath}:${line}`);
+    }
+    const updated = await this.api.setBookmarkMnemonic(created.id, normalized);
+    await this.loadBookmarks();
+    return updated;
+  }
+
+  async updateBookmarkDescription(bookmarkId: string, description: string): Promise<BookmarkEntry> {
+    if (this.api.updateBookmarkDescription) {
+      const updated = await this.api.updateBookmarkDescription(bookmarkId, description);
+      await this.loadBookmarks();
+      return updated;
+    }
+    const trimmed = description.trim();
+    const existing = this.bookmarksSignal().find((b) => b.id === bookmarkId);
+    if (!existing) {
+      throw new Error(`Bookmark not found: ${bookmarkId}`);
+    }
+    const updated: BookmarkEntry = { ...existing, description: trimmed };
+    this.bookmarksSignal.update((list) => list.map((b) => (b.id === bookmarkId ? updated : b)));
+    return updated;
+  }
+
   async removeBookmark(bookmarkId: string): Promise<boolean> {
     const removed = await this.api.removeBookmark(bookmarkId);
     await this.loadBookmarks();
@@ -724,5 +785,37 @@ export class SearchReplaceService {
   findBookmarkByMnemonic(mnemonic: string): BookmarkEntry | null {
     const key = mnemonic.trim().toUpperCase();
     return this.bookmarksSignal().find((b) => b.mnemonic === key) ?? null;
+  }
+
+  findBookmarkAt(filePath: string, line: number): BookmarkEntry | null {
+    const clean = searchNormalizePath(filePath);
+    return (
+      this.bookmarksSignal().find(
+        (b) => searchNormalizePath(b.filePath) === clean && b.line === line,
+      ) ?? null
+    );
+  }
+
+  bookmarksForFile(filePath: string): readonly BookmarkEntry[] {
+    const clean = searchNormalizePath(filePath);
+    if (!clean || clean === '/') {
+      return [];
+    }
+    return this.bookmarksSignal().filter((b) => searchNormalizePath(b.filePath) === clean);
+  }
+
+  async readFileContext(
+    filePath: string,
+    lineNumber: number,
+    radius = 2,
+  ): Promise<FileContextSnippet | null> {
+    if (!this.api.readFileContext) {
+      return null;
+    }
+    try {
+      return await this.api.readFileContext(filePath, lineNumber, radius);
+    } catch {
+      return null;
+    }
   }
 }

@@ -115,6 +115,8 @@ permissions = [
   "allow-list-bookmarks",
   "allow-toggle-bookmark",
   "allow-set-bookmark-mnemonic",
+  "allow-set-line-bookmark-mnemonic",
+  "allow-update-bookmark-description",
   "allow-remove-bookmark",
   "allow-diff-compute",
   "allow-diff-merge-three-way",

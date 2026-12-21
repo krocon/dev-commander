@@ -141,21 +141,6 @@ export class WorkbenchEditorTabsService {
     catalog.registerHandler('edit.convertIndents', () => {
       void this.wb.editorRef()?.toggleIndentStyle();
     });
-    catalog.registerHandler('edit.bookmarks', () => {
-      const path = this.wb.computed.activeFileDisplayPath();
-      const line = this.wb.activeEditorFrame()?.caret?.line ?? 1;
-      void this.wb.searchService.toggleBookmark(
-        path,
-        line,
-        `${this.wb.computed.activeFileDisplayName()}:${line}`,
-      );
-      this.wb.toastService.show(
-        `Toggled bookmark at ${this.wb.computed.activeFileDisplayName()}:${line}`,
-        {
-          severity: 'info',
-        },
-      );
-    });
     catalog.registerHandler('edit.encodeXmlHtml', () => {
       void this.wb.editorRef()?.encodeXmlHtmlActiveSelection();
     });

@@ -1,5 +1,6 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { ActionCategory, ActionDefinition } from './action-catalog.models';
+import { BOOKMARK_ACTIONS } from './bookmark-actions';
 import { FILE_ACTIONS } from './file-actions';
 import { GIT_ACTIONS } from './git-actions';
 import { NOTEBOOK_ACTIONS } from './notebook-actions';
@@ -223,14 +224,7 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     when: 'editor',
     shortcuts: {},
   },
-  {
-    id: 'edit.bookmarks',
-    title: 'Toggle Bookmark',
-    category: 'Edit',
-    when: 'editor',
-    shortcuts: { 'webstorm-macos': 'F3', 'webstorm-win-linux': 'F11', vscode: '' },
-    separatorBefore: true,
-  },
+  ...BOOKMARK_ACTIONS,
   {
     id: 'edit.encodeXmlHtml',
     title: 'Encode XML/HTML Special Characters',

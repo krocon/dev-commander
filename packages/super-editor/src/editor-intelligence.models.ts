@@ -369,6 +369,13 @@ export interface EditorBreakpoint {
   readonly enabled: boolean;
 }
 
+export interface EditorBookmarkMarker {
+  readonly id: string;
+  readonly lineNumber: number;
+  readonly mnemonic?: string;
+  readonly description?: string;
+}
+
 export interface EditorInlineDebugValue {
   readonly lineNumber: number;
   readonly label: string;

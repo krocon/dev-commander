@@ -13,6 +13,7 @@
     "./project-explorer": "./src/entrypoints/project-explorer.ts",
     "./structure": "./src/entrypoints/structure.ts",
     "./search": "./src/entrypoints/search.ts",
+    "./bookmarks-modals": "./src/entrypoints/bookmarks-modals.ts",
     "./search-service": "./src/entrypoints/search-service.ts",
     "./docker": "./src/entrypoints/docker.ts",
     "./frameworks": "./src/entrypoints/frameworks.ts",

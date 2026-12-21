@@ -475,6 +475,47 @@ export class EditorMenusTabsService {
 
   onEditorContextMenu(event: MouseEvent): void {
     event.preventDefault();
+    const rawTarget = event.target instanceof Element ? event.target : null;
+    const gutterRow = rawTarget?.closest('.se-gutter')?.closest('.se-row[data-line]');
+    if (gutterRow) {
+      const lineAttr = Number.parseInt(gutterRow.getAttribute('data-line') ?? '', 10);
+      if (Number.isFinite(lineAttr) && lineAttr >= 1) {
+        const gutterItems: ContextMenuItem[] = [
+          {
+            id: 'gutter.toggleBookmark',
+            label: this.i18n.t('bookmarks.gutter.toggle'),
+            icon: 'bookmark',
+            action: () => this.se.bookmarkToggled.emit(lineAttr),
+          },
+          {
+            id: 'gutter.toggleBookmarkWithMnemonic',
+            label: this.i18n.t('bookmarks.gutter.toggleMnemonic'),
+            icon: 'tag',
+            action: () => this.se.bookmarkMnemonicRequested.emit(lineAttr),
+          },
+          {
+            id: 'gutter.showBookmarks',
+            label: this.i18n.t('bookmarks.gutter.showAll'),
+            icon: 'bookmark',
+            action: () => this.se.bookmarksOverviewRequested.emit(),
+          },
+          {
+            id: 'gutter.toggleBreakpoint',
+            label: this.i18n.t('bookmarks.gutter.toggleBreakpoint'),
+            icon: 'breakpoint',
+            separatorBefore: true,
+            action: () => this.se.breakpointToggled.emit(lineAttr),
+          },
+        ];
+        this.se.contextMenu.openAt(
+          event.clientX,
+          event.clientY,
+          gutterItems,
+          this.i18n.t('bookmarks.overview.title'),
+        );
+        return;
+      }
+    }
     if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
       if (Date.now() <= this.se.suppressCtrlContextMenuUntilMs) {
         this.se.suppressCtrlContextMenuUntilMs = 0;

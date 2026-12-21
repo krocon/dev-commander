@@ -23,6 +23,7 @@ import {
 } from './editor-hit-test';
 import {
   EditorBlameAnnotation,
+  EditorBookmarkMarker,
   EditorBreakpoint,
   EditorCodeLens,
   EditorCoverageLine,
@@ -84,6 +85,7 @@ export interface RenderedLine {
   readonly isFoldedHeader: boolean;
   readonly foldedLineCount: number;
   readonly gitHunk: EditorGitHunk | null;
+  readonly bookmark: EditorBookmarkMarker | null;
   readonly breakpoint: EditorBreakpoint | null;
   readonly coverage: EditorCoverageLine | null;
   readonly blame: EditorBlameAnnotation | null;
@@ -307,6 +309,7 @@ export interface BuildRenderedOptions {
   readonly foldRanges: readonly FoldRange[];
   readonly collapsedStarts: ReadonlySet<number>;
   readonly gitHunks: readonly EditorGitHunk[];
+  readonly bookmarks?: readonly EditorBookmarkMarker[];
   readonly breakpoints: readonly EditorBreakpoint[];
   readonly coverageLines: readonly EditorCoverageLine[];
   readonly testMarkers?: readonly EditorTestGutterMarker[];
@@ -613,6 +616,11 @@ export function buildRenderedLines(
     }
   }
 
+  const bookmarkByLine = new Map<number, EditorBookmarkMarker>();
+  for (const bm of opts.bookmarks ?? []) {
+    bookmarkByLine.set(bm.lineNumber, bm);
+  }
+
   const breakpointByLine = new Map<number, EditorBreakpoint>();
   for (const bp of opts.breakpoints) {
     breakpointByLine.set(bp.lineNumber, bp);
@@ -889,6 +897,7 @@ export function buildRenderedLines(
       isFoldedHeader,
       foldedLineCount,
       gitHunk,
+      bookmark: bookmarkByLine.get(line.lineNumber) ?? null,
       breakpoint: breakpointByLine.get(line.lineNumber) ?? null,
       coverage: coverageByLine.get(line.lineNumber) ?? null,
       blame: isActiveLine ? (blameByLine.get(line.lineNumber) ?? null) : null,

@@ -1282,8 +1282,10 @@ function main() {
       fs.readFileSync(path.join(REPO_ROOT, 'packages/ui-kit/src', rel), 'utf8');
     const definitions =
       readUiKit('actions/action-catalog.service.ts') +
+      readUiKit('actions/bookmark-actions.ts') +
       readUiKit('actions/file-actions.ts') +
-      readUiKit('actions/git-actions.ts');
+      readUiKit('actions/git-actions.ts') +
+      readUiKit('actions/notebook-actions.ts');
     const enActions = readUiKit('i18n/catalogs/en-actions.ts');
     const deActions = readUiKit('i18n/catalogs/de-actions.ts');
     const handlerIds = new Set();

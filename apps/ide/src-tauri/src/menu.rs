@@ -191,6 +191,18 @@ const APP_MENUS: &[MenuSpec] = &[
                 Some("CmdOrCtrl+Shift+U"),
             ),
             item("edit.sortLines", "Sort Lines", "Zeilen sortieren", None),
+            item(
+                "edit.bookmarks",
+                "Toggle Bookmark",
+                "Lesezeichen umschalten",
+                None,
+            ),
+            item(
+                "edit.toggleBookmarkWithMnemonic",
+                "Toggle Bookmark with Mnemonic...",
+                "Lesezeichen mit Merkzeichen umschalten...",
+                None,
+            ),
         ],
     },
     MenuSpec {
@@ -271,6 +283,12 @@ const APP_MENUS: &[MenuSpec] = &[
                 "Recent Files...",
                 "Zuletzt geöffnete Dateien...",
                 Some("CmdOrCtrl+E"),
+            ),
+            item(
+                "navigate.showBookmarks",
+                "Show Bookmarks...",
+                "Lesezeichen anzeigen...",
+                None,
             ),
         ],
     },
@@ -722,7 +740,7 @@ mod tests {
             }
         }
 
-        assert_eq!(total_items, 80);
+        assert_eq!(total_items, 83);
         assert!(translated_titles >= 11, "expected German top-level menus");
         assert!(
             translated_items >= 60,
@@ -730,6 +748,9 @@ mod tests {
         );
         assert!(ids.contains("file.settingsSync"));
         assert!(ids.contains("help.onboarding"));
+        assert!(ids.contains("edit.bookmarks"));
+        assert!(ids.contains("edit.toggleBookmarkWithMnemonic"));
+        assert!(ids.contains("navigate.showBookmarks"));
         assert!(ids.contains("code.smartCompletion"));
         assert!(ids.contains("code.completeStatement"));
         assert!(ids.contains("file.saveAs"));
