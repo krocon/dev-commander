@@ -28,12 +28,18 @@ import {
 } from '@dev-commander/ui-kit';
 import { Injectable, inject } from '@angular/core';
 import { WorkbenchHost } from './workbench-host.token';
-import { basenameOf, mapLspDocSymbolToStructure } from './workbench-helpers';
+import {
+  basenameOf,
+  buildFrameSelectionSignature,
+  isFocusInsideFindPanel,
+  mapLspDocSymbolToStructure,
+} from './workbench-helpers';
 
 @Injectable({ providedIn: 'root' })
 export class WorkbenchEditorTabsService {
   private readonly notebookActions = inject(NotebookActionBridgeService);
   private wb!: WorkbenchHost;
+  private findInFilesOpenSeq = 0;
 
   attach(host: WorkbenchHost): void {
     this.wb = host;
@@ -72,14 +78,10 @@ export class WorkbenchEditorTabsService {
       void this.wb.editorRef()?.openFind(true);
     });
     catalog.registerHandler('edit.findInFiles', () => {
-      this.wb.findInFilesReplaceMode.set(false);
-      this.wb.nav.ensureBottomTool('find');
-      this.wb.searchService.focusQueryRequestSeq.update((n) => n + 1);
+      void this.openFindInFiles({ replaceMode: false });
     });
     catalog.registerHandler('edit.replaceInFiles', () => {
-      this.wb.findInFilesReplaceMode.set(true);
-      this.wb.nav.ensureBottomTool('find');
-      this.wb.searchService.focusQueryRequestSeq.update((n) => n + 1);
+      void this.openFindInFiles({ replaceMode: true });
     });
     catalog.registerHandler('edit.findUsages', () => {
       const symbol = this.extractWordAtCaret();
@@ -97,10 +99,10 @@ export class WorkbenchEditorTabsService {
       if (!editor) {
         return;
       }
-      void editor.openFind(false);
       if (!editor.searchOptions().inSelection) {
         editor.toggleSearchOption('inSelection');
       }
+      void editor.openFind(false, { skipSelectionPrefill: true });
     });
     catalog.registerHandler('edit.selectAll', () => {
       void this.wb.editorRef()?.executeOperation('selectAll');
@@ -310,6 +312,46 @@ export class WorkbenchEditorTabsService {
     catalog.registerHandler('help.accessibilityHelp', () => {
       this.wb.editorRef()?.openAccessibilityHelp();
     });
+  }
+
+  async openFindInFiles(
+    options: {
+      readonly replaceMode?: boolean;
+      readonly onlyIfStaleQuery?: boolean;
+      readonly ensureOpen?: boolean;
+    } = {},
+  ): Promise<void> {
+    const focusInFindPanel = isFocusInsideFindPanel();
+    if (options.replaceMode !== undefined) {
+      this.wb.findInFilesReplaceMode.set(options.replaceMode);
+    }
+    if (options.ensureOpen !== false) {
+      this.wb.nav.ensureBottomTool('find');
+    }
+    const seq = ++this.findInFilesOpenSeq;
+    const shouldTryPrefill =
+      !focusInFindPanel &&
+      (!options.onlyIfStaleQuery || this.wb.searchService.shouldPrefillOnTabSwitch());
+
+    if (shouldTryPrefill) {
+      const editor = this.wb.editorRef();
+      const selected =
+        editor && typeof editor.readSearchSelection === 'function'
+          ? await editor.readSearchSelection()
+          : null;
+      if (seq !== this.findInFilesOpenSeq) {
+        return;
+      }
+      if (selected !== null) {
+        this.wb.searchService.query.set(selected);
+        this.wb.searchService.requestQueryFocus();
+        const root = this.wb.computed.activeProjectRoot() || this.wb.searchService.workspaceRoot();
+        void this.wb.searchService.search(root);
+        return;
+      }
+    }
+
+    this.wb.searchService.requestQueryFocus();
   }
 
   notifyUnsupportedBinaryFile(path: string, backendReason?: string): void {
@@ -545,8 +587,12 @@ export class WorkbenchEditorTabsService {
     this.wb.activeEditorFrame.set(frame);
     const buffer = this.wb.activeEditorBuffer();
     if (!frame || !buffer) {
+      this.wb.searchService.notifyEditorSelectionChanged('');
       return;
     }
+    this.wb.searchService.notifyEditorSelectionChanged(
+      buildFrameSelectionSignature(buffer.id, frame),
+    );
     const filePath = buffer.path ?? buffer.title;
     const prev = this.wb.runtime.lastRecordedLocation;
     const lineDelta =

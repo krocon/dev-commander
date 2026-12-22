@@ -9,6 +9,8 @@ import {
 import { isUnsupportedBinaryPath } from '../preview-images';
 import { SuperEditorHost } from './editor-host.token';
 
+export const MAX_SEARCH_PREFILL_LENGTH = 200;
+
 @Injectable()
 export class EditorViewportSyncService {
   private se!: SuperEditorHost;
@@ -500,13 +502,33 @@ export class EditorViewportSyncService {
     }
   }
 
-  async readSingleLineSelection(): Promise<string | null> {
-    const id = this.se.activeBufferId();
+  async readSingleLineSelection(pane?: EditorViewId): Promise<string | null> {
+    const targetPane: EditorViewId =
+      pane ?? (this.se.splitEnabled() ? this.se.activePane() : 'primary');
+    const id = this.se.pointerSvc.bufferIdForPane(targetPane);
     if (!id) return null;
-    const payload = await this.se.backend.getSelectedText(id);
+    if (
+      (targetPane === 'primary' && this.se.render.isImageActiveBuffer()) ||
+      (targetPane === 'secondary' && this.se.render.isImageSecondaryBuffer())
+    ) {
+      return null;
+    }
+    const viewId = this.se.pointerSvc.viewIdForPane(targetPane);
+    let payload;
+    try {
+      payload = await this.se.backend.getSelectedText(id, viewId);
+    } catch {
+      return null;
+    }
     if (payload.wholeLine) return null;
     const candidate = payload.segments.find((segment) => segment.length > 0) ?? payload.text;
-    if (!candidate || candidate.includes('\n') || candidate.includes('\r')) {
+    if (
+      !candidate ||
+      candidate.includes('\n') ||
+      candidate.includes('\r') ||
+      candidate.trim().length === 0 ||
+      candidate.length > MAX_SEARCH_PREFILL_LENGTH
+    ) {
       return null;
     }
     return candidate;

@@ -1,6 +1,11 @@
 import { InjectionToken } from '@angular/core';
 import { LspDocumentSymbol } from '@dev-commander/ide-workbench/tokens';
-import { LanguageId, StructureSymbol, SymbolKind } from '@dev-commander/super-editor/core';
+import {
+  LanguageId,
+  StructureSymbol,
+  SymbolKind,
+  ViewportFrame,
+} from '@dev-commander/super-editor/core';
 import { IgnoreFileKindDto } from '../../core/backend/ide-backend.api';
 import { BottomToolDescriptor, LeftToolDescriptor } from '../workbench.handles';
 
@@ -466,4 +471,24 @@ export function mapLspDocSymbolToStructure(sym: LspDocumentSymbol): StructureSym
 export function bind<T extends object, K extends keyof T>(target: T, key: K): T[K] {
   const fn = target[key] as unknown as (...args: never[]) => unknown;
   return fn.bind(target) as unknown as T[K];
+}
+
+export function isFocusInsideFindPanel(): boolean {
+  if (typeof document === 'undefined') {
+    return false;
+  }
+  const active = document.activeElement;
+  return Boolean(active && active instanceof Element && active.closest('dc-find-in-files'));
+}
+
+export function buildFrameSelectionSignature(bufferId: string, frame: ViewportFrame): string {
+  const ranges: string[] = [];
+  for (const caret of frame.carets) {
+    if (caret.anchor.line !== caret.head.line || caret.anchor.column !== caret.head.column) {
+      ranges.push(
+        `${caret.anchor.line}:${caret.anchor.column}-${caret.head.line}:${caret.head.column}`,
+      );
+    }
+  }
+  return ranges.length > 0 ? `${bufferId}|${ranges.join(',')}` : '';
 }

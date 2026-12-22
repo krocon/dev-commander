@@ -15,6 +15,7 @@ import { SuperEditorHost } from './editor-host.token';
 @Injectable()
 export class EditorSearchA11yService {
   private se!: SuperEditorHost;
+  private openFindSeq = 0;
 
   attach(host: SuperEditorHost): void {
     this.se = host;
@@ -372,16 +373,25 @@ export class EditorSearchA11yService {
     this.se.pointerSvc.focusImeInput();
   }
 
-  async openFind(withReplace: boolean): Promise<void> {
+  async openFind(
+    withReplace: boolean,
+    options?: { readonly skipSelectionPrefill?: boolean },
+  ): Promise<void> {
     if (this.se.render.isImageActiveBuffer()) {
       return;
     }
-    const keepCurrentQuery = this.se.findOpen() && Boolean(this.se.findBar()?.hasFocus());
+    const seq = ++this.openFindSeq;
+    const keepCurrentQuery =
+      Boolean(options?.skipSelectionPrefill) ||
+      (this.se.findOpen() && Boolean(this.se.findBar()?.hasFocus()));
     this.se.findOpen.set(true);
     if (withReplace) this.se.replaceOpen.set(true);
 
     if (!keepCurrentQuery) {
       const selected = await this.se.viewportSyncSvc.readSingleLineSelection();
+      if (seq !== this.openFindSeq) {
+        return;
+      }
       if (selected !== null) {
         this.se.searchQuery.set(selected);
         await this.runSearch();
@@ -390,6 +400,9 @@ export class EditorSearchA11yService {
       }
     }
 
+    if (seq !== this.openFindSeq) {
+      return;
+    }
     this.se.viewportSyncSvc.scheduleFindInputFocus();
   }
 

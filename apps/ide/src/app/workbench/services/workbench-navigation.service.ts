@@ -228,7 +228,6 @@ export class WorkbenchNavigationService {
         break;
       case 'git':
       case 'terminal':
-      case 'find':
       case 'compare':
       case 'problems':
       case 'debug':
@@ -238,8 +237,9 @@ export class WorkbenchNavigationService {
       case 'remote':
         this.ensureBottomTool(item.id);
         break;
+      case 'find':
       case 'search':
-        this.ensureBottomTool('find');
+        void this.wb.tabs.openFindInFiles({ onlyIfStaleQuery: true });
         break;
       case 'database':
         this.selectRightTool('sql');
@@ -649,13 +649,23 @@ export class WorkbenchNavigationService {
   }
 
   selectBottomTool(tool: string): void {
+    const wasOpenFind =
+      tool === 'find' &&
+      this.wb.layoutService.bottomDock().open &&
+      this.wb.layoutService.bottomDock().activeToolId === 'find';
     this.wb.lazyServices.ensureForTool(tool);
     this.wb.layoutService.toggleBottomDock(tool);
+    if (tool === 'find' && !wasOpenFind) {
+      void this.wb.tabs.openFindInFiles({ onlyIfStaleQuery: true, ensureOpen: false });
+    }
   }
 
   activateBottomTool(tool: string): void {
     this.wb.lazyServices.ensureForTool(tool);
     this.wb.layoutService.activateBottomTool(tool);
+    if (tool === 'find') {
+      void this.wb.tabs.openFindInFiles({ onlyIfStaleQuery: true, ensureOpen: false });
+    }
   }
 
   toggleBottomPanel(): void {

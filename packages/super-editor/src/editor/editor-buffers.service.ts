@@ -835,6 +835,12 @@ export class EditorBuffersService {
     return updated;
   }
 
+  onNotebookSaved(serializedJson: string): void {
+    const id = this.se.activeBufferId();
+    if (!id) return;
+    void this.reloadBufferContent(id, serializedJson);
+  }
+
   /**
    * Reloads the buffer only if it is still open and has no unsaved changes; resolves to `false`
    * otherwise. Check and reload form one task of the edit queue, so no keystroke can land

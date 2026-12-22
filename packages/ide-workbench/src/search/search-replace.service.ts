@@ -349,8 +349,43 @@ export class SearchReplaceService {
   readonly maxResults = signal<number>(2_000);
   readonly focusQueryRequestSeq = signal<number>(0);
 
+  private selectionOrderTick = 0;
+  private lastSelectionChangedTick = 0;
+  private lastManualQueryTick = 0;
+  private lastSelectionSignature = '';
+
   requestQueryFocus(): void {
     this.focusQueryRequestSeq.update((seq) => seq + 1);
+  }
+
+  /** Tracks manual edits in the Find-in-Files query field so switching bottom tabs does not clobber them. */
+  setQueryFromUserInput(value: string): void {
+    this.query.set(value);
+    this.lastManualQueryTick = ++this.selectionOrderTick;
+  }
+
+  /** Records a non-empty editor selection signature (zero IPC, derived from ViewportFrame carets). */
+  notifyEditorSelectionChanged(signature: string): void {
+    if (!signature) {
+      this.lastSelectionSignature = '';
+      return;
+    }
+    if (signature !== this.lastSelectionSignature) {
+      this.lastSelectionSignature = signature;
+      this.lastSelectionChangedTick = ++this.selectionOrderTick;
+    }
+  }
+
+  /**
+   * Whether opening/switching to the Find bottom tab should prefill from the active editor
+   * selection: allowed when the query is empty, was never manually typed, or the user created
+   * a newer selection in the editor after their last manual query edit.
+   */
+  shouldPrefillOnTabSwitch(): boolean {
+    if (this.query().trim().length === 0 || this.lastManualQueryTick === 0) {
+      return true;
+    }
+    return this.lastSelectionChangedTick > this.lastManualQueryTick;
   }
 
   private readonly hitsSignal = signal<readonly WorkspaceSearchHit[]>([]);

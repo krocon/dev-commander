@@ -49,8 +49,10 @@ import { EditorAccessibilityHelpDialogComponent } from './editor-accessibility-h
 import { EditorFontMetricsCache } from './editor-font-metrics';
 import { EditorClipboardService } from './editor-clipboard.service';
 import type { CompareWithClipboardOutcome } from './editor-compare-clipboard.models';
-import { EditorColorPickerComponent } from './editor-color-picker.component';
-import type { ActiveColorPickerRequest } from './editor-color-picker.component';
+import {
+  ActiveColorPickerRequest,
+  EditorColorPickerComponent,
+} from './editor-color-picker.component';
 import {
   EDITOR_INTELLIGENCE_PROVIDER,
   EditorBlameAnnotation,
@@ -89,16 +91,14 @@ import {
   EditorFileTypePickerComponent,
   EditorStickyBarComponent,
 } from './editor-pickers.component';
-import { EditorImageViewerComponent } from './editor-image-viewer.component';
-import type { EditorImageMetrics } from './editor-image-viewer.component';
+import { EditorImageMetrics, EditorImageViewerComponent } from './editor-image-viewer.component';
 import type {
   InlineEditMentionChip,
   InlineEditMentionOption,
 } from './editor-inline-edit-zone.component';
 import { InlineEditAnchor, InlineEditHunk } from './inline-edit.helper';
 import { EditorNextEditProposal } from './next-edit.helper';
-import { EditorSvgPreviewComponent } from './editor-svg-preview.component';
-import type { SvgPreviewMode } from './editor-svg-preview.component';
+import { EditorSvgPreviewComponent, SvgPreviewMode } from './editor-svg-preview.component';
 import { FoldRange, LineNumberMode } from './ide-features';
 import { ImageAssetLoader, PreviewImageLoader } from './preview-images';
 import { EditorMarkdownPreviewComponent } from './editor-markdown-preview.component';
@@ -784,11 +784,7 @@ export class SuperEditorComponent {
   readonly saveActiveBuffer = this.buffersSvc.saveActiveBuffer.bind(this.buffersSvc);
   readonly saveBufferById = this.buffersSvc.saveBufferById.bind(this.buffersSvc);
   readonly reloadBufferContent = this.buffersSvc.reloadBufferContent.bind(this.buffersSvc);
-  onNotebookSaved(serializedJson: string): void {
-    const id = this.activeBufferId();
-    if (!id) return;
-    void this.reloadBufferContent(id, serializedJson);
-  }
+  readonly onNotebookSaved = this.buffersSvc.onNotebookSaved.bind(this.buffersSvc);
   readonly reloadBufferContentIfClean = this.buffersSvc.reloadBufferContentIfClean.bind(
     this.buffersSvc,
   );
@@ -831,6 +827,9 @@ export class SuperEditorComponent {
   readonly insertTextAtCaret = this.searchA11ySvc.insertTextAtCaret.bind(this.searchA11ySvc);
   readonly getSelectedTextOrCurrentLine = this.searchA11ySvc.getSelectedTextOrCurrentLine.bind(
     this.searchA11ySvc,
+  );
+  readonly readSearchSelection = this.viewportSyncSvc.readSingleLineSelection.bind(
+    this.viewportSyncSvc,
   );
   readonly getBufferVersion = this.searchA11ySvc.getBufferVersion.bind(this.searchA11ySvc);
   readonly setNextEditProposal = this.searchA11ySvc.setNextEditProposal.bind(this.searchA11ySvc);

@@ -362,12 +362,12 @@ export class EditorKeyboardService {
     }
 
     // Find & Replace & Save & Undo/Redo
-    if (mod && !event.shiftKey && lower === 'f') {
+    if (mod && !event.shiftKey && !event.altKey && lower === 'f') {
       event.preventDefault();
       void this.se.searchA11ySvc.openFind(false);
       return;
     }
-    if (mod && !event.shiftKey && (lower === 'r' || lower === 'h')) {
+    if (mod && !event.shiftKey && !event.altKey && (lower === 'r' || lower === 'h')) {
       event.preventDefault();
       void this.se.searchA11ySvc.openFind(true);
       return;

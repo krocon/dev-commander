@@ -694,6 +694,7 @@ export class FindInFilesComponent {
 
   readonly tableApi = signal<TableApi | undefined>(undefined);
   private readonly findQueryInputRef = viewChild<ElementRef<HTMLInputElement>>('findQueryInput');
+  private lastHandledFocusSeq = 0;
 
   private readonly selectionModel = new SelectionModel('row', 'single');
 
@@ -751,11 +752,20 @@ export class FindInFilesComponent {
   constructor() {
     effect(() => {
       const seq = this.searchService.focusQueryRequestSeq();
-      if (seq > 0) {
+      const inputRef = this.findQueryInputRef();
+      if (seq > 0 && seq !== this.lastHandledFocusSeq && inputRef) {
+        this.lastHandledFocusSeq = seq;
         queueMicrotask(() => {
           const el = this.findQueryInputRef()?.nativeElement;
-          el?.focus();
-          el?.select();
+          if (!el) {
+            return;
+          }
+          const currentQuery = this.searchService.query();
+          if (el.value !== currentQuery) {
+            el.value = currentQuery;
+          }
+          el.focus();
+          el.select();
         });
       }
     });
@@ -826,7 +836,7 @@ export class FindInFilesComponent {
 
   onQueryInput(event: Event): void {
     const inputEl = event.target as HTMLInputElement;
-    this.searchService.query.set(inputEl.value);
+    this.searchService.setQueryFromUserInput(inputEl.value);
   }
 
   onReplacementInput(event: Event): void {

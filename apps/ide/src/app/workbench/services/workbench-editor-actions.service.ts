@@ -129,8 +129,7 @@ export class WorkbenchEditorActionsService {
           : this.parentDirectoryOf(event.node.path) || this.wb.computed.activeProjectRoot();
         this.wb.searchService.scopeKind.set('directory');
         this.wb.searchService.scopeDirectory.set(targetDir);
-        this.wb.nav.ensureBottomTool('find');
-        this.wb.searchService.requestQueryFocus();
+        void this.wb.tabs.openFindInFiles({ replaceMode: false });
         break;
       }
       case 'gitAddToGitignore':

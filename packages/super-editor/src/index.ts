@@ -36,6 +36,7 @@ export * from './editor-inline-edit-zone.component';
 export * from './editor-next-edit-banner.component';
 export * from './editor-svg-preview.component';
 export * from './super-editor.component';
+export { MAX_SEARCH_PREFILL_LENGTH } from './editor/editor-viewport-sync.service';
 export * from './ide-features';
 export * from './jsdoc.helper';
 export * from './preview-images';
