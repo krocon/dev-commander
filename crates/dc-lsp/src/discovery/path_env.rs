@@ -238,9 +238,15 @@ fn append_user_toolchain_dirs(out: &mut Vec<PathBuf>, home: Option<&Path>) {
         return;
     };
 
-    // Node version managers (explicit env vars or standard home locations).
-    let nvm_dir = non_empty_env_path("NVM_DIR").unwrap_or_else(|| home.join(".nvm"));
-    append_nvm_node_bins(out, &nvm_dir);
+    // Node version managers (explicit env vars and standard home locations).
+    let mut nvm_roots = Vec::new();
+    if let Some(nvm_dir) = non_empty_env_path("NVM_DIR") {
+        nvm_roots.push(nvm_dir);
+    }
+    nvm_roots.push(home.join(".nvm"));
+    for nvm_root in nvm_roots {
+        append_nvm_node_bins(out, &nvm_root);
+    }
 
     let mut fnm_roots = Vec::new();
     if let Some(fnm_dir) = non_empty_env_path("FNM_DIR") {

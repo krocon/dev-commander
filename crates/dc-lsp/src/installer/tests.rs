@@ -333,10 +333,13 @@ chmod +x "$prefix/node_modules/.bin/vscode-css-language-server"
 
     #[cfg(windows)]
     {
+        let helper = tool_dir.join("dc-fake-node-runtime.cmd");
+        fs::write(&helper, "@echo off\r\nexit /b 0\r\n").expect("write helper cmd");
+
         let fake_npm = tool_dir.join("npm.cmd");
         fs::write(
             &fake_npm,
-            "@echo off\r\nsetlocal enabledelayedexpansion\r\nset PREFIX=\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif \"%~1\"==\"--prefix\" (\r\n  shift\r\n  set \"PREFIX=%~1\"\r\n)\r\nshift\r\ngoto loop\r\n:done\r\nmkdir \"%PREFIX%\\node_modules\\.bin\" >nul 2>&1\r\necho @echo css-lsp> \"%PREFIX%\\node_modules\\.bin\\vscode-css-language-server.cmd\"\r\n",
+            "@echo off\r\nsetlocal\r\ncall dc-fake-node-runtime || exit /b 3\r\nset \"PREFIX=\"\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif \"%~1\"==\"--prefix\" (\r\n  set \"PREFIX=%~2\"\r\n  shift\r\n)\r\nshift\r\ngoto loop\r\n:done\r\nif \"%PREFIX%\"==\"\" exit /b 2\r\nmkdir \"%PREFIX%\\node_modules\\.bin\" >nul 2>&1\r\necho @echo css-lsp> \"%PREFIX%\\node_modules\\.bin\\vscode-css-language-server.cmd\"\r\n",
         )
         .expect("write fake npm.cmd");
     }
