@@ -143,7 +143,7 @@ export const LOCAL_REMOTE_CONNECTION_STATUS: RemoteConnectionStatus = {
   trustUri: null,
   target: null,
   serverVersion: null,
-  clientVersion: '1.4.0',
+  clientVersion: '1.5.0',
   targetPlatform: null,
   serverPid: null,
   lastError: null,
