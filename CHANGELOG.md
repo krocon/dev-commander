@@ -2,6 +2,21 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
+## [1.6.0] - 2026-12-22
+
+Feature and usability release on top of `v1.5.0`: WebStorm-style left-dock Git Commit Sidebar, cross-platform GUI `PATH` augmentation for LSP discovery and package-manager installation with live progress feedback, Command Palette recent history and native `Find Action...` menu entry, and unified Claude Code CLI provider routing across AI Git, Merge, Terminal, and Editor workflows.
+
+### Highlights
+
+- **Dedicated Git Commit Sidebar:** Added a WebStorm-style left-dock `<dc-git-commit-sidebar>` tool window positioned over the Project tree with a changelist-first checkbox workflow (all modified/untracked/deleted files checked by default, automatic Git index sync on Commit / Commit and Push, Amend toggle, diff/open/rollback actions, and live AI commit message generation).
+- **GUI-Launched LSP Discovery, Installer & Live Progress UI:** Added pure-Rust `crates/dc-lsp/src/discovery/path_env.rs` to augment minimal macOS/Linux desktop `PATH` environments (Homebrew, Node/Python/Go installers, `nvm`, `fnm`, `volta`, `mise`, `asdf`, `cargo`, `uv`) without mutating process state, improved package-manager server installation and preflight checks, and added dedicated LSP Status Popover styling plus live install progress/error feedback (`<dc-settings-lsp-install-feedback>`).
+- **Command Palette History & Native `Find Action...`:** Added persistent Command Palette recent command history (`CommandHistoryService` with pinned recent items and relative timestamps), extracted built-in Window/Help actions (`WINDOW_HELP_ACTIONS`), and wired `Help -> Find Action...` (`CmdOrCtrl+Shift+A`) into the native OS menu bar (EN/DE).
+
+### Fixes
+
+- **Claude Code CLI Provider Routing for AI Git, Merge, Terminal & Editor Workflows:** Extracted shared `dc_ai::resolve_provider_for_workflow` in `crates/dc-ai` so auto-resolution honors the persisted `Default AI provider` setting and an authenticated Claude Code CLI session before falling back to Local Ollama (`http://127.0.0.1:11434`), while keeping HTTP-only workflows (`AgentLoop`, `InlineFim`, `NextEdit`) strictly on HTTP providers. Wired the active ready provider and model from `AiAssistantService` (`resolvedActiveProviderId` / `resolvedActiveModel`) through Git Commit Sidebar, Git Browser, 3-Way Merge AI, Terminal AI, and Inline-Edit, and updated both `apps/ide` and `apps/tauri-bridge` commands.
+- **IPC / Menu Parity Audit:** Included `window-help-actions.ts` in `scripts/check-ipc-wiring.mjs` native menu parity verification.
+
 ## [1.5.0] - 2026-12-22
 
 Feature and usability release on top of `v1.4.0`: Jupyter Notebooks (`.ipynb`) with pure-Rust ZMTP 3.0 kernel execution and lazy interactive output cells (Design 038), IntelliJ-style Mnemonic Bookmarks with 1-key picker and gutter badges (Design 039), IntelliJ/WebStorm search selection prefill, Super-Editor selection text occlusion & 25-theme contrast fix, Recent Projects management, and multi-platform CI/stability fixes.
