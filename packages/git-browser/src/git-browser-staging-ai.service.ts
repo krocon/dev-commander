@@ -238,7 +238,11 @@ export class GitBrowserStagingAiService {
     this.gb.aiBusy.set(true);
     try {
       if (this.backend.generateCommitMessageAi) {
-        const result = await this.backend.generateCommitMessageAi(this.gb.repoPath());
+        const result = await this.backend.generateCommitMessageAi(
+          this.gb.repoPath(),
+          this.gb.aiProviderId(),
+          this.gb.aiModel(),
+        );
         this.gb.commitMessage.set(result.message);
         const notes: string[] = [
           `style=${result.styleDetected}`,
@@ -281,6 +285,8 @@ export class GitBrowserStagingAiService {
         this.gb.repoPath(),
         base,
         this.gb.status().branch ?? 'HEAD',
+        this.gb.aiProviderId(),
+        this.gb.aiModel(),
       );
       this.gb.aiPrResult.set(result);
     } catch (err) {
@@ -307,7 +313,12 @@ export class GitBrowserStagingAiService {
     this.gb.aiPanelMode.set('explain');
     this.gb.aiBusy.set(true);
     try {
-      const result = await this.backend.explainChangesAi(this.gb.repoPath(), target);
+      const result = await this.backend.explainChangesAi(
+        this.gb.repoPath(),
+        target,
+        this.gb.aiProviderId(),
+        this.gb.aiModel(),
+      );
       this.gb.aiExplainResult.set(result);
     } catch (err) {
       this.gb.notify(this.formatAiError(err, 'AI explain changes failed.'), true);
@@ -333,6 +344,8 @@ export class GitBrowserStagingAiService {
         this.gb.repoPath(),
         base,
         this.gb.status().branch ?? 'HEAD',
+        this.gb.aiProviderId(),
+        this.gb.aiModel(),
       );
       this.gb.aiReviewResult.set(result);
     } catch (err) {

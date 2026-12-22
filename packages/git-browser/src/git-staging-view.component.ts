@@ -1,4 +1,4 @@
-import { Component, ElementRef, effect, inject, viewChild } from '@angular/core';
+import { Component, ElementRef, computed, effect, inject, viewChild } from '@angular/core';
 import { FileCompareComponent } from '@dev-commander/file-compare';
 import { DcFileIconComponent, DcIconComponent, I18nService } from '@dev-commander/ui-kit';
 import { GitBrowserScopeService } from './git-browser-scope.service';
@@ -200,6 +200,7 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
                   type="button"
                   class="dc-gb-btn primary"
                   [disabled]="!gb.canCommit()"
+                  [title]="commitDisabledReason() ?? 'Commit staged changes'"
                   (click)="gb.submitCommit(false)"
                 >
                   <dc-icon name="git-commit" [size]="13" />
@@ -209,6 +210,7 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
                   type="button"
                   class="dc-gb-btn"
                   [disabled]="!gb.canCommit()"
+                  [title]="commitDisabledReason() ?? 'Commit staged changes and push to remote'"
                   (click)="gb.submitCommit(true)"
                 >
                   <dc-icon name="upload" [size]="13" />
@@ -216,6 +218,11 @@ import { GIT_BROWSER_HOST } from './git-browser.renderers';
                 </button>
               </div>
             </div>
+            @if (commitHintMessage(); as hint) {
+              <div class="dc-gb-commit-hint" data-testid="git-commit-disabled-hint" role="note">
+                {{ hint }}
+              </div>
+            }
           </div>
         </div>
 
@@ -412,6 +419,34 @@ export class GitStagingViewComponent {
   readonly i18n = inject(I18nService);
   private readonly commitMessage = viewChild<ElementRef<HTMLTextAreaElement>>('commitMessage');
   private handledFocusRequest = 0;
+
+  readonly commitDisabledReason = computed<string | null>(() => {
+    if (this.gb.canCommit()) {
+      return null;
+    }
+    if (!this.gb.amendCommit()) {
+      if (this.gb.dirtyCount() === 0) {
+        return 'No uncommitted changes (working tree is clean)';
+      }
+      if (this.gb.stagedCount() === 0) {
+        return 'Stage at least one file first (click "Stage All" or check a file above)';
+      }
+    }
+    if (this.gb.commitMessage().trim().length === 0) {
+      return 'Enter a commit message first';
+    }
+    return null;
+  });
+
+  readonly commitHintMessage = computed<string | null>(() => {
+    if (this.gb.canCommit() || this.gb.amendCommit()) {
+      return null;
+    }
+    if (this.gb.dirtyCount() > 0 && this.gb.stagedCount() === 0) {
+      return 'Stage changes first (click "Stage All" or check files above) to enable Commit & Push.';
+    }
+    return null;
+  });
 
   constructor() {
     effect(() => {

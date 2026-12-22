@@ -76,7 +76,7 @@ export class WorkbenchGitService {
 
   registerActions(catalog: ActionCatalogService): void {
     // --- Git ---
-    catalog.registerHandler('git.commit', () => this.openGitSection('commit'));
+    catalog.registerHandler('git.commit', () => this.openCommitSidebar());
     // Push, Pull, Fetch, Update Project, Rebase, Stash and Unstash: WorkbenchGitContextActionsService.
     catalog.registerHandler('git.merge', () =>
       this.openGitSection('log', false, (git) => git.openMergeDialog()),
@@ -173,7 +173,64 @@ export class WorkbenchGitService {
       return;
     }
     this.applyGitStatusSummary(root, status);
+    this.wb.commitSidebarRef()?.applyExternalStatus(root, status);
     void this.refreshRepoFacts(root);
+  }
+
+  openCommitSidebar(): void {
+    this.wb.nav.ensureLeftTool('commit');
+    const sidebar = this.wb.commitSidebarRef();
+    if (sidebar) {
+      void sidebar.reloadStatus();
+      sidebar.focusCommitMessage();
+    } else {
+      this.scheduleGitStatusRefresh(0);
+    }
+  }
+
+  onCommitSidebarStatusChanged(status: GitStatusSummary): void {
+    const root = this.wb.computed.activeProjectRoot();
+    if (!root) {
+      return;
+    }
+    this.applyGitStatusSummary(root, status);
+    this.wb.gitBrowserRef()?.applyExternalStatus?.(root, status);
+    void this.refreshRepoFacts(root);
+  }
+
+  onCommitSidebarFileDiff(relPath: string): void {
+    const root = this.wb.computed.activeProjectRoot();
+    if (!root || !relPath.trim()) {
+      return;
+    }
+    void this.compareFileWithHead(resolvePath(root, relPath));
+  }
+
+  onCommitSidebarFileOpen(relPath: string): void {
+    const root = this.wb.computed.activeProjectRoot();
+    if (!root || !relPath.trim()) {
+      return;
+    }
+    void this.wb.openFileInEditor(resolvePath(root, relPath));
+  }
+
+  onCommitSidebarRollback(relPaths: readonly string[]): void {
+    const root = this.wb.computed.activeProjectRoot();
+    if (!root || relPaths.length === 0) {
+      return;
+    }
+    const targetPath = relPaths.length === 1 ? resolvePath(root, relPaths[0]) : root;
+    this.wb.gitActions.requestRollbackForPath(targetPath, relPaths.length > 1);
+  }
+
+  onCommitSidebarCommitted(event: { readonly message: string; readonly pushed: boolean }): void {
+    const title = event.pushed ? 'Committed and pushed' : 'Commit created';
+    this.wb.toastService.show(title, {
+      detail: event.message.split(/\r?\n/, 1)[0],
+      severity: 'success',
+    });
+    this.wb.lastRunMessage.set(`${title}: ${event.message.split(/\r?\n/, 1)[0]}`);
+    void this.wb.gitBrowserRef()?.reloadStatus();
   }
 
   scheduleGitStatusRefresh(delayMs = 250): void {
@@ -211,6 +268,8 @@ export class WorkbenchGitService {
         return;
       }
       this.applyGitStatusSummary(root, status);
+      this.wb.gitBrowserRef()?.applyExternalStatus?.(root, status);
+      this.wb.commitSidebarRef()?.applyExternalStatus(root, status);
       void this.refreshRepoFacts(root);
       if (this.wb.explorerService.openProjects().length > 1) {
         this.wb.gitActions.refreshAttachedRoots(root);
@@ -293,7 +352,7 @@ export class WorkbenchGitService {
           id: 'vcs.commit',
           label: 'Commit...',
           shortcut: 'Cmd+K',
-          action: () => this.openGitSection('commit'),
+          action: () => this.openCommitSidebar(),
         },
         {
           id: 'vcs.push',

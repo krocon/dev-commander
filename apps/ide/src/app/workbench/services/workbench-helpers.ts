@@ -30,6 +30,13 @@ export const LEFT_STRIPE_TOOLS: readonly LeftToolDescriptor[] = [
     icon: 'folder',
   },
   {
+    id: 'commit',
+    label: 'Commit',
+    ariaLabel: 'Commit Changes',
+    tooltip: 'Commit (Cmd+K)',
+    icon: 'git-commit',
+  },
+  {
     id: 'structure',
     label: 'Outline',
     ariaLabel: 'Structure Outline',

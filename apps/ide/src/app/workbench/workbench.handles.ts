@@ -1,4 +1,5 @@
 import type { GitBrowserTab } from '@dev-commander/git-browser';
+import type { GitStatusSummary } from '@dev-commander/git-browser/backend';
 import type { DcIconName } from '@dev-commander/ui-kit';
 
 export type GitBrowserTabKind = GitBrowserTab;
@@ -44,6 +45,14 @@ export interface GitBrowserHandle {
   /** Opens the changes of a folder with its first changed file in the diff preview. */
   openChangesForPath(relativePath: string, isDir: boolean): void;
   reloadStatus(): Promise<void>;
+  /** Pushes an already-fetched Git status into the open Git Browser without re-querying. */
+  applyExternalStatus?(repoPath: string, status: GitStatusSummary): void;
+}
+
+export interface GitCommitSidebarHandle {
+  reloadStatus(): Promise<void>;
+  applyExternalStatus(repoPath: string, status: GitStatusSummary): void;
+  focusCommitMessage(): void;
 }
 
 export interface FileCompareHandle {

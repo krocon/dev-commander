@@ -183,6 +183,10 @@ export abstract class LspRegistryBase extends LspFeaturesBase {
     }
   }
 
+  clearInstallError(): void {
+    this.installErrorSignal.set(null);
+  }
+
   async uninstallRegistryServer(
     serverId: string,
     activeFilePath?: string | null,

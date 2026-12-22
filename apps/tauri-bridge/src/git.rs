@@ -997,84 +997,59 @@ pub async fn git_list_pull_requests(repo_path: String) -> DcResult<Vec<PullReque
     .map_err(join_err)?
 }
 
+fn resolve_standalone_git_ai_provider_with_store_and_auth(
+    config_dir: &std::path::Path,
+    provider_id: Option<&str>,
+    workflow: dc_ai::AiWorkflow,
+    store: &dyn dc_ai::SecretStore,
+    claude_auth: Option<&dc_ai::CliAuthStatus>,
+) -> DcResult<(dc_ai::ApiProviderConfig, Option<String>)> {
+    dc_ai::resolve_provider_for_workflow(config_dir, provider_id, workflow, store, claude_auth)
+}
+
+#[cfg(test)]
 fn resolve_standalone_git_ai_provider_with_store(
     config_dir: &std::path::Path,
     provider_id: Option<&str>,
     workflow: dc_ai::AiWorkflow,
     store: &dyn dc_ai::SecretStore,
 ) -> DcResult<(dc_ai::ApiProviderConfig, Option<String>)> {
-    let providers = dc_ai::load_api_providers(config_dir)?;
-    let chosen = if let Some(pid) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
-        providers
-            .iter()
-            .find(|p| p.id == pid)
-            .cloned()
-            .ok_or_else(|| {
-                DcError::new(
-                    DcErrorCode::NotFound,
-                    format!("Configured AI provider not found: {pid}"),
-                )
-            })?
-    } else {
-        providers
-            .iter()
-            .find(|p| {
-                p.enabled
-                    && p.kind.supports_workflow(workflow)
-                    && p.kind.capabilities().supports_http_chat
-                    && p.kind != dc_ai::AiProviderKind::LocalOpenAi
-                    && dc_ai::resolve_provider_api_key_with_store(p, store).is_some()
-            })
-            .or_else(|| {
-                providers.iter().find(|p| {
-                    p.enabled
-                        && p.kind.supports_workflow(workflow)
-                        && p.kind == dc_ai::AiProviderKind::LocalOpenAi
-                })
-            })
-            .cloned()
-            .ok_or_else(|| {
-                DcError::new(
-                    DcErrorCode::PermissionDenied,
-                    "No configured AI provider available. Configure an AI provider in Settings.",
-                )
-            })?
-    };
-
-    chosen.validate()?;
-    if !chosen.kind.supports_workflow(workflow) {
-        return Err(DcError::new(
-            DcErrorCode::InvalidInput,
-            format!(
-                "Provider {} ({:?}) does not support workflow {:?}",
-                chosen.label, chosen.kind, workflow
-            ),
-        ));
-    }
-    if chosen.kind.capabilities().is_cli {
-        return Ok((chosen, None));
-    }
-    let key = dc_ai::resolve_provider_api_key_with_store(&chosen, store).map(|(k, _)| k);
-    if chosen.kind != dc_ai::AiProviderKind::LocalOpenAi && key.is_none() {
-        let env_hint = chosen.api_key_env_var.as_deref().unwrap_or("API_KEY");
-        return Err(DcError::new(
-            DcErrorCode::PermissionDenied,
-            format!(
-                "No API key found for {} ({}). Save a key in OS Keychain or set {}.",
-                chosen.label, chosen.model, env_hint
-            ),
-        ));
-    }
-    Ok((chosen, key))
+    resolve_standalone_git_ai_provider_with_store_and_auth(
+        config_dir,
+        provider_id,
+        workflow,
+        store,
+        None,
+    )
 }
 
-fn resolve_standalone_git_ai_provider(
-    config_dir: &std::path::Path,
-    provider_id: Option<&str>,
+async fn resolve_standalone_git_ai_for_command(
+    provider_id: Option<String>,
     workflow: dc_ai::AiWorkflow,
 ) -> DcResult<(dc_ai::ApiProviderConfig, Option<String>)> {
-    let store = dc_ai::OsKeyringStore;
-    resolve_standalone_git_ai_provider_with_store(config_dir, provider_id, workflow, &store)
+    let has_explicit = provider_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let claude_auth =
+        if !has_explicit && dc_ai::AiProviderKind::ClaudeCodeCli.supports_workflow(workflow) {
+            Some(dc_ai::check_claude_auth_status().await)
+        } else {
+            None
+        };
+    let cfg_dir = app_config_dir();
+    tokio::task::spawn_blocking(move || {
+        let store = dc_ai::OsKeyringStore;
+        resolve_standalone_git_ai_provider_with_store_and_auth(
+            &cfg_dir,
+            provider_id.as_deref(),
+            workflow,
+            &store,
+            claude_auth.as_ref(),
+        )
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -1084,17 +1059,11 @@ pub async fn ai_git_generate_commit_message(
     model: Option<String>,
 ) -> DcResult<dc_ai::GitCommitMessageResult> {
     let root = PathBuf::from(&repo_path);
-    let cfg_dir = app_config_dir();
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        require_trusted_workspace(&root)?;
-        resolve_standalone_git_ai_provider(
-            &cfg_dir,
-            provider_id.as_deref(),
-            dc_ai::AiWorkflow::GitWorkflow,
-        )
-    })
-    .await
-    .map_err(join_err)??;
+    tokio::task::spawn_blocking(move || require_trusted_workspace(&root))
+        .await
+        .map_err(join_err)??;
+    let (provider_cfg, api_key) =
+        resolve_standalone_git_ai_for_command(provider_id, dc_ai::AiWorkflow::GitWorkflow).await?;
     let transport = dc_ai::AiHttpTransport::default();
     let cancel = dc_ai::CancellationHandle::new();
     dc_ai::generate_commit_message_live(
@@ -1118,17 +1087,11 @@ pub async fn ai_git_generate_pr_description(
     model: Option<String>,
 ) -> DcResult<dc_ai::GitPrDescriptionResult> {
     let root = PathBuf::from(&repo_path);
-    let cfg_dir = app_config_dir();
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        require_trusted_workspace(&root)?;
-        resolve_standalone_git_ai_provider(
-            &cfg_dir,
-            provider_id.as_deref(),
-            dc_ai::AiWorkflow::GitWorkflow,
-        )
-    })
-    .await
-    .map_err(join_err)??;
+    tokio::task::spawn_blocking(move || require_trusted_workspace(&root))
+        .await
+        .map_err(join_err)??;
+    let (provider_cfg, api_key) =
+        resolve_standalone_git_ai_for_command(provider_id, dc_ai::AiWorkflow::GitWorkflow).await?;
     let transport = dc_ai::AiHttpTransport::default();
     let cancel = dc_ai::CancellationHandle::new();
     dc_ai::generate_pr_description_live(
@@ -1153,17 +1116,11 @@ pub async fn ai_git_explain_changes(
     model: Option<String>,
 ) -> DcResult<dc_ai::GitExplainChangesResult> {
     let root = PathBuf::from(&repo_path);
-    let cfg_dir = app_config_dir();
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        require_trusted_workspace(&root)?;
-        resolve_standalone_git_ai_provider(
-            &cfg_dir,
-            provider_id.as_deref(),
-            dc_ai::AiWorkflow::GitWorkflow,
-        )
-    })
-    .await
-    .map_err(join_err)??;
+    tokio::task::spawn_blocking(move || require_trusted_workspace(&root))
+        .await
+        .map_err(join_err)??;
+    let (provider_cfg, api_key) =
+        resolve_standalone_git_ai_for_command(provider_id, dc_ai::AiWorkflow::GitWorkflow).await?;
     let transport = dc_ai::AiHttpTransport::default();
     let cancel = dc_ai::CancellationHandle::new();
     dc_ai::explain_git_changes_live(
@@ -1190,19 +1147,13 @@ pub async fn ai_git_suggest_merge_resolution(
     provider_id: Option<String>,
     model: Option<String>,
 ) -> DcResult<dc_ai::GitMergeSuggestionResult> {
-    let root_str = repo_path.clone().unwrap_or_default();
-    let cfg_dir = app_config_dir();
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        // Fail closed: empty or missing repo_path must be rejected when workspace trust is required.
-        require_trusted_workspace(&PathBuf::from(&root_str))?;
-        resolve_standalone_git_ai_provider(
-            &cfg_dir,
-            provider_id.as_deref(),
-            dc_ai::AiWorkflow::GitWorkflow,
-        )
-    })
-    .await
-    .map_err(join_err)??;
+    // Fail closed: empty or missing repo_path must be rejected when workspace trust is required.
+    let root = PathBuf::from(repo_path.as_deref().unwrap_or(""));
+    tokio::task::spawn_blocking(move || require_trusted_workspace(&root))
+        .await
+        .map_err(join_err)??;
+    let (provider_cfg, api_key) =
+        resolve_standalone_git_ai_for_command(provider_id, dc_ai::AiWorkflow::GitWorkflow).await?;
     let transport = dc_ai::AiHttpTransport::default();
     let cancel = dc_ai::CancellationHandle::new();
     dc_ai::suggest_merge_conflict_resolution_live(
@@ -1229,19 +1180,16 @@ pub async fn ai_git_review_branch_diff(
     model: Option<String>,
 ) -> DcResult<dc_ai::GitBranchReviewResult> {
     let root = PathBuf::from(&repo_path);
+    tokio::task::spawn_blocking(move || require_trusted_workspace(&root))
+        .await
+        .map_err(join_err)??;
+    let (provider_cfg, api_key) =
+        resolve_standalone_git_ai_for_command(provider_id, dc_ai::AiWorkflow::CodeReview).await?;
     let cfg_dir = app_config_dir();
-    let (provider_cfg, api_key, user_rules) = tokio::task::spawn_blocking(move || {
-        require_trusted_workspace(&root)?;
-        let (cfg, key) = resolve_standalone_git_ai_provider(
-            &cfg_dir,
-            provider_id.as_deref(),
-            dc_ai::AiWorkflow::CodeReview,
-        )?;
-        let rules = dc_ai::load_user_rules(&cfg_dir).unwrap_or_default();
-        Ok::<_, DcError>((cfg, key, rules))
-    })
-    .await
-    .map_err(join_err)??;
+    let user_rules = tokio::task::spawn_blocking(move || dc_ai::load_user_rules(&cfg_dir))
+        .await
+        .map_err(join_err)?
+        .unwrap_or_default();
     let transport = dc_ai::AiHttpTransport::default();
     let cancel = dc_ai::CancellationHandle::new();
     dc_ai::review_git_branch_diff_live(
@@ -1359,5 +1307,55 @@ mod tests {
         )
         .expect_err("explicit provider with invalid URL must fail validate()");
         assert_eq!(invalid.code, DcErrorCode::InvalidInput);
+    }
+
+    #[test]
+    fn standalone_provider_resolution_auto_selects_logged_in_claude_cli_over_ollama() {
+        let cfg_dir = TempDir::new().expect("temp cfg dir");
+        let store = dc_ai::InMemorySecretStore::new();
+        let providers = vec![
+            dc_ai::default_claude_code_cli_provider(),
+            dc_ai::ApiProviderConfig {
+                id: "openai-gpt".to_string(),
+                kind: dc_ai::AiProviderKind::OpenAi,
+                label: "OpenAI".to_string(),
+                model: "gpt-6.2-sol".to_string(),
+                base_url: "https://api.openai.com".to_string(),
+                api_key_env_var: Some("DC_BRIDGE_TEST_UNSET_OPENAI_999".to_string()),
+                enabled: true,
+            },
+            dc_ai::ApiProviderConfig {
+                id: "local-ollama".to_string(),
+                kind: dc_ai::AiProviderKind::LocalOpenAi,
+                label: "Local Ollama".to_string(),
+                model: "qwen2.5-coder:14b".to_string(),
+                base_url: "http://127.0.0.1:11434".to_string(),
+                api_key_env_var: None,
+                enabled: true,
+            },
+        ];
+        dc_ai::save_api_providers(cfg_dir.path(), &providers).expect("save providers");
+
+        let logged_in = dc_ai::CliAuthStatus {
+            agent: dc_ai::CliAgentKind::ClaudeCode,
+            installed: true,
+            logged_in: true,
+            auth_method: Some("claude.ai".to_string()),
+            account_label: Some("dev@example.com".to_string()),
+            subscription: Some("pro".to_string()),
+            detail: None,
+        };
+
+        let (cfg, key) = resolve_standalone_git_ai_provider_with_store_and_auth(
+            cfg_dir.path(),
+            None,
+            dc_ai::AiWorkflow::GitWorkflow,
+            &store,
+            Some(&logged_in),
+        )
+        .expect("standalone git AI must select logged-in Claude CLI");
+        assert_eq!(cfg.id, "claude-code-cli");
+        assert_eq!(cfg.kind, dc_ai::AiProviderKind::ClaudeCodeCli);
+        assert!(key.is_none());
     }
 }

@@ -12,9 +12,10 @@ pub use config_cli::{
     CliAgentCommand, CliAgentMode, build_cli_agent_command, build_quick_action_prompt,
     collect_project_rule_files, default_api_providers, default_claude_code_cli_provider,
     default_cli_agent_profiles, detect_cli_agents, detect_cli_agents_in_path,
-    estimate_cost_for_usage, estimate_cost_usd, load_api_providers, provider_credential_statuses,
+    estimate_cost_for_usage, estimate_cost_usd, load_api_providers,
+    load_default_ai_provider_setting, provider_credential_statuses,
     provider_credential_statuses_with_store, resolve_provider_api_key,
-    resolve_provider_api_key_with_store, save_api_providers,
+    resolve_provider_api_key_with_store, resolve_provider_for_workflow, save_api_providers,
 };
 pub use gemini::GeminiProvider;
 pub use openai::{LocalOpenAiProvider, OpenAiProvider};

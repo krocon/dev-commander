@@ -564,6 +564,12 @@ const APP_MENUS: &[MenuSpec] = &[
         include_native_edit_clipboard: false,
         items: &[
             item(
+                "help.findAction",
+                "Find Action...",
+                "Aktion suchen...",
+                Some("CmdOrCtrl+Shift+A"),
+            ),
+            item(
                 "help.onboarding",
                 "Setup Wizard & Editor Import...",
                 "Einrichtungsassistent & Editor-Import...",
@@ -740,13 +746,14 @@ mod tests {
             }
         }
 
-        assert_eq!(total_items, 83);
+        assert_eq!(total_items, 84);
         assert!(translated_titles >= 11, "expected German top-level menus");
         assert!(
             translated_items >= 60,
             "expected German menu item translations"
         );
         assert!(ids.contains("file.settingsSync"));
+        assert!(ids.contains("help.findAction"));
         assert!(ids.contains("help.onboarding"));
         assert!(ids.contains("edit.bookmarks"));
         assert!(ids.contains("edit.toggleBookmarkWithMnemonic"));
@@ -754,6 +761,7 @@ mod tests {
         assert!(ids.contains("code.smartCompletion"));
         assert!(ids.contains("code.completeStatement"));
         assert!(ids.contains("file.saveAs"));
+        assert!(accels.contains("CmdOrCtrl+Shift+A"));
         assert!(accels.contains("CmdOrCtrl+K"));
         assert!(accels.contains("Alt+F12"));
         assert_eq!(MenuLocale::from_tag("de_DE.UTF-8"), MenuLocale::De);

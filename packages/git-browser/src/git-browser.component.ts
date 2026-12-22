@@ -174,6 +174,8 @@ export class GitBrowserComponent {
   readonly repoPath = input<string>('/workspace/dev-commander');
   readonly signCommits = input<boolean>(false);
   readonly aiAvailable = input<boolean>(true);
+  readonly aiProviderId = input<string | null>(null);
+  readonly aiModel = input<string | null>(null);
   readonly aiDisabledHint = input<string>(
     'Configure an AI provider in Settings to enable AI Git workflows.',
   );
@@ -959,6 +961,12 @@ export class GitBrowserComponent {
 
   loadRepositoryState = (repo: string) => this.ops.loadRepositoryState(repo);
   reloadStatus = () => this.ops.reloadStatus();
+  applyExternalStatus = (repoPath: string, status: GitStatusSummary): void => {
+    const norm = (p: string) => p.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    if (norm(this.repoPath()) && norm(this.repoPath()) === norm(repoPath)) {
+      this.status.set(status);
+    }
+  };
   saveEditorFiles = () => this.ops.saveEditorFiles();
   syncUnsavedEditorFiles = () => void this.ops.syncUnsavedEditorFiles();
   openCommitForPath = (path: string, isDir: boolean) =>

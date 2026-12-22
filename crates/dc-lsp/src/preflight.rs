@@ -397,6 +397,16 @@ pub fn probe_server_binary_with_timeout(
     if !env.is_empty() {
         cmd.envs(env);
     }
+    if !crate::discovery::env_has_path_key(env) {
+        let base_path = std::env::var_os("PATH");
+        let home = crate::discovery::user_home_dir();
+        let child_path = crate::discovery::build_child_path_env(
+            base_path.as_deref(),
+            probe_target.parent(),
+            home.as_deref(),
+        );
+        cmd.env("PATH", child_path);
+    }
 
     let mut child = match spawn_with_etxtbsy_retry(&mut cmd) {
         Ok(child) => child,

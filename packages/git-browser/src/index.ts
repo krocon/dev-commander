@@ -2,6 +2,7 @@ export * from './git-backend.api';
 export * from './git-advanced-panels.component';
 export * from './git-file-history-tab.component';
 export * from './git-browser.component';
+export * from './git-commit-sidebar.component';
 export * from './git-rollback-dialog.component';
 export * from './git-browser-scope.service';
 export * from './git-picker-grid.helper';

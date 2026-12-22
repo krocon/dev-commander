@@ -122,6 +122,7 @@ const EDITABLE_INPUT_ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
   'file.saveAll',
   'file.settings',
   'view.commandPalette',
+  'help.findAction',
   'view.toggleBottomPanel',
   'view.toggleTerminal',
   'view.toggleProject',

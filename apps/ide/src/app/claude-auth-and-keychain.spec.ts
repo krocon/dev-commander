@@ -1,5 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import {
+  GIT_BACKEND_API,
+  GitCommitSidebarComponent,
+  InMemoryGitBackend,
+} from '@dev-commander/git-browser';
+import {
   AI_BACKEND_API,
   AiAssistantPanelComponent,
   AiAssistantService,
@@ -7,7 +12,7 @@ import {
   CliAuthStatus,
 } from '@dev-commander/ide-workbench';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TauriAiBackend } from './core/backend/tauri-domain-backends';
+import { TauriAiBackend, TauriGitBackend } from './core/backend/tauri-domain-backends';
 
 interface MockTauriInternals {
   invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -346,5 +351,123 @@ describe('Claude Code Browser Login & OS Keychain API Key Storage', () => {
     expect(host.querySelector('.dc-ai-msg.user .dc-ai-text-block')?.textContent).toContain(
       '<div class="raw">literal prompt</div>',
     );
+  });
+
+  it('forwards resolved active Claude Code CLI provider and model from GitCommitSidebarComponent to ai_git_generate_commit_message', async () => {
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+
+    g.__TAURI_INTERNALS__ = {
+      transformCallback: () => 1,
+      invoke: async (cmd, args) => {
+        calls.push({ cmd, args });
+        switch (cmd) {
+          case 'ai_list_providers':
+            return [
+              {
+                id: 'claude-code-cli',
+                kind: 'claudeCodeCli',
+                label: 'Claude Code (CLI / Login)',
+                model: 'claude-sonnet-5-5',
+                baseUrl: 'https://claude.ai',
+                apiKeyEnvVar: null,
+                enabled: true,
+                hasCredentials: true,
+                ready: true,
+                credentialSource: 'claude-login:max',
+              },
+              {
+                id: 'local-ollama',
+                kind: 'localOpenAi',
+                label: 'Local Ollama',
+                model: 'qwen2.5-coder:14b',
+                baseUrl: 'http://127.0.0.1:11434',
+                apiKeyEnvVar: null,
+                enabled: true,
+                hasCredentials: true,
+                ready: true,
+                credentialSource: 'local-no-key',
+              },
+            ];
+          case 'ai_claude_auth_status':
+            return {
+              agent: 'claudeCode',
+              installed: true,
+              loggedIn: true,
+              authMethod: 'claude.ai',
+              accountLabel: 'krocon@gmail.com',
+              subscription: 'max',
+            };
+          case 'ai_collect_project_rules':
+            return { items: [], totalBytes: 0 };
+          case 'git_status':
+            return {
+              repoPath: '/repo',
+              branch: 'main',
+              headHash: 'abc1234',
+              ahead: 0,
+              behind: 0,
+              detached: false,
+              files: [
+                {
+                  path: 'packages/ui-kit/src/i18n/catalogs/en-core.ts',
+                  status: 'modified',
+                  staged: true,
+                  unstaged: false,
+                },
+              ],
+            };
+          case 'ai_git_generate_commit_message':
+            return {
+              message: 'fix(ai): resolve Claude Code CLI provider for git commit messages',
+              styleDetected: 'conventional',
+              excludedFiles: 0,
+              redactedSecrets: 0,
+              truncated: false,
+              providerLabel: 'Claude Code (CLI / Login)',
+              model: 'claude-sonnet-5-5',
+            };
+          default:
+            return [];
+        }
+      },
+    };
+
+    const gitBackend = new TauriGitBackend();
+    TestBed.configureTestingModule({
+      imports: [GitCommitSidebarComponent],
+      providers: [
+        { provide: AI_BACKEND_API, useValue: new TauriAiBackend() },
+        { provide: GIT_BACKEND_API, useValue: gitBackend },
+      ],
+    });
+
+    const aiService = TestBed.inject(AiAssistantService);
+    expect(aiService.resolvedActiveProviderId()).toBeNull();
+    await aiService.initialize('/repo');
+    expect(aiService.hasConfiguredProvider()).toBe(true);
+    expect(aiService.resolvedActiveProviderId()).toBe('claude-code-cli');
+    expect(aiService.resolvedActiveModel()).toBe('claude-sonnet-5-5');
+
+    const fixture = TestBed.createComponent(GitCommitSidebarComponent);
+    fixture.componentRef.setInput('repoPath', '/repo');
+    fixture.componentRef.setInput('aiAvailable', aiService.hasConfiguredProvider());
+    fixture.componentRef.setInput('aiProviderId', aiService.resolvedActiveProviderId());
+    fixture.componentRef.setInput('aiModel', aiService.resolvedActiveModel());
+    fixture.detectChanges();
+    await fixture.componentInstance.reloadStatus();
+    await fixture.componentInstance.generateCommitMessage();
+
+    const commitCall = calls.find((c) => c.cmd === 'ai_git_generate_commit_message');
+    expect(commitCall?.args).toEqual({
+      repoPath: '/repo',
+      providerId: 'claude-code-cli',
+      model: 'claude-sonnet-5-5',
+    });
+    expect(fixture.componentInstance.commitMessage()).toBe(
+      'fix(ai): resolve Claude Code CLI provider for git commit messages',
+    );
+
+    // Ensure InMemoryGitBackend remains untouched for non-desktop mode.
+    expect(new InMemoryGitBackend()).toBeTruthy();
   });
 });

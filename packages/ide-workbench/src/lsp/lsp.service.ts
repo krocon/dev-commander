@@ -162,6 +162,21 @@ export class LspService extends LspRegistryBase {
     readonly tone: 'ready' | 'indexing' | 'error' | 'idle';
     readonly primaryKind: LspServerKind | null;
   }>(() => {
+    const installingId = this.installingServerIdSignal();
+    if (installingId) {
+      const prog = this.installProgressSignal();
+      const pctStr =
+        prog?.totalBytes && prog.totalBytes > 0
+          ? ` ${Math.min(100, Math.round((prog.bytesDownloaded / prog.totalBytes) * 100))}%`
+          : '';
+      const regEntry = this.registryServersSignal().find((s) => s.id === installingId) ?? null;
+      return {
+        label: `Installing ${installingId}${pctStr}...`,
+        tooltip: prog?.message ?? `Installing ${installingId} into isolated IDE directory...`,
+        tone: 'indexing',
+        primaryKind: regEntry?.serverKind ?? null,
+      };
+    }
     const list = this.serversSignal();
     const indexing = list.find((s) => s.state === 'indexing' || s.state === 'starting');
     if (indexing) {

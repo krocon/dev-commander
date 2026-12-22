@@ -216,3 +216,105 @@ export function fuzzyScore(query: string, target: string): number {
   }
   return qi === q.length ? score : 0;
 }
+
+const SHORTCUT_MODIFIER_ALIASES: Readonly<Record<string, string>> = {
+  cmd: 'cmd',
+  command: 'cmd',
+  meta: 'cmd',
+  super: 'cmd',
+  ctrl: 'ctrl',
+  control: 'ctrl',
+  strg: 'ctrl',
+  alt: 'alt',
+  opt: 'alt',
+  option: 'alt',
+  shift: 'shift',
+  umschalt: 'shift',
+};
+
+function tokenizeShortcutText(raw: string): string[] {
+  const expanded = raw
+    .trim()
+    .replaceAll('⌘', ' cmd ')
+    .replaceAll('⌥', ' alt ')
+    .replaceAll('⇧', ' shift ')
+    .replaceAll('⌃', ' ctrl ')
+    .replaceAll('+', ' ')
+    .toLowerCase();
+  if (!expanded) {
+    return [];
+  }
+  return expanded
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((tok) => SHORTCUT_MODIFIER_ALIASES[tok] ?? tok);
+}
+
+/**
+ * Scores how well a user query matches an action's keyboard shortcut (e.g. `Cmd+F3`, `F3`,
+ * `Shift+Cmd+A`, `⌘F3`, `Strg+Shift+A`). Returns `0` for plain prose queries so normal title
+ * matches are not polluted by incidental shortcut letters.
+ */
+export function shortcutMatchScore(query: string, shortcut: string): number {
+  const rawQuery = query.trim();
+  const rawShortcut = shortcut.trim();
+  if (!rawQuery || !rawShortcut) {
+    return 0;
+  }
+
+  const explicitPrefix = /^(?:shortcut|key)\s*:\s*/i;
+  const hasExplicitPrefix = explicitPrefix.test(rawQuery);
+  const cleanedQuery = hasExplicitPrefix ? rawQuery.replace(explicitPrefix, '').trim() : rawQuery;
+  if (!cleanedQuery) {
+    return 0;
+  }
+
+  const queryTokens = tokenizeShortcutText(cleanedQuery);
+  if (queryTokens.length === 0) {
+    return 0;
+  }
+
+  const hasShortcutSyntax =
+    hasExplicitPrefix ||
+    /[+⌘⌥⇧⌃]/.test(cleanedQuery) ||
+    queryTokens.some((tok) => tok in SHORTCUT_MODIFIER_ALIASES || /^f(?:[1-9]|1[0-2])$/.test(tok));
+  if (!hasShortcutSyntax) {
+    return 0;
+  }
+
+  const shortcutTokens = tokenizeShortcutText(rawShortcut);
+  if (shortcutTokens.length === 0) {
+    return 0;
+  }
+
+  // Exact token-set match (order-insensitive, e.g. `Cmd+Shift+A` == `Shift+Cmd+A`).
+  const remaining = [...shortcutTokens];
+  let exactMatched = 0;
+  let prefixMatched = 0;
+  for (const qt of queryTokens) {
+    const exactIdx = remaining.indexOf(qt);
+    if (exactIdx >= 0) {
+      remaining.splice(exactIdx, 1);
+      exactMatched++;
+      continue;
+    }
+    const prefixIdx = remaining.findIndex((st) => st.startsWith(qt));
+    if (prefixIdx >= 0) {
+      remaining.splice(prefixIdx, 1);
+      prefixMatched++;
+      continue;
+    }
+    return 0;
+  }
+
+  if (exactMatched === queryTokens.length && remaining.length === 0) {
+    return 950;
+  }
+  if (exactMatched === queryTokens.length) {
+    return 720 - remaining.length * 40;
+  }
+  if (exactMatched + prefixMatched === queryTokens.length) {
+    return 520 - remaining.length * 30;
+  }
+  return 0;
+}

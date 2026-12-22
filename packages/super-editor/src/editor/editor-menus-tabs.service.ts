@@ -1,4 +1,9 @@
-import { ContextMenuItem, I18nService, gitMenuShortcuts } from '@dev-commander/ui-kit';
+import {
+  ContextMenuItem,
+  I18nService,
+  KeyboardDispatcherService,
+  gitMenuShortcuts,
+} from '@dev-commander/ui-kit';
 import { BufferSummary, EditorPosition, EditorViewId } from '../editor-backend.models';
 import {
   buildEditorContextMenu,
@@ -22,6 +27,7 @@ import { SuperEditorHost } from './editor-host.token';
 export class EditorMenusTabsService {
   private se!: SuperEditorHost;
   private readonly i18n = inject(I18nService);
+  private readonly dispatcher = inject(KeyboardDispatcherService, { optional: true });
   private compareSeq = 0;
 
   attach(host: SuperEditorHost): void {
@@ -484,18 +490,21 @@ export class EditorMenusTabsService {
           {
             id: 'gutter.toggleBookmark',
             label: this.i18n.t('bookmarks.gutter.toggle'),
+            shortcut: this.bookmarkShortcut('edit.bookmarks'),
             icon: 'bookmark',
             action: () => this.se.bookmarkToggled.emit(lineAttr),
           },
           {
             id: 'gutter.toggleBookmarkWithMnemonic',
             label: this.i18n.t('bookmarks.gutter.toggleMnemonic'),
+            shortcut: this.bookmarkShortcut('edit.toggleBookmarkWithMnemonic'),
             icon: 'tag',
             action: () => this.se.bookmarkMnemonicRequested.emit(lineAttr),
           },
           {
             id: 'gutter.showBookmarks',
             label: this.i18n.t('bookmarks.gutter.showAll'),
+            shortcut: this.bookmarkShortcut('navigate.showBookmarks'),
             icon: 'bookmark',
             action: () => this.se.bookmarksOverviewRequested.emit(),
           },
@@ -534,14 +543,56 @@ export class EditorMenusTabsService {
         }
       }
     }
-    const items = this.buildEditorContextMenuItems();
+    const clickedLine = this.se.pointerSvc.hitTestViewport(event, 'primary')?.line;
+    const items = this.buildEditorContextMenuItems(clickedLine);
     this.se.contextMenu.openAt(event.clientX, event.clientY, items, 'Editor Actions');
   }
 
-  buildEditorContextMenuItems(): ContextMenuItem[] {
+  private bookmarkShortcut(actionId: string): string | undefined {
+    return this.dispatcher?.getShortcutForAction(actionId) || undefined;
+  }
+
+  private buildBookmarksSubmenu(targetLine: number): ContextMenuItem {
+    return {
+      id: 'ed.bookmarks',
+      label: this.i18n.t('bookmarks.overview.title'),
+      icon: 'bookmark',
+      separatorBefore: true,
+      children: [
+        {
+          id: 'ed.bookmarks.toggle',
+          label: this.i18n.t('bookmarks.gutter.toggle'),
+          shortcut: this.bookmarkShortcut('edit.bookmarks'),
+          icon: 'bookmark',
+          action: () => this.se.bookmarkToggled.emit(targetLine),
+        },
+        {
+          id: 'ed.bookmarks.toggleMnemonic',
+          label: this.i18n.t('bookmarks.gutter.toggleMnemonic'),
+          shortcut: this.bookmarkShortcut('edit.toggleBookmarkWithMnemonic'),
+          icon: 'tag',
+          action: () => this.se.bookmarkMnemonicRequested.emit(targetLine),
+        },
+        {
+          id: 'ed.bookmarks.showAll',
+          label: this.i18n.t('bookmarks.gutter.showAll'),
+          shortcut: this.bookmarkShortcut('navigate.showBookmarks'),
+          icon: 'bookmark',
+          separatorBefore: true,
+          action: () => this.se.bookmarksOverviewRequested.emit(),
+        },
+      ],
+    };
+  }
+
+  buildEditorContextMenuItems(targetLine?: number): ContextMenuItem[] {
     const frame = this.se.primaryFrame();
     const activeTab = this.se.render.activeBuffer();
     const selectionRange = this.getActiveSelectionLineRange();
+    const bookmarkLine =
+      typeof targetLine === 'number' && Number.isFinite(targetLine) && targetLine >= 1
+        ? targetLine
+        : (frame?.caret.line ?? 1);
     return buildEditorContextMenu({
       goToDefinition: () => void this.se.intellisenseSvc.goToDefinition('declaration'),
       openPeekDefinition: () => void this.se.intellisenseSvc.openPeekDefinition(),
@@ -582,6 +633,7 @@ export class EditorMenusTabsService {
           ? () => void this.compareWithClipboard('primary')
           : undefined,
       compareWithClipboardLabel: this.i18n.t('compareClipboard.menu'),
+      bookmarksMenu: activeTab ? this.buildBookmarksSubmenu(bookmarkLine) : undefined,
       onNewAgentTaskFromSelection: activeTab
         ? () => {
             void this.se.searchA11ySvc.getSelectedTextOrCurrentLine().then((sel: string) => {

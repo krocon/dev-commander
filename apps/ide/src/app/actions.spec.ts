@@ -4,7 +4,9 @@ import {
   KeyboardDispatcherService,
   fuzzyScore,
   normalizeChord,
+  shortcutMatchScore,
 } from '@dev-commander/ui-kit';
+import { CommandPaletteComponent } from '@dev-commander/ui-kit/command-palette';
 
 describe('Prompt 003: Action Catalog, Keymap Engine & Command Palette', () => {
   beforeEach(() => {
@@ -144,5 +146,54 @@ describe('Prompt 003: Action Catalog, Keymap Engine & Command Palette', () => {
     expect(fuzzyScore('git', 'Git')).toBeGreaterThan(fuzzyScore('git', 'Show Git Log'));
     expect(fuzzyScore('gcl', 'Git Commit Log')).toBeGreaterThan(0);
     expect(fuzzyScore('zzz', 'Save All')).toBe(0);
+  });
+
+  it('registers help.findAction (Cmd+Shift+A / Ctrl+Shift+A) and searches actions by shortcut in CommandPaletteComponent', async () => {
+    expect(shortcutMatchScore('Cmd+F3', 'Cmd+F3')).toBe(950);
+    expect(shortcutMatchScore('cmd f3', 'Cmd+F3')).toBe(950);
+    expect(shortcutMatchScore('⌘F3', 'Cmd+F3')).toBe(950);
+    expect(shortcutMatchScore('Cmd+Shift+A', 'Shift+Cmd+A')).toBe(950);
+    expect(shortcutMatchScore('Strg+Shift+A', 'Ctrl+Shift+A')).toBe(950);
+    expect(shortcutMatchScore('F3', 'Cmd+F3')).toBeGreaterThan(0);
+    expect(shortcutMatchScore('a', 'Cmd+A')).toBe(0);
+
+    await TestBed.configureTestingModule({
+      imports: [CommandPaletteComponent],
+    }).compileComponents();
+
+    const catalog = TestBed.inject(ActionCatalogService);
+    const dispatcher = TestBed.inject(KeyboardDispatcherService);
+    dispatcher.setProfile('webstorm-macos');
+    dispatcher.resetAllOverrides();
+
+    expect(catalog.actions().some((a) => a.id === 'help.findAction')).toBe(true);
+    expect(dispatcher.getShortcutForAction('help.findAction')).toBe('Shift+Cmd+A');
+    expect(dispatcher.conflicts().some((c) => c.actionIds.includes('help.findAction'))).toBe(false);
+
+    let findActionFired = 0;
+    catalog.registerHandler('help.findAction', () => {
+      findActionFired += 1;
+    });
+    expect(
+      dispatcher.handleKeydown(
+        new KeyboardEvent('keydown', { key: 'a', metaKey: true, shiftKey: true }),
+      ),
+    ).toBe(true);
+    expect(findActionFired).toBe(1);
+
+    const fixture = TestBed.createComponent(CommandPaletteComponent);
+    fixture.componentRef.setInput('open', true);
+    fixture.componentRef.setInput('initialScope', 'action');
+    fixture.detectChanges();
+
+    const palette = fixture.componentInstance;
+    expect(palette.scope()).toBe('action');
+    expect(palette.dialogTitle()).toBe('Find Action...');
+
+    palette.query.set('Cmd+F3');
+    fixture.detectChanges();
+    const shortcutResults = palette.results();
+    expect(shortcutResults[0]?.id).toBe('action:navigate.showBookmarks');
+    expect(shortcutResults[0]?.shortcut).toBe('Cmd+F3');
   });
 });

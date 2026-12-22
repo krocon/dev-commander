@@ -255,6 +255,7 @@ function extractVerifiedDynamicKeys() {
     'file-actions.ts',
     'git-actions.ts',
     'notebook-actions.ts',
+    'window-help-actions.ts',
   ]) {
     const actionSrc = fs.readFileSync(
       path.join(REPO_ROOT, 'packages/ui-kit/src/actions', actionFile),

@@ -62,6 +62,8 @@ import type { FileCompareHandle, GitBrowserHandle } from './workbench.handles';
                 [saveBeforeGit]="wb.saveEditorFilesForGit"
                 [workingCopy]="wb.gitWorkingCopy"
                 [aiAvailable]="wb.aiAssistantService.hasConfiguredProvider()"
+                [aiProviderId]="wb.aiAssistantService.resolvedActiveProviderId()"
+                [aiModel]="wb.aiAssistantService.resolvedActiveModel()"
                 (branchChanged)="wb.gitBranchLabel.set($event)"
                 (statusChanged)="wb.onGitBrowserStatusChanged($event)"
                 (openFileRequested)="

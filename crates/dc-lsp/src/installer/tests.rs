@@ -289,3 +289,94 @@ fn extracts_tar_xz_archive_safely() {
     let extracted = fs::read_to_string(dest.join("zls")).expect("read extracted zls");
     assert!(extracted.contains("echo zls"));
 }
+
+#[tokio::test]
+async fn npm_install_resolves_tool_outside_process_path_and_propagates_sibling_path() {
+    let tmp = TempDir::new().expect("tempdir");
+    let servers_dir = tmp.path().join("lsp-servers");
+    let workspace = tmp.path().join("workspace");
+    let tool_dir = tmp.path().join("isolated-node-bin");
+    fs::create_dir_all(&workspace).expect("workspace");
+    fs::create_dir_all(&tool_dir).expect("tool dir");
+
+    #[cfg(unix)]
+    {
+        // Sibling helper simulates `node` next to `npm`, verifying child PATH propagation
+        // (essential for `#!/usr/bin/env node` on Finder-launched macOS apps).
+        let helper = tool_dir.join("dc-fake-node-runtime");
+        fs::write(&helper, "#!/bin/sh\nexit 0\n").expect("write helper");
+        ensure_executable(&helper).expect("chmod helper");
+
+        let fake_npm = tool_dir.join("npm");
+        fs::write(
+            &fake_npm,
+            r#"#!/bin/sh
+set -eu
+# Verify sibling runtime is discoverable via child PATH (like `#!/usr/bin/env node`).
+dc-fake-node-runtime
+prefix=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--prefix" ]; then
+    shift
+    prefix="$1"
+  fi
+  shift
+done
+mkdir -p "$prefix/node_modules/.bin"
+printf '#!/bin/sh\necho css-lsp\n' > "$prefix/node_modules/.bin/vscode-css-language-server"
+chmod +x "$prefix/node_modules/.bin/vscode-css-language-server"
+"#,
+        )
+        .expect("write fake npm");
+        ensure_executable(&fake_npm).expect("chmod fake npm");
+    }
+
+    #[cfg(windows)]
+    {
+        let fake_npm = tool_dir.join("npm.cmd");
+        fs::write(
+            &fake_npm,
+            "@echo off\r\nsetlocal enabledelayedexpansion\r\nset PREFIX=\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif \"%~1\"==\"--prefix\" (\r\n  shift\r\n  set \"PREFIX=%~1\"\r\n)\r\nshift\r\ngoto loop\r\n:done\r\nmkdir \"%PREFIX%\\node_modules\\.bin\" >nul 2>&1\r\necho @echo css-lsp> \"%PREFIX%\\node_modules\\.bin\\vscode-css-language-server.cmd\"\r\n",
+        )
+        .expect("write fake npm.cmd");
+    }
+
+    #[cfg(unix)]
+    let search_dirs = vec![tool_dir, PathBuf::from("/usr/bin"), PathBuf::from("/bin")];
+    #[cfg(not(unix))]
+    let search_dirs = vec![tool_dir];
+
+    let installer = LspServerInstaller::new(&servers_dir).with_tool_search_dirs(search_dirs);
+    let installed = installer
+        .install_from_registry("vscode-css-language-server", &workspace, true, |_| {})
+        .await
+        .expect("npm install via resolved tool dir should succeed");
+
+    assert_eq!(installed.server_id, "vscode-css-language-server");
+    assert!(Path::new(&installed.entrypoint).is_file());
+    assert!(installed.status.installed);
+    assert!(installed.status.managed_by_ide);
+}
+
+#[tokio::test]
+async fn missing_installer_tool_returns_actionable_not_found_error() {
+    let tmp = TempDir::new().expect("tempdir");
+    let servers_dir = tmp.path().join("lsp-servers");
+    let workspace = tmp.path().join("workspace");
+    let empty_dir = tmp.path().join("empty-bin");
+    fs::create_dir_all(&workspace).expect("workspace");
+    fs::create_dir_all(&empty_dir).expect("empty bin");
+
+    let installer = LspServerInstaller::new(&servers_dir).with_tool_search_dirs(vec![empty_dir]);
+    let err = installer
+        .install_from_registry("vscode-css-language-server", &workspace, true, |_| {})
+        .await
+        .expect_err("missing npm must return NotFound");
+
+    assert_eq!(err.code, DcErrorCode::NotFound);
+    assert!(
+        err.message.contains("npm") && err.message.contains("vscode-css-language-server"),
+        "error should name both missing tool and server id: {}",
+        err.message
+    );
+}

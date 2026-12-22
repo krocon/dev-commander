@@ -1,5 +1,6 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, computed, inject } from '@angular/core';
+import { Component, computed, effect, inject, untracked, viewChild } from '@angular/core';
+import { GitCommitSidebarComponent } from '@dev-commander/git-browser';
 import { CodeAnalysisPanelComponent } from '@dev-commander/ide-workbench/analysis';
 import { ArchitecturePanelComponent } from '@dev-commander/ide-workbench/architecture';
 import { DockerExplorerComponent } from '@dev-commander/ide-workbench/docker';
@@ -23,6 +24,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
     CodeAnalysisPanelComponent,
     DockerExplorerComponent,
     ExtensionsPanelComponent,
+    GitCommitSidebarComponent,
     MarketplacePanelComponent,
     NgTemplateOutlet,
     NpmScriptsPanelComponent,
@@ -48,6 +50,26 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
             (openFolderRequested)="wb.openProjectFolder(false)"
             (actionRequested)="wb.onExplorerAction($event)"
           />
+        }
+        @case ('commit') {
+          @defer (when isToolVisible('commit')) {
+            <dc-git-commit-sidebar
+              #commitSidebar
+              [repoPath]="wb.activeProjectRoot()"
+              [saveBeforeGit]="wb.saveEditorFilesForGit"
+              [aiAvailable]="wb.aiAssistantService.hasConfiguredProvider()"
+              [aiProviderId]="wb.aiAssistantService.resolvedActiveProviderId()"
+              [aiModel]="wb.aiAssistantService.resolvedActiveModel()"
+              (fileDiffRequested)="wb.git.onCommitSidebarFileDiff($event)"
+              (fileOpenRequested)="wb.git.onCommitSidebarFileOpen($event)"
+              (rollbackRequested)="wb.git.onCommitSidebarRollback($event)"
+              (openGitLogRequested)="wb.git.openGitSection('log')"
+              (statusChanged)="wb.git.onCommitSidebarStatusChanged($event)"
+              (committed)="wb.git.onCommitSidebarCommitted($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading Commit...</p>
+          }
         }
         @case ('structure') {
           @defer (when isToolVisible('structure')) {
@@ -220,6 +242,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
 })
 export class WorkbenchLeftDockComponent {
   readonly wb = inject(IdeWorkbenchController);
+  private readonly commitSidebar = viewChild<GitCommitSidebarComponent>('commitSidebar');
   readonly primaryTool = computed(() => this.wb.layoutService.leftDock().primaryToolId);
   readonly secondaryTool = computed(() => {
     const dock = this.wb.layoutService.leftDock();
@@ -227,6 +250,15 @@ export class WorkbenchLeftDockComponent {
       ? dock.secondaryToolId
       : null;
   });
+
+  constructor() {
+    effect(() => {
+      const sidebar = this.commitSidebar();
+      untracked(() => {
+        this.wb.commitSidebarRef.set(sidebar ?? null);
+      });
+    });
+  }
 
   isToolVisible(toolId: string): boolean {
     return this.primaryTool() === toolId || this.secondaryTool() === toolId;

@@ -740,5 +740,6 @@ export class GitContextActionOps {
       this.inlineBlameEnabled(),
     );
     void this.wb.gitBrowserRef()?.reloadStatus();
+    void this.wb.commitSidebarRef()?.reloadStatus();
   }
 }

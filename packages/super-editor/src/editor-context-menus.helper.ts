@@ -159,6 +159,8 @@ export interface EditorContextMenuCallbacks {
   readonly onLocalHistoryPutLabel?: () => void;
   /** Pre-built `Git >` submenu (see `buildEditorGitSubmenu`); omitted hosts show none. */
   readonly gitMenu?: ContextMenuItem;
+  /** Pre-built `Bookmarks >` submenu for the editor popup menu. */
+  readonly bookmarksMenu?: ContextMenuItem;
   readonly onNewAgentTaskFromSelection?: () => void;
 }
 
@@ -622,6 +624,7 @@ export function buildEditorContextMenu(cb: EditorContextMenuCallbacks): ContextM
           } satisfies ContextMenuItem,
         ]
       : []),
+    ...(cb.bookmarksMenu ? [cb.bookmarksMenu] : []),
     ...(cb.onNewAgentTaskFromSelection
       ? [
           {

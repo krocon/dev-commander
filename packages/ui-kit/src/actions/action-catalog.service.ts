@@ -4,6 +4,7 @@ import { BOOKMARK_ACTIONS } from './bookmark-actions';
 import { FILE_ACTIONS } from './file-actions';
 import { GIT_ACTIONS } from './git-actions';
 import { NOTEBOOK_ACTIONS } from './notebook-actions';
+import { WINDOW_HELP_ACTIONS } from './window-help-actions';
 export * from './action-catalog.models';
 export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
   ...FILE_ACTIONS,
@@ -1189,27 +1190,7 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
   },
 
   // --- Window & Help ---
-  {
-    id: 'window.resetLayout',
-    title: 'Restore Default Layout',
-    category: 'Window',
-    when: 'global',
-    shortcuts: {},
-  },
-  {
-    id: 'help.onboarding',
-    title: 'Setup Wizard & Editor Import...',
-    category: 'Help',
-    when: 'global',
-    shortcuts: {},
-  },
-  {
-    id: 'help.about',
-    title: 'About Dev Commander',
-    category: 'Help',
-    when: 'global',
-    shortcuts: {},
-  },
+  ...WINDOW_HELP_ACTIONS,
 ];
 
 export type ActionHandler = () => void;

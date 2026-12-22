@@ -160,6 +160,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
       display: flex;
       flex-direction: column;
       overflow: hidden;
+      white-space: normal;
+      overflow-wrap: break-word;
     }
 
     .ic-pop-header {

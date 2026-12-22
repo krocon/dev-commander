@@ -25,11 +25,13 @@ import {
   PaletteItemKind,
   formatHistoryTimestamp,
   fuzzyScore,
+  shortcutMatchScore,
 } from './command-history.service';
 export {
   CommandHistoryService,
   formatHistoryTimestamp,
   fuzzyScore,
+  shortcutMatchScore,
 } from './command-history.service';
 export type {
   CommandHistoryEntry,
@@ -54,12 +56,7 @@ interface PaletteRow {
   selector: 'dc-command-palette',
   imports: [ModalDialogComponent, DcIconComponent],
   template: `
-    <dc-modal-dialog
-      [open]="open()"
-      [title]="i18n.t('palette.title')"
-      width="620px"
-      (closed)="close()"
-    >
+    <dc-modal-dialog [open]="open()" [title]="dialogTitle()" width="620px" (closed)="close()">
       <div class="dc-palette" (keydown)="onKeydown($event)">
         <div class="dc-palette-header">
           <input
@@ -68,8 +65,12 @@ interface PaletteRow {
             class="dc-palette-input"
             autofocus
             data-autofocus="true"
-            [placeholder]="i18n.t('palette.placeholder')"
-            [attr.aria-label]="i18n.t('palette.searchAria')"
+            [placeholder]="inputPlaceholder()"
+            [attr.aria-label]="
+              scope() === 'action'
+                ? i18n.t('palette.findActionTitle')
+                : i18n.t('palette.searchAria')
+            "
             [value]="query()"
             (input)="onInput($event)"
           />
@@ -330,6 +331,7 @@ interface PaletteRow {
 })
 export class CommandPaletteComponent {
   readonly open = input<boolean>(false);
+  readonly initialScope = input<'all' | PaletteItemKind>('all');
   readonly extraItems = input<readonly PaletteExtraItem[]>([]);
   readonly closed = output<void>();
   readonly queryChange = output<string>();
@@ -349,9 +351,23 @@ export class CommandPaletteComponent {
   readonly selectedIndex = signal<number>(0);
   readonly lastCommand = this.historyService.lastEntry;
 
+  readonly dialogTitle = computed(() =>
+    this.scope() === 'action'
+      ? this.i18n.t('palette.findActionTitle')
+      : this.i18n.t('palette.title'),
+  );
+
+  readonly inputPlaceholder = computed(() =>
+    this.scope() === 'action'
+      ? this.i18n.t('palette.findActionPlaceholder')
+      : this.i18n.t('palette.placeholder'),
+  );
+
   constructor() {
     effect(() => {
       if (this.open()) {
+        this.scope.set(this.initialScope());
+        this.selectedIndex.set(0);
         queueMicrotask(() => {
           const inputEl = this.searchInputRef()?.nativeElement;
           inputEl?.focus();
@@ -382,13 +398,15 @@ export class CommandPaletteComponent {
         const localizedTitle = this.i18n.actionTitle(action.id, action.title);
         const englishTitle = this.i18n.actionTitleEn(action.id, action.title);
         const localizedCat = this.i18n.categoryLabel(action.category);
-        // Bilingual search: match both active language AND English titles/categories!
+        const shortcut = this.dispatcher.getShortcutForAction(action.id) || undefined;
+        // Bilingual + shortcut search: match active language, English, action ID, and keybinding.
         const score = Math.max(
           fuzzyScore(q, localizedTitle),
           fuzzyScore(q, `${localizedCat} ${localizedTitle}`),
           fuzzyScore(q, englishTitle),
           fuzzyScore(q, `${action.category} ${englishTitle}`),
           fuzzyScore(q, action.id),
+          shortcut ? shortcutMatchScore(q, shortcut) : 0,
         );
         if (score > 0) {
           const enabled = this.catalog.isEnabled(action.id);
@@ -401,7 +419,7 @@ export class CommandPaletteComponent {
               ? localizedCat
               : this.i18n.t('palette.unavailable', { category: localizedCat }),
             kind: 'action',
-            shortcut: this.dispatcher.getShortcutForAction(action.id) || undefined,
+            shortcut,
             disabled: !enabled,
             score: (enabled ? score + 20 : score) + recencyBoost,
             run: () => this.catalog.execute(action.id),

@@ -56,6 +56,7 @@ pub struct LspServerInstaller {
     max_download_bytes: u64,
     connect_timeout: Duration,
     request_timeout: Duration,
+    tool_search_dirs_override: Option<Vec<PathBuf>>,
 }
 
 impl LspServerInstaller {
@@ -67,6 +68,7 @@ impl LspServerInstaller {
             max_download_bytes: MAX_LSP_DOWNLOAD_BYTES,
             connect_timeout: Duration::from_secs(15),
             request_timeout: Duration::from_secs(240),
+            tool_search_dirs_override: None,
         }
     }
 
@@ -81,6 +83,14 @@ impl LspServerInstaller {
     #[doc(hidden)]
     pub fn with_max_download_bytes(mut self, max_bytes: u64) -> Self {
         self.max_download_bytes = max_bytes;
+        self
+    }
+
+    /// Overrides the executable search directories used by package-manager installs
+    /// (used by deterministic tests without mutating process `PATH`).
+    #[doc(hidden)]
+    pub fn with_tool_search_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.tool_search_dirs_override = Some(dirs);
         self
     }
 

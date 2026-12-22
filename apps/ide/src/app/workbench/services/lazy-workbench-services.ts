@@ -392,6 +392,10 @@ export class LazyWorkbenchServices implements LazyFacadeHost {
   readonly aiAssistantService = {
     providers: computed(() => this.aiAssistantRef()?.providers() ?? []),
     hasConfiguredProvider: computed(() => this.aiAssistantRef()?.hasConfiguredProvider() ?? false),
+    resolvedActiveProviderId: computed(
+      () => this.aiAssistantRef()?.resolvedActiveProviderId() ?? null,
+    ),
+    resolvedActiveModel: computed(() => this.aiAssistantRef()?.resolvedActiveModel() ?? null),
     ideMcpStatus: computed(() => this.aiAssistantRef()?.ideMcpStatus() ?? DEFAULT_IDE_MCP_STATUS),
     pendingIdeMcpApproval: computed(() => this.aiAssistantRef()?.pendingIdeMcpApproval() ?? null),
     pendingMcpElicitation: computed(() => this.aiAssistantRef()?.pendingMcpElicitation() ?? null),

@@ -158,6 +158,11 @@ export class WorkbenchGitContextActionsService {
     return true;
   }
 
+  requestRollbackForPath(path: string, isDir: boolean): void {
+    const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+    this.run((ops) => ops.requestRollback({ path, name, isDir }));
+  }
+
   /** Handles the Git entries of the tab and editor menus; false for every other action. */
   handleTabAction(ev: EditorTabActionEvent, filePath: string): boolean {
     if (!ev.action.startsWith('git')) {

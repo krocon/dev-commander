@@ -3,8 +3,9 @@ use crate::catalog::embedded_model_catalog;
 use crate::claude_cli::{CliAuthStatus, resolve_cli_binary};
 use crate::credentials::SecretStore;
 use crate::models::{
-    AiProviderKind, AiUsageMetrics, ApiProviderConfig, CliAgentKind, CliAgentProfile,
+    AiProviderKind, AiUsageMetrics, AiWorkflow, ApiProviderConfig, CliAgentKind, CliAgentProfile,
     ContextBundle, ContextItem, ContextItemKind, ProviderCredentialStatus, QuickAiActionKind,
+    unsupported_workflow_error,
 };
 use dc_core::{
     DcError, DcErrorCode, DcResult, atomic_write_json, read_json_optional, read_text_preview,
@@ -74,6 +75,136 @@ pub fn load_api_providers(config_dir: &Path) -> DcResult<Vec<ApiProviderConfig>>
         }
         _ => Ok(default_api_providers()),
     }
+}
+
+/// Reads the persisted Settings > Tools `languagesAndTools.aiDefaultProvider` preference
+/// (`"claude-code"`, `"gemini-cli"`, or `"codex"`) from `<config_dir>/ide_settings.json`.
+pub fn load_default_ai_provider_setting(config_dir: &Path) -> Option<String> {
+    let settings_path = config_dir.join("ide_settings.json");
+    let doc: serde_json::Value = read_json_optional(&settings_path).ok().flatten()?;
+    doc.get("languagesAndTools")
+        .and_then(|section| section.get("aiDefaultProvider"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn preferred_provider_kinds_for_setting(setting: &str) -> &'static [AiProviderKind] {
+    match setting.trim() {
+        "claude-code" => &[AiProviderKind::ClaudeCodeCli, AiProviderKind::Anthropic],
+        "gemini-cli" => &[AiProviderKind::Gemini],
+        "codex" => &[AiProviderKind::OpenAi],
+        _ => &[],
+    }
+}
+
+/// Resolves the effective AI provider and optional API key for a given [`AiWorkflow`].
+///
+/// When `provider_id` is omitted or blank, auto-selection honors:
+/// 1. The user's persisted `languagesAndTools.aiDefaultProvider` preference when ready and
+///    compatible with `workflow` (including an authenticated Claude Code CLI session).
+/// 2. Any enabled cloud HTTP provider compatible with `workflow` that has credentials.
+/// 3. An enabled, authenticated Claude Code CLI provider when `workflow` supports CLI execution.
+/// 4. Local OpenAI-compatible runtime (`LocalOpenAi` / Ollama) as the final fallback.
+pub fn resolve_provider_for_workflow(
+    config_dir: &Path,
+    provider_id: Option<&str>,
+    workflow: AiWorkflow,
+    secret_store: &dyn SecretStore,
+    claude_auth: Option<&CliAuthStatus>,
+) -> DcResult<(ApiProviderConfig, Option<String>)> {
+    let providers = load_api_providers(config_dir)?;
+    let chosen = if let Some(pid) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
+        providers
+            .iter()
+            .find(|p| p.id == pid)
+            .cloned()
+            .ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::NotFound,
+                    format!("Configured AI provider not found: {pid}"),
+                )
+            })?
+    } else {
+        let claude_cli_ready =
+            claude_auth.is_some_and(|status| status.installed && status.logged_in);
+        let is_non_local_ready = |p: &ApiProviderConfig| -> bool {
+            if !p.enabled || !p.kind.supports_workflow(workflow) {
+                return false;
+            }
+            match p.kind {
+                AiProviderKind::ClaudeCodeCli => claude_cli_ready,
+                AiProviderKind::LocalOpenAi => false,
+                AiProviderKind::Anthropic | AiProviderKind::OpenAi | AiProviderKind::Gemini => {
+                    resolve_provider_api_key_with_store(p, secret_store).is_some()
+                }
+            }
+        };
+
+        let preferred = load_default_ai_provider_setting(config_dir).and_then(|setting| {
+            preferred_provider_kinds_for_setting(&setting)
+                .iter()
+                .find_map(|kind| {
+                    providers
+                        .iter()
+                        .find(|p| p.kind == *kind && is_non_local_ready(p))
+                })
+        });
+
+        preferred
+            .or_else(|| {
+                providers.iter().find(|p| {
+                    p.enabled
+                        && p.kind.supports_workflow(workflow)
+                        && p.kind.capabilities().supports_http_chat
+                        && p.kind != AiProviderKind::LocalOpenAi
+                        && resolve_provider_api_key_with_store(p, secret_store).is_some()
+                })
+            })
+            .or_else(|| {
+                providers.iter().find(|p| {
+                    p.enabled
+                        && p.kind.supports_workflow(workflow)
+                        && p.kind == AiProviderKind::ClaudeCodeCli
+                        && claude_cli_ready
+                })
+            })
+            .or_else(|| {
+                providers.iter().find(|p| {
+                    p.enabled
+                        && p.kind.supports_workflow(workflow)
+                        && p.kind == AiProviderKind::LocalOpenAi
+                })
+            })
+            .cloned()
+            .ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::PermissionDenied,
+                    "No compatible AI provider configured. Sign in with Claude Code, save an API key in Keychain, set ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY, or enable Local Ollama.",
+                )
+            })?
+    };
+
+    chosen.validate()?;
+    if !chosen.kind.supports_workflow(workflow) {
+        return Err(unsupported_workflow_error(&chosen, workflow));
+    }
+    if chosen.kind.capabilities().is_cli {
+        return Ok((chosen, None));
+    }
+    let key = resolve_provider_api_key_with_store(&chosen, secret_store).map(|(k, _)| k);
+    if chosen.kind != AiProviderKind::LocalOpenAi && key.is_none() {
+        let env_hint = chosen.api_key_env_var.as_deref().unwrap_or("API_KEY");
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            format!(
+                "No API key found for {} ({}). Save a key in OS Keychain, set environment variable {}, or switch to Claude Code (CLI / Login) / Local Ollama.",
+                chosen.label, chosen.model, env_hint
+            ),
+        ));
+    }
+    Ok((chosen, key))
 }
 
 /// Validates and atomically persists API provider configs to `<config_dir>/ai_providers.json`.

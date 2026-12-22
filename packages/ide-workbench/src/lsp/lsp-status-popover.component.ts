@@ -203,14 +203,46 @@ const CORE_LSP_ROWS: readonly {
 
         @if (lsp.installProgress(); as prog) {
           @if (lsp.installingServerId()) {
-            <div class="lsp-pop-progress" role="status" aria-live="polite">
-              <span>Installing {{ prog.serverId }} ({{ prog.stage }}): {{ prog.message }}</span>
+            <div
+              class="lsp-pop-progress"
+              role="status"
+              aria-live="polite"
+              data-testid="lsp-install-progress"
+            >
+              <div class="lsp-pop-progress-head">
+                <dc-icon name="spinner" [size]="12" [spin]="true" tone="accent" />
+                <span>Installing {{ prog.serverId }} ({{ prog.stage }}): {{ prog.message }}</span>
+              </div>
+              <div
+                class="lsp-pop-progress-bar"
+                [class.lsp-pop-progress-bar-indeterminate]="installProgressPercent() === null"
+                role="progressbar"
+                [attr.aria-valuenow]="installProgressPercent()"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                [attr.aria-label]="'Installing ' + prog.serverId"
+              >
+                <div
+                  class="lsp-pop-progress-fill"
+                  [style.width.%]="installProgressPercent() ?? 35"
+                ></div>
+              </div>
             </div>
           }
         }
 
         @if (lsp.installError(); as err) {
-          <div class="lsp-pop-error" role="alert">{{ err }}</div>
+          <div class="lsp-pop-error" role="alert">
+            <span class="lsp-pop-error-text">{{ err }}</span>
+            <button
+              type="button"
+              class="lsp-pop-error-dismiss"
+              aria-label="Dismiss install error"
+              (click)="lsp.clearInstallError()"
+            >
+              <dc-icon name="close" [size]="11" />
+            </button>
+          </div>
         }
 
         @if (activeFileServerRows().length > 0) {
@@ -255,7 +287,7 @@ const CORE_LSP_ROWS: readonly {
                       </span>
                     }
                   </div>
-                  <div class="lsp-pop-meta">
+                  <div class="lsp-pop-meta" [title]="item.metaLine">
                     {{ item.metaLine }}
                   </div>
                 </div>
@@ -267,16 +299,21 @@ const CORE_LSP_ROWS: readonly {
                     <button
                       type="button"
                       class="lsp-pop-btn lsp-pop-btn-primary"
+                      [class.lsp-pop-btn-busy]="lsp.installingServerId() === item.srv.id"
                       [attr.data-testid]="'lsp-install-offer-' + item.srv.id"
+                      [attr.aria-busy]="lsp.installingServerId() === item.srv.id ? 'true' : null"
                       [disabled]="restrictedMode() || lsp.installingServerId() !== null"
-                      [title]="
-                        restrictedMode()
-                          ? 'Disabled in Restricted Mode'
-                          : 'Install into isolated IDE directory'
-                      "
+                      [title]="installButtonTitle(item.srv.id)"
                       (click)="requestInstall(item.srv)"
                     >
-                      {{ item.srv.updateAvailable ? 'Update' : 'Install ' + item.srv.id }}
+                      @if (lsp.installingServerId() === item.srv.id) {
+                        <dc-icon name="spinner" [size]="11" [spin]="true" />
+                        <span>Installing...</span>
+                      } @else {
+                        <span>{{
+                          item.srv.updateAvailable ? 'Update' : 'Install ' + item.srv.id
+                        }}</span>
+                      }
                     </button>
                   } @else if (item.srv.installed) {
                     <button
@@ -379,225 +416,7 @@ const CORE_LSP_ROWS: readonly {
       </section>
     }
   `,
-  styles: [
-    `
-      .lsp-pop-backdrop {
-        position: fixed;
-        inset: 0;
-        z-index: 980;
-        background: transparent;
-      }
-      .lsp-pop-panel {
-        position: fixed;
-        right: 12px;
-        bottom: 30px;
-        z-index: 990;
-        width: min(520px, calc(100vw - 24px));
-        max-height: min(460px, calc(100vh - 64px));
-        display: flex;
-        flex-direction: column;
-        background: var(--dc-bg-elevated);
-        border: 1px solid var(--dc-border);
-        border-radius: var(--dc-radius-md);
-        box-shadow: var(--dc-shadow-lg, var(--dc-shadow-md));
-        color: var(--dc-text);
-        overflow: hidden;
-      }
-      .lsp-pop-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 8px 12px;
-        border-bottom: 1px solid var(--dc-border-subtle);
-        background: var(--dc-bg-header);
-        font-size: 12px;
-      }
-      .lsp-pop-title {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .lsp-pop-header-actions {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .lsp-pop-restricted {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 8px 12px;
-        background: color-mix(in oklab, var(--dc-warning) 14%, var(--dc-bg-surface));
-        border-bottom: 1px solid var(--dc-border-subtle);
-        font-size: 11px;
-      }
-      .lsp-pop-restricted-text {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .lsp-pop-section-label {
-        padding: 6px 12px 2px;
-        font-size: 10px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: var(--dc-text-muted);
-      }
-      .lsp-pop-confirm {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        padding: 8px 12px;
-        background: color-mix(in oklab, var(--dc-accent) 12%, var(--dc-bg-surface));
-        border-bottom: 1px solid var(--dc-border-subtle);
-        font-size: 11px;
-      }
-      .lsp-pop-confirm-text {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-      }
-      .lsp-pop-confirm-actions {
-        display: inline-flex;
-        gap: 6px;
-      }
-      .lsp-pop-progress {
-        padding: 6px 12px;
-        font-size: 11px;
-        color: var(--dc-accent);
-        background: var(--dc-bg-surface);
-        border-bottom: 1px solid var(--dc-border-subtle);
-      }
-      .lsp-pop-error {
-        padding: 6px 12px;
-        font-size: 11px;
-        color: var(--dc-danger);
-        background: color-mix(in oklab, var(--dc-danger) 10%, var(--dc-bg-surface));
-        border-bottom: 1px solid var(--dc-border-subtle);
-      }
-      .lsp-pop-active-list {
-        flex-shrink: 0;
-        max-height: 150px;
-      }
-      .lsp-pop-list {
-        overflow-y: auto;
-        padding: 6px 8px;
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-      }
-      .lsp-pop-row {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 7px 9px;
-        border: 1px solid var(--dc-border-subtle);
-        border-radius: var(--dc-radius-sm);
-        background: var(--dc-bg-surface);
-      }
-      .lsp-pop-row-main {
-        flex: 1;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-      }
-      .lsp-pop-row-top {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
-      .lsp-pop-name {
-        font-size: 12px;
-        font-weight: 600;
-      }
-      .lsp-pop-badge {
-        font-size: 10px;
-        font-weight: 600;
-        padding: 1px 6px;
-        border-radius: 999px;
-        border: 1px solid var(--dc-border);
-        color: var(--dc-text-muted);
-      }
-      .lsp-pop-badge[data-tone='ready'] {
-        border-color: var(--dc-success);
-        color: var(--dc-success);
-      }
-      .lsp-pop-badge[data-tone='busy'] {
-        border-color: var(--dc-accent);
-        color: var(--dc-accent);
-      }
-      .lsp-pop-badge[data-tone='warn'] {
-        border-color: var(--dc-warning);
-        color: var(--dc-warning);
-      }
-      .lsp-pop-meta {
-        font-family: var(--dc-font-mono);
-        font-size: 10.5px;
-        color: var(--dc-text-muted);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .lsp-pop-hint {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        margin-top: 2px;
-        font-size: 10.5px;
-      }
-      .lsp-pop-hint code {
-        padding: 2px 6px;
-        border-radius: 3px;
-        background: var(--dc-bg-elevated);
-        border: 1px solid var(--dc-border-subtle);
-        font-family: var(--dc-font-mono);
-        color: var(--dc-text);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .lsp-pop-row-actions {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        flex-shrink: 0;
-      }
-      .lsp-pop-btn,
-      .lsp-pop-copy-btn,
-      .lsp-pop-icon-btn {
-        height: 22px;
-        padding: 0 7px;
-        border-radius: var(--dc-radius-sm);
-        border: 1px solid var(--dc-border);
-        background: var(--dc-bg-elevated);
-        color: var(--dc-text);
-        font-size: 11px;
-        cursor: pointer;
-      }
-      .lsp-pop-btn:hover,
-      .lsp-pop-copy-btn:hover,
-      .lsp-pop-icon-btn:hover {
-        background: var(--dc-bg-hover);
-      }
-      .lsp-pop-btn-primary {
-        background: var(--dc-accent);
-        border-color: var(--dc-accent);
-        color: var(--dc-accent-fg);
-        font-weight: 600;
-      }
-      .lsp-pop-btn:focus-visible,
-      .lsp-pop-copy-btn:focus-visible,
-      .lsp-pop-icon-btn:focus-visible {
-        outline: none;
-        box-shadow: var(--dc-focus-ring);
-      }
-    `,
-  ],
+  styleUrl: './lsp-status-popover.component.css',
 })
 export class LspStatusPopoverComponent {
   readonly lsp = inject(LspService);
@@ -614,6 +433,28 @@ export class LspStatusPopoverComponent {
   readonly copiedKind = signal<LspServerKind | null>(null);
   readonly pendingInstallServer = signal<LspRegistryServerStatus | null>(null);
   readonly activeFileRegistryServers = computed(() => this.lsp.activeFileRegistryServers());
+
+  readonly installProgressPercent = computed<number | null>(() => {
+    const prog = this.lsp.installProgress();
+    if (!prog || !prog.totalBytes || prog.totalBytes <= 0) {
+      return null;
+    }
+    return Math.min(100, Math.max(0, Math.round((prog.bytesDownloaded / prog.totalBytes) * 100)));
+  });
+
+  installButtonTitle(serverId: string): string {
+    if (this.restrictedMode()) {
+      return 'Disabled in Restricted Mode';
+    }
+    const active = this.lsp.installingServerId();
+    if (active === serverId) {
+      return `Installing ${serverId}...`;
+    }
+    if (active !== null) {
+      return `Wait until ${active} finishes installing`;
+    }
+    return 'Install into isolated IDE directory';
+  }
 
   readonly activeFileServerRows = computed(() => {
     const liveServers = this.lsp.servers();
@@ -670,9 +511,10 @@ export class LspStatusPopoverComponent {
   }
 
   requestInstall(server: LspRegistryServerStatus): void {
-    if (this.restrictedMode()) {
+    if (this.restrictedMode() || this.lsp.installingServerId() !== null) {
       return;
     }
+    this.lsp.clearInstallError();
     this.pendingInstallServer.set(server);
   }
 

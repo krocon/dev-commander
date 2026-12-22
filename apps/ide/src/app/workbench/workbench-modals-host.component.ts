@@ -195,6 +195,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
       @if (wb.commandPaletteOpen()) {
         <dc-command-palette
           [open]="wb.commandPaletteOpen()"
+          [initialScope]="wb.commandPaletteInitialScope()"
           [extraItems]="wb.paletteExtraItems()"
           (queryChange)="wb.onCommandPaletteQueryChange($event)"
           (closed)="wb.closeCommandPalette()"

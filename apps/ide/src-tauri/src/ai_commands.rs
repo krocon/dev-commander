@@ -26,9 +26,9 @@ use dc_ai::{
     explain_git_changes_live, extract_imports_from_source, generate_commit_message_live,
     generate_doc_comment_live, generate_pr_description_live, load_api_providers, load_mcp_servers,
     provider_credential_statuses_with_store, resolve_provider_api_key_with_store,
-    review_git_branch_diff_live, run_agent_loop_v2, run_claude_auth_login, run_claude_auth_logout,
-    save_api_providers, stream_inline_edit_live, suggest_merge_conflict_resolution_live,
-    suggest_terminal_command_live, unsupported_workflow_error,
+    resolve_provider_for_workflow, review_git_branch_diff_live, run_agent_loop_v2,
+    run_claude_auth_login, run_claude_auth_logout, save_api_providers, stream_inline_edit_live,
+    suggest_merge_conflict_resolution_live, suggest_terminal_command_live,
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde_json::Value;
@@ -115,63 +115,55 @@ pub(crate) fn resolve_provider_and_key(
     workflow: AiWorkflow,
     secret_store: &dyn SecretStore,
 ) -> DcResult<(ApiProviderConfig, Option<String>)> {
-    let providers = load_api_providers(config_dir)?;
-    let chosen = if let Some(pid) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
-        providers
-            .iter()
-            .find(|p| p.id == pid)
-            .cloned()
-            .ok_or_else(|| {
-                DcError::new(
-                    DcErrorCode::NotFound,
-                    format!("Configured AI provider not found: {pid}"),
-                )
-            })?
-    } else {
-        providers
-            .iter()
-            .find(|p| {
-                p.enabled
-                    && p.kind.supports_workflow(workflow)
-                    && p.kind.capabilities().supports_http_chat
-                    && p.kind != AiProviderKind::LocalOpenAi
-                    && resolve_provider_api_key_with_store(p, secret_store).is_some()
-            })
-            .or_else(|| {
-                providers.iter().find(|p| {
-                    p.enabled
-                        && p.kind.supports_workflow(workflow)
-                        && p.kind == AiProviderKind::LocalOpenAi
-                })
-            })
-            .cloned()
-            .ok_or_else(|| {
-                DcError::new(
-                    DcErrorCode::PermissionDenied,
-                    "No compatible AI provider configured. Save an API key in Keychain, set ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY, or enable Local Ollama.",
-                )
-            })?
-    };
+    resolve_provider_for_workflow(config_dir, provider_id, workflow, secret_store, None)
+}
 
-    chosen.validate()?;
-    if !chosen.kind.supports_workflow(workflow) {
-        return Err(unsupported_workflow_error(&chosen, workflow));
+fn resolve_provider_and_key_with_claude_auth(
+    config_dir: &Path,
+    provider_id: Option<&str>,
+    workflow: AiWorkflow,
+    secret_store: &dyn SecretStore,
+    claude_auth: Option<&CliAuthStatus>,
+) -> DcResult<(ApiProviderConfig, Option<String>)> {
+    resolve_provider_for_workflow(config_dir, provider_id, workflow, secret_store, claude_auth)
+}
+
+async fn resolve_provider_for_command(
+    state: &BackendState,
+    provider_id: Option<String>,
+    workflow: AiWorkflow,
+) -> DcResult<(ApiProviderConfig, Option<String>)> {
+    let claude_auth =
+        load_claude_auth_for_auto_resolve(state, provider_id.as_deref(), workflow).await;
+    let dir = app_config_dir();
+    let secret_store = Arc::clone(&state.ai_registry.secret_store);
+    tokio::task::spawn_blocking(move || {
+        resolve_provider_and_key_with_claude_auth(
+            &dir,
+            provider_id.as_deref(),
+            workflow,
+            secret_store.as_ref(),
+            claude_auth.as_ref(),
+        )
+    })
+    .await
+    .map_err(ai_join_err)?
+}
+
+async fn load_claude_auth_for_auto_resolve(
+    state: &BackendState,
+    provider_id: Option<&str>,
+    workflow: AiWorkflow,
+) -> Option<CliAuthStatus> {
+    let has_explicit = provider_id.map(str::trim).is_some_and(|s| !s.is_empty());
+    if has_explicit || !AiProviderKind::ClaudeCodeCli.supports_workflow(workflow) {
+        return None;
     }
-    if chosen.kind.capabilities().is_cli {
-        return Ok((chosen, None));
+    let status = get_or_refresh_claude_auth(state, false).await;
+    if status.installed && !status.logged_in {
+        return Some(get_or_refresh_claude_auth(state, true).await);
     }
-    let key = resolve_provider_api_key_with_store(&chosen, secret_store).map(|(k, _)| k);
-    if chosen.kind != AiProviderKind::LocalOpenAi && key.is_none() {
-        let env_hint = chosen.api_key_env_var.as_deref().unwrap_or("API_KEY");
-        return Err(DcError::new(
-            DcErrorCode::PermissionDenied,
-            format!(
-                "No API key found for {} ({}). Save a key in OS Keychain, set environment variable {}, or switch to Claude Code (CLI / Login) / Local Ollama.",
-                chosen.label, chosen.model, env_hint
-            ),
-        ));
-    }
-    Ok((chosen, key))
+    Some(status)
 }
 
 fn resolve_provider_for_discovery(
@@ -507,16 +499,22 @@ pub async fn ai_stream_chat(
     let dir_clone = dir.clone();
     let local_ws_for_setup = access.local_workspace_path.clone();
     let is_remote_target = access.is_remote_target;
+    let claude_auth = if is_remote_target {
+        None
+    } else {
+        load_claude_auth_for_auto_resolve(&state, Some(&provider_id), AiWorkflow::Chat).await
+    };
     let (provider_cfg, api_key, ignore_rules, index_db, user_rules, embed_cfg, embed_api_key) =
         tokio::task::spawn_blocking(move || {
             if let Some(ref local_ws) = local_ws_for_setup {
                 require_trusted_workspace(local_ws)?;
             }
-            let (provider_cfg, api_key) = resolve_provider_and_key(
+            let (provider_cfg, api_key) = resolve_provider_and_key_with_claude_auth(
                 &dir_clone,
                 Some(&pid_clone),
                 AiWorkflow::Chat,
                 secret_store.as_ref(),
+                claude_auth.as_ref(),
             )?;
             if is_remote_target && provider_cfg.kind == AiProviderKind::ClaudeCodeCli {
                 return Err(DcError::new(
@@ -634,16 +632,22 @@ pub async fn ai_generate_inline_code(
     let pid_clone = provider_id.clone();
     let local_ws_for_setup = access.local_workspace_path.clone();
     let is_remote_target = access.is_remote_target;
+    let claude_auth = if is_remote_target {
+        None
+    } else {
+        load_claude_auth_for_auto_resolve(&state, Some(&provider_id), AiWorkflow::InlineCode).await
+    };
     let (provider_cfg, api_key, user_rules, ignore_rules) =
         tokio::task::spawn_blocking(move || {
             if let Some(ref local_ws) = local_ws_for_setup {
                 require_trusted_workspace(local_ws)?;
             }
-            let (provider_cfg, api_key) = resolve_provider_and_key(
+            let (provider_cfg, api_key) = resolve_provider_and_key_with_claude_auth(
                 &dir,
                 Some(&pid_clone),
                 AiWorkflow::InlineCode,
                 secret_store.as_ref(),
+                claude_auth.as_ref(),
             )?;
             if is_remote_target && provider_cfg.kind == AiProviderKind::ClaudeCodeCli {
                 return Err(DcError::new(
@@ -1327,18 +1331,8 @@ pub async fn ai_code_review_live(
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<AiCodeReviewFinding>> {
     require_trusted_workspace(Path::new(&workspace_root))?;
-    let dir = app_config_dir();
-    let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        resolve_provider_and_key(
-            &dir,
-            provider_id.as_deref(),
-            AiWorkflow::CodeReview,
-            secret_store.as_ref(),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let (provider_cfg, api_key) =
+        resolve_provider_for_command(&state, provider_id, AiWorkflow::CodeReview).await?;
     let ws_path = PathBuf::from(&workspace_root);
     let ignore_rules = AiIgnoreRules::load_from_workspace(&ws_path).ok();
 
@@ -1397,18 +1391,8 @@ pub async fn ai_generate_docs_live(
     state: State<'_, BackendState>,
 ) -> DcResult<String> {
     require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
-    let dir = app_config_dir();
-    let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        resolve_provider_and_key(
-            &dir,
-            provider_id.as_deref(),
-            AiWorkflow::DocGeneration,
-            secret_store.as_ref(),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let (provider_cfg, api_key) =
+        resolve_provider_for_command(&state, provider_id, AiWorkflow::DocGeneration).await?;
     let ignore_rules = load_workspace_ignore(workspace_root.as_deref());
     let cancel = CancellationHandle::new();
 
@@ -1438,18 +1422,8 @@ pub async fn ai_suggest_terminal_command_live(
     state: State<'_, BackendState>,
 ) -> DcResult<TerminalAiSuggestion> {
     require_trusted_workspace_or_active(cwd.as_deref(), &state)?;
-    let dir = app_config_dir();
-    let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        resolve_provider_and_key(
-            &dir,
-            provider_id.as_deref(),
-            AiWorkflow::TerminalSuggest,
-            secret_store.as_ref(),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let (provider_cfg, api_key) =
+        resolve_provider_for_command(&state, provider_id, AiWorkflow::TerminalSuggest).await?;
     let cancel = CancellationHandle::new();
 
     suggest_terminal_command_live(
@@ -1478,18 +1452,8 @@ pub async fn ai_codebase_qa_live(
 ) -> DcResult<CodebaseQaAnswer> {
     require_trusted_workspace(Path::new(&workspace_root))?;
     let dir = app_config_dir();
-    let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    let dir_clone = dir.clone();
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        resolve_provider_and_key(
-            &dir_clone,
-            provider_id.as_deref(),
-            AiWorkflow::CodebaseQa,
-            secret_store.as_ref(),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let (provider_cfg, api_key) =
+        resolve_provider_for_command(&state, provider_id, AiWorkflow::CodebaseQa).await?;
     let ws_path = PathBuf::from(&workspace_root);
     let index_db = crate::indexer_arch_commands::workspace_index_db_path(&dir, &ws_path);
     let cancel = CancellationHandle::new();
@@ -1924,16 +1888,23 @@ pub async fn ai_stream_inline_edit(
     let pid_clone = provider_id.clone();
     let local_ws_for_setup = access.local_workspace_path.clone();
     let is_remote_target = access.is_remote_target;
+    let claude_auth = if is_remote_target {
+        None
+    } else {
+        load_claude_auth_for_auto_resolve(&state, provider_id.as_deref(), AiWorkflow::InlineCode)
+            .await
+    };
     let (provider_cfg, api_key, user_rules, ignore_rules) =
         tokio::task::spawn_blocking(move || {
             if let Some(ref local_ws) = local_ws_for_setup {
                 require_trusted_workspace(local_ws)?;
             }
-            let (provider_cfg, api_key) = resolve_provider_and_key(
+            let (provider_cfg, api_key) = resolve_provider_and_key_with_claude_auth(
                 &dir,
                 pid_clone.as_deref(),
                 AiWorkflow::InlineCode,
                 secret_store.as_ref(),
+                claude_auth.as_ref(),
             )?;
             if is_remote_target && provider_cfg.kind == AiProviderKind::ClaudeCodeCli {
                 return Err(DcError::new(
@@ -2007,18 +1978,8 @@ pub async fn ai_git_generate_commit_message(
     state: State<'_, BackendState>,
 ) -> DcResult<GitCommitMessageResult> {
     require_trusted_workspace_or_active(Some(&repo_path), &state)?;
-    let dir = app_config_dir();
-    let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        resolve_provider_and_key(
-            &dir,
-            provider_id.as_deref(),
-            AiWorkflow::GitWorkflow,
-            secret_store.as_ref(),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let (provider_cfg, api_key) =
+        resolve_provider_for_command(&state, provider_id, AiWorkflow::GitWorkflow).await?;
     let cancel = CancellationHandle::new();
 
     generate_commit_message_live(
@@ -2043,18 +2004,8 @@ pub async fn ai_git_generate_pr_description(
     state: State<'_, BackendState>,
 ) -> DcResult<GitPrDescriptionResult> {
     require_trusted_workspace_or_active(Some(&repo_path), &state)?;
-    let dir = app_config_dir();
-    let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        resolve_provider_and_key(
-            &dir,
-            provider_id.as_deref(),
-            AiWorkflow::GitWorkflow,
-            secret_store.as_ref(),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let (provider_cfg, api_key) =
+        resolve_provider_for_command(&state, provider_id, AiWorkflow::GitWorkflow).await?;
     let cancel = CancellationHandle::new();
 
     generate_pr_description_live(
@@ -2080,18 +2031,8 @@ pub async fn ai_git_explain_changes(
     state: State<'_, BackendState>,
 ) -> DcResult<GitExplainChangesResult> {
     require_trusted_workspace_or_active(Some(&repo_path), &state)?;
-    let dir = app_config_dir();
-    let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        resolve_provider_and_key(
-            &dir,
-            provider_id.as_deref(),
-            AiWorkflow::GitWorkflow,
-            secret_store.as_ref(),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let (provider_cfg, api_key) =
+        resolve_provider_for_command(&state, provider_id, AiWorkflow::GitWorkflow).await?;
     let cancel = CancellationHandle::new();
 
     explain_git_changes_live(
@@ -2120,18 +2061,8 @@ pub async fn ai_git_suggest_merge_resolution(
     state: State<'_, BackendState>,
 ) -> DcResult<GitMergeSuggestionResult> {
     require_trusted_workspace_or_active(repo_path.as_deref(), &state)?;
-    let dir = app_config_dir();
-    let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        resolve_provider_and_key(
-            &dir,
-            provider_id.as_deref(),
-            AiWorkflow::GitWorkflow,
-            secret_store.as_ref(),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let (provider_cfg, api_key) =
+        resolve_provider_for_command(&state, provider_id, AiWorkflow::GitWorkflow).await?;
     let cancel = CancellationHandle::new();
 
     suggest_merge_conflict_resolution_live(
@@ -2159,20 +2090,13 @@ pub async fn ai_git_review_branch_diff(
     state: State<'_, BackendState>,
 ) -> DcResult<GitBranchReviewResult> {
     require_trusted_workspace_or_active(Some(&repo_path), &state)?;
+    let (provider_cfg, api_key) =
+        resolve_provider_for_command(&state, provider_id, AiWorkflow::CodeReview).await?;
     let dir = app_config_dir();
-    let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    let (provider_cfg, api_key, user_rules) = tokio::task::spawn_blocking(move || {
-        let (cfg, key) = resolve_provider_and_key(
-            &dir,
-            provider_id.as_deref(),
-            AiWorkflow::CodeReview,
-            secret_store.as_ref(),
-        )?;
-        let rules = dc_ai::load_user_rules(&dir).unwrap_or_default();
-        Ok::<_, DcError>((cfg, key, rules))
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let user_rules = tokio::task::spawn_blocking(move || dc_ai::load_user_rules(&dir))
+        .await
+        .map_err(ai_join_err)?
+        .unwrap_or_default();
     let cancel = CancellationHandle::new();
 
     review_git_branch_diff_live(
@@ -2204,18 +2128,8 @@ pub async fn ai_terminal_explain_and_fix(
     state: State<'_, BackendState>,
 ) -> DcResult<TerminalErrorFixResult> {
     require_trusted_workspace_or_active(cwd.as_deref(), &state)?;
-    let dir = app_config_dir();
-    let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        resolve_provider_and_key(
-            &dir,
-            provider_id.as_deref(),
-            AiWorkflow::TerminalSuggest,
-            secret_store.as_ref(),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    let (provider_cfg, api_key) =
+        resolve_provider_for_command(&state, provider_id, AiWorkflow::TerminalSuggest).await?;
     let cancel = CancellationHandle::new();
 
     explain_and_fix_terminal_output_live(
@@ -2294,6 +2208,66 @@ mod tests {
         assert_eq!(cloud_cfg.kind, AiProviderKind::Anthropic);
         assert_eq!(cloud_cfg.model, "claude-sonnet-5-5");
         assert_eq!(cloud_key.as_deref(), Some("sk-ant-test-tauri-key-12345"));
+    }
+
+    #[test]
+    fn tauri_resolve_provider_auto_picks_logged_in_claude_cli_for_git_workflows() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = InMemorySecretStore::new();
+        let providers = vec![
+            dc_ai::default_claude_code_cli_provider(),
+            ApiProviderConfig {
+                id: "anthropic-claude".to_string(),
+                kind: AiProviderKind::Anthropic,
+                label: "Anthropic Claude".to_string(),
+                model: "claude-sonnet-5-5".to_string(),
+                base_url: "https://api.anthropic.com".to_string(),
+                api_key_env_var: Some("DC_TAURI_TEST_UNSET_ANTHROPIC_KEY".to_string()),
+                enabled: true,
+            },
+            ApiProviderConfig {
+                id: "local-ollama".to_string(),
+                kind: AiProviderKind::LocalOpenAi,
+                label: "Local Ollama".to_string(),
+                model: "qwen2.5-coder:14b".to_string(),
+                base_url: "http://127.0.0.1:11434".to_string(),
+                api_key_env_var: None,
+                enabled: true,
+            },
+        ];
+        save_api_providers(dir.path(), &providers).expect("save providers");
+
+        let claude_auth = CliAuthStatus {
+            agent: CliAgentKind::ClaudeCode,
+            installed: true,
+            logged_in: true,
+            auth_method: Some("claude.ai".to_string()),
+            account_label: Some("dev@example.com".to_string()),
+            subscription: Some("max".to_string()),
+            detail: None,
+        };
+
+        let (git_cfg, git_key) = resolve_provider_and_key_with_claude_auth(
+            dir.path(),
+            None,
+            AiWorkflow::GitWorkflow,
+            &store,
+            Some(&claude_auth),
+        )
+        .expect("GitWorkflow must select logged-in Claude Code CLI");
+        assert_eq!(git_cfg.id, "claude-code-cli");
+        assert_eq!(git_cfg.kind, AiProviderKind::ClaudeCodeCli);
+        assert!(git_key.is_none());
+
+        let (agent_cfg, _) = resolve_provider_and_key_with_claude_auth(
+            dir.path(),
+            None,
+            AiWorkflow::AgentLoop,
+            &store,
+            Some(&claude_auth),
+        )
+        .expect("AgentLoop must never pick Claude Code CLI");
+        assert_eq!(agent_cfg.kind, AiProviderKind::LocalOpenAi);
     }
 
     #[tokio::test]

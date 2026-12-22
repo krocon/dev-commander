@@ -350,5 +350,24 @@ describe('Design 039: IntelliJ-Style Mnemonic Bookmarks', () => {
     expect(ids).toContain('gutter.toggleBookmark');
     expect(ids).toContain('gutter.toggleBookmarkWithMnemonic');
     expect(ids).toContain('gutter.showBookmarks');
+
+    // Editor canvas context menu also exposes a Bookmarks submenu with actions & live shortcuts.
+    const overviewSpy = vi.fn();
+    fixture.componentInstance.bookmarksOverviewRequested.subscribe(overviewSpy);
+    const editorItems = fixture.componentInstance.menusTabsSvc.buildEditorContextMenuItems(4);
+    const bookmarksMenu = editorItems.find((item) => item.id === 'ed.bookmarks');
+    expect(bookmarksMenu).toBeTruthy();
+    const childIds = (bookmarksMenu?.children ?? []).map((item) => item.id);
+    expect(childIds).toEqual([
+      'ed.bookmarks.toggle',
+      'ed.bookmarks.toggleMnemonic',
+      'ed.bookmarks.showAll',
+    ]);
+    bookmarksMenu?.children?.[0]?.action?.();
+    bookmarksMenu?.children?.[1]?.action?.();
+    bookmarksMenu?.children?.[2]?.action?.();
+    expect(toggleSpy).toHaveBeenLastCalledWith(4);
+    expect(mnemonicReqSpy).toHaveBeenLastCalledWith(4);
+    expect(overviewSpy).toHaveBeenCalledTimes(1);
   });
 });

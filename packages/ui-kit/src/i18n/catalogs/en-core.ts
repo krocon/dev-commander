@@ -30,7 +30,9 @@ export const EN_CORE_CATALOG: I18nCatalog = {
 
   // Command Palette / Search Everywhere
   'palette.title': 'Search Everywhere / Command Palette',
-  'palette.placeholder': 'Search actions, files, themes, or settings...',
+  'palette.findActionTitle': 'Find Action...',
+  'palette.placeholder': 'Search actions, shortcuts, files, themes, or settings...',
+  'palette.findActionPlaceholder': 'Search actions or shortcuts (e.g. Bookmark, Cmd+F3)...',
   'palette.searchAria': 'Search Everywhere',
   'palette.scopeAria': 'Search scope',
   'palette.resultsAria': 'Search results',

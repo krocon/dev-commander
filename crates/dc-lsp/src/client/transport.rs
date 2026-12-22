@@ -269,6 +269,16 @@ impl LspClient {
         if !server.env.is_empty() {
             cmd.envs(&server.env);
         }
+        if !crate::discovery::env_has_path_key(&server.env) {
+            let base_path = std::env::var_os("PATH");
+            let home = crate::discovery::user_home_dir();
+            let child_path = crate::discovery::build_child_path_env(
+                base_path.as_deref(),
+                server.command.parent(),
+                home.as_deref(),
+            );
+            cmd.env("PATH", child_path);
+        }
 
         if server.kind == LspServerKind::Java
             && std::env::var_os("JAVA_HOME").is_none_or(|v| v.is_empty())

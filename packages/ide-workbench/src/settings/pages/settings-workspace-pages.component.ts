@@ -1,5 +1,5 @@
 import { Component, OnInit, computed, inject, input, signal } from '@angular/core';
-import { ThemeService } from '@dev-commander/ui-kit';
+import { DcIconComponent, ThemeService } from '@dev-commander/ui-kit';
 import { UserRuleEntry } from '../../ai/ai.models';
 import { AiAssistantService } from '../../ai/ai.service';
 import {
@@ -23,6 +23,10 @@ import {
 import { SettingsStoreService } from '../settings-store.service';
 import { SettingsCloneDirectoryComponent } from './settings-clone-directory.component';
 import { SettingsCollabSectionComponent } from './settings-collab-section.component';
+import {
+  SETTINGS_LANGUAGES_PAGE_STYLES,
+  SettingsLspInstallFeedbackComponent,
+} from './settings-lsp-install-feedback.component';
 import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-styles';
 
 @Component({
@@ -369,6 +373,7 @@ export class SettingsBuildPageComponent {
 
 @Component({
   selector: 'dc-settings-languages-page',
+  imports: [DcIconComponent, SettingsLspInstallFeedbackComponent],
   template: `
     <div class="dc-page">
       <div class="dc-section">
@@ -620,6 +625,7 @@ export class SettingsBuildPageComponent {
             </button>
           </div>
         }
+        <dc-settings-lsp-install-feedback />
         <div class="dc-compact-list" role="list" aria-label="LSP server registry">
           @for (srv of filteredRegistry(); track srv.id) {
             <div class="dc-compact-row" role="listitem">
@@ -640,11 +646,18 @@ export class SettingsBuildPageComponent {
                 @if ((!srv.installed || srv.updateAvailable) && srv.supportsAutoInstall) {
                   <button
                     type="button"
-                    class="dc-btn-primary"
+                    class="dc-btn-primary dc-btn-inline-spinner"
                     [disabled]="restrictedMode() || lsp.installingServerId() !== null"
+                    [attr.aria-busy]="lsp.installingServerId() === srv.id ? 'true' : null"
+                    [title]="registryInstallTitle(srv.id)"
                     (click)="pendingRegistryInstall.set(srv)"
                   >
-                    {{ srv.updateAvailable ? 'Update' : 'Install' }}
+                    @if (lsp.installingServerId() === srv.id) {
+                      <dc-icon name="spinner" [size]="12" [spin]="true" />
+                      <span>Installing...</span>
+                    } @else {
+                      <span>{{ srv.updateAvailable ? 'Update' : 'Install' }}</span>
+                    }
                   </button>
                 }
                 @if (srv.managedByIde) {
@@ -880,92 +893,7 @@ export class SettingsBuildPageComponent {
       </div>
     </div>
   `,
-  styles: [
-    SETTINGS_PAGE_STYLES,
-    `
-      .dc-compact-list {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        max-height: 220px;
-        overflow-y: auto;
-        margin-top: 6px;
-      }
-      .dc-compact-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 6px 8px;
-        border: 1px solid var(--dc-border-subtle);
-        border-radius: var(--dc-radius-sm);
-        background: var(--dc-bg-surface);
-        font-size: 12px;
-      }
-      .dc-compact-main {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-        min-width: 0;
-      }
-      .dc-compact-sub {
-        color: var(--dc-text-muted);
-        font-family: var(--dc-font-mono);
-        font-size: 11px;
-      }
-      .dc-pill-meta {
-        font-size: 10px;
-        padding: 1px 6px;
-        border-radius: 999px;
-        border: 1px solid var(--dc-border);
-        color: var(--dc-text-muted);
-      }
-      .dc-compact-actions {
-        display: inline-flex;
-        gap: 4px;
-        flex-shrink: 0;
-      }
-      .dc-inline-confirm {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px;
-        padding: 8px 10px;
-        margin-top: 6px;
-        border: 1px solid var(--dc-accent);
-        border-radius: var(--dc-radius-sm);
-        background: color-mix(in oklab, var(--dc-accent) 10%, var(--dc-bg-surface));
-        font-size: 12px;
-      }
-      .dc-subsection-title {
-        margin: 10px 0 4px;
-        font-size: 12px;
-        font-weight: 600;
-      }
-      .dc-json-input {
-        flex: 1;
-        font-family: var(--dc-font-mono);
-        font-size: 11px;
-        min-height: 44px;
-      }
-      .dc-form-error {
-        margin: 4px 0 0;
-        font-size: 11px;
-        color: var(--dc-danger);
-      }
-      .dc-project-approve-dialog {
-        flex-direction: column;
-        align-items: flex-start;
-      }
-      .dc-project-approve-details {
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-        word-break: break-all;
-      }
-    `,
-  ],
+  styles: [SETTINGS_PAGE_STYLES, SETTINGS_LANGUAGES_PAGE_STYLES],
 })
 export class SettingsLanguagesPageComponent implements OnInit {
   readonly searchQuery = input<string>('');
@@ -1056,6 +984,15 @@ export class SettingsLanguagesPageComponent implements OnInit {
 
   async uninstallPack(packId: string): Promise<void> {
     await this.lsp.uninstallLanguagePackExtension(packId);
+  }
+
+  registryInstallTitle(serverId: string): string {
+    if (this.restrictedMode()) return 'Disabled in Restricted Mode';
+    const active = this.lsp.installingServerId();
+    if (active === serverId) return `Installing ${serverId}...`;
+    return active !== null
+      ? `Wait until ${active} finishes installing`
+      : 'Install into isolated IDE directory';
   }
 
   async confirmRegistryInstall(server: LspRegistryServerStatus): Promise<void> {

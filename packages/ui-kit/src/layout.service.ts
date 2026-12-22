@@ -44,8 +44,18 @@ export interface BottomDockState {
   readonly activeToolId: string;
 }
 
+const LEGACY_DEFAULT_PINNED_LEFT_TOOLS: readonly string[] = [
+  'project',
+  'structure',
+  'npm',
+  'docker',
+  'tests',
+  'bookmarks',
+];
+
 export const DEFAULT_PINNED_LEFT_TOOLS: readonly string[] = [
   'project',
+  'commit',
   'structure',
   'npm',
   'docker',
@@ -848,8 +858,13 @@ function sessionsEqual(a: WorkbenchSession, b: WorkbenchSession): boolean {
 }
 
 function sanitizeWorkspaceLayout(layout: WorkspaceLayout): WorkspaceLayout {
+  const pinnedLeftTools =
+    layout.pinnedLeftTools && sameList(layout.pinnedLeftTools, LEGACY_DEFAULT_PINNED_LEFT_TOOLS)
+      ? DEFAULT_PINNED_LEFT_TOOLS
+      : layout.pinnedLeftTools;
   return {
     ...layout,
+    pinnedLeftTools,
     leftDock: sanitizeSideDock({ ...DEFAULT_WORKSPACE_LAYOUT.leftDock, ...layout.leftDock }),
     rightDock: sanitizeSideDock({ ...DEFAULT_WORKSPACE_LAYOUT.rightDock, ...layout.rightDock }),
   };

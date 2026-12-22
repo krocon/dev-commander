@@ -93,6 +93,45 @@ impl LspServerInstaller {
         commit
     }
 
+    fn effective_tool_search_dirs(&self) -> Vec<PathBuf> {
+        if let Some(ref dirs) = self.tool_search_dirs_override {
+            return dirs.clone();
+        }
+        let base = std::env::var_os("PATH");
+        let home = crate::discovery::user_home_dir();
+        crate::discovery::augmented_path_dirs(base.as_deref(), home.as_deref())
+    }
+
+    fn resolve_tool_optional(&self, search_dirs: &[PathBuf], names: &[&str]) -> Option<PathBuf> {
+        names
+            .iter()
+            .find_map(|name| crate::discovery::resolve_executable_in_dirs(search_dirs, name))
+    }
+
+    fn build_tool_command(
+        &self,
+        search_dirs: &[PathBuf],
+        tool_names: &[&str],
+        entry: &LspRegistryEntry,
+    ) -> DcResult<Command> {
+        let Some(resolved) = self.resolve_tool_optional(search_dirs, tool_names) else {
+            let label = tool_names.join("' / '");
+            let primary = tool_names.first().copied().unwrap_or("runtime");
+            return Err(DcError::new(
+                DcErrorCode::NotFound,
+                format!(
+                    "installer tool '{label}' was not found on PATH or standard install locations for '{}'. Install '{primary}' or add it to PATH. Hint: {}",
+                    entry.id, entry.install_hint
+                ),
+            ));
+        };
+        Ok(configure_installer_command(
+            &resolved,
+            search_dirs,
+            self.tool_search_dirs_override.is_some(),
+        ))
+    }
+
     pub(super) async fn run_isolated_package_manager(
         &self,
         entry: &LspRegistryEntry,
@@ -101,9 +140,10 @@ impl LspServerInstaller {
         staging_dir: &Path,
         final_dir: &Path,
     ) -> DcResult<PathBuf> {
+        let search_dirs = self.effective_tool_search_dirs();
         let mut cmd = match entry.install_strategy {
             LspInstallStrategy::Npm => {
-                let mut c = Command::new(platform_tool_name("npm"));
+                let mut c = self.build_tool_command(&search_dirs, &["npm"], entry)?;
                 c.arg("install")
                     .arg("--prefix")
                     .arg(staging_dir)
@@ -122,14 +162,14 @@ impl LspServerInstaller {
                 tokio::fs::create_dir_all(&bin_dir)
                     .await
                     .map_err(|err| DcError::from_io(err, &bin_dir))?;
-                let mut c = Command::new("go");
+                let mut c = self.build_tool_command(&search_dirs, &["go"], entry)?;
                 c.env("GOBIN", &bin_dir)
                     .arg("install")
                     .arg(format!("{pkg}@v{}", entry.version));
                 c
             }
             LspInstallStrategy::Cargo => {
-                let mut c = Command::new("cargo");
+                let mut c = self.build_tool_command(&search_dirs, &["cargo"], entry)?;
                 c.arg("install")
                     .arg("--root")
                     .arg(staging_dir)
@@ -144,20 +184,29 @@ impl LspServerInstaller {
             }
             LspInstallStrategy::Pip | LspInstallStrategy::Uv => {
                 let venv_dir = staging_dir.join("venv");
-                let use_uv = entry.install_strategy == LspInstallStrategy::Uv
-                    && crate::discovery::find_executable_in_path("uv").is_some();
-                if use_uv {
-                    let venv_status = Command::new("uv")
-                        .arg("venv")
-                        .arg(&venv_dir)
-                        .output()
-                        .await
-                        .map_err(|err| {
-                            DcError::new(
-                                DcErrorCode::IoError,
-                                format!("failed to create isolated Python venv via uv: {err}"),
-                            )
-                        })?;
+                let uv_bin = if entry.install_strategy == LspInstallStrategy::Uv {
+                    self.resolve_tool_optional(&search_dirs, &["uv"])
+                } else {
+                    None
+                };
+                if let Some(uv_path) = uv_bin {
+                    let mut venv_cmd = configure_installer_command(
+                        &uv_path,
+                        &search_dirs,
+                        self.tool_search_dirs_override.is_some(),
+                    );
+                    let venv_status =
+                        venv_cmd
+                            .arg("venv")
+                            .arg(&venv_dir)
+                            .output()
+                            .await
+                            .map_err(|err| {
+                                DcError::new(
+                                    DcErrorCode::IoError,
+                                    format!("failed to create isolated Python venv via uv: {err}"),
+                                )
+                            })?;
                     if !venv_status.status.success() {
                         return Err(DcError::new(
                             DcErrorCode::IoError,
@@ -172,18 +221,19 @@ impl LspServerInstaller {
                     #[cfg(not(windows))]
                     let venv_python = venv_dir.join("bin").join("python");
 
-                    let mut c = Command::new("uv");
+                    let mut c = configure_installer_command(
+                        &uv_path,
+                        &search_dirs,
+                        self.tool_search_dirs_override.is_some(),
+                    );
                     c.args(["pip", "install", "--python"])
                         .arg(&venv_python)
                         .arg(format!("{pkg}=={}", entry.version));
                     c
                 } else {
-                    let python = if crate::discovery::find_executable_in_path("python3").is_some() {
-                        "python3"
-                    } else {
-                        "python"
-                    };
-                    let venv_status = Command::new(python)
+                    let mut venv_cmd =
+                        self.build_tool_command(&search_dirs, &["python3", "python"], entry)?;
+                    let venv_status = venv_cmd
                         .args(["-m", "venv"])
                         .arg(&venv_dir)
                         .output()
@@ -208,7 +258,11 @@ impl LspServerInstaller {
                     #[cfg(not(windows))]
                     let pip_path = venv_dir.join("bin").join("pip");
 
-                    let mut c = Command::new(pip_path);
+                    let mut c = configure_installer_command(
+                        &pip_path,
+                        &search_dirs,
+                        self.tool_search_dirs_override.is_some(),
+                    );
                     c.args(["install", "--disable-pip-version-check"])
                         .arg(format!("{pkg}=={}", entry.version));
                     c
@@ -219,7 +273,7 @@ impl LspServerInstaller {
                 tokio::fs::create_dir_all(&bin_dir)
                     .await
                     .map_err(|err| DcError::from_io(err, &bin_dir))?;
-                let mut c = Command::new("dotnet");
+                let mut c = self.build_tool_command(&search_dirs, &["dotnet"], entry)?;
                 c.args(["tool", "install", "--tool-path"])
                     .arg(&bin_dir)
                     .arg("--version")
@@ -233,7 +287,7 @@ impl LspServerInstaller {
                 tokio::fs::create_dir_all(&bin_dir)
                     .await
                     .map_err(|err| DcError::from_io(err, &bin_dir))?;
-                let mut c = Command::new("gem");
+                let mut c = self.build_tool_command(&search_dirs, &["gem"], entry)?;
                 c.args(["install", "--no-document", "--install-dir"])
                     .arg(&gem_dir)
                     .arg("--bindir")
@@ -430,4 +484,32 @@ impl LspServerInstaller {
 
         Ok(install_res)
     }
+}
+
+fn configure_installer_command(
+    resolved_tool: &Path,
+    search_dirs: &[PathBuf],
+    isolated_search_dirs: bool,
+) -> Command {
+    let mut cmd = Command::new(resolved_tool);
+    let child_path = if isolated_search_dirs {
+        crate::discovery::join_child_path_dirs(resolved_tool.parent(), search_dirs)
+    } else {
+        let base_path = std::env::var_os("PATH");
+        let home = crate::discovery::user_home_dir();
+        crate::discovery::build_child_path_env(
+            base_path.as_deref(),
+            resolved_tool.parent(),
+            home.as_deref(),
+        )
+    };
+    cmd.env("PATH", child_path);
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    cmd
 }

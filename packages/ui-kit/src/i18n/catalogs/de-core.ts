@@ -30,7 +30,9 @@ export const DE_CORE_CATALOG: I18nCatalog = {
 
   // Command Palette / Search Everywhere
   'palette.title': 'Überall suchen / Befehlspalette',
-  'palette.placeholder': 'Aktionen, Dateien, Themes oder Einstellungen suchen...',
+  'palette.findActionTitle': 'Aktion suchen...',
+  'palette.placeholder': 'Aktionen, Shortcuts, Dateien, Themes oder Einstellungen suchen...',
+  'palette.findActionPlaceholder': 'Aktionen oder Shortcuts suchen (z. B. Lesezeichen, Cmd+F3)...',
   'palette.searchAria': 'Überall suchen',
   'palette.scopeAria': 'Suchbereich',
   'palette.resultsAria': 'Suchergebnisse',

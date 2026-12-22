@@ -427,4 +427,207 @@ describe('Prompt 019: Language Packs & LSP Registry UI', () => {
     fixture.detectChanges();
     expect(approveSpy).toHaveBeenCalledWith('.', 'proj-lsp', 'f'.repeat(64), true, true);
   });
+
+  it('wraps confirmation and install error text inside LspStatusPopoverComponent even when mounted inside a nowrap status bar', async () => {
+    const cssEntry: LspRegistryServerStatus = {
+      id: 'vscode-css-language-server',
+      displayName: 'CSS / SCSS Language Server',
+      serverKind: 'css',
+      languages: ['css'],
+      fileExtensions: ['css', 'scss', 'less'],
+      rootMarkers: ['package.json'],
+      version: '4.10.0',
+      installedVersion: null,
+      updateAvailable: false,
+      license: 'MIT',
+      homepage: 'https://github.com/hrsh7th/vscode-langservers-extracted',
+      description: 'CSS, SCSS, and Less completion, colors, and validation.',
+      installStrategy: 'npm',
+      installed: false,
+      managedByIde: false,
+      supportsAutoInstall: true,
+      matchesActiveFile: true,
+      requiresRuntime: 'npm',
+      runtimeAvailable: false,
+      source: null,
+      resolvedCommand: null,
+      installHint: 'npm install --prefix <ide-dir> vscode-langservers-extracted@4.10.0',
+    };
+
+    const fakeBackend: LspBackendApi = {
+      isDesktopLive: true,
+      listServerStatuses: async () => [],
+      restartServer: async (kind) => ({ kind, name: kind, state: 'stopped', restartCount: 0 }),
+      getDiagnostics: async () => [],
+      requestCompletion: async () => ({ isIncomplete: false, items: [] }),
+      requestHover: async () => null,
+      requestCodeActions: async () => [],
+      extractRustRunnables: async () => [],
+      listLspRegistry: async () => [cssEntry],
+      installLspServer: async () => {
+        throw new Error(
+          "NotFound: installer tool 'npm' was not found on PATH or standard install locations for 'vscode-css-language-server'.",
+        );
+      },
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [LspStatusPopoverComponent],
+      providers: [{ provide: LSP_BACKEND_API, useValue: fakeBackend }],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(LspStatusPopoverComponent);
+    fixture.componentRef.setInput('open', true);
+    fixture.componentRef.setInput('restrictedMode', false);
+    fixture.componentRef.setInput('activeFilePath', '/workspace/styles.css');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const panel = el.querySelector<HTMLElement>('.lsp-pop-panel');
+    expect(panel).toBeTruthy();
+    expect(getComputedStyle(panel!).whiteSpace).toBe('normal');
+
+    el.querySelector<HTMLButtonElement>(
+      '[data-testid="lsp-install-offer-vscode-css-language-server"]',
+    )?.click();
+    fixture.detectChanges();
+    el.querySelector<HTMLButtonElement>('[data-testid="lsp-install-confirm-btn"]')?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const errBanner = el.querySelector<HTMLElement>('.lsp-pop-error');
+    expect(errBanner).toBeTruthy();
+    expect(errBanner?.getAttribute('role')).toBe('alert');
+    expect(errBanner?.textContent).toContain("installer tool 'npm' was not found");
+    expect(getComputedStyle(errBanner!).overflowWrap).toBe('anywhere');
+
+    el.querySelector<HTMLButtonElement>('.lsp-pop-error-dismiss')?.click();
+    fixture.detectChanges();
+    expect(el.querySelector('.lsp-pop-error')).toBeNull();
+  });
+
+  it('shows live spinner, progress bar, status bar feedback, and clear disabled states while an LSP install is running', async () => {
+    const cssEntry: LspRegistryServerStatus = {
+      id: 'vscode-css-language-server',
+      displayName: 'CSS / SCSS Language Server',
+      serverKind: 'css',
+      languages: ['css'],
+      fileExtensions: ['css', 'scss', 'less'],
+      rootMarkers: ['package.json'],
+      version: '4.10.0',
+      installedVersion: null,
+      updateAvailable: false,
+      license: 'MIT',
+      homepage: 'https://github.com/hrsh7th/vscode-langservers-extracted',
+      description: 'CSS, SCSS, and Less completion.',
+      installStrategy: 'npm',
+      installed: false,
+      managedByIde: false,
+      supportsAutoInstall: true,
+      matchesActiveFile: true,
+      requiresRuntime: 'npm',
+      runtimeAvailable: true,
+      source: null,
+      resolvedCommand: null,
+      installHint: 'npm install --prefix <ide-dir> vscode-langservers-extracted@4.10.0',
+    };
+    const htmlEntry: LspRegistryServerStatus = {
+      ...cssEntry,
+      id: 'vscode-html-language-server',
+      displayName: 'HTML Language Server',
+      serverKind: 'html',
+      languages: ['html'],
+      fileExtensions: ['html'],
+    };
+
+    let finishInstall!: (res: LspInstallResult) => void;
+    const installPending = new Promise<LspInstallResult>((resolve) => {
+      finishInstall = resolve;
+    });
+
+    const fakeBackend: LspBackendApi = {
+      isDesktopLive: true,
+      listServerStatuses: async () => [],
+      restartServer: async (kind) => ({ kind, name: kind, state: 'stopped', restartCount: 0 }),
+      getDiagnostics: async () => [],
+      requestCompletion: async () => ({ isIncomplete: false, items: [] }),
+      requestHover: async () => null,
+      requestCodeActions: async () => [],
+      extractRustRunnables: async () => [],
+      listLspRegistry: async () => [cssEntry, htmlEntry],
+      installLspServer: async (serverId, _confirmed, onProgress) => {
+        onProgress({
+          serverId,
+          stage: 'installing',
+          bytesDownloaded: 0,
+          totalBytes: null,
+          message: `Installing ${serverId} via npm...`,
+        });
+        return installPending;
+      },
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [LspStatusPopoverComponent],
+      providers: [{ provide: LSP_BACKEND_API, useValue: fakeBackend }],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(LspStatusPopoverComponent);
+    fixture.componentRef.setInput('open', true);
+    fixture.componentRef.setInput('restrictedMode', false);
+    fixture.componentRef.setInput('activeFilePath', '/workspace/styles.css');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const cssBtn = el.querySelector<HTMLButtonElement>(
+      '[data-testid="lsp-install-offer-vscode-css-language-server"]',
+    );
+    const htmlBtn = el.querySelector<HTMLButtonElement>(
+      '[data-testid="lsp-install-offer-vscode-html-language-server"]',
+    );
+    expect(cssBtn?.disabled).toBe(false);
+    expect(htmlBtn?.disabled).toBe(false);
+
+    // Start installing vscode-css-language-server and keep it in-flight.
+    cssBtn?.click();
+    fixture.detectChanges();
+    el.querySelector<HTMLButtonElement>('[data-testid="lsp-install-confirm-btn"]')?.click();
+    fixture.detectChanges();
+
+    // Progress banner has spinner + indeterminate progress bar.
+    const progress = el.querySelector<HTMLElement>('[data-testid="lsp-install-progress"]');
+    expect(progress).toBeTruthy();
+    expect(progress?.querySelector('dc-icon')).toBeTruthy();
+    expect(progress?.querySelector('[role="progressbar"]')).toBeTruthy();
+
+    // Active button shows Installing... + busy state; sibling button is disabled with clear tooltip.
+    expect(cssBtn?.disabled).toBe(true);
+    expect(cssBtn?.getAttribute('aria-busy')).toBe('true');
+    expect(cssBtn?.textContent).toContain('Installing...');
+    expect(htmlBtn?.disabled).toBe(true);
+    expect(htmlBtn?.title).toContain('vscode-css-language-server');
+
+    // Status bar summary also reflects active installation.
+    expect(fixture.componentInstance.lsp.statusBarSummary().label).toContain(
+      'Installing vscode-css-language-server',
+    );
+    expect(fixture.componentInstance.lsp.statusBarSummary().tone).toBe('indexing');
+
+    finishInstall({
+      serverId: 'vscode-css-language-server',
+      version: '4.10.0',
+      sha256: 'a'.repeat(64),
+      installDir: '/ide/lsp-servers/vscode-css-language-server/4.10.0',
+      entrypoint: '/ide/lsp-servers/vscode-css-language-server/4.10.0/bin/css',
+      status: { ...cssEntry, installed: true, managedByIde: true, installedVersion: '4.10.0' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="lsp-install-progress"]')).toBeNull();
+  });
 });

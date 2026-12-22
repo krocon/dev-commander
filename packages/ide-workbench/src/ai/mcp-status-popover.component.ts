@@ -240,6 +240,8 @@ const SNIPPET_OPTIONS: readonly SnippetOption[] = [
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      white-space: normal;
+      overflow-wrap: break-word;
     }
 
     .mcp-pop-header {

@@ -818,6 +818,8 @@ export class WorkbenchComputedService {
       req.baseContent,
       req.leftContent,
       req.rightContent,
+      this.wb.aiAssistantService.resolvedActiveProviderId(),
+      this.wb.aiAssistantService.resolvedActiveModel(),
     );
     return {
       resolvedContent: res.resolvedContent,

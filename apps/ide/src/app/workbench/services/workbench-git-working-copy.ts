@@ -79,5 +79,6 @@ export class WorkbenchGitWorkingCopy implements GitWorkingCopyHost {
       this.wb.settingsStore.committed().versionControl.showInlineBlame,
     );
     void this.wb.gitBrowserRef()?.reloadStatus();
+    void this.wb.commitSidebarRef()?.reloadStatus();
   }
 }

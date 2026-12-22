@@ -26,6 +26,8 @@ export interface AiAuthInlinePort {
   readonly activeProviderIdSignal: WritableSignal<string>;
   readonly activeModelSignal: WritableSignal<string>;
   readonly activeProvider: Signal<ApiProviderConfig | null>;
+  readonly resolvedActiveProviderId: Signal<string | null>;
+  readonly resolvedActiveModel: Signal<string | null>;
   readonly discoveredModelsByProviderSignal: WritableSignal<
     Readonly<Record<string, DiscoveredModelsResult>>
   >;
@@ -345,10 +347,12 @@ export async function streamInlineEditOp(
   signal?: AbortSignal,
 ): Promise<InlineCodeProposal> {
   port.errorMessageSignal.set(null);
+  const resolvedProviderId = port.resolvedActiveProviderId();
+  const resolvedModel = port.resolvedActiveModel();
   const enriched: StreamInlineEditRequest = {
     ...request,
-    providerId: request.providerId ?? port.activeProviderIdSignal(),
-    model: request.model ?? port.activeModelSignal(),
+    providerId: request.providerId ?? resolvedProviderId,
+    model: request.model ?? resolvedModel,
     workspaceRoot: request.workspaceRoot ?? (port.workspaceRootSignal() || null),
   };
   const backend = port.getBackend();
@@ -392,8 +396,8 @@ export async function explainAndFixTerminalOutputOp(
   }
   return backend.explainAndFixTerminalOutput({
     ...request,
-    providerId: port.activeProviderIdSignal(),
-    model: port.activeModelSignal(),
+    providerId: port.resolvedActiveProviderId(),
+    model: port.resolvedActiveModel(),
   });
 }
 

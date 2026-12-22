@@ -10,7 +10,12 @@ import {
   WorkspaceSearchHit,
 } from '@dev-commander/ide-workbench/tokens';
 import { StructureSymbol } from '@dev-commander/super-editor/core';
-import { ActionCatalogService, ContextMenuItem, DcIconName } from '@dev-commander/ui-kit';
+import {
+  ActionCatalogService,
+  ContextMenuItem,
+  DcIconName,
+  PaletteItemKind,
+} from '@dev-commander/ui-kit';
 import { EditorWorkspacePanelKind, LeftToolDescriptor } from '../workbench.handles';
 import { Injectable } from '@angular/core';
 import { WorkbenchHost } from './workbench-host.token';
@@ -132,6 +137,7 @@ export class WorkbenchNavigationService {
 
     // --- Window & Help ---
     catalog.registerHandler('file.settingsSync', () => this.wb.openSettingsSync());
+    catalog.registerHandler('help.findAction', () => this.openCommandPalette('action'));
     catalog.registerHandler('help.onboarding', () => this.wb.openOnboarding());
     catalog.registerHandler('window.resetLayout', () => {
       this.wb.layoutService.resetLayout();
@@ -356,7 +362,8 @@ export class WorkbenchNavigationService {
     }
   }
 
-  openCommandPalette(): void {
+  openCommandPalette(scope: 'all' | PaletteItemKind = 'all'): void {
+    this.wb.commandPaletteInitialScope.set(scope);
     this.wb.commandPaletteOpen.set(true);
     void this.wb.refreshPaletteWorkspaceFiles('', 200);
   }

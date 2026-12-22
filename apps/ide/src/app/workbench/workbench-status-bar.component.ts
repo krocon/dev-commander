@@ -176,7 +176,11 @@ import { WorkbenchInlineCompletionPopoverComponent } from './workbench-inline-co
           [dcTooltip]="wb.lspService.statusBarSummary().tooltip"
           (click)="wb.onLspStatusPillClick()"
         >
-          <dc-icon name="terminal" [size]="11" />
+          <dc-icon
+            [name]="wb.lspService.installingServerId() ? 'spinner' : 'terminal'"
+            [size]="11"
+            [spin]="wb.lspService.installingServerId() !== null"
+          />
           <span>{{ wb.lspService.statusBarSummary().label }}</span>
         </button>
         @if (wb.lspStatusPopoverOpen()) {

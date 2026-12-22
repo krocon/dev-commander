@@ -53,7 +53,7 @@ pub(super) fn detect_servers_filtered(
     lsp_servers_dir: Option<&Path>,
     only_kind: Option<LspServerKind>,
 ) -> Vec<DetectedServer> {
-    let path_env = std::env::var_os("PATH");
+    let path_env = Some(augmented_path_env());
     let cargo_home = default_cargo_home();
     let mut detected = Vec::new();
     let mut resolved_kinds: HashSet<LspServerKind> = HashSet::new();

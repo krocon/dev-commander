@@ -251,6 +251,8 @@ export class IdeBackendApi {
     goal: string,
     shell: string,
     cwd: string,
+    providerId?: string | null,
+    model?: string | null,
   ): Promise<TerminalAiSuggestion> {
     if (!this.isDesktop) {
       const { synthesizeTerminalCommand } = await import('@dev-commander/shell-console/ai-agent');
@@ -266,6 +268,8 @@ export class IdeBackendApi {
       shell,
       os,
       cwd: cwd || null,
+      providerId: providerId ?? null,
+      model: model ?? null,
     });
   }
 

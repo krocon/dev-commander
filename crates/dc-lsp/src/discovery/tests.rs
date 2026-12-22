@@ -344,3 +344,76 @@ fn builds_isolated_env_for_gem_and_python_ide_managed_servers() {
     assert_eq!(go_opts.get("staticcheck"), Some(&Value::Bool(true)));
     assert_eq!(go_opts.get("usePlaceholders"), Some(&Value::Bool(true)));
 }
+
+#[test]
+fn augmented_path_discovers_user_and_system_toolchains_preserving_base_precedence() {
+    let tmp = TempDir::new().expect("tempdir");
+    let base_bin = tmp.path().join("base-bin");
+    let sys_bin = tmp.path().join("sys-bin");
+    let fake_home = tmp.path().join("home");
+    let cargo_bin = fake_home.join(".cargo").join("bin");
+    let volta_bin = fake_home.join(".volta").join("bin");
+
+    std::fs::create_dir_all(&base_bin).expect("base_bin");
+    std::fs::create_dir_all(&sys_bin).expect("sys_bin");
+    std::fs::create_dir_all(&cargo_bin).expect("cargo_bin");
+    std::fs::create_dir_all(&volta_bin).expect("volta_bin");
+
+    let npm_sys = create_fake_executable(&sys_bin, "npm");
+
+    #[cfg(unix)]
+    let (nvm_v20_bin, nvm_v22_bin) = {
+        let nvm_root = fake_home.join(".nvm");
+        let v20 = nvm_root
+            .join("versions")
+            .join("node")
+            .join("v20.18.0")
+            .join("bin");
+        let v22 = nvm_root
+            .join("versions")
+            .join("node")
+            .join("v22.14.0")
+            .join("bin");
+        let alias_dir = nvm_root.join("alias");
+        std::fs::create_dir_all(&v20).expect("nvm v20");
+        std::fs::create_dir_all(&v22).expect("nvm v22");
+        std::fs::create_dir_all(&alias_dir).expect("nvm alias");
+        std::fs::write(alias_dir.join("default"), "20\n").expect("write default alias");
+        (v20, v22)
+    };
+
+    // Base PATH omits sys_bin (simulating a minimal macOS Finder/Dock GUI PATH).
+    let base_path = std::env::join_paths([base_bin.as_path()]).expect("join base");
+    let dirs = augmented_path_dirs_with_system(
+        Some(base_path.as_os_str()),
+        Some(&fake_home),
+        vec![sys_bin.clone(), sys_bin.clone()],
+    );
+
+    assert_eq!(dirs.first(), Some(&base_bin));
+    assert!(dirs.contains(&cargo_bin));
+    assert!(dirs.contains(&volta_bin));
+    assert_eq!(
+        dirs.iter().filter(|d| *d == &sys_bin).count(),
+        1,
+        "duplicate dirs must be deduplicated"
+    );
+
+    #[cfg(unix)]
+    {
+        let pos_v20 = dirs
+            .iter()
+            .position(|d| d == &nvm_v20_bin)
+            .expect("nvm default v20 present");
+        let pos_v22 = dirs
+            .iter()
+            .position(|d| d == &nvm_v22_bin)
+            .expect("nvm v22 present");
+        assert!(
+            pos_v20 < pos_v22,
+            "nvm default alias (v20) must precede other installed nvm versions: {dirs:?}"
+        );
+    }
+
+    assert_eq!(resolve_executable_in_dirs(&dirs, "npm"), Some(npm_sys));
+}

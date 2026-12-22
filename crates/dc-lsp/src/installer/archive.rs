@@ -63,16 +63,6 @@ pub(super) fn shell_single_quote(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', "'\"'\"'"))
 }
 
-#[cfg(windows)]
-pub(super) fn platform_tool_name(name: &str) -> String {
-    format!("{name}.cmd")
-}
-
-#[cfg(not(windows))]
-pub(super) fn platform_tool_name(name: &str) -> String {
-    name.to_owned()
-}
-
 pub(super) fn validate_safe_server_id(id: &str) -> DcResult<()> {
     let trimmed = id.trim();
     if trimmed.is_empty()

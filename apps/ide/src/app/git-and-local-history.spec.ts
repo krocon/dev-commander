@@ -452,4 +452,163 @@ describe('Git Show History, Local History & Enhanced File Compare', () => {
       endLine: 24,
     });
   });
+
+  it('pushes refreshed Git status into the open GitBrowserComponent and shows staging hint when files are unstaged', async () => {
+    const { GitBrowserComponent } = await import('@dev-commander/git-browser');
+    await TestBed.configureTestingModule({
+      imports: [GitBrowserComponent],
+      providers: [IdeWorkbenchController],
+    }).compileComponents();
+
+    const applyExternalStatusSpy = vi.fn();
+    const wb = TestBed.inject(IdeWorkbenchController);
+    await wb.init();
+    const root = wb.computed.activeProjectRoot() || '/workspace/dev-commander';
+    wb.gitBrowserRef.set({
+      setTab: vi.fn(),
+      setWorkingPreviewMode: vi.fn().mockResolvedValue(undefined),
+      openNewBranchFlow: vi.fn(),
+      focusBranchesPane: vi.fn(),
+      openCreateTagDialog: vi.fn(),
+      openMergeDialog: vi.fn(),
+      openResetHeadDialog: vi.fn(),
+      filterByFilePath: vi.fn(),
+      openFileHistory: vi.fn(),
+      openManageRemotesDialog: vi.fn().mockResolvedValue(undefined),
+      openCommitForPath: vi.fn(),
+      openChangesForPath: vi.fn(),
+      reloadStatus: vi.fn().mockResolvedValue(undefined),
+      applyExternalStatus: applyExternalStatusSpy,
+    } satisfies GitBrowserHandle);
+
+    await wb.git.refreshGitStatusesOnly(root);
+    expect(applyExternalStatusSpy).toHaveBeenCalledWith(
+      root,
+      expect.objectContaining({ files: expect.any(Array) }),
+    );
+
+    const fixture = TestBed.createComponent(GitBrowserComponent);
+    fixture.componentRef.setInput('repoPath', '/workspace/demo-repo');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const gb = fixture.componentInstance;
+    gb.setTab('commit');
+    gb.applyExternalStatus('/workspace/demo-repo', {
+      branch: 'main',
+      ahead: 0,
+      behind: 0,
+      detached: false,
+      hasConflicts: false,
+      files: [{ path: 'css2/index.css', status: 'deleted', staged: false, unstaged: true }],
+    });
+    gb.commitMessage.set('folder deleted');
+    fixture.detectChanges();
+
+    expect(gb.dirtyCount()).toBe(1);
+    expect(gb.stagedCount()).toBe(0);
+    expect(gb.canCommit()).toBe(false);
+    const el = fixture.nativeElement as HTMLElement;
+    const hint = el.querySelector('[data-testid="git-commit-disabled-hint"]');
+    expect(hint?.textContent).toContain('Stage All');
+  });
+
+  it('opens WebStorm-style Commit sidebar in left dock on git.commit and auto-stages checked files on Commit & Push', async () => {
+    const { GitCommitSidebarComponent, GIT_BACKEND_API } =
+      await import('@dev-commander/git-browser');
+    const stagePathsSpy = vi.fn().mockResolvedValue(2);
+    const unstagePathsSpy = vi.fn().mockResolvedValue(undefined);
+    const commitSpy = vi.fn().mockResolvedValue('abc1234');
+    const pushSpy = vi.fn().mockResolvedValue('ok');
+    let currentFiles = [
+      { path: 'src/a.ts', status: 'modified' as const, staged: false, unstaged: true },
+      { path: 'src/b.ts', status: 'deleted' as const, staged: false, unstaged: true },
+    ];
+    const mockBackend = {
+      getStatus: vi.fn(async () => ({
+        branch: 'main',
+        ahead: 0,
+        behind: 0,
+        detached: false,
+        hasConflicts: false,
+        files: currentFiles,
+      })),
+      stagePaths: stagePathsSpy,
+      unstagePaths: unstagePathsSpy,
+      stageFile: vi.fn(),
+      unstageFile: vi.fn(),
+      commit: vi.fn(async (repo: string, msg: string, amend?: boolean) => {
+        currentFiles = [];
+        return commitSpy(repo, msg, amend);
+      }),
+      push: pushSpy,
+      suggestCommitMessage: vi.fn(async () => 'chore: update files'),
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [GitCommitSidebarComponent],
+      providers: [IdeWorkbenchController, { provide: GIT_BACKEND_API, useValue: mockBackend }],
+    }).compileComponents();
+
+    // git.commit (Cmd+K) switches the left dock to the Commit tool window over the Project tree.
+    const wb = TestBed.inject(IdeWorkbenchController);
+    await wb.init();
+    TestBed.inject(ActionCatalogService).execute('git.commit');
+    expect(wb.layoutService.leftDock().open).toBe(true);
+    expect(wb.layoutService.leftDock().primaryToolId).toBe('commit');
+
+    const fixture = TestBed.createComponent(GitCommitSidebarComponent);
+    fixture.componentRef.setInput('repoPath', '/workspace/demo');
+    const diffSpy = vi.fn();
+    const committedSpy = vi.fn();
+    fixture.componentInstance.fileDiffRequested.subscribe(diffSpy);
+    fixture.componentInstance.committed.subscribe(committedSpy);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    const sidebar = fixture.componentInstance;
+    const el = fixture.nativeElement as HTMLElement;
+    // All changed files are checked by default (WebStorm changelist workflow).
+    expect(sidebar.selectedFiles().length).toBe(2);
+    expect(sidebar.allSelected()).toBe(true);
+
+    // Clicking a file requests its diff immediately.
+    el.querySelector<HTMLButtonElement>('[data-commit-file="src/a.ts"] .dc-cs-file-btn')?.click();
+    expect(diffSpy).toHaveBeenCalledWith('src/a.ts');
+
+    // Entering a commit message enables both Commit and Commit and Push immediately (no separate Stage All click needed).
+    const textarea = el.querySelector<HTMLTextAreaElement>(
+      '[data-testid="commit-sidebar-message"]',
+    );
+    textarea!.value = 'feat: webstorm commit sidebar';
+    textarea!.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const commitBtn = el.querySelector<HTMLButtonElement>(
+      '[data-testid="commit-sidebar-commit-btn"]',
+    );
+    const commitPushBtn = el.querySelector<HTMLButtonElement>(
+      '[data-testid="commit-sidebar-commit-push-btn"]',
+    );
+    expect(commitBtn?.disabled).toBe(false);
+    expect(commitPushBtn?.disabled).toBe(false);
+
+    // Clicking Commit and Push automatically stages checked files, commits, and pushes.
+    commitPushBtn?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    expect(stagePathsSpy).toHaveBeenCalledWith('/workspace/demo', ['src/a.ts', 'src/b.ts']);
+    expect(commitSpy).toHaveBeenCalledWith(
+      '/workspace/demo',
+      'feat: webstorm commit sidebar',
+      false,
+    );
+    expect(pushSpy).toHaveBeenCalledWith('/workspace/demo');
+    expect(committedSpy).toHaveBeenCalledWith({
+      message: 'feat: webstorm commit sidebar',
+      pushed: true,
+    });
+  });
 });

@@ -52,6 +52,7 @@ import {
   KeymapProfileId,
   KeyboardDispatcherService,
   LayoutService,
+  PaletteItemKind,
   ThemeService,
   ToastService,
 } from '@dev-commander/ui-kit';
@@ -61,6 +62,7 @@ import {
   EditorWorkspacePanelKind,
   FileCompareHandle,
   GitBrowserHandle,
+  GitCommitSidebarHandle,
   ShellConsoleHandle,
 } from './workbench.handles';
 import { WorkbenchComputedService } from './services/workbench-computed.service';
@@ -193,6 +195,7 @@ export class IdeWorkbenchController {
   readonly editorRef = signal<SuperEditorComponent | null>(null);
   readonly shellRef = signal<ShellConsoleHandle | null>(null);
   readonly gitBrowserRef = signal<GitBrowserHandle | null>(null);
+  readonly commitSidebarRef = signal<GitCommitSidebarHandle | null>(null);
   readonly fileCompareRef = signal<FileCompareHandle | null>(null);
   readonly editorTabFocusMode = signal<boolean>(false);
   readonly activeVimStatus = signal<VimStatusDto | null>(null);
@@ -218,6 +221,7 @@ export class IdeWorkbenchController {
   /** Shared working-copy host (033) for Git Browser & sync dialogs. */
   readonly gitWorkingCopy = new WorkbenchGitWorkingCopy(this, this.i18n);
   readonly commandPaletteOpen = signal<boolean>(false);
+  readonly commandPaletteInitialScope = signal<'all' | PaletteItemKind>('all');
   readonly generatorOpen = signal<boolean>(false);
   readonly inlineAiOpen = signal<boolean>(false);
   readonly inlineAiOriginalCode = signal<string>('');
@@ -322,7 +326,13 @@ export class IdeWorkbenchController {
   readonly inlineEditMentionOptions = signal<readonly InlineEditMentionOption[]>([]);
   readonly dismissedLspOfferIds = signal<ReadonlySet<string>>(new Set());
   readonly terminalAiGenerator: TerminalAiCommandGenerator = (goal, shellId, cwd) =>
-    this.backend.suggestTerminalCommand(goal, shellId, cwd);
+    this.backend.suggestTerminalCommand(
+      goal,
+      shellId,
+      cwd,
+      this.aiAssistantService.resolvedActiveProviderId(),
+      this.aiAssistantService.resolvedActiveModel(),
+    );
   readonly activeFocusRegionIndex = signal<number>(0);
 
   readonly activeBufferIsImage = this.computed.activeBufferIsImage;

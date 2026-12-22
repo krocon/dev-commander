@@ -210,6 +210,7 @@ export const DE_ACTIONS_CATALOG: I18nCatalog = {
   'action.diff.accessibleNextChange': 'Barrierefreier Diff: Nächste Änderung',
   'action.diff.accessiblePrevChange': 'Barrierefreier Diff: Vorherige Änderung',
   'action.editor.toggleVimMode': 'Vim-Modus umschalten',
+  'action.help.findAction': 'Aktion suchen...',
   'action.help.onboarding': 'Einrichtungsassistent & Editor-Import...',
   'action.help.accessibilityHelp': 'Hilfe zur Barrierefreiheit',
   'action.window.resetLayout': 'Standardlayout wiederherstellen',

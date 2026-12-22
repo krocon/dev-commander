@@ -224,6 +224,15 @@ export function registerWorkbenchEffects(wb: WorkbenchHost): void {
     }
   });
 
+  // Trigger a Git status refresh whenever Project Explorer finishes a disk mutation
+  // (delete, rename, move, create, paste) so `Git > Changes` updates immediately.
+  effect(() => {
+    const statusMsg = wb.explorerService.statusMessage();
+    if (statusMsg && /^(Deleted |Moved |Renamed |Created |Pasted )/i.test(statusMsg)) {
+      untracked(() => wb.git.scheduleGitStatusRefresh(100));
+    }
+  });
+
   effect(() => {
     const activeProj = wb.activeProject();
     const root = wb.computed.activeProjectRoot();

@@ -8,6 +8,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 mod detect;
+mod path_env;
 mod routing;
 mod rust_runnables;
 #[cfg(test)]
@@ -21,6 +22,10 @@ pub use detect::{
     detect_language_servers_for_trust_with_dir, detect_language_servers_with_env,
     detect_language_servers_with_env_and_trust,
 };
+#[cfg(test)]
+pub(crate) use path_env::augmented_path_dirs_with_system;
+pub use path_env::{augmented_path_dirs, augmented_path_env, build_child_path_env};
+pub(crate) use path_env::{env_has_path_key, join_child_path_dirs, resolve_executable_in_dirs};
 pub use routing::{
     DocumentServerPlan, detect_project_root_for_custom_markers, detect_project_root_for_file,
     server_kinds_for_language_id, server_kinds_for_path,
@@ -352,13 +357,15 @@ fn find_in_path_env(path_env: &OsStr, binary: &str) -> Option<PathBuf> {
     std::env::split_paths(path_env).find_map(|dir| resolve_executable_in_dir(&dir, binary))
 }
 
-/// Locates an executable binary in the current process `PATH`.
+/// Locates an executable binary in the current process `PATH` or standard user/system
+/// toolchain directories (so Finder/GUI-launched desktop apps still discover `npm`, `node`,
+/// `go`, `cargo`, `uv`, `python3`, etc.).
 pub fn find_executable_in_path(binary: &str) -> Option<PathBuf> {
-    let path_env = std::env::var_os("PATH")?;
+    let path_env = augmented_path_env();
     find_in_path_env(&path_env, binary)
 }
 
-fn user_home_dir() -> Option<PathBuf> {
+pub(crate) fn user_home_dir() -> Option<PathBuf> {
     #[cfg(unix)]
     let home = std::env::var_os("HOME");
     #[cfg(windows)]

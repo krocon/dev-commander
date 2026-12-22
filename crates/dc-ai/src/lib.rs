@@ -178,9 +178,9 @@ pub use providers::{
     collect_project_rule_files, default_api_providers, default_claude_code_cli_provider,
     default_cli_agent_profiles, detect_cli_agents, detect_cli_agents_in_path,
     estimate_cost_for_usage, estimate_cost_usd, http_provider_for_kind, load_api_providers,
-    parse_non_stream_response, provider_credential_statuses,
+    load_default_ai_provider_setting, parse_non_stream_response, provider_credential_statuses,
     provider_credential_statuses_with_store, resolve_provider_api_key,
-    resolve_provider_api_key_with_store, save_api_providers,
+    resolve_provider_api_key_with_store, resolve_provider_for_workflow, save_api_providers,
 };
 pub use streaming::{ParsedTurnOutput, parse_non_stream_turn_response, parse_provider_sse_data};
 pub use transport::{
@@ -655,5 +655,192 @@ mod tests {
             api_status.credential_source,
             "keyring:DC_TEST_KEYRING_ANTHROPIC_KEY"
         );
+    }
+
+    #[test]
+    fn resolve_provider_for_workflow_prefers_logged_in_claude_cli_over_local_ollama_and_honors_default_setting()
+     {
+        let dir = TempDir::new().expect("temp dir");
+        let isolated_providers = vec![
+            default_claude_code_cli_provider(),
+            ApiProviderConfig {
+                id: "anthropic-claude".to_string(),
+                kind: AiProviderKind::Anthropic,
+                label: "Anthropic Claude".to_string(),
+                model: "claude-sonnet-5-5".to_string(),
+                base_url: "https://api.anthropic.com".to_string(),
+                api_key_env_var: Some("DC_TEST_RESOLVE_ANTHROPIC_KEY".to_string()),
+                enabled: true,
+            },
+            ApiProviderConfig {
+                id: "openai-gpt".to_string(),
+                kind: AiProviderKind::OpenAi,
+                label: "OpenAI ChatGPT / Codex".to_string(),
+                model: "gpt-6.2-sol".to_string(),
+                base_url: "https://api.openai.com".to_string(),
+                api_key_env_var: Some("DC_TEST_RESOLVE_OPENAI_KEY".to_string()),
+                enabled: true,
+            },
+            ApiProviderConfig {
+                id: "google-gemini".to_string(),
+                kind: AiProviderKind::Gemini,
+                label: "Google Gemini".to_string(),
+                model: "gemini-4-neon".to_string(),
+                base_url: "https://generativelanguage.googleapis.com".to_string(),
+                api_key_env_var: Some("DC_TEST_RESOLVE_GEMINI_KEY".to_string()),
+                enabled: true,
+            },
+            ApiProviderConfig {
+                id: "local-ollama".to_string(),
+                kind: AiProviderKind::LocalOpenAi,
+                label: "Local Ollama".to_string(),
+                model: "qwen2.5-coder:14b".to_string(),
+                base_url: "http://127.0.0.1:11434".to_string(),
+                api_key_env_var: None,
+                enabled: true,
+            },
+        ];
+        save_api_providers(dir.path(), &isolated_providers).expect("save isolated providers");
+
+        let store = InMemorySecretStore::new();
+        let claude_logged_in = CliAuthStatus {
+            agent: CliAgentKind::ClaudeCode,
+            installed: true,
+            logged_in: true,
+            auth_method: Some("claude.ai".to_string()),
+            account_label: Some("user@example.com".to_string()),
+            subscription: Some("max".to_string()),
+            detail: None,
+        };
+        let claude_logged_out = CliAuthStatus {
+            agent: CliAgentKind::ClaudeCode,
+            installed: true,
+            logged_in: false,
+            auth_method: None,
+            account_label: None,
+            subscription: None,
+            detail: None,
+        };
+
+        // 1. With Claude Code logged in and no API keys, every CLI-compatible workflow must pick
+        //    claude-code-cli instead of falling back to http://127.0.0.1:11434 (Local Ollama).
+        for workflow in [
+            AiWorkflow::GitWorkflow,
+            AiWorkflow::CodeReview,
+            AiWorkflow::DocGeneration,
+            AiWorkflow::TerminalSuggest,
+            AiWorkflow::CodebaseQa,
+            AiWorkflow::Chat,
+            AiWorkflow::InlineCode,
+        ] {
+            let (cfg, key) = resolve_provider_for_workflow(
+                dir.path(),
+                None,
+                workflow,
+                &store,
+                Some(&claude_logged_in),
+            )
+            .expect("resolve with logged-in Claude CLI");
+            assert_eq!(
+                cfg.kind,
+                AiProviderKind::ClaudeCodeCli,
+                "workflow {workflow:?} must select ClaudeCodeCli when logged in"
+            );
+            assert!(key.is_none());
+        }
+
+        // 2. HTTP-only workflows must never auto-select ClaudeCodeCli even when logged in.
+        for workflow in [
+            AiWorkflow::AgentLoop,
+            AiWorkflow::InlineFim,
+            AiWorkflow::NextEdit,
+        ] {
+            let (cfg, _) = resolve_provider_for_workflow(
+                dir.path(),
+                None,
+                workflow,
+                &store,
+                Some(&claude_logged_in),
+            )
+            .expect("HTTP-only workflow resolves LocalOpenAi fallback");
+            assert_eq!(cfg.kind, AiProviderKind::LocalOpenAi);
+        }
+
+        // 3. When Claude Code is NOT logged in and no cloud key exists, fall back to Local Ollama.
+        let (fallback_cfg, _) = resolve_provider_for_workflow(
+            dir.path(),
+            None,
+            AiWorkflow::GitWorkflow,
+            &store,
+            Some(&claude_logged_out),
+        )
+        .expect("logged-out Claude CLI falls back to Local Ollama");
+        assert_eq!(fallback_cfg.kind, AiProviderKind::LocalOpenAi);
+
+        // 4. Persisted Settings > Tools `aiDefaultProvider = "claude-code"` keeps Claude Code CLI
+        //    selected for GitWorkflow even when another cloud API key (e.g. OpenAI) is configured,
+        //    while AgentLoop automatically picks the ready OpenAI HTTP provider.
+        store
+            .set_secret("DC_TEST_RESOLVE_OPENAI_KEY", "sk-test-openai-key-12345")
+            .expect("store openai key");
+        fs::write(
+            dir.path().join("ide_settings.json"),
+            r#"{"languagesAndTools":{"aiDefaultProvider":"claude-code"}}"#,
+        )
+        .expect("write ide_settings.json");
+
+        let (git_cfg, git_key) = resolve_provider_for_workflow(
+            dir.path(),
+            None,
+            AiWorkflow::GitWorkflow,
+            &store,
+            Some(&claude_logged_in),
+        )
+        .expect("resolve preferred claude-code for GitWorkflow");
+        assert_eq!(git_cfg.kind, AiProviderKind::ClaudeCodeCli);
+        assert!(git_key.is_none());
+
+        let (agent_cfg, agent_key) = resolve_provider_for_workflow(
+            dir.path(),
+            None,
+            AiWorkflow::AgentLoop,
+            &store,
+            Some(&claude_logged_in),
+        )
+        .expect("resolve HTTP provider for AgentLoop");
+        assert_eq!(agent_cfg.kind, AiProviderKind::OpenAi);
+        assert_eq!(agent_key.as_deref(), Some("sk-test-openai-key-12345"));
+
+        // 5. Switching `aiDefaultProvider` to `"gemini-cli"` without a Gemini key still picks a
+        //    ready provider (OpenAI here, or Claude CLI if no cloud keys exist).
+        fs::write(
+            dir.path().join("ide_settings.json"),
+            r#"{"languagesAndTools":{"aiDefaultProvider":"gemini-cli"}}"#,
+        )
+        .expect("write gemini preference");
+        let (fallback_cloud, _) = resolve_provider_for_workflow(
+            dir.path(),
+            None,
+            AiWorkflow::GitWorkflow,
+            &store,
+            Some(&claude_logged_in),
+        )
+        .expect("missing gemini key falls through to ready cloud provider");
+        assert_eq!(fallback_cloud.kind, AiProviderKind::OpenAi);
+
+        // With a Gemini key present, `aiDefaultProvider = "gemini-cli"` selects Google Gemini.
+        store
+            .set_secret("DC_TEST_RESOLVE_GEMINI_KEY", "AIza-test-gemini-key-12345")
+            .expect("store gemini key");
+        let (gemini_cfg, gemini_key) = resolve_provider_for_workflow(
+            dir.path(),
+            None,
+            AiWorkflow::GitWorkflow,
+            &store,
+            Some(&claude_logged_in),
+        )
+        .expect("resolve preferred gemini-cli");
+        assert_eq!(gemini_cfg.kind, AiProviderKind::Gemini);
+        assert_eq!(gemini_key.as_deref(), Some("AIza-test-gemini-key-12345"));
     }
 }

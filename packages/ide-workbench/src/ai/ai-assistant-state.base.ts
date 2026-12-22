@@ -299,6 +299,28 @@ export abstract class AiAssistantStateBase {
     return Boolean(provider && provider.ready !== false && provider.hasCredentials !== false);
   });
 
+  readonly resolvedActiveProviderId = computed<string | null>(() => {
+    const provider = this.activeProvider();
+    if (!provider || !provider.enabled) {
+      return null;
+    }
+    if (provider.kind === 'claudeCodeCli') {
+      return this.claudeCodeLoggedIn() ? provider.id : null;
+    }
+    if (provider.ready === false || provider.hasCredentials === false) {
+      return null;
+    }
+    return provider.id;
+  });
+
+  readonly resolvedActiveModel = computed<string | null>(() => {
+    if (!this.resolvedActiveProviderId()) {
+      return null;
+    }
+    const model = this.activeModelSignal().trim() || this.activeProvider()?.model.trim() || '';
+    return model || null;
+  });
+
   readonly activeProviderNeedsSetup = computed<boolean>(() => {
     return this.providersSignal().length > 0 && !this.activeProviderReady();
   });
@@ -416,6 +438,8 @@ export abstract class AiAssistantStateBase {
     activeProviderIdSignal: this.activeProviderIdSignal,
     activeModelSignal: this.activeModelSignal,
     activeProvider: this.activeProvider,
+    resolvedActiveProviderId: this.resolvedActiveProviderId,
+    resolvedActiveModel: this.resolvedActiveModel,
     discoveredModelsByProviderSignal: this.discoveredModelsByProviderSignal,
     modelsLoadingSignal: this.modelsLoadingSignal,
     claudeAuthStatusSignal: this.claudeAuthStatusSignal,

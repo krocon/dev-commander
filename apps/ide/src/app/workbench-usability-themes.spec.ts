@@ -154,7 +154,8 @@ describe('Prompt 047: Workbench Usability, Islands Declutter, Themes & Honest UI
   it('declutters left stripe to 6 pinned tools + More + Panel, hides duplicate editor status bar, and supports Open in Editor Tab', async () => {
     const layout = TestBed.inject(LayoutService);
     layout.resetLayout();
-    expect(layout.pinnedLeftTools().length).toBe(6);
+    expect(layout.pinnedLeftTools().length).toBe(7);
+    expect(layout.pinnedLeftTools().slice(0, 2)).toEqual(['project', 'commit']);
 
     layout.togglePinLeftTool('security');
     expect(layout.isLeftToolPinned('security')).toBe(true);
@@ -169,8 +170,8 @@ describe('Prompt 047: Workbench Usability, Islands Declutter, Themes & Honest UI
     const leftButtons = fixture.nativeElement.querySelectorAll(
       'nav[aria-label="Left Tool Windows"] .stripe-btn',
     );
-    // 6 pinned left tools + More + 3 bottom shortcuts (Console, Problems, Git) + Panel toggle
-    expect(leftButtons.length).toBe(11);
+    // 7 pinned left tools (incl. Commit) + More + 3 bottom shortcuts (Console, Problems, Git) + Panel toggle
+    expect(leftButtons.length).toBe(12);
 
     const consoleBtn = fixture.nativeElement.querySelector(
       'nav[aria-label="Left Tool Windows"] button[aria-label="Terminal Console"]',
