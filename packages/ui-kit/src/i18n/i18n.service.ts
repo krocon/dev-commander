@@ -45,6 +45,23 @@ export function registerSyncLocaleCatalog(locale: UiLocale, catalog: I18nCatalog
   loadedCatalogs.set(locale, catalog);
 }
 
+function importCatalogChunk(locale: UiLocale): Promise<I18nCatalog> {
+  switch (locale) {
+    case 'de':
+      return import('./catalogs/de').then((m) => m.DE_CATALOG);
+    case 'fr':
+      return import('./catalogs/fr').then((m) => m.FR_CATALOG);
+    case 'es':
+      return import('./catalogs/es').then((m) => m.ES_CATALOG);
+    case 'pl':
+      return import('./catalogs/pl').then((m) => m.PL_CATALOG);
+    case 'ru':
+      return import('./catalogs/ru').then((m) => m.RU_CATALOG);
+    default:
+      return import('./catalogs/en').then((m) => m.EN_CATALOG);
+  }
+}
+
 async function loadLocaleCatalog(locale: UiLocale): Promise<I18nCatalog> {
   const existing = loadedCatalogs.get(locale);
   if (existing) {
@@ -55,11 +72,7 @@ async function loadLocaleCatalog(locale: UiLocale): Promise<I18nCatalog> {
     return inflight;
   }
 
-  const promise = (
-    locale === 'de'
-      ? import('./catalogs/de').then((m) => m.DE_CATALOG)
-      : import('./catalogs/en').then((m) => m.EN_CATALOG)
-  ).then((catalog) => {
+  const promise = importCatalogChunk(locale).then((catalog) => {
     loadedCatalogs.set(locale, catalog);
     pendingCatalogLoads.delete(locale);
     return catalog;

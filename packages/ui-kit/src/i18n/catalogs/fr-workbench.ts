@@ -1,0 +1,318 @@
+import { I18nCatalog } from '../i18n.models';
+
+export const FR_WORKBENCH_CATALOG: I18nCatalog = {
+  // Welcome Screen & Editor Banners
+  'welcome.ariaLabel': 'Bienvenue dans Dev Commander',
+  'welcome.subtitle':
+    'Ouvrez un projet local, clonez un dépôt ou créez un fichier brouillon pour commencer.',
+  'welcome.openFolder': 'Ouvrir un dossier...',
+  'welcome.cloneRepo': 'Cloner un dépôt...',
+  'welcome.newScratch': 'Nouveau fichier brouillon',
+  'welcome.setupWizard': "Assistant de configuration et import d'éditeur...",
+  'welcome.recentProjects': 'Projets récents',
+  'welcome.recentActionsAria': 'Gérer les projets récents',
+  'welcome.recentRemoveAria': 'Retirer {name} des projets récents',
+  'welcome.recentRemoveTip': 'Retirer des projets récents',
+  'welcome.recentRemoveMissing': 'Retirer les manquants',
+  'welcome.recentRemoveMissingTip':
+    "Retirer les projets récents dont le dossier n'existe plus sur le disque",
+  'welcome.recentClear': 'Effacer',
+  'welcome.recentClearTip':
+    'Effacer tous les projets récents (les fichiers sur le disque ne sont pas supprimés)',
+  'welcome.recentShowAll': 'Tout afficher ({count})',
+  'welcome.recentShowFewer': 'Afficher moins',
+  'project.recent.menuLabel': 'Actions sur les projets récents',
+  'project.recent.openProject': 'Ouvrir le projet',
+  'project.recent.attachWorkspace': "Attacher à l'espace de travail",
+  'project.recent.removeEntry': 'Retirer des projets récents',
+  'project.recent.removeNamed': 'Retirer « {name} »',
+  'project.recent.removeMissing': 'Retirer les projets manquants',
+  'project.recent.clearAll': 'Effacer les projets récents',
+  'project.recent.manage': 'Gérer les projets récents',
+  'project.recent.toastRemoved': '{name} retiré des projets récents',
+  'project.recent.toastCleared':
+    '{count, plural, =0 {La liste des projets récents est déjà vide} one {1 projet récent effacé} other {# projets récents effacés}}',
+  'project.recent.toastPruned':
+    '{count, plural, =0 {Aucun projet récent manquant trouvé} one {1 projet récent manquant retiré} other {# projets récents manquants retirés}}',
+  'welcome.shortcut.openFolder': 'Ouvrir un dossier',
+  'welcome.shortcut.searchEverywhere': 'Rechercher partout',
+  'welcome.shortcut.settings': 'Paramètres',
+  'banner.lspNotInstalled': "Le serveur de langage {name} (v{version}) n'est pas installé.",
+  'banner.installServer': 'Installer {id}...',
+  'banner.enableLanguagePack': 'Activer {name}',
+  'banner.installLanguagePack': 'Installer le pack de langage...',
+  'dock.resizeLeft': "Redimensionner la fenêtre d'outils de gauche",
+  'dock.resizeRight': "Redimensionner la fenêtre d'outils de droite",
+  'dock.resizeBottom': "Redimensionner la fenêtre d'outils inférieure",
+
+  // Workbench Toolbar
+  'toolbar.mainAria': "Barre d'outils principale de l'IDE",
+  'toolbar.searchEverywhere': 'Ouvrir Rechercher partout / Palette de commandes',
+  'toolbar.searchShort': 'Rechercher',
+  'toolbar.switchProject': 'Changer de dossier de projet ou en ouvrir un',
+  'toolbar.noScripts': 'Aucun script',
+  'toolbar.gitBranch': 'Branche Git',
+  'toolbar.runConfigAria': "Configuration d'exécution",
+  'toolbar.runSelected': 'Exécuter la configuration sélectionnée',
+  'toolbar.debugSelected': 'Déboguer la configuration sélectionnée',
+  'toolbar.settings': "Ouvrir les paramètres d'apparence",
+  'toolbar.noProject': 'Aucun projet',
+  'toolbar.ideThemeAria': "Thème de l'IDE",
+  'toolbar.togglePanelsAria': "Afficher/masquer les panneaux de l'espace de travail",
+  'toolbar.toggleLeftSidebar': 'Afficher/masquer la barre latérale gauche',
+  'toolbar.toggleLeftSidebarTip': 'Afficher/masquer la barre latérale gauche (Cmd+1)',
+  'toolbar.toggleBottomPanel': 'Afficher/masquer le panneau inférieur',
+  'toolbar.toggleBottomPanelTip': 'Afficher/masquer le panneau inférieur (Shift+Esc)',
+  'toolbar.toggleRightSidebar': 'Afficher/masquer la barre latérale droite',
+  'toolbar.toggleRightSidebarTip': 'Afficher/masquer la barre latérale droite',
+
+  // Status Bar
+  'statusbar.ariaLabel': "Barre d'état de l'IDE",
+  'statusbar.lineCol': 'Ln {line}, Col {col}',
+  'statusbar.language': 'Langue : {locale}',
+  'statusbar.trustTrusted': 'Approuvé',
+  'statusbar.trustRestricted': 'Mode restreint',
+  'statusbar.toggleBottomAria': "Afficher/masquer le panneau d'outils inférieur",
+  'statusbar.toggleBottomTip': 'Afficher ou masquer le panneau inférieur (Shift+Esc)',
+  'statusbar.panelLabel': 'Panneau : {name}',
+  'statusbar.remoteAria': "Transport de l'espace de travail distant",
+  'statusbar.remoteTip':
+    "Espace de travail distant actif (SSH / Dev Container / WSL / Local) — cliquer pour ouvrir un dossier sur l'hôte",
+  'statusbar.trustAria': "État de confiance de l'espace de travail",
+  'statusbar.trustTip': "Centre de confiance et de sécurité de l'espace de travail",
+  'statusbar.resourceMonitorAria': "Moniteur de ressources de l'IDE",
+  'statusbar.resourceMonitorTip': 'Ouvrir le moniteur de processus et diagnostics',
+  'statusbar.cpuRam': 'CPU {cpu}% | RAM {ram}',
+  'statusbar.indexerAria': "État de l'indexeur de l'espace de travail",
+  'statusbar.indexerTip': "Ouvrir l'indexeur en arrière-plan et l'analyse du code",
+  'statusbar.indexedFiles':
+    '{count, plural, =0 {0 fichier indexé} one {# fichier indexé} other {# fichiers indexés}}',
+  'statusbar.collabAria': 'Session Live Share active',
+  'statusbar.collabTip': 'Ouvrir la collaboration Live Share',
+  'statusbar.collabCount': 'En direct : {count}',
+  'statusbar.lspAria': 'État du serveur de langage',
+  'statusbar.mcpAria': "État du serveur MCP de l'IDE",
+  'statusbar.inlineCompletionAria': 'État de la complétion en ligne',
+  'statusbar.vimAria': 'État du mode Vim',
+  'statusbar.vimTip': 'Mode Vim actif (cliquer pour ouvrir les paramètres Vim)',
+  'statusbar.tabFocusAria':
+    "Tab déplace le focus actif (cliquez ou appuyez sur Ctrl+Shift+M pour rétablir l'indentation avec Tab)",
+  'statusbar.tabFocusTip': "Tab déplace le focus clavier au lieu d'indenter (Ctrl+Shift+M)",
+  'statusbar.tabFocusLabel': 'Tab déplace le focus',
+  'statusbar.srModeAria': "Activer/désactiver le mode lecteur d'écran",
+  'statusbar.srModeTip': "Mode optimisé lecteur d'écran (Alt+F1 pour l'aide sur l'accessibilité)",
+  'statusbar.srModeOn': 'Lecteur : Activé',
+  'statusbar.srModeOff': 'Lecteur',
+  'statusbar.lineEndingAria': 'Changer la fin de ligne',
+  'statusbar.lineEndingTip': 'Cliquer pour alterner LF / CRLF / CR',
+  'statusbar.encodingAria': "Modifier l'encodage du fichier",
+  'statusbar.encodingTip': 'Rouvrir ou enregistrer avec un encodage',
+  'statusbar.indentAria': "Changer le style d'indentation",
+  'statusbar.indentTip': 'Cliquer pour alterner entre espaces et tabulations',
+  'statusbar.fileTypeAria': 'Remplacer le type de fichier',
+  'statusbar.fileTypeTip': 'Cliquer pour remplacer le type de fichier',
+
+  // Inline Completion Popover
+  'inlineCompletion.popoverAria': 'État et contrôles de la complétion en ligne',
+  'inlineCompletion.title': 'Complétion en ligne',
+  'inlineCompletion.closeAria': 'Fermer le panneau de complétion en ligne',
+  'inlineCompletion.modeGroupAria': 'Mode de complétion en ligne',
+  'inlineCompletion.modeLocal': 'Local (Ollama)',
+  'inlineCompletion.modeCloud': 'Cloud',
+  'inlineCompletion.modeOff': 'Désactivé',
+  'inlineCompletion.targetLatency': 'Cible : < {ms} ms',
+  'inlineCompletion.telemetryStats':
+    'Dernier : {last} ms | p50 : {p50} ms | p95 : {p95} ms (n={count})',
+  'inlineCompletion.cloudOptInAria': 'Activation volontaire de la complétion en ligne Cloud',
+  'inlineCompletion.cloudOptInTitle': 'Activer la complétion en ligne Cloud (Opt-In) ?',
+  'inlineCompletion.cloudOptInBody':
+    "Aucun modèle FIM Ollama local n'est en cours d'exécution, mais un fournisseur cloud est configuré. Si vous acceptez, le code autour de votre curseur, les imports et les signatures des symboles ouverts seront envoyés à votre fournisseur cloud (.dcaiignore et le masquage des secrets restent actifs). La complétion cloud n'est jamais activée automatiquement.",
+  'inlineCompletion.cloudOptInAccept': 'Activer la complétion Cloud',
+  'inlineCompletion.cloudOptInDecline': 'Rester en local / Désactivé',
+
+  // Workspace Trust Prompt
+  'trust.title': 'Faites-vous confiance aux auteurs de ce dossier ?',
+  'trust.warning':
+    "Faites-vous confiance aux auteurs des fichiers de ce dossier ? Les espaces de travail non approuvés s'ouvrent en mode restreint (aucun script, terminal, serveur LSP ni exécution Git).",
+  'trust.trustButton': 'Faire confiance au dossier',
+  'trust.restrictedButton': 'Rester en mode restreint',
+  'trust.restrictedHeading': 'Mode restreint',
+  'trust.restrictedItem1': 'La navigation et la lecture des fichiers fonctionnent.',
+  'trust.restrictedItem2': "Le terminal et les boutons d'exécution de scripts sont bloqués.",
+  'trust.restrictedItem3':
+    "L'enregistrement et la création de fichiers, Git push, les serveurs de langage et les extensions sont bloqués.",
+  'trust.trustedHeading': 'Approuvé',
+  'trust.trustedItem1': 'Toutes les fonctionnalités sont activées.',
+  'trust.trustedItem2':
+    'Les scripts et outils de ce dossier peuvent exécuter du code sur votre ordinateur.',
+  'trust.trustedItem3': 'Choisissez cette option uniquement si vous connaissez la source du code.',
+  'trust.hint':
+    "Vous pouvez modifier ce choix à tout moment via l'icône de bouclier dans la barre d'état.",
+
+  // Open Panel Headers & Controls (Project Explorer, Git, File Compare, Terminal)
+  'panel.explorer.title': 'Projet',
+  'panel.explorer.filterPlaceholder': 'Filtrer les fichiers...',
+  'panel.explorer.noProject': 'Aucun dossier de projet ouvert.',
+  'panel.explorer.openFolder': 'Ouvrir un dossier...',
+  'panel.git.changesTab': 'Modifications',
+  'panel.git.changes':
+    '{count, plural, =0 {Aucune modification} one {# modification} other {# modifications}}',
+  'panel.diff.sideBySide': 'Côte à côte',
+  'panel.diff.unified': 'Unifié',
+  'panel.diff.leftFile': 'Fichier de gauche',
+  'panel.diff.rightFile': 'Fichier de droite',
+  'panel.diff.syncConflictBanner':
+    'Conflit de synchronisation des paramètres — comparez le profil local et le profil distant',
+  'panel.diff.useLocal': 'Conserver le profil local',
+  'panel.diff.useRemote': 'Appliquer le profil distant',
+  'panel.diff.useMerged': 'Enregistrer le profil fusionné',
+  'panel.terminal.title': 'Terminal',
+  'panel.terminal.newTab': 'Nouvel onglet de terminal',
+
+  // Left / Right / Bottom Dock Controls
+  'dock.hidePanel': "Masquer la fenêtre d'outils inférieure",
+  'dock.leftStripeAria': "Fenêtres d'outils à gauche",
+  'dock.rightStripeAria': "Fenêtres d'outils à droite",
+  'dock.bottomTabsAria': "Fenêtres d'outils inférieures",
+  'dock.moreToolsAria': "Autres fenêtres d'outils inférieures",
+  'dock.moreToolsTip': "Plus de fenêtres d'outils (Web Studio, Profileur, Distant / K8s)",
+  'dock.openInEditorTabAria': "Ouvrir le panneau dans un onglet d'éditeur",
+  'dock.openInEditorTabTip':
+    "Ouvrir dans un onglet d'éditeur pour bénéficier de toute la hauteur de l'espace de travail",
+  'dock.loadingPanel': 'Chargement de {name}...',
+
+  // Transient Overlays
+  'overlay.dropTitle': 'Déposez des fichiers ou des dossiers pour les ouvrir dans Dev Commander',
+  'overlay.dropSubtitle':
+    "Les fichiers s'ouvrent dans Super-Editor ; les dossiers s'ouvrent dans l'explorateur",
+
+  // Git context menu (Project Explorer, editor tabs, editor)
+  'git.menu.commit': 'Valider (Commit)...',
+  'git.menu.commitFile': 'Valider le fichier...',
+  'git.menu.commitDirectory': 'Valider le dossier...',
+  'git.menu.add': 'Ajouter',
+  'git.menu.addToGitignore': 'Ajouter à .gitignore',
+  'git.menu.removeFromGitignore': 'Retirer de .gitignore',
+  'git.menu.blame': 'Annoter avec Git Blame',
+  'git.menu.showDiff': 'Afficher le diff',
+  'git.menu.compareWithRevision': 'Comparer avec une révision...',
+  'git.menu.compareWithBranchOrTag': 'Comparer avec une branche ou un tag...',
+  'git.menu.showHistory': "Afficher l'historique",
+  'git.menu.showHistorySelection': "Afficher l'historique de la sélection",
+  'git.menu.showCurrentRevision': 'Afficher la révision actuelle',
+  'git.menu.rollback': 'Annuler les modifications...',
+
+  // Git commit view path scope
+  'git.scope.label': 'Périmètre : {path}',
+  'git.scope.clear': 'Effacer le filtre de périmètre',
+  'git.scope.empty': 'Aucune modification dans ce périmètre.',
+  'git.scope.outsideStaged':
+    '{count, plural, one {# fichier indexé hors de ce périmètre sera également validé} other {# fichiers indexés hors de ce périmètre seront également validés}}',
+
+  // Git rollback dialog
+  'git.rollback.title': 'Annuler les modifications',
+  'git.rollback.scope.file': 'Fichier : {name}',
+  'git.rollback.scope.directory': 'Dossier : {name}',
+  'git.rollback.scope.repository': 'Tout le dépôt',
+  'git.rollback.intro':
+    'Les modifications locales sélectionnées sont abandonnées et les fichiers sont restaurés au dernier commit.',
+  'git.rollback.empty': "Il n'y a aucune modification locale dans ce périmètre.",
+  'git.rollback.selectedCount':
+    '{count, plural, =0 {Aucun fichier sélectionné} one {# fichier sélectionné} other {# fichiers sélectionnés}}',
+  'git.rollback.selectAll': 'Tout sélectionner',
+  'git.rollback.selectNone': 'Tout désélectionner',
+  'git.rollback.fileListAria': 'Fichiers à restaurer',
+  'git.rollback.untrackedKept': 'non suivi, conservé sur le disque',
+  'git.rollback.deleteUntracked': 'Supprimer les copies locales des fichiers non suivis',
+  'git.rollback.deleteWarning':
+    'Les fichiers non suivis et nouvellement ajoutés sélectionnés sont supprimés du disque. Cette action est irréversible.',
+  'git.rollback.confirm': 'Annuler les modifications',
+  'git.rollback.running': 'Annulation en cours...',
+  'git.rollback.unsupported': "Ce moteur Git ne peut pas annuler les modifications d'un chemin.",
+
+  // Git revision picker (Compare with Revision...)
+  'git.revisionPicker.title': 'Comparer avec une révision',
+  'git.revisionPicker.searchAria': 'Filtrer les révisions par empreinte, auteur ou message',
+  'git.revisionPicker.searchPlaceholder': 'Filtrer par empreinte, auteur ou message...',
+  'git.revisionPicker.loading': 'Chargement des révisions...',
+  'git.revisionPicker.empty': 'Aucun commit trouvé pour {path}.',
+  'git.revisionPicker.noMatch': 'Aucune révision ne correspond au filtre.',
+  'git.revisionPicker.gridAria': 'Révisions de {path}',
+  'git.revisionPicker.count': '{count, plural, one {# révision} other {# révisions}}',
+  'git.revisionPicker.confirm': 'Comparer',
+  'git.revisionPicker.col.hash': 'Empreinte',
+  'git.revisionPicker.col.subject': 'Sujet',
+  'git.revisionPicker.col.author': 'Auteur',
+  'git.revisionPicker.col.date': 'Date',
+
+  // Git branch and tag picker (Compare with Branch or Tag...)
+  'git.refPicker.title': 'Comparer avec une branche ou un tag',
+  'git.refPicker.searchAria': 'Filtrer les branches et tags par nom',
+  'git.refPicker.searchPlaceholder': 'Filtrer les branches et tags...',
+  'git.refPicker.tabsAria': 'Type de référence',
+  'git.refPicker.tab.all': 'Tout',
+  'git.refPicker.tab.local': 'Locales',
+  'git.refPicker.tab.remote': 'Distantes',
+  'git.refPicker.tab.tags': 'Tags',
+  'git.refPicker.kind.local': 'Branche locale',
+  'git.refPicker.kind.remote': 'Branche distante',
+  'git.refPicker.kind.tag': 'Tag',
+  'git.refPicker.currentBranch': 'Branche courante : {name}',
+  'git.refPicker.loading': 'Chargement des branches et tags...',
+  'git.refPicker.empty': "Ce dépôt n'a encore aucune branche ni aucun tag.",
+  'git.refPicker.noMatch': 'Aucune branche ni aucun tag ne correspond au filtre.',
+  'git.refPicker.gridAria': 'Branches et tags',
+  'git.refPicker.confirm': 'Comparer',
+  'git.refPicker.col.name': 'Nom',
+  'git.refPicker.col.current': 'Courante',
+  'git.refPicker.col.type': 'Type',
+  'git.refPicker.col.hash': 'Empreinte',
+
+  // Git directory diff (folder against a revision, branch or tag)
+  'git.directoryDiff.title': 'Comparer le dossier',
+  'git.directoryDiff.summary': '{dir} comparé à {ref}',
+  'git.directoryDiff.loading': 'Comparaison des fichiers...',
+  'git.directoryDiff.empty': 'Aucune différence entre {dir} et {ref}',
+  'git.directoryDiff.gridAria': 'Fichiers qui diffèrent dans {dir}',
+  'git.directoryDiff.count':
+    '{count, plural, one {# fichier diffère} other {# fichiers diffèrent}}',
+  'git.directoryDiff.diffLoading': 'Chargement du diff du fichier...',
+  'git.directoryDiff.selectHint':
+    'Cliquez sur un fichier ou appuyez sur Entrée pour voir son diff.',
+  'git.directoryDiff.unsavedHint':
+    "{name} contient des modifications non enregistrées dans l'éditeur. L'aperçu affiche le fichier enregistré.",
+  'git.directoryDiff.openInCompare': 'Ouvrir dans le panneau Comparer',
+  'git.directoryDiff.unsupported': 'Ce moteur Git ne peut pas comparer avec une révision.',
+  'git.directoryDiff.col.status': 'État',
+  'git.directoryDiff.col.path': 'Chemin',
+  'git.directoryDiff.col.changes': 'Modifications',
+  'git.compare.localLabel': 'Local : {name}',
+  'git.compare.binary': '{name} est un fichier binaire et ne peut pas être comparé comme texte',
+
+  // Git context actions (toasts)
+  'git.toast.notARepo': "Ce dossier n'est pas un dépôt Git",
+  'git.toast.otherProject': 'Basculez vers le projet {name} pour utiliser cette vue Git',
+  'git.toast.noTarget': 'Sélectionnez un fichier ou un dossier à ajouter à Git',
+  'git.toast.added': "{path} ajouté à l'index Git",
+  'git.toast.addedDetail': '{count, plural, one {# fichier indexé} other {# fichiers indexés}}',
+  'git.toast.nothingToAdd': 'Rien à ajouter dans {path}',
+  'git.toast.addFailed': 'Échec de Git Add pour {path}',
+  'git.toast.nothingToRollback': 'Aucune modification locale dans {path}',
+  'git.toast.rollbackFailed': "Impossible de préparer l'annulation des modifications",
+  'git.toast.rolledBack': '{count, plural, one {# fichier restauré} other {# fichiers restaurés}}',
+  'git.toast.rolledBackDeleted':
+    '{count, plural, one {# fichier local supprimé} other {# fichiers locaux supprimés}}',
+  'git.toast.noFileTarget': 'Ouvrez ou sélectionnez un fichier pour afficher sa révision actuelle',
+  'git.toast.binaryRevision':
+    'Un fichier binaire ne peut pas être affiché en tant que révision texte',
+  'git.toast.notInHead': "{name} n'existe pas dans HEAD",
+  'git.toast.revisionFailed': 'Impossible de lire la révision actuelle de {name}',
+  'git.toast.revisionUnsupported': "Ce moteur Git ne peut pas lire d'autres révisions.",
+  'git.toast.identicalToRef': '{name} est identique dans {ref}',
+  'git.toast.missingInRef': "{name} n'existe pas dans {ref}",
+  'git.toast.compareFailed': 'Impossible de comparer {name} avec {ref}',
+  'git.toast.compareUnsaved':
+    "{name} contient des modifications non enregistrées. La comparaison affiche le fichier enregistré, pas le contenu de l'éditeur.",
+  'git.revision.readOnlyHint':
+    "Vue en lecture seule de {name} à la révision {rev}. Le fichier local n'est pas modifié.",
+};

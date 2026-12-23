@@ -1,0 +1,47 @@
+import { I18nCatalog } from '../i18n.models';
+
+export const ES_NOTEBOOK_CATALOG: I18nCatalog = {
+  'notebook.toolbar.label': 'Barra de herramientas del cuaderno',
+  'notebook.toolbar.kernel': 'Kernel',
+  'notebook.toolbar.noKernels': 'No se encontraron kernels de Jupyter',
+  'notebook.toolbar.refreshKernels': 'Actualizar kernels',
+  'notebook.toolbar.runAll': 'Ejecutar todo',
+  'notebook.toolbar.interrupt': 'Interrumpir',
+  'notebook.toolbar.restart': 'Reiniciar kernel',
+  'notebook.toolbar.addCode': '+ Código',
+  'notebook.toolbar.addMarkdown': '+ Markdown',
+  'notebook.toolbar.clearOutputs': 'Limpiar salidas',
+  'notebook.toolbar.save': 'Guardar',
+  'notebook.toolbar.rawJson': 'JSON sin formato',
+  'notebook.status.starting': 'Iniciando',
+  'notebook.status.idle': 'Inactivo',
+  'notebook.status.busy': 'Ocupado',
+  'notebook.status.disconnected': 'Desconectado',
+  'notebook.status.error': 'Error',
+  'notebook.cell.code': 'Código',
+  'notebook.cell.markdown': 'Markdown',
+  'notebook.cell.raw': 'Sin formato',
+  'notebook.cell.run': 'Ejecutar celda (Shift+Intro)',
+  'notebook.cell.moveUp': 'Subir celda',
+  'notebook.cell.moveDown': 'Bajar celda',
+  'notebook.cell.split': 'Dividir celda en el cursor',
+  'notebook.cell.delete': 'Eliminar celda',
+  'notebook.cell.toggleType': 'Cambiar tipo de celda',
+  'notebook.cell.editMarkdown': 'Editar Markdown',
+  'notebook.cell.previewMarkdown': 'Renderizar Markdown',
+  'notebook.cell.collapseOutput': 'Contraer salida',
+  'notebook.cell.expandOutput': 'Expandir salida',
+  'notebook.cell.clearOutput': 'Limpiar salida de la celda',
+  'notebook.cell.emptyMarkdown': 'Haz doble clic o pulsa Editar para escribir Markdown...',
+  'notebook.empty': 'Cuaderno vacío. Añade una celda de código o Markdown para empezar.',
+  'notebook.restrictedBanner':
+    'Modo restringido: el cuaderno es de solo lectura y la ejecución de kernels está desactivada hasta que confíes en este espacio de trabajo.',
+  'notebook.browserRuntimeHint':
+    'La ejecución de kernels requiere la aplicación de escritorio Dev Commander. La edición de celdas y el formato .ipynb siguen disponibles.',
+  'notebook.output.scriptBlocked':
+    'La salida de JavaScript no confiable está bloqueada por seguridad.',
+  'notebook.output.imageTooLarge':
+    'La imagen de salida supera el límite de seguridad de visualización de 8 MiB.',
+  'notebook.output.invalidImage': 'Datos de imagen base64 no válidos.',
+  'notebook.loadError': 'No se pudo analizar el cuaderno .ipynb:',
+};

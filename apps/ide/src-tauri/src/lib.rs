@@ -48,6 +48,7 @@ mod lsp_commands;
 pub mod macos_activity;
 mod mcp_commands;
 mod menu;
+mod menu_i18n;
 mod notebook_commands;
 #[cfg(test)]
 mod notebook_trust_tests;

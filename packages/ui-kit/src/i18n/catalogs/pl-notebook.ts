@@ -1,0 +1,47 @@
+import { I18nCatalog } from '../i18n.models';
+
+export const PL_NOTEBOOK_CATALOG: I18nCatalog = {
+  'notebook.toolbar.label': 'Pasek narzędzi notatnika',
+  'notebook.toolbar.kernel': 'Jądro',
+  'notebook.toolbar.noKernels': 'Nie znaleziono jąder Jupyter',
+  'notebook.toolbar.refreshKernels': 'Odśwież jądra',
+  'notebook.toolbar.runAll': 'Uruchom wszystko',
+  'notebook.toolbar.interrupt': 'Przerwij',
+  'notebook.toolbar.restart': 'Uruchom ponownie jądro',
+  'notebook.toolbar.addCode': '+ Kod',
+  'notebook.toolbar.addMarkdown': '+ Markdown',
+  'notebook.toolbar.clearOutputs': 'Wyczyść wyniki',
+  'notebook.toolbar.save': 'Zapisz',
+  'notebook.toolbar.rawJson': 'Surowy JSON',
+  'notebook.status.starting': 'Uruchamianie',
+  'notebook.status.idle': 'Bezczynne',
+  'notebook.status.busy': 'Zajęte',
+  'notebook.status.disconnected': 'Rozłączone',
+  'notebook.status.error': 'Błąd',
+  'notebook.cell.code': 'Kod',
+  'notebook.cell.markdown': 'Markdown',
+  'notebook.cell.raw': 'Surowy',
+  'notebook.cell.run': 'Uruchom komórkę (Shift+Enter)',
+  'notebook.cell.moveUp': 'Przesuń komórkę w górę',
+  'notebook.cell.moveDown': 'Przesuń komórkę w dół',
+  'notebook.cell.split': 'Podziel komórkę w miejscu kursora',
+  'notebook.cell.delete': 'Usuń komórkę',
+  'notebook.cell.toggleType': 'Zmień typ komórki',
+  'notebook.cell.editMarkdown': 'Edytuj Markdown',
+  'notebook.cell.previewMarkdown': 'Renderuj Markdown',
+  'notebook.cell.collapseOutput': 'Zwiń wynik',
+  'notebook.cell.expandOutput': 'Rozwiń wynik',
+  'notebook.cell.clearOutput': 'Wyczyść wynik komórki',
+  'notebook.cell.emptyMarkdown': 'Kliknij dwukrotnie lub naciśnij Edytuj, aby napisać Markdown...',
+  'notebook.empty': 'Pusty notatnik. Dodaj komórkę Kod lub Markdown, aby rozpocząć.',
+  'notebook.restrictedBanner':
+    'Tryb ograniczony: notatnik jest tylko do odczytu, a wykonywanie kodu w jądrze jest wyłączone, dopóki nie zaufasz temu obszarowi roboczemu.',
+  'notebook.browserRuntimeHint':
+    'Wykonywanie w jądrze wymaga aplikacji desktopowej Dev Commander. Edycja komórek i formatowanie .ipynb pozostają dostępne.',
+  'notebook.output.scriptBlocked':
+    'Niezaufany kod wyjściowy JavaScript został zablokowany ze względów bezpieczeństwa.',
+  'notebook.output.imageTooLarge':
+    'Wyjściowy obraz przekracza limit bezpieczeństwa wyświetlania 8 MiB.',
+  'notebook.output.invalidImage': 'Nieprawidłowe dane obrazu base64.',
+  'notebook.loadError': 'Nie udało się przeanalizować notatnika .ipynb:',
+};

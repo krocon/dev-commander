@@ -15,7 +15,11 @@
     "./context-menu": "./src/components/context-menu.component.ts",
     "./modal-dialog": "./src/components/modal-dialog.component.ts",
     "./i18n-en": "./src/i18n/catalogs/en.ts",
-    "./i18n-de": "./src/i18n/catalogs/de.ts"
+    "./i18n-de": "./src/i18n/catalogs/de.ts",
+    "./i18n-fr": "./src/i18n/catalogs/fr.ts",
+    "./i18n-es": "./src/i18n/catalogs/es.ts",
+    "./i18n-pl": "./src/i18n/catalogs/pl.ts",
+    "./i18n-ru": "./src/i18n/catalogs/ru.ts"
   },
   "peerDependencies": {
     "@angular/common": "^22.0.0",

@@ -98,6 +98,7 @@ const TOTAL_STEPS = 5;
                         type="radio"
                         name="ob-locale"
                         value="auto"
+                        data-testid="dc-ob-lang-auto"
                         [checked]="selectedLocale() === 'auto'"
                         (change)="onSelectLocale('auto')"
                       />
@@ -130,6 +131,50 @@ const TOTAL_STEPS = 5;
                         (change)="onSelectLocale('de')"
                       />
                       <span>{{ i18n.t('settings.appearance.languageDe') }}</span>
+                    </label>
+                    <label class="dc-ob-card" [class.selected]="selectedLocale() === 'fr'">
+                      <input
+                        type="radio"
+                        name="ob-locale"
+                        value="fr"
+                        data-testid="dc-ob-lang-fr"
+                        [checked]="selectedLocale() === 'fr'"
+                        (change)="onSelectLocale('fr')"
+                      />
+                      <span>{{ i18n.t('settings.appearance.languageFr') }}</span>
+                    </label>
+                    <label class="dc-ob-card" [class.selected]="selectedLocale() === 'es'">
+                      <input
+                        type="radio"
+                        name="ob-locale"
+                        value="es"
+                        data-testid="dc-ob-lang-es"
+                        [checked]="selectedLocale() === 'es'"
+                        (change)="onSelectLocale('es')"
+                      />
+                      <span>{{ i18n.t('settings.appearance.languageEs') }}</span>
+                    </label>
+                    <label class="dc-ob-card" [class.selected]="selectedLocale() === 'pl'">
+                      <input
+                        type="radio"
+                        name="ob-locale"
+                        value="pl"
+                        data-testid="dc-ob-lang-pl"
+                        [checked]="selectedLocale() === 'pl'"
+                        (change)="onSelectLocale('pl')"
+                      />
+                      <span>{{ i18n.t('settings.appearance.languagePl') }}</span>
+                    </label>
+                    <label class="dc-ob-card" [class.selected]="selectedLocale() === 'ru'">
+                      <input
+                        type="radio"
+                        name="ob-locale"
+                        value="ru"
+                        data-testid="dc-ob-lang-ru"
+                        [checked]="selectedLocale() === 'ru'"
+                        (change)="onSelectLocale('ru')"
+                      />
+                      <span>{{ i18n.t('settings.appearance.languageRu') }}</span>
                     </label>
                   </div>
                 </fieldset>

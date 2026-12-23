@@ -15,12 +15,13 @@ use dc_core::{
     DcError, DcErrorCode, DcResult, KeymapProfileId, SettingsSyncConfig, SyncBackendMode,
     SyncConflictPayload, SyncConflictResolution, SyncExportResult, SyncImportPreview,
     SyncImportResult, SyncOutcomeStatus, SyncRunOutcome, SyncSecretStripReport,
-    SyncedAiProviderEntry, SyncedExtensionsSnapshot, SyncedSnippetEntry, detect_system_locale,
-    export_sync_profile_bundle, export_sync_profile_to_file, import_sync_profile_from_file,
-    import_sync_profile_json, load_appearance_settings, load_keymap_config,
-    load_settings_sync_config, normalize_locale_tag, preview_sync_profile_import,
-    resolve_effective_locale, resolve_sync_conflict, save_appearance_settings, save_keymap_config,
-    save_settings_sync_config, sync_settings_now, validate_sync_target_path,
+    SyncedAiProviderEntry, SyncedExtensionsSnapshot, SyncedSnippetEntry, VALID_LOCALE_PREFERENCES,
+    detect_system_locale, export_sync_profile_bundle, export_sync_profile_to_file,
+    import_sync_profile_from_file, import_sync_profile_json, load_appearance_settings,
+    load_keymap_config, load_settings_sync_config, normalize_locale_tag,
+    preview_sync_profile_import, resolve_effective_locale, resolve_sync_conflict,
+    save_appearance_settings, save_keymap_config, save_settings_sync_config, sync_settings_now,
+    validate_sync_target_path,
 };
 use dc_ext::{
     DetectedExternalEditor, OnboardingImportApplyRequest, OnboardingImportApplyResult,
@@ -278,10 +279,11 @@ pub async fn onboarding_complete(
     let dir = app_config_dir();
     let effective = tokio::task::spawn_blocking(move || {
         let mut appearance = load_appearance_settings(&dir)?;
-        appearance.locale = match request.locale.trim() {
-            "de" => "de".to_string(),
-            "en" => "en".to_string(),
-            _ => "auto".to_string(),
+        let trimmed_locale = request.locale.trim();
+        appearance.locale = if VALID_LOCALE_PREFERENCES.contains(&trimmed_locale) {
+            trimmed_locale.to_string()
+        } else {
+            "auto".to_string()
         };
         appearance.onboarding_completed = true;
         let saved = save_appearance_settings(&dir, appearance)?;

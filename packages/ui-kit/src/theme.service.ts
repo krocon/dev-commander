@@ -15,6 +15,7 @@ import {
   findThemeById,
 } from './themes';
 import { DcIconThemeId, DcToolWindowStripeStyle } from './icons/icon-registry';
+import { LocalePreference } from './i18n/i18n.models';
 
 const STORAGE_KEY = 'dev-commander.appearance.v2';
 
@@ -35,7 +36,7 @@ export interface AppearancePreferences {
   iconThemeId: DcIconThemeId;
   showIconsInMenus: boolean;
   toolWindowStripeStyle: DcToolWindowStripeStyle;
-  locale?: 'auto' | 'en' | 'de';
+  locale?: LocalePreference;
   onboardingCompleted?: boolean;
 }
 
@@ -279,7 +280,7 @@ export class ThemeService {
     this.commitUserUpdate((prev) => ({ ...prev, showIconsInMenus }));
   }
 
-  setLocale(locale: 'auto' | 'en' | 'de'): void {
+  setLocale(locale: LocalePreference): void {
     this.commitUserUpdate((prev) => ({ ...prev, locale }));
   }
 

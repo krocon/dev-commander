@@ -1,6 +1,6 @@
 import { InjectionToken } from '@angular/core';
 
-export type UiLocale = 'en' | 'de';
+export type UiLocale = 'en' | 'de' | 'fr' | 'es' | 'pl' | 'ru';
 
 export type LocalePreference = 'auto' | UiLocale;
 
@@ -23,23 +23,28 @@ export interface I18nBackendBridge {
 
 export const I18N_BACKEND_BRIDGE = new InjectionToken<I18nBackendBridge>('DC_I18N_BACKEND_BRIDGE');
 
-export const SUPPORTED_UI_LOCALES: readonly UiLocale[] = ['en', 'de'];
+export const SUPPORTED_UI_LOCALES: readonly UiLocale[] = ['en', 'de', 'fr', 'es', 'pl', 'ru'];
+
+function extractPrimaryLocale(raw: string | null | undefined): UiLocale | null {
+  const lower = (raw ?? '').trim().toLowerCase().replace('_', '-');
+  const primary = lower.split(/[-.]/)[0];
+  switch (primary) {
+    case 'en':
+    case 'de':
+    case 'fr':
+    case 'es':
+    case 'pl':
+    case 'ru':
+      return primary;
+    default:
+      return null;
+  }
+}
 
 export function normalizeUiLocale(raw: string | null | undefined): UiLocale {
-  const lower = (raw ?? '').trim().toLowerCase().replace('_', '-');
-  if (lower === 'de' || lower.startsWith('de-')) {
-    return 'de';
-  }
-  return 'en';
+  return extractPrimaryLocale(raw) ?? 'en';
 }
 
 export function normalizeLocalePreference(raw: string | null | undefined): LocalePreference {
-  const lower = (raw ?? '').trim().toLowerCase().replace('_', '-');
-  if (lower === 'de' || lower.startsWith('de-')) {
-    return 'de';
-  }
-  if (lower === 'en' || lower.startsWith('en-')) {
-    return 'en';
-  }
-  return 'auto';
+  return extractPrimaryLocale(raw) ?? 'auto';
 }

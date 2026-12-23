@@ -2,7 +2,7 @@
 
 **Dev Commander** is a native, fast, cross-platform AI agent workbench and software development IDE (modeled after WebStorm / IntelliJ Islands UI) built on **Tauri 2**, **Rust (Edition 2024)**, **Angular 22 (zoneless)**, **GuiExpert Table**, and a Rust-backed **Super-Editor** (`crates/dc-editor-core`).
 
-> **Release status (`v1.6.0`, Beta-ready):** All core roadmap prompts (`001`-`030`), Git/Clone/Compare/Jupyter/Bookmarks waves (`031`-`040`), Paket C hardening/performance milestones (Windows AppContainer, In-IDE PR/MR, sub-2s Release indexing, 30-min macOS soak, allowlist reduction `142 -> 0`), and the `v1.6.0` usability wave (Git Commit Sidebar, GUI `PATH` LSP discovery, Command Palette history, Claude Code CLI routing) are implemented and verified by automated unit, contract, AXE accessibility, and real Tauri 2 Desktop E2E tests. See [`docs/acceptance-gate-2026-12.md`](docs/acceptance-gate-2026-12.md), [`docs/benchmarks-2026-12.md`](docs/benchmarks-2026-12.md), and [`prompts/ANALYSE-2026-12-10.md`](prompts/ANALYSE-2026-12-10.md) for measured evidence and remaining pre-GA gates.
+> **Release status (`v1.6.0`, Beta-ready):** All core roadmap prompts (`001`-`030`), Git/Clone/Compare/Jupyter/Bookmarks/i18n waves (`031`-`041`), Paket C hardening/performance milestones (Windows AppContainer, In-IDE PR/MR, sub-2s Release indexing, 30-min macOS soak, allowlist reduction `142 -> 0`), and the `v1.6.0` usability wave (Git Commit Sidebar, GUI `PATH` LSP discovery, Command Palette history, Claude Code CLI routing) are implemented and verified by automated unit, contract, AXE accessibility, and real Tauri 2 Desktop E2E tests. See [`docs/acceptance-gate-2026-12.md`](docs/acceptance-gate-2026-12.md), [`docs/benchmarks-2026-12.md`](docs/benchmarks-2026-12.md), and [`prompts/ANALYSE-2026-12-10.md`](prompts/ANALYSE-2026-12-10.md) for measured evidence and remaining pre-GA gates.
 
 ---
 
@@ -28,7 +28,7 @@ Every capability is rated honestly against real desktop E2E coverage and platfor
 | **Remote Workspaces** | Headless `dc-server` over SSH, Dev Containers & WSL with SHA-256 bootstrap, remote FS/Git/LSP/Shell/Tests/Agents, Dirty-Buffer Reconnect | **Beta** | `e2e/desktop/remote-workspace.spec.ts`, `crates/dc-remote-server/tests/remote_e2e.rs`, Docker CI job |
 | **Extensions** | Unified `dc-extension.toml` manifest, `wasmtime` WASM Component Model Host (WIT `dev-commander:extension@1.0.0`, FS/Net/Process sandbox), static SHA-256 registry, `dc ext` CLI, honest Open VSX VSIX audit | **Beta** | `e2e/desktop/extensions-wasm-platform.spec.ts`, [`docs/extension-api.md`](docs/extension-api.md) |
 | **Live Share / Collab** | Rust-to-Rust CRDT <-> Rope text sync, ChaCha20-Poly1305 E2EE, Localhost/LAN-TLS/self-hosted `dc-collab-relay`, host-authoritative RBAC & `.dccollabignore` | **Beta** | Dual-instance Desktop E2E (`e2e/desktop/collab-live-sync.spec.ts`), CRDT fuzzing & WSS E2EE tests |
-| **i18n, Sync & Onboarding** | Runtime EN/DE localization (1,409 keys, 44 guarded templates, native OS menus, bilingual search), Command Palette recent history + `Find Action...`, cloud-free Settings Sync (JSON/Folder/Git with 4-stage secret stripping & 3-way conflict merge), 5-step Onboarding Importer (VS Code/Cursor/JetBrains/Zed), Recent Projects management | **Beta** | `pnpm i18n:check`, `e2e/i18n-german-layout-a11y.spec.ts` (1024x768, 0 AXE violations), `e2e/desktop/i18n-sync-onboarding.spec.ts` |
+| **i18n, Sync & Onboarding** | Runtime 6-language localization (`EN`/`DE`/`FR`/`ES`/`PL`/`RU`, 1,413 keys x 6 lazy-loaded catalogs, CLDR plurals incl. Slavic `one`/`few`/`many`/`other`, 44 guarded templates, native OS menus in all 6 languages, bilingual search), Command Palette recent history + `Find Action...`, cloud-free Settings Sync (JSON/Folder/Git with 4-stage secret stripping & 3-way conflict merge), 5-step Onboarding Importer (VS Code/Cursor/JetBrains/Zed), Recent Projects management | **Beta** | `pnpm i18n:check`, `i18n-six-languages.spec.ts`, `e2e/i18n-german-layout-a11y.spec.ts` (1024x768, 0 AXE violations), `e2e/desktop/i18n-sync-onboarding.spec.ts` |
 | **Security & Trust** | Workspace Trust / Restricted Mode (302 dangerous commands fail-closed), macOS Seatbelt, Linux `bwrap`/Landlock & Windows AppContainer agent sandboxes, `.dcaiignore`, secret redaction, scrubbed crash reports (`PRIVACY.md`) | **Stable** (Trust, macOS/Linux Sandbox) / **Beta** (Windows AppContainer) | Trust & macOS Seatbelt tests + `windows-latest` AppContainer CI integration tests passing; fail-closed downgrade to `Ask` if AppContainer is unavailable |
 | **Release & Updater** | Multi-OS release pipeline (macOS Universal signed & notarized, Win x64/arm64, Linux x64/arm64), Minisign/Ed25519 auto-updater (`stable`/`beta` channels), dirty-buffer restart guard, CycloneDX 1.5 SBOM, automated packaging checksum updater | **Beta** | `v1.6.0` signed & notarized on GitHub Releases (`e2e/desktop/release-updater-crash.spec.ts`, `pnpm release:scripts:test`); Windows Authenticode secrets optional/open |
 
@@ -44,7 +44,7 @@ Every capability is rated honestly against real desktop E2E coverage and platfor
    - Interactive side-by-side comparison runs against VS Code / Zed / WebStorm on clean profiles remain open (`docs/benchmarks-2026-12.md`). The 30-minute macOS active+idle soak test was completed on `2026-12-21` (`642.3 MB -> 646.0 MB` total RSS including WebKit XPC child processes, `+3.7 MB` net drift, `30/30` workloads ok, `0` errors).
 3. **No VS Code JS/TS Extension Runtime:** By design (`Prompt 027`), Dev Commander runs sandboxed WebAssembly Components (WIT) and open protocols (LSP, DAP, MCP, ACP) rather than a Node.js VS Code extension host. Open VSX VSIX imports load declarative themes/grammars/snippets honestly and report skipped JS/TS code.
 4. **No Hosted Cloud Services:** Settings Sync (Git/folder) and Live Share Relay (`dc-collab-relay`) are strictly local/self-hosted with zero telemetry by default (`PRIVACY.md`).
-5. **Deferred to Follow-Up Roadmap (`docs/followup-roadmap.md`):** Additional SQL drivers & schema diff (`039`: DuckDB/ClickHouse/MSSQL), native CPU sampling profiler & Emacs mode (`040`), and expanding IDE runtime i18n beyond EN/DE.
+5. **Deferred to Follow-Up Roadmap (`docs/followup-roadmap.md`):** Additional SQL drivers & schema diff (`039`: DuckDB/ClickHouse/MSSQL), and native CPU sampling profiler & Emacs mode (`040`).
 
 ---
 
@@ -81,8 +81,8 @@ crates/
   dc-collab-relay/  Self-hostable zero-knowledge WSS relay server binary for Live Share
   dc-notebook/      Lossless Jupyter Notebook (.ipynb) nbformat v4 engine & pure-Rust ZMTP 3.0 + Wire v5.3 HMAC-SHA256 kernel client
 packages/
-  ui-kit/           @dev-commander/ui-kit (25 WCAG-AA themes, 148 SVG icons, runtime EN/DE i18n with 1,409 keys, docking, menus, command history)
-  tauri-adapters/   @dev-commander/tauri-adapters (shared desktop IPC adapters & 737 generated Rust->TS IPC types)
+  ui-kit/           @dev-commander/ui-kit (25 WCAG-AA themes, 148 SVG icons, runtime 6-language i18n EN/DE/FR/ES/PL/RU with 1,413 keys x 6, docking, menus, command history)
+  tauri-adapters/   @dev-commander/tauri-adapters (shared desktop IPC adapters & 738 generated Rust->TS IPC types)
   super-editor/     @dev-commander/super-editor (incl. lazy `@defer` Jupyter Notebook editor)
   file-compare/     @dev-commander/file-compare
   git-browser/      @dev-commander/git-browser (incl. Git Commit Sidebar, Clone + Hosting Accounts & In-IDE PR/MR dialogs)
@@ -135,7 +135,7 @@ Dev Commander targets cross-platform desktop installers (`v1.6.0`) via **GitHub 
 | `pnpm packaging:checksums -- --sums SHA256SUMS.txt` | Sync package manager manifest SHA-256 checksums from release `SHA256SUMS.txt` |
 | `node scripts/benchmark-comparison.mjs` | Run reproducible 3-project comparison benchmark (`--soak-minutes=30` optional) |
 | `pnpm ipc:check` / `pnpm ipc:types:check` | Verify 100% Rust <-> TS IPC wiring & generated `ts-rs` types |
-| `pnpm i18n:check` | Verify EN/DE i18n parity, ICU formatting & template coverage |
+| `pnpm i18n:check` | Verify 6-language i18n parity (`EN`/`DE`/`FR`/`ES`/`PL`/`RU`), CLDR ICU formatting & template coverage |
 | `pnpm perf:gate` | Run Rust editor performance budget & engine conformance gate |
 | `pnpm check` | Run all 16 workspace verification gates |
 

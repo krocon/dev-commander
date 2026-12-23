@@ -48,7 +48,7 @@ export const EN_SETTINGS_CATALOG: I18nCatalog = {
   'settings.tree.updates-privacy': 'Updates & Privacy',
 
   'settings.kw.appearance':
-    'language locale german english theme dark light zoom font accessibility onboarding wizard',
+    'language locale english german french spanish polish russian theme dark light zoom font accessibility onboarding wizard',
   'settings.kw.settings-sync':
     'sync profile export import git folder backup cloud secrets conflict merge',
   'settings.kw.keymap': 'keymap shortcut keybinding hotkey webstorm vscode',
@@ -75,6 +75,10 @@ export const EN_SETTINGS_CATALOG: I18nCatalog = {
   'settings.appearance.languageAuto': 'Automatic (OS: {osLocale})',
   'settings.appearance.languageEn': 'English',
   'settings.appearance.languageDe': 'Deutsch (German)',
+  'settings.appearance.languageFr': 'Français (French)',
+  'settings.appearance.languageEs': 'Español (Spanish)',
+  'settings.appearance.languagePl': 'Polski (Polish)',
+  'settings.appearance.languageRu': 'Русский (Russian)',
   'settings.appearance.languageHelp':
     'Applies immediately across menus, dialogs, and panels without restarting.',
   'settings.appearance.theme': 'Theme:',

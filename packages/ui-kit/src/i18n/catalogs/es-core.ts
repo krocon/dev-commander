@@ -1,0 +1,130 @@
+import { I18nCatalog } from '../i18n.models';
+
+export const ES_CORE_CATALOG: I18nCatalog = {
+  // Categorías principales de menú
+  'menu.cat.File': 'Archivo',
+  'menu.cat.Edit': 'Editar',
+  'menu.cat.View': 'Ver',
+  'menu.cat.Navigate': 'Navegar',
+  'menu.cat.Code': 'Código',
+  'menu.cat.Refactor': 'Refactorizar',
+  'menu.cat.Build': 'Compilar',
+  'menu.cat.Run': 'Ejecutar',
+  'menu.cat.Tools': 'Herramientas',
+  'menu.cat.Git': 'Git',
+  'menu.cat.Window': 'Ventana',
+  'menu.cat.Help': 'Ayuda',
+
+  // Componentes de UI Kit
+  'menubar.ariaLabel': 'Menú de la aplicación',
+  'menubar.submenuAriaLabel': 'Menú {category}',
+  'modal.close': 'Cerrar diálogo',
+  'toast.dismiss': 'Descartar notificación',
+  'breadcrumbs.ariaLabel': 'Ruta de navegación de archivos',
+  'breadcrumbs.pickerAria': 'Contenido de {name}',
+  'breadcrumbs.loading': 'Cargando...',
+  'breadcrumbs.emptyFolder': 'Carpeta vacía',
+  'breadcrumbs.noMatches': 'Sin coincidencias para "{query}"',
+  'breadcrumbs.backAria': 'Ir a la carpeta superior',
+  'breadcrumbs.clearFilterAria': 'Limpiar filtro',
+
+  // Paleta de comandos / Buscar en todas partes
+  'palette.title': 'Buscar en todas partes / Paleta de comandos',
+  'palette.findActionTitle': 'Buscar acción...',
+  'palette.placeholder': 'Buscar acciones, atajos, archivos, temas o configuración...',
+  'palette.findActionPlaceholder': 'Buscar acciones o atajos (p. ej. Marcador, Cmd+F3)...',
+  'palette.searchAria': 'Buscar en todas partes',
+  'palette.scopeAria': 'Ámbito de búsqueda',
+  'palette.resultsAria': 'Resultados de búsqueda',
+  'palette.tab.all': 'Todo',
+  'palette.tab.action': 'Acciones',
+  'palette.tab.file': 'Archivos',
+  'palette.tab.theme': 'Temas',
+  'palette.tab.setting': 'Configuración',
+  'palette.kind.action': 'acción',
+  'palette.kind.file': 'archivo',
+  'palette.kind.theme': 'tema',
+  'palette.kind.setting': 'configuración',
+  'palette.repeatLast': 'Repetir último',
+  'palette.repeatLastTitle': 'Repetir el último comando: {title}',
+  'palette.themePrefix': 'Tema: {name}',
+  'palette.unavailable': '{category} (no disponible)',
+  'palette.noMatches': 'Sin coincidencias para "{query}"',
+
+  // Botones y etiquetas comunes
+  'common.ok': 'Aceptar',
+  'common.cancel': 'Cancelar',
+  'common.apply': 'Aplicar',
+  'common.save': 'Guardar',
+  'common.close': 'Cerrar',
+  'common.clear': 'Limpiar',
+  'common.dismiss': 'Descartar',
+  'common.back': 'Atrás',
+  'common.next': 'Siguiente',
+  'common.finish': 'Finalizar',
+  'common.skip': 'Omitir',
+  'common.browse': 'Examinar...',
+
+  // Nombres de ventanas de herramientas
+  'tool.project': 'Proyecto',
+  'tool.structure': 'Estructura',
+  'tool.search': 'Buscar',
+  'tool.bookmarks': 'Marcadores',
+  'tool.extensions': 'Extensiones',
+  'tool.power-tools': 'Herramientas avanzadas',
+  'tool.security': 'Seguridad y confianza',
+  'tool.analysis': 'Análisis de código',
+  'tool.marketplace': 'Tienda de complementos',
+  'tool.collab': 'Colaboración Live Share',
+  'tool.git': 'Git',
+  'tool.diff': 'Comparar',
+  'tool.terminal': 'Terminal',
+  'tool.problems': 'Problemas',
+  'tool.debug': 'Depuración',
+  'tool.tests': 'Pruebas',
+  'tool.services': 'Servicios',
+  'tool.todo': 'TODO',
+  'tool.web-studio': 'Web Studio',
+  'tool.profiler': 'Perfilador',
+  'tool.ai': 'Asistente de IA',
+  'tool.ai-agent': 'Modo agente de IA y revisión de código',
+  'tool.agent-sessions': 'Sesiones de agentes',
+  'tool.docker': 'Docker',
+
+  // Mensajes y códigos estructurados de DcError en Rust
+  'errors.unknown': 'Se produjo un error inesperado.',
+  'errors.fileNotFound': 'Archivo no encontrado: {path} ({detail})',
+  'errors.permissionDenied': 'Permiso denegado para {path}: {detail}',
+  'errors.invalidInput': 'Entrada no válida ({path}): {detail}',
+  'errors.ioError': 'Error de E/S en {path}: {detail}',
+  'errors.noTrustedWorkspace':
+    'Acción bloqueada en Modo restringido: abre y confía primero en una carpeta de espacio de trabajo.',
+  'errors.restrictedMode':
+    'Acción bloqueada en Modo restringido para un espacio de trabajo no confiable: {path}',
+  'errors.syncInvalidRemote':
+    'URL de repositorio Git no válida para la sincronización. Usa HTTPS, SSH o un repositorio local bare.',
+  'errors.syncInvalidBranch':
+    'Nombre de rama de Git no válido para la sincronización de configuración.',
+  'errors.syncFolderRequired':
+    'Elige una ruta de carpeta antes de ejecutar la sincronización por carpeta.',
+  'errors.syncInvalidProfileJson':
+    'El archivo de perfil no contiene un perfil válido de Dev Commander.',
+  'errors.syncDisabled':
+    'La sincronización de configuración está desactivada. Elige primero la sincronización por carpeta o por Git.',
+  'errors.syncSecretDetected':
+    'Exportación cancelada: se detectó un posible secreto y se bloqueó su salida de este dispositivo.',
+  'errors.onboardingSourceNotFound':
+    'No se encontró ninguna carpeta de configuración para el editor seleccionado.',
+  'errors.code.NotFound': 'No encontrado',
+  'errors.code.PermissionDenied': 'Permiso denegado',
+  'errors.code.InvalidPath': 'Ruta no válida',
+  'errors.code.InvalidInput': 'Entrada no válida',
+  'errors.code.IoError': 'Error de E/S',
+  'errors.code.Cancelled': 'Operación cancelada',
+  'errors.code.Internal': 'Error interno',
+  'errors.unsupported': 'Operación no compatible',
+  'errors.clipboard.empty': 'No hay texto para copiar.',
+  'errors.clipboard.tooLarge':
+    'El texto es demasiado grande para el portapapeles ({size} bytes, límite {limit} bytes).',
+  'errors.clipboard.writeFailed': 'No se pudo escribir en el portapapeles del sistema: {detail}',
+};

@@ -48,7 +48,7 @@ export const DE_SETTINGS_CATALOG: I18nCatalog = {
   'settings.tree.updates-privacy': 'Updates & Datenschutz',
 
   'settings.kw.appearance':
-    'sprache deutsch englisch design farbschema dunkel hell schriftart zoom barrierefreiheit einrichtungsassistent',
+    'sprache deutsch englisch französisch spanisch polnisch russisch design farbschema dunkel hell schriftart zoom barrierefreiheit einrichtungsassistent',
   'settings.kw.settings-sync':
     'synchronisieren profil export import git ordner sicherung konflikt geheimnisse',
   'settings.kw.keymap': 'tastenkürzel tastaturbelegung shortcut kurzbefehl webstorm vscode',
@@ -77,6 +77,10 @@ export const DE_SETTINGS_CATALOG: I18nCatalog = {
   'settings.appearance.languageAuto': 'Automatisch (System: {osLocale})',
   'settings.appearance.languageEn': 'English (Englisch)',
   'settings.appearance.languageDe': 'Deutsch',
+  'settings.appearance.languageFr': 'Français (Französisch)',
+  'settings.appearance.languageEs': 'Español (Spanisch)',
+  'settings.appearance.languagePl': 'Polski (Polnisch)',
+  'settings.appearance.languageRu': 'Русский (Russisch)',
   'settings.appearance.languageHelp':
     'Wird sofort in Menüs, Dialogen und Panels ohne Neustart übernommen.',
   'settings.appearance.theme': 'Design (Theme):',

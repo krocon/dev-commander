@@ -166,13 +166,26 @@ function evaluateSelect(
   return renderSegment(chosen, params, locale, null);
 }
 
+const BCP47_LOCALE_MAP: Readonly<Record<UiLocale, string>> = {
+  en: 'en-US',
+  de: 'de-DE',
+  fr: 'fr-FR',
+  es: 'es-ES',
+  pl: 'pl-PL',
+  ru: 'ru-RU',
+};
+
+function toBcp47(locale: UiLocale): string {
+  return BCP47_LOCALE_MAP[locale] ?? 'en-US';
+}
+
 export function formatLocaleNumber(
   value: number,
   locale: UiLocale,
   options?: Intl.NumberFormatOptions,
 ): string {
   try {
-    return new Intl.NumberFormat(locale === 'de' ? 'de-DE' : 'en-US', options).format(value);
+    return new Intl.NumberFormat(toBcp47(locale), options).format(value);
   } catch {
     return String(value);
   }
@@ -189,7 +202,7 @@ export function formatLocaleDate(
   }
   try {
     return new Intl.DateTimeFormat(
-      locale === 'de' ? 'de-DE' : 'en-US',
+      toBcp47(locale),
       options ?? { dateStyle: 'medium', timeStyle: 'short' },
     ).format(date);
   } catch {
@@ -203,7 +216,7 @@ export function formatLocaleRelativeTime(
   locale: UiLocale,
 ): string {
   try {
-    return new Intl.RelativeTimeFormat(locale === 'de' ? 'de-DE' : 'en-US', {
+    return new Intl.RelativeTimeFormat(toBcp47(locale), {
       numeric: 'auto',
     }).format(value, unit);
   } catch {

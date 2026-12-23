@@ -6,7 +6,7 @@ use crate::fs::{atomic_write_json, read_json_optional};
 use crate::keymap::{KeymapConfig, load_keymap_config, save_keymap_config};
 use crate::profiles::{ProfileStoreState, load_profile_store, save_profile_store};
 use crate::settings::{
-    AppearanceSettings, CodeCompletionSettings, load_appearance_settings,
+    AppearanceSettings, CodeCompletionSettings, VALID_LOCALE_PREFERENCES, load_appearance_settings,
     load_code_completion_settings, save_appearance_settings, save_code_completion_settings,
 };
 use crate::settings_sync_secrets::{
@@ -771,7 +771,7 @@ pub(crate) fn parse_and_sanitize_incoming_bundle(
             .filter(|s| is_safe_env_var_name(s))
             .map(ToOwned::to_owned);
     }
-    if bundle.locale != "en" && bundle.locale != "de" && bundle.locale != "auto" {
+    if !VALID_LOCALE_PREFERENCES.contains(&bundle.locale.as_str()) {
         bundle.locale = bundle.appearance.locale.clone();
     } else {
         bundle.appearance.locale = bundle.locale.clone();
@@ -842,7 +842,7 @@ pub(crate) fn apply_sync_profile_bundle(
     let changed = diff_bundle_sections(&current, bundle);
 
     let mut appearance = bundle.appearance.clone().sanitized();
-    if bundle.locale == "en" || bundle.locale == "de" || bundle.locale == "auto" {
+    if VALID_LOCALE_PREFERENCES.contains(&bundle.locale.as_str()) {
         appearance.locale = bundle.locale.clone();
     }
     save_appearance_settings(config_dir, appearance)?;

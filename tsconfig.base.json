@@ -98,6 +98,18 @@
       "@dev-commander/ui-kit/i18n-de": [
         "./packages/ui-kit/src/i18n/catalogs/de.ts"
       ],
+      "@dev-commander/ui-kit/i18n-fr": [
+        "./packages/ui-kit/src/i18n/catalogs/fr.ts"
+      ],
+      "@dev-commander/ui-kit/i18n-es": [
+        "./packages/ui-kit/src/i18n/catalogs/es.ts"
+      ],
+      "@dev-commander/ui-kit/i18n-pl": [
+        "./packages/ui-kit/src/i18n/catalogs/pl.ts"
+      ],
+      "@dev-commander/ui-kit/i18n-ru": [
+        "./packages/ui-kit/src/i18n/catalogs/ru.ts"
+      ],
       "@dev-commander/super-editor/jsdoc": [
         "./packages/super-editor/src/jsdoc.helper.ts"
       ],

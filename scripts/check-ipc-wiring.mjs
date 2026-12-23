@@ -1292,8 +1292,14 @@ function main() {
       readUiKit('actions/tools-actions.ts') +
       readUiKit('actions/view-actions.ts') +
       readUiKit('actions/window-help-actions.ts');
-    const enActions = readUiKit('i18n/catalogs/en-actions.ts');
-    const deActions = readUiKit('i18n/catalogs/de-actions.ts');
+    const actionCatalogsByLocale = [
+      ['EN', readUiKit('i18n/catalogs/en-actions.ts')],
+      ['DE', readUiKit('i18n/catalogs/de-actions.ts')],
+      ['FR', readUiKit('i18n/catalogs/fr-actions.ts')],
+      ['ES', readUiKit('i18n/catalogs/es-actions.ts')],
+      ['PL', readUiKit('i18n/catalogs/pl-actions.ts')],
+      ['RU', readUiKit('i18n/catalogs/ru-actions.ts')],
+    ];
     const handlerIds = new Set();
     for (const file of ideTsFiles) {
       if (file.endsWith('.spec.ts')) continue;
@@ -1312,8 +1318,13 @@ function main() {
       if (!handlerIds.has(id)) {
         menuParityViolations.push(`${id}: native menu entry without registered handler`);
       }
-      if (!enActions.includes(`'action.${id}'`) || !deActions.includes(`'action.${id}'`)) {
-        menuParityViolations.push(`${id}: native menu entry without EN/DE action title`);
+      const missingLocales = actionCatalogsByLocale
+        .filter(([, src]) => !src.includes(`'action.${id}'`))
+        .map(([loc]) => loc);
+      if (missingLocales.length > 0) {
+        menuParityViolations.push(
+          `${id}: native menu entry missing action title in ${missingLocales.join('/')}`,
+        );
       }
     }
   }

@@ -12,7 +12,7 @@ pub const MAX_FONT_SIZE: u16 = 24;
 
 pub const VALID_ICON_THEMES: &[&str] = &["islands", "codicons", "material", "monochrome-hc"];
 pub const VALID_STRIPE_STYLES: &[&str] = &["iconsAndLabels", "iconsOnly"];
-pub const VALID_LOCALE_PREFERENCES: &[&str] = &["auto", "en", "de"];
+pub const VALID_LOCALE_PREFERENCES: &[&str] = &["auto", "en", "de", "fr", "es", "pl", "ru"];
 pub const CODE_COMPLETION_SETTINGS_FILE_NAME: &str = "code_completion_settings.json";
 pub const VALID_CASE_SENSITIVITIES: &[&str] = &["firstLetter", "all", "none"];
 pub const VALID_TAB_ACCEPT_MODES: &[&str] = &["replace", "insert"];
@@ -102,7 +102,8 @@ impl AppearanceSettings {
     }
 }
 
-/// Normalizes a raw OS locale tag (e.g. `de_DE.UTF-8`, `de-AT`, `en_US`) to a supported UI locale (`"de"` or `"en"`).
+/// Normalizes a raw OS locale tag (e.g. `de_DE.UTF-8`, `fr-CA`, `pl_PL`, `ru_RU`) to a supported
+/// UI locale (`"en"`, `"de"`, `"fr"`, `"es"`, `"pl"`, or `"ru"`).
 pub fn normalize_locale_tag(raw: &str) -> &'static str {
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.is_empty()
@@ -113,10 +114,14 @@ pub fn normalize_locale_tag(raw: &str) -> &'static str {
     {
         return "en";
     }
-    if trimmed == "de" || trimmed.starts_with("de_") || trimmed.starts_with("de-") {
-        "de"
-    } else {
-        "en"
+    let primary = trimmed.split(['_', '-', '.']).next().unwrap_or_default();
+    match primary {
+        "de" => "de",
+        "fr" => "fr",
+        "es" => "es",
+        "pl" => "pl",
+        "ru" => "ru",
+        _ => "en",
     }
 }
 
@@ -129,7 +134,7 @@ fn is_meaningful_locale_env(raw: &str) -> bool {
         && !lower.starts_with("posix.")
 }
 
-/// Detects the preferred supported UI locale (`"en"` or `"de"`) from the host OS / environment.
+/// Detects the preferred supported UI locale (`"en"`, `"de"`, `"fr"`, `"es"`, `"pl"`, or `"ru"`) from the host OS / environment.
 pub fn detect_system_locale() -> String {
     if let Ok(explicit) = std::env::var("DC_LOCALE")
         && !explicit.trim().is_empty()
@@ -159,11 +164,16 @@ pub fn detect_system_locale() -> String {
     "en".to_string()
 }
 
-/// Resolves an explicit or `"auto"` locale preference into a concrete locale (`"en"` or `"de"`).
+/// Resolves an explicit or `"auto"` locale preference into a concrete supported locale
+/// (`"en"`, `"de"`, `"fr"`, `"es"`, `"pl"`, or `"ru"`).
 pub fn resolve_effective_locale(preference: &str) -> String {
     match preference.trim() {
-        "de" => "de".to_string(),
         "en" => "en".to_string(),
+        "de" => "de".to_string(),
+        "fr" => "fr".to_string(),
+        "es" => "es".to_string(),
+        "pl" => "pl".to_string(),
+        "ru" => "ru".to_string(),
         _ => detect_system_locale(),
     }
 }
@@ -400,13 +410,25 @@ mod tests {
         assert_eq!(utf8_accent.sanitized().project_accent_color, None);
 
         let bad_locale = AppearanceSettings {
-            locale: "fr-FR".to_string(),
+            locale: "xx-XX".to_string(),
             ..AppearanceSettings::default()
         };
         assert_eq!(bad_locale.sanitized().locale, "auto");
+        for valid in ["en", "de", "fr", "es", "pl", "ru"] {
+            let valid_locale = AppearanceSettings {
+                locale: valid.to_string(),
+                ..AppearanceSettings::default()
+            };
+            assert_eq!(valid_locale.sanitized().locale, valid);
+        }
         assert_eq!(normalize_locale_tag("de_DE.UTF-8"), "de");
         assert_eq!(normalize_locale_tag("de-AT"), "de");
         assert_eq!(normalize_locale_tag("de_CH"), "de");
+        assert_eq!(normalize_locale_tag("fr_FR.UTF-8"), "fr");
+        assert_eq!(normalize_locale_tag("fr-CA"), "fr");
+        assert_eq!(normalize_locale_tag("es_MX.UTF-8"), "es");
+        assert_eq!(normalize_locale_tag("pl_PL.UTF-8"), "pl");
+        assert_eq!(normalize_locale_tag("ru_RU.UTF-8"), "ru");
         assert_eq!(normalize_locale_tag("en_US.UTF-8"), "en");
         assert_eq!(normalize_locale_tag("C.UTF-8"), "en");
         assert_eq!(normalize_locale_tag(""), "en");

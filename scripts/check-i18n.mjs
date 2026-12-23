@@ -433,6 +433,53 @@ function auditTemplateForHardcodedStrings(relPath) {
   return issues;
 }
 
+const SUPPORTED_LOCALES = ['en', 'de', 'fr', 'es', 'pl', 'ru'];
+const SLAVIC_PLURAL_LOCALES = new Set(['pl', 'ru']);
+const LOCALE_SCRIPT_CHECKS = {
+  de: { chars: ['ä', 'ö', 'ü', 'ß'], label: 'genuine German character' },
+  fr: { chars: ['é', 'è', 'ê', 'à', 'ç'], label: 'genuine French character' },
+  es: { chars: ['á', 'é', 'í', 'ó', 'ú', 'ñ'], label: 'genuine Spanish character' },
+  pl: { chars: ['ą', 'ć', 'ę', 'ł', 'ń', 'ó', 'ś', 'ż'], label: 'genuine Polish character' },
+  ru: { regex: /[А-Яа-яЁё]/, label: 'genuine Russian Cyrillic script' },
+};
+
+function pluralSignaturesCompatible(locale, enPlurals, locPlurals) {
+  if (enPlurals.length !== locPlurals.length) {
+    return false;
+  }
+  for (let i = 0; i < enPlurals.length; i += 1) {
+    const [enVar, enSpec] = enPlurals[i];
+    const [locVar, locSpec] = locPlurals[i];
+    if (enVar !== locVar) return false;
+    const [enKind, enBranchesRaw] = enSpec.split(':');
+    const [locKind, locBranchesRaw] = locSpec.split(':');
+    if (enKind !== locKind) return false;
+    if (enKind === 'select') {
+      if (enBranchesRaw !== locBranchesRaw) return false;
+      continue;
+    }
+    const enSet = new Set(enBranchesRaw.split(',').filter(Boolean));
+    const locSet = new Set(locBranchesRaw.split(',').filter(Boolean));
+    if (!locSet.has('other')) return false;
+    // Exact numeric selectors like `=0` present in EN must also be handled in target locales.
+    for (const b of enSet) {
+      if (b.startsWith('=') && !locSet.has(b)) return false;
+    }
+    if (SLAVIC_PLURAL_LOCALES.has(locale)) {
+      // Polish & Russian CLDR plural categories: one, few, many, other (plus any =N exact branches).
+      for (const b of locSet) {
+        if (!b.startsWith('=') && !['one', 'few', 'many', 'other'].includes(b)) {
+          return false;
+        }
+      }
+      if (!locSet.has('one')) return false;
+    } else if (enBranchesRaw !== locBranchesRaw) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function main() {
   const failures = [];
 
@@ -441,60 +488,79 @@ function main() {
     process.exit(1);
   }
 
-  const en = loadLocaleCatalogs('en');
-  const de = loadLocaleCatalogs('de');
-
-  for (const dup of [...en.duplicates, ...de.duplicates]) {
-    failures.push(`Duplicate catalog key: ${dup}`);
+  const catalogsByLocale = new Map();
+  for (const loc of SUPPORTED_LOCALES) {
+    const loaded = loadLocaleCatalogs(loc);
+    catalogsByLocale.set(loc, loaded);
+    for (const dup of loaded.duplicates) {
+      failures.push(`Duplicate catalog key (${loc.toUpperCase()}): ${dup}`);
+    }
   }
+  const en = catalogsByLocale.get('en');
 
-  // 1. Key parity & non-empty values
+  // 1. Key parity & non-empty values across all 6 locales
   for (const [k, v] of en.combined) {
     if (!v.trim()) {
       failures.push(`Empty EN value for key "${k}"`);
     }
-    if (!de.combined.has(k)) {
-      failures.push(`Missing DE translation for key "${k}"`);
-    }
   }
-  for (const [k, v] of de.combined) {
-    if (!v.trim()) {
-      failures.push(`Empty DE value for key "${k}"`);
+  for (const loc of SUPPORTED_LOCALES) {
+    if (loc === 'en') continue;
+    const tag = loc.toUpperCase();
+    const locCat = catalogsByLocale.get(loc);
+    for (const [k] of en.combined) {
+      if (!locCat.combined.has(k)) {
+        failures.push(`Missing ${tag} translation for key "${k}"`);
+      }
     }
-    if (!en.combined.has(k)) {
-      failures.push(`Orphan DE key not present in EN catalog: "${k}"`);
+    for (const [k, v] of locCat.combined) {
+      if (!v.trim()) {
+        failures.push(`Empty ${tag} value for key "${k}"`);
+      }
+      if (!en.combined.has(k)) {
+        failures.push(`Orphan ${tag} key not present in EN catalog: "${k}"`);
+      }
+    }
+
+    // Verify genuine native typography / script per target language
+    const allText = [...locCat.combined.values()].join(' ');
+    const scriptCheck = LOCALE_SCRIPT_CHECKS[loc];
+    if (scriptCheck?.chars) {
+      for (const ch of scriptCheck.chars) {
+        if (!allText.includes(ch)) {
+          failures.push(`${tag} catalog is missing ${scriptCheck.label} "${ch}"`);
+        }
+      }
+    } else if (scriptCheck?.regex && !scriptCheck.regex.test(allText)) {
+      failures.push(`${tag} catalog is missing ${scriptCheck.label}`);
     }
   }
 
-  // Verify DE catalog uses genuine German Umlauts (not ASCII ae/oe/ue transliteration)
-  const allDeText = [...de.combined.values()].join(' ');
-  for (const ch of ['ä', 'ö', 'ü', 'ß']) {
-    if (!allDeText.includes(ch)) {
-      failures.push(`DE catalog is missing genuine German character "${ch}"`);
-    }
-  }
-
-  // 2. Placeholder & ICU plural parity
+  // 2. Placeholder & CLDR-aware ICU plural parity across all 6 locales
   for (const [k, enVal] of en.combined) {
-    const deVal = de.combined.get(k);
-    if (deVal === undefined) continue;
     const enSig = extractIcuSignature(enVal);
-    const deSig = extractIcuSignature(deVal);
     if (!enSig.valid) {
       failures.push(`Malformed ICU braces in EN key "${k}": ${enVal}`);
     }
-    if (!deSig.valid) {
-      failures.push(`Malformed ICU braces in DE key "${k}": ${deVal}`);
-    }
-    if (JSON.stringify(enSig.vars) !== JSON.stringify(deSig.vars)) {
-      failures.push(
-        `Placeholder mismatch for "${k}": EN=${JSON.stringify(enSig.vars)} vs DE=${JSON.stringify(deSig.vars)}`,
-      );
-    }
-    if (JSON.stringify(enSig.plurals) !== JSON.stringify(deSig.plurals)) {
-      failures.push(
-        `ICU plural/select mismatch for "${k}": EN=${JSON.stringify(enSig.plurals)} vs DE=${JSON.stringify(deSig.plurals)}`,
-      );
+    for (const loc of SUPPORTED_LOCALES) {
+      if (loc === 'en') continue;
+      const locVal = catalogsByLocale.get(loc).combined.get(k);
+      if (locVal === undefined) continue;
+      const tag = loc.toUpperCase();
+      const locSig = extractIcuSignature(locVal);
+      if (!locSig.valid) {
+        failures.push(`Malformed ICU braces in ${tag} key "${k}": ${locVal}`);
+      }
+      if (JSON.stringify(enSig.vars) !== JSON.stringify(locSig.vars)) {
+        failures.push(
+          `Placeholder mismatch for "${k}": EN=${JSON.stringify(enSig.vars)} vs ${tag}=${JSON.stringify(locSig.vars)}`,
+        );
+      }
+      if (!pluralSignaturesCompatible(loc, enSig.plurals, locSig.plurals)) {
+        failures.push(
+          `ICU plural/select mismatch for "${k}": EN=${JSON.stringify(enSig.plurals)} vs ${tag}=${JSON.stringify(locSig.plurals)}`,
+        );
+      }
     }
   }
 
@@ -601,7 +667,7 @@ function main() {
   }
 
   console.log(
-    `i18n check PASSED: ${en.combined.size} EN/DE keys verified (100% parity, ICU/placeholder valid, 0 missing, 0 unused, ${ENFORCED_TEMPLATES.length} templates guarded).`,
+    `i18n check PASSED: ${en.combined.size} keys verified across ${SUPPORTED_LOCALES.length} locales (${SUPPORTED_LOCALES.map((l) => l.toUpperCase()).join('/')}) (100% parity, CLDR ICU/placeholder valid, 0 missing, 0 unused, ${ENFORCED_TEMPLATES.length} templates guarded).`,
   );
 }
 

@@ -8,12 +8,20 @@ pub const MENU_ACTION_EVENT: &str = "dc://menu-action";
 pub enum MenuLocale {
     En,
     De,
+    Fr,
+    Es,
+    Pl,
+    Ru,
 }
 
 impl MenuLocale {
     pub fn from_tag(tag: &str) -> Self {
         match dc_core::normalize_locale_tag(tag) {
             "de" => Self::De,
+            "fr" => Self::Fr,
+            "es" => Self::Es,
+            "pl" => Self::Pl,
+            "ru" => Self::Ru,
             _ => Self::En,
         }
     }
@@ -27,10 +35,11 @@ struct MenuItemSpec {
 }
 
 impl MenuItemSpec {
-    const fn label(&self, locale: MenuLocale) -> &'static str {
+    fn label(&self, locale: MenuLocale) -> &'static str {
         match locale {
             MenuLocale::En => self.label_en,
             MenuLocale::De => self.label_de,
+            other => crate::menu_i18n::item_label(self.action_id, self.label_en, other),
         }
     }
 }
@@ -43,10 +52,11 @@ struct MenuSpec {
 }
 
 impl MenuSpec {
-    const fn title(&self, locale: MenuLocale) -> &'static str {
+    fn title(&self, locale: MenuLocale) -> &'static str {
         match locale {
             MenuLocale::En => self.title_en,
             MenuLocale::De => self.title_de,
+            other => crate::menu_i18n::menu_title(self.title_en, other),
         }
     }
 }
@@ -601,26 +611,7 @@ pub fn build_native_menu_for_locale<R: Runtime>(
             hide_others_lbl,
             show_all_lbl,
             quit_lbl,
-        ) = match locale {
-            MenuLocale::En => (
-                "About Dev Commander",
-                "Settings...",
-                "Services",
-                "Hide Dev Commander",
-                "Hide Others",
-                "Show All",
-                "Quit Dev Commander",
-            ),
-            MenuLocale::De => (
-                "Über Dev Commander",
-                "Einstellungen...",
-                "Dienste",
-                "Dev Commander ausblenden",
-                "Andere ausblenden",
-                "Alle einblenden",
-                "Dev Commander beenden",
-            ),
-        };
+        ) = crate::menu_i18n::macos_app_menu_labels(locale);
         let settings_item = MenuItemBuilder::with_id("file.settings", settings_lbl)
             .accelerator("Cmd+,")
             .build(app)?;
@@ -643,10 +634,8 @@ pub fn build_native_menu_for_locale<R: Runtime>(
         root = root.item(&app_submenu);
     }
 
-    let (cut_lbl, copy_lbl, paste_lbl, select_all_lbl) = match locale {
-        MenuLocale::En => ("Cut", "Copy", "Paste", "Select All"),
-        MenuLocale::De => ("Ausschneiden", "Kopieren", "Einfügen", "Alles auswählen"),
-    };
+    let (cut_lbl, copy_lbl, paste_lbl, select_all_lbl) =
+        crate::menu_i18n::edit_clipboard_labels(locale);
 
     for spec in APP_MENUS {
         let mut submenu = SubmenuBuilder::new(app, spec.title(locale));
@@ -765,10 +754,52 @@ mod tests {
         assert!(accels.contains("CmdOrCtrl+K"));
         assert!(accels.contains("Alt+F12"));
         assert_eq!(MenuLocale::from_tag("de_DE.UTF-8"), MenuLocale::De);
+        assert_eq!(MenuLocale::from_tag("fr_FR.UTF-8"), MenuLocale::Fr);
+        assert_eq!(MenuLocale::from_tag("es-ES"), MenuLocale::Es);
+        assert_eq!(MenuLocale::from_tag("pl_PL.UTF-8"), MenuLocale::Pl);
+        assert_eq!(MenuLocale::from_tag("ru_RU.UTF-8"), MenuLocale::Ru);
         assert_eq!(MenuLocale::from_tag("en-US"), MenuLocale::En);
         assert_eq!(APP_MENUS[0].title(MenuLocale::De), "Datei");
         assert_eq!(APP_MENUS[1].title(MenuLocale::De), "Bearbeiten");
         assert_eq!(APP_MENUS[11].title(MenuLocale::De), "Hilfe");
+
+        for locale in [
+            MenuLocale::Fr,
+            MenuLocale::Es,
+            MenuLocale::Pl,
+            MenuLocale::Ru,
+        ] {
+            let mut loc_titles = 0usize;
+            let mut loc_items = 0usize;
+            for spec in APP_MENUS {
+                let t = spec.title(locale);
+                assert!(!t.trim().is_empty(), "Empty menu title for {locale:?}");
+                if t != spec.title(MenuLocale::En) {
+                    loc_titles += 1;
+                }
+                for entry in spec.items {
+                    assert!(
+                        crate::menu_i18n::has_explicit_item_label(entry.action_id, locale),
+                        "Missing explicit {locale:?} native menu label for {}",
+                        entry.action_id
+                    );
+                    let l = entry.label(locale);
+                    assert!(
+                        !l.trim().is_empty(),
+                        "Empty {locale:?} label for {}",
+                        entry.action_id
+                    );
+                    if l != entry.label(MenuLocale::En) {
+                        loc_items += 1;
+                    }
+                }
+            }
+            assert!(
+                loc_titles >= 10,
+                "expected translated titles for {locale:?}"
+            );
+            assert!(loc_items >= 60, "expected translated items for {locale:?}");
+        }
     }
 
     /// Prompt 033: the native `Git` menu carries the commands of the `Git >` context menu.

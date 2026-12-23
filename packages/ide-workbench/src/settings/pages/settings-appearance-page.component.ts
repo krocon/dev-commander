@@ -27,7 +27,9 @@ const UI_FONT_OPTIONS: readonly string[] = [
       <div class="dc-section">
         <div
           class="dc-row-inline"
-          [class.dc-search-hit]="matches('language locale sprache deutsch english')"
+          [class.dc-search-hit]="
+            matches('language locale sprache deutsch english français español polski русский')
+          "
         >
           <label class="dc-label" for="dc-set-ui-language">
             {{ i18n.t('settings.appearance.language') }}
@@ -60,6 +62,30 @@ const UI_FONT_OPTIONS: readonly string[] = [
               [selected]="(draft().appearance.locale ?? i18n.localePreference()) === 'de'"
             >
               {{ i18n.t('settings.appearance.languageDe') }}
+            </option>
+            <option
+              value="fr"
+              [selected]="(draft().appearance.locale ?? i18n.localePreference()) === 'fr'"
+            >
+              {{ i18n.t('settings.appearance.languageFr') }}
+            </option>
+            <option
+              value="es"
+              [selected]="(draft().appearance.locale ?? i18n.localePreference()) === 'es'"
+            >
+              {{ i18n.t('settings.appearance.languageEs') }}
+            </option>
+            <option
+              value="pl"
+              [selected]="(draft().appearance.locale ?? i18n.localePreference()) === 'pl'"
+            >
+              {{ i18n.t('settings.appearance.languagePl') }}
+            </option>
+            <option
+              value="ru"
+              [selected]="(draft().appearance.locale ?? i18n.localePreference()) === 'ru'"
+            >
+              {{ i18n.t('settings.appearance.languageRu') }}
             </option>
           </select>
           <button
