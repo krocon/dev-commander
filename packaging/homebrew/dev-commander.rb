@@ -1,6 +1,6 @@
 cask "dev-commander" do
   version "1.7.0"
-  sha256 :no_check # Update from GitHub Release SHA256SUMS.txt on tagged release publication
+  sha256 "ed4c79ea4b4138c671016a7f57bd246f64de9fa611cca6b698322e1cafd98765"
 
   url "https://github.com/krocon/dev-commander/releases/download/v#{version}/Dev.Commander_#{version}_universal.dmg",
       verified: "github.com/krocon/dev-commander/"

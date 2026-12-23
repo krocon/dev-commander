@@ -8,11 +8,9 @@ UpgradeBehavior: install
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/krocon/dev-commander/releases/download/v1.7.0/Dev.Commander_1.7.0_x64-setup.exe
-    # Update InstallerSha256 from SHA256SUMS.txt on tagged release publication
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSha256: 31077637182B8D055756A04E0E4E8B764784FE85EAFAA7E8E06FC80B6915DB8B
   - Architecture: arm64
     InstallerUrl: https://github.com/krocon/dev-commander/releases/download/v1.7.0/Dev.Commander_1.7.0_arm64-setup.exe
-    # Update InstallerSha256 from SHA256SUMS.txt on tagged release publication
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSha256: 2FB2EB3FC67C3854AF1CC357CCDE0576C1DBA395346A89E01CCA6CFF4CFD97E5
 ManifestType: installer
 ManifestVersion: 1.6.0

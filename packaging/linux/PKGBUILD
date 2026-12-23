@@ -13,9 +13,8 @@ options=('!strip')
 
 source_x86_64=("https://github.com/krocon/dev-commander/releases/download/v${pkgver}/Dev.Commander_${pkgver}_amd64.AppImage")
 source_aarch64=("https://github.com/krocon/dev-commander/releases/download/v${pkgver}/Dev.Commander_${pkgver}_aarch64.AppImage")
-# Update checksums from GitHub Release SHA256SUMS.txt on tagged release publication
-sha256sums_x86_64=('0000000000000000000000000000000000000000000000000000000000000000')
-sha256sums_aarch64=('0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums_x86_64=('e12fa1113a83d0dc038b870bed672f0a9b3e2aeaaf0ac63ad49f219ecc6b562f')
+sha256sums_aarch64=('abd1b5603734a67d840482d7c26e5b49d03518987b0a9c1abfe9d515e196ff3c')
 
 package() {
   local appimage

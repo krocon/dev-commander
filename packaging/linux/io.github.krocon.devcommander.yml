@@ -25,11 +25,9 @@ modules:
         only-arches:
           - x86_64
         url: https://github.com/krocon/dev-commander/releases/download/v1.7.0/Dev.Commander_1.7.0_amd64.deb
-        # Update sha256 from SHA256SUMS.txt on tagged release publication
-        sha256: 0000000000000000000000000000000000000000000000000000000000000000
+        sha256: e4a11b7601ef2bff565095d808a84b4d33fb5d725eda970b9b7c8327ba9eb8e6
       - type: archive
         only-arches:
           - aarch64
         url: https://github.com/krocon/dev-commander/releases/download/v1.7.0/Dev.Commander_1.7.0_arm64.deb
-        # Update sha256 from SHA256SUMS.txt on tagged release publication
-        sha256: 0000000000000000000000000000000000000000000000000000000000000000
+        sha256: 2c4efe44ad3e74c06776ba285d0760a033e1a0d2fa45482a25ab9bc133fff637
