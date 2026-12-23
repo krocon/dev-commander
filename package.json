@@ -24,6 +24,7 @@
     "icons:check": "node scripts/check-icons.mjs",
     "i18n:check": "node scripts/check-i18n.mjs",
     "version:check": "node scripts/check-version.mjs",
+    "packaging:checksums": "node scripts/update-packaging-checksums.mjs",
     "notices:check": "node scripts/check-notices.mjs",
     "release:scripts:test": "node --test scripts/release-scripts.test.mjs",
     "bench:rust": "cargo test --release -- --ignored measure_ --nocapture",

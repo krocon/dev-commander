@@ -11,6 +11,10 @@ import {
 } from './generate-updater-manifest.mjs';
 import { generateCycloneDxSbom } from './generate-sbom.mjs';
 import { validateUpdaterPubkeyPair } from './check-updater-pubkey.mjs';
+import {
+  parseSha256Sums,
+  updatePackagingChecksums,
+} from './update-packaging-checksums.mjs';
 
 test('extractReleaseNotesForVersion extracts ONLY the requested version from CHANGELOG.md', () => {
   const sampleChangelog = [
@@ -277,4 +281,106 @@ test('release.yml configures symmetric Windows Authenticode signing, verificatio
   assert.match(signingDoc, /signtool verify \/pa \/v/);
   assert.match(signingDoc, /WINDOWS_CERTIFICATE/);
   assert.match(signingDoc, /http:\/\/timestamp\.digicert\.com/);
+});
+
+test('parseSha256Sums parses standard sha256sum lines and rejects malformed input', () => {
+  const hashA = 'a'.repeat(64);
+  const hashB = 'B'.repeat(64);
+  const parsed = parseSha256Sums(
+    [
+      '# comment line',
+      '',
+      `${hashA}  ./Dev.Commander_1.6.0_universal.dmg`,
+      `${hashB} *Dev.Commander_1.6.0_x64-setup.exe`,
+    ].join('\n'),
+  );
+  assert.equal(parsed.get('Dev.Commander_1.6.0_universal.dmg'), hashA);
+  assert.equal(parsed.get('Dev.Commander_1.6.0_x64-setup.exe'), 'b'.repeat(64));
+
+  assert.throws(() => parseSha256Sums('not-a-hash  file.dmg'), /Malformed SHA256SUMS/);
+});
+
+test('updatePackagingChecksums populates all 4 manifests from SHA256SUMS.txt, supports --check, and fails closed on missing artifacts', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-packaging-test-'));
+  try {
+    fs.cpSync(path.join(repoRoot, 'packaging'), path.join(tmpRoot, 'packaging'), {
+      recursive: true,
+    });
+    fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(tmpRoot, 'package.json'));
+
+    const version = JSON.parse(fs.readFileSync(path.join(tmpRoot, 'package.json'), 'utf8')).version;
+    const h = {
+      dmg: '1'.repeat(64),
+      winX64: '2'.repeat(64),
+      winArm64: '3'.repeat(64),
+      debAmd64: '4'.repeat(64),
+      debArm64: '5'.repeat(64),
+      appAmd64: '6'.repeat(64),
+      appArm64: '7'.repeat(64),
+    };
+    const sumsContent = [
+      `${h.dmg}  Dev.Commander_${version}_universal.dmg`,
+      `${h.winX64}  Dev.Commander_${version}_x64-setup.exe`,
+      `${h.winArm64}  Dev.Commander_${version}_arm64-setup.exe`,
+      `${h.debAmd64}  Dev.Commander_${version}_amd64.deb`,
+      `${h.debArm64}  Dev.Commander_${version}_arm64.deb`,
+      `${h.appAmd64}  Dev.Commander_${version}_amd64.AppImage`,
+      `${h.appArm64}  Dev.Commander_${version}_aarch64.AppImage`,
+    ].join('\n');
+
+    updatePackagingChecksums({ repoRoot: tmpRoot, version, sumsContent });
+
+    const cask = fs.readFileSync(path.join(tmpRoot, 'packaging/homebrew/dev-commander.rb'), 'utf8');
+    assert.match(cask, new RegExp(`sha256 "${h.dmg}"`));
+
+    const winget = fs.readFileSync(
+      path.join(tmpRoot, 'packaging/winget/krocon.DevCommander.installer.yaml'),
+      'utf8',
+    );
+    assert.match(winget, new RegExp(`Architecture: x64[\\s\\S]*?InstallerSha256: ${h.winX64.toUpperCase()}`));
+    assert.match(winget, new RegExp(`Architecture: arm64[\\s\\S]*?InstallerSha256: ${h.winArm64.toUpperCase()}`));
+
+    const flatpak = fs.readFileSync(
+      path.join(tmpRoot, 'packaging/linux/io.github.krocon.devcommander.yml'),
+      'utf8',
+    );
+    assert.match(flatpak, new RegExp(`- x86_64[\\s\\S]*?Dev\\.Commander_${version.replaceAll('.', '\\.')}_amd64\\.deb[\\s\\S]*?sha256: ${h.debAmd64}`));
+    assert.match(flatpak, new RegExp(`- aarch64[\\s\\S]*?Dev\\.Commander_${version.replaceAll('.', '\\.')}_arm64\\.deb[\\s\\S]*?sha256: ${h.debArm64}`));
+
+    const pkgbuild = fs.readFileSync(path.join(tmpRoot, 'packaging/linux/PKGBUILD'), 'utf8');
+    assert.match(pkgbuild, new RegExp(`sha256sums_x86_64=\\('${h.appAmd64}'\\)`));
+    assert.match(pkgbuild, new RegExp(`sha256sums_aarch64=\\('${h.appArm64}'\\)`));
+
+    // Re-running in --check mode passes when already synchronized.
+    const checkRes = updatePackagingChecksums({
+      repoRoot: tmpRoot,
+      version,
+      sumsContent,
+      checkOnly: true,
+    });
+    assert.equal(checkRes.every((entry) => !entry.changed), true);
+
+    // Re-running with different hashes in --check mode fails closed.
+    const driftedSums = sumsContent.replace(h.dmg, 'f'.repeat(64));
+    assert.throws(
+      () =>
+        updatePackagingChecksums({
+          repoRoot: tmpRoot,
+          version,
+          sumsContent: driftedSums,
+          checkOnly: true,
+        }),
+      /out of date/i,
+    );
+
+    // Missing required artifact fails closed.
+    const incompleteSums = `${h.dmg}  Dev.Commander_${version}_universal.dmg\n`;
+    assert.throws(
+      () => updatePackagingChecksums({ repoRoot: tmpRoot, version, sumsContent: incompleteSums }),
+      /was not found in SHA256SUMS\.txt/,
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

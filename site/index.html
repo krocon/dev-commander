@@ -22,7 +22,7 @@
     <meta property="og:title" content="Dev Commander — Native Cross-Platform IDE &amp; AI Agent Workbench" />
     <meta
       property="og:description"
-      content="25 Rust crates, Super-Editor for 100 MB files, LSP 3.17, MCP/ACP AI agents in isolated Git worktrees, 24 WCAG-AA themes, and 4 standalone companion apps."
+      content="26 Rust crates, Super-Editor for 100 MB files, Jupyter Notebooks, mnemonic bookmarks, LSP 3.17, Git Commit Sidebar, MCP/ACP AI agents in isolated Git worktrees, 25 WCAG-AA themes, and 4 standalone companion apps."
     />
     <meta property="og:url" content="https://krocon.de/products/dev-commander/" />
     <meta property="og:image" content="https://krocon.de/products/dev-commander/img/ide-dark.png" />
@@ -101,8 +101,8 @@
             Native speed meets full-stack IDE &amp; AI agent craft.
           </h1>
           <p class="lead hero-stagger" style="--stagger: 2" data-i18n="heroLead">
-            Islands UI precision backed by 25 Rust crates: a Rope Super-Editor that eats 100 MB logs for breakfast,
-            LSP 3.17 + Tree-sitter, Metro Git graph, parallel AI agents in isolated Git worktrees, and zero telemetry.
+            Islands UI precision backed by 26 Rust crates: a Rope Super-Editor that eats 100 MB logs for breakfast,
+            Jupyter Notebooks, mnemonic bookmarks, LSP 3.17 + Tree-sitter, Git Commit Sidebar &amp; Metro graph, parallel AI agents in isolated Git worktrees, and zero telemetry.
           </p>
 
           <div class="hero-actions hero-stagger" style="--stagger: 3">
@@ -118,8 +118,8 @@
           </div>
 
           <dl class="stats-bar hero-stagger" style="--stagger: 4">
-            <div class="stat"><dt data-i18n="statCrates">Rust Crates</dt><dd>25</dd></div>
-            <div class="stat"><dt data-i18n="statThemes">WCAG-AA Themes</dt><dd>24+</dd></div>
+            <div class="stat"><dt data-i18n="statCrates">Rust Crates</dt><dd>26</dd></div>
+            <div class="stat"><dt data-i18n="statThemes">WCAG-AA Themes</dt><dd>25</dd></div>
             <div class="stat"><dt data-i18n="statIpc">Editor IPC / Key</dt><dd>1 frame</dd></div>
             <div class="stat"><dt data-i18n="statApps">Desktop Apps</dt><dd>1 + 4</dd></div>
           </dl>
@@ -130,7 +130,7 @@
               <div class="mode-pills" role="tablist" aria-label="IDE Views" data-i18n-aria-label="stageTabsAria">
                 <button type="button" class="mode-pill is-active" role="tab" aria-selected="true" data-ide-step="0" data-i18n="tabEditor">Super-Editor &amp; Git</button>
                 <button type="button" class="mode-pill" role="tab" aria-selected="false" data-ide-step="1" data-i18n="tabAi">AI Agent Workbench</button>
-                <button type="button" class="mode-pill" role="tab" aria-selected="false" data-ide-step="2" data-i18n="tabThemes">24+ Themes</button>
+                <button type="button" class="mode-pill" role="tab" aria-selected="false" data-ide-step="2" data-i18n="tabThemes">25 Themes</button>
                 <button type="button" class="mode-pill" role="tab" aria-selected="false" data-ide-step="3" data-i18n="tabGit">Metro Git Graph</button>
               </div>
               <button type="button" class="play-btn" id="ide-play-toggle" aria-label="Pause showcase" data-i18n-aria-label="demoPauseAria">
@@ -168,28 +168,28 @@
                 <button type="button">
                   <span class="rail-bar"><span class="rail-fill"></span></span>
                   <strong data-i18n="rail0Title">Rust Rope Super-Editor</strong>
-                  <span data-i18n="rail0Desc">Viewport-frame streaming, multi-cursor, folding, Vim mode, 100 MB edit+save.</span>
+                  <span data-i18n="rail0Desc">Viewport-frame streaming, mnemonic bookmarks, Jupyter .ipynb, multi-cursor, Vim mode &amp; 100 MB edit+save.</span>
                 </button>
               </li>
               <li class="rail-item" data-step="1">
                 <button type="button">
                   <span class="rail-bar"><span class="rail-fill"></span></span>
                   <strong data-i18n="rail1Title">Parallel AI Agents</strong>
-                  <span data-i18n="rail1Desc">Claude, OpenAI, Gemini, Ollama, ACP CLI host &amp; MCP 2025-11-25 in Git worktrees.</span>
+                  <span data-i18n="rail1Desc">Claude, OpenAI, Gemini, Ollama, Claude Code CLI, ACP host &amp; MCP 2025-11-25 in Git worktrees.</span>
                 </button>
               </li>
               <li class="rail-item" data-step="2">
                 <button type="button">
                   <span class="rail-bar"><span class="rail-fill"></span></span>
-                  <strong data-i18n="rail2Title">24+ Islands Themes</strong>
-                  <span data-i18n="rail2Desc">10 Light &amp; 14 Dark themes verified with zero critical AXE accessibility violations.</span>
+                  <strong data-i18n="rail2Title">25 Islands Themes</strong>
+                  <span data-i18n="rail2Desc">10 Light &amp; 15 Dark themes verified with zero critical AXE accessibility violations.</span>
                 </button>
               </li>
               <li class="rail-item" data-step="3">
                 <button type="button">
                   <span class="rail-bar"><span class="rail-fill"></span></span>
-                  <strong data-i18n="rail3Title">Metro Git &amp; 3-Way Diff</strong>
-                  <span data-i18n="rail3Desc">O(N) branch graph, hunk/line staging, interactive rebase, worktrees &amp; PR review.</span>
+                  <strong data-i18n="rail3Title">Commit Sidebar &amp; Metro Git</strong>
+                  <span data-i18n="rail3Desc">WebStorm-style Commit sidebar, O(N) branch graph, hunk/line staging, interactive rebase, worktrees &amp; PR/MR.</span>
                 </button>
               </li>
             </ol>
@@ -234,7 +234,7 @@
                 <code class="comp-cli">git-browser</code>
               </div>
               <h3>Git-Browser</h3>
-              <p data-i18n="comp3Desc">Dedicated visual Git client with Metro commit graph, GitHub/GHES/GitLab hosting accounts, in-IDE PR/MR creation, OS-keyring clone, hunk/line staging, stash, worktrees, and blame.</p>
+              <p data-i18n="comp3Desc">Dedicated visual Git client with WebStorm-style Commit Sidebar, Metro commit graph, GitHub/GHES/GitLab hosting accounts, in-IDE PR/MR creation, OS-keyring clone, hunk/line staging, stash, worktrees, and blame.</p>
             </article>
 
             <article class="companion-card reveal" style="--delay: 0.24s">
@@ -267,19 +267,19 @@
           <div class="pillar-panels">
             <div class="pillar-grid is-active" data-panel="editor">
               <article class="cap-card">
-                <span class="crate-tag">dc-editor-core</span>
-                <h3 data-i18n="cRopeTitle">Rust Rope &amp; Viewport Streaming</h3>
-                <p data-i18n="cRopeDesc">1 IPC per keystroke, zero full-text transfers. Smooth editing on 100 MB logs and 50 MB single-line JSON files with sticky scroll and folding.</p>
+                <span class="crate-tag">dc-editor-core + dc-notebook</span>
+                <h3 data-i18n="cRopeTitle">Rust Rope, Bookmarks &amp; Notebooks</h3>
+                <p data-i18n="cRopeDesc">1 IPC/keystroke on 100 MB logs &amp; 50 MB lines, IntelliJ-style 0-9/A-Z mnemonic bookmarks, Command Palette history, and pure-Rust Jupyter (.ipynb) notebook execution.</p>
               </article>
               <article class="cap-card">
                 <span class="crate-tag">dc-lsp</span>
                 <h3 data-i18n="cLspTitle">UTF-16 LSP 3.17 &amp; 18+ Grammars</h3>
-                <p data-i18n="cLspDesc">Multi-server per file, rustup shim pre-flight checks, semantic tokens, pull diagnostics, frecency-ranked completion, Emmet, AST postfix, and Tree-sitter WASM language packs.</p>
+                <p data-i18n="cLspDesc">GUI PATH discovery (nvm/fnm/volta/mise/cargo/uv/Homebrew), rustup shim pre-flight, live install progress, semantic tokens, pull diagnostics, Emmet, AST postfix &amp; WASM language packs.</p>
               </article>
               <article class="cap-card">
                 <span class="crate-tag">dc-index</span>
                 <h3 data-i18n="cIdxTitle">SQLite WAL + FTS5 Background Indexer</h3>
-                <p data-i18n="cIdxDesc">Parallel sub-2s Release indexing, instant symbol jump, semantic embeddings, clone &amp; dead-code analysis, plus Tarjan SCC architecture dependency graphs exported to SVG/Mermaid.</p>
+                <p data-i18n="cIdxDesc">Parallel sub-2s Release indexing, selection-prefilled Find in Files, instant symbol jump, semantic embeddings, clone &amp; dead-code analysis, plus Tarjan SCC dependency graphs.</p>
               </article>
             </div>
 
@@ -287,7 +287,7 @@
               <article class="cap-card">
                 <span class="crate-tag">dc-ai</span>
                 <h3 data-i18n="cAiTitle">Multi-Provider Agent-Loop v2</h3>
-                <p data-i18n="cAiDesc">Claude, OpenAI, Gemini, Ollama/vLLM &amp; Claude Code CLI with Plan Mode, exact edit_file diffs, structured test runs, checkpoints, and rollback.</p>
+                <p data-i18n="cAiDesc">Claude, OpenAI, Gemini, Ollama/vLLM &amp; unified Claude Code CLI routing across Git, Merge, Terminal &amp; Editor with Plan Mode, exact edit_file diffs, checkpoints, and rollback.</p>
               </article>
               <article class="cap-card">
                 <span class="crate-tag">dc-acp + dc-mcp</span>
@@ -351,7 +351,7 @@
           <div class="trust-grid">
             <article class="trust-card reveal" style="--delay: 0s">
               <h3 data-i18n="t1Title">Workspace Trust (Fail-Closed)</h3>
-              <p data-i18n="t1Desc">296 dangerous commands blocked by default in Restricted Mode until you explicitly trust a repository.</p>
+              <p data-i18n="t1Desc">302 dangerous commands blocked by default in Restricted Mode until you explicitly trust a repository.</p>
             </article>
             <article class="trust-card reveal" style="--delay: 0.08s">
               <h3 data-i18n="t2Title">Seatbelt, Landlock &amp; AppContainer</h3>
@@ -379,7 +379,7 @@
           <div class="faq-list">
             <details class="reveal">
               <summary data-i18n="faq1Q">Why Tauri 2 + Rust + Angular instead of Electron?</summary>
-              <p data-i18n="faq1A">All heavy work — Rope text buffers, Tree-sitter parsing, LSP orchestration, Git graph computation, SQL/Docker/HTTP clients, and WASM extensions — executes natively in 25 Rust crates while the WebView focuses solely on crisp UI rendering.</p>
+              <p data-i18n="faq1A">All heavy work — Rope text buffers, Tree-sitter parsing, Jupyter kernels, LSP orchestration, Git graph computation, SQL/Docker/HTTP clients, and WASM extensions — executes natively in 26 Rust crates while the WebView focuses solely on crisp UI rendering.</p>
             </details>
             <details class="reveal">
               <summary data-i18n="faq2Q">Do I need a cloud account to use AI features or Settings Sync?</summary>
