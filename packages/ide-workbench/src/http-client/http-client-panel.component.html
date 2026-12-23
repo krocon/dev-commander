@@ -1,0 +1,746 @@
+<section class="dc-http-panel" aria-label="HTTP, REST and GraphQL Client">
+  <header class="dc-http-header">
+    <div class="dc-http-title-row">
+      <span class="dc-http-title">
+        <dc-icon name="globe" [size]="15" tone="accent" />
+        <span>HTTP Client</span>
+      </span>
+
+      <div class="dc-preset-strip" role="group" aria-label="Sample request presets">
+        <button type="button" class="dc-chip-btn" (click)="applyPreset('login')">POST Login</button>
+        <button type="button" class="dc-chip-btn" (click)="applyPreset('projects')">
+          GET Projects
+        </button>
+        <button type="button" class="dc-chip-btn" (click)="applyPreset('graphql')">GraphQL</button>
+      </div>
+    </div>
+
+    <div class="dc-env-row">
+      <label class="dc-sr-only" for="dc-http-env-select">Active HTTP environment</label>
+      <span class="dc-env-label">Env</span>
+      <select
+        id="dc-http-env-select"
+        name="httpEnvironment"
+        class="dc-select"
+        [value]="http.activeEnvironmentName()"
+        (change)="onEnvironmentChange($event)"
+      >
+        @for (env of http.environments(); track env.name) {
+          <option [value]="env.name">{{ env.name }}</option>
+        }
+      </select>
+
+      <label class="dc-sr-only" for="dc-http-req-name">Request name for response chaining</label>
+      <input
+        id="dc-http-req-name"
+        name="requestName"
+        type="text"
+        class="dc-input dc-name-input"
+        placeholder="# @name (chaining)"
+        [value]="http.draft().name ?? ''"
+        (input)="onRequestNameInput($event)"
+      />
+    </div>
+  </header>
+
+  <div class="dc-request-bar" role="toolbar" aria-label="HTTP request controls">
+    <label class="dc-sr-only" for="dc-http-method">HTTP method</label>
+    <select
+      id="dc-http-method"
+      name="httpMethod"
+      class="dc-select dc-method-select"
+      [attr.data-method]="http.draft().method"
+      [value]="http.draft().method"
+      (change)="onMethodChange($event)"
+    >
+      @for (method of methods; track method) {
+        <option [value]="method">{{ method }}</option>
+      }
+    </select>
+
+    <label class="dc-sr-only" for="dc-http-url">Request URL</label>
+    <input
+      id="dc-http-url"
+      name="httpUrl"
+      type="text"
+      class="dc-input dc-url-input"
+      placeholder="https://api.example.com/v1/items or {{ '{{baseUrl}}' }}/projects"
+      autocorrect="off"
+      autocapitalize="none"
+      spellcheck="false"
+      [value]="http.draft().url"
+      (input)="onUrlInput($event)"
+      (keydown.enter)="sendCurrentRequest()"
+    />
+
+    <button
+      type="button"
+      class="dc-btn-primary dc-send-btn"
+      [disabled]="http.sending()"
+      (click)="sendCurrentRequest()"
+    >
+      @if (http.sending()) {
+        <dc-icon name="spinner" [size]="14" [spin]="true" />
+        <span>Sending</span>
+      } @else {
+        <dc-icon name="send" [size]="14" />
+        <span>Send</span>
+      }
+    </button>
+
+    <button
+      type="button"
+      class="dc-btn"
+      [class.active]="curlDrawerOpen()"
+      [attr.aria-expanded]="curlDrawerOpen()"
+      aria-controls="dc-http-curl-drawer"
+      (click)="toggleCurlDrawer()"
+    >
+      <dc-icon name="paste" [size]="13" />
+      <span>Paste cURL</span>
+    </button>
+
+    <div #snippetMenuWrap class="dc-snippet-menu-wrap">
+      <button
+        type="button"
+        class="dc-btn"
+        [class.active]="snippetMenuOpen()"
+        [attr.aria-expanded]="snippetMenuOpen()"
+        aria-haspopup="menu"
+        aria-controls="dc-http-snippet-menu"
+        (click)="toggleSnippetMenu()"
+      >
+        <dc-icon name="copy" [size]="13" />
+        <span>Copy Snippet</span>
+        <dc-icon name="chevron-down" [size]="12" />
+      </button>
+
+      @if (snippetMenuOpen()) {
+        <div
+          id="dc-http-snippet-menu"
+          class="dc-snippet-dropdown"
+          role="menu"
+          aria-label="Copy code snippet language"
+        >
+          @for (opt of snippetOptions; track opt.language) {
+            <button
+              type="button"
+              class="dc-dropdown-item"
+              role="menuitem"
+              (click)="copySnippetAs(opt.language)"
+            >
+              <dc-icon name="code" [size]="13" tone="muted" />
+              <span>{{ opt.label }}</span>
+            </button>
+          }
+        </div>
+      }
+    </div>
+  </div>
+
+  @if (http.hasTemplateVariablesInUrl()) {
+    <div class="dc-resolved-url-strip" title="Resolved URL using active environment variables">
+      <span class="dc-muted-tag">Resolved:</span>
+      <code class="dc-mono-truncate">{{ http.resolvedUrlPreview() }}</code>
+    </div>
+  }
+
+  @if (http.errorMessage(); as err) {
+    <div class="dc-error-banner" role="alert">{{ err }}</div>
+  }
+
+  @if (curlDrawerOpen()) {
+    <div id="dc-http-curl-drawer" class="dc-inline-drawer" aria-label="Paste cURL command">
+      <div class="dc-drawer-head">
+        <span class="dc-drawer-title">Import cURL Command</span>
+        <button
+          type="button"
+          class="dc-icon-btn"
+          aria-label="Close cURL importer"
+          (click)="curlDrawerOpen.set(false)"
+        >
+          <dc-icon name="close" [size]="13" />
+        </button>
+      </div>
+      <label class="dc-sr-only" for="dc-curl-textarea">cURL command text</label>
+      <textarea
+        id="dc-curl-textarea"
+        rows="3"
+        class="dc-code-textarea"
+        placeholder="curl -X POST 'https://api.example.com/items' -H 'Authorization: Bearer token' -d '{&quot;name&quot;:&quot;demo&quot;}'"
+        [value]="curlInput()"
+        (input)="onCurlInput($event)"
+      ></textarea>
+      <div class="dc-drawer-actions">
+        <button type="button" class="dc-btn-subtle" (click)="fillSampleCurl()">
+          Load Sample cURL
+        </button>
+        <button
+          type="button"
+          class="dc-btn-primary"
+          [disabled]="!curlInput().trim()"
+          (click)="importPastedCurl()"
+        >
+          Import into Request
+        </button>
+      </div>
+    </div>
+  }
+
+  @if (http.lastSnippet(); as snippetText) {
+    <div class="dc-inline-drawer" role="status" aria-label="Generated code snippet">
+      <div class="dc-drawer-head">
+        <span class="dc-drawer-title">
+          Snippet ({{ snippetLanguageLabel(http.lastSnippetLanguage()) }})
+          @if (copiedNotice()) {
+            <span class="dc-copied-pill">
+              <dc-icon name="check" [size]="11" tone="success" />
+              <span>Copied</span>
+            </span>
+          }
+        </span>
+        <button
+          type="button"
+          class="dc-icon-btn"
+          aria-label="Dismiss snippet preview"
+          (click)="http.clearSnippetPreview()"
+        >
+          <dc-icon name="close" [size]="13" />
+        </button>
+      </div>
+      <pre class="dc-snippet-pre">{{ snippetText }}</pre>
+    </div>
+  }
+
+  <div class="dc-http-split">
+    <section class="dc-pane dc-request-pane" aria-label="Request editor">
+      <div class="dc-tabbar" role="tablist" aria-label="Request sections">
+        @for (tab of requestTabs; track tab.id) {
+          <button
+            type="button"
+            role="tab"
+            class="dc-tab-btn"
+            [id]="'dc-req-tab-' + tab.id"
+            [class.active]="activeRequestTab() === tab.id"
+            [attr.aria-selected]="activeRequestTab() === tab.id"
+            [attr.aria-controls]="'dc-req-panel-' + tab.id"
+            (click)="activeRequestTab.set(tab.id)"
+          >
+            <span>{{ tab.label }}</span>
+            @if (requestTabBadge(tab.id); as badge) {
+              <span class="dc-tab-badge">{{ badge }}</span>
+            }
+          </button>
+        }
+      </div>
+
+      <div
+        class="dc-pane-body"
+        role="tabpanel"
+        [id]="'dc-req-panel-' + activeRequestTab()"
+        [attr.aria-labelledby]="'dc-req-tab-' + activeRequestTab()"
+      >
+        @switch (activeRequestTab()) {
+          @case ('headers') {
+            <div class="dc-kv-list">
+              @for (header of http.draft().headers; track $index) {
+                <div class="dc-kv-row">
+                  <input
+                    type="checkbox"
+                    class="dc-checkbox"
+                    [attr.aria-label]="'Enable header ' + (header.name || $index + 1)"
+                    [checked]="header.enabled"
+                    (change)="onHeaderEnabledChange($index, $event)"
+                  />
+                  <input
+                    type="text"
+                    class="dc-input dc-kv-key"
+                    placeholder="Header name"
+                    [attr.aria-label]="'Header name ' + ($index + 1)"
+                    [value]="header.name"
+                    (input)="onHeaderNameInput($index, $event)"
+                  />
+                  <input
+                    type="text"
+                    class="dc-input dc-kv-val"
+                    placeholder="Value or {{ '{{var}}' }}"
+                    [attr.aria-label]="'Header value ' + ($index + 1)"
+                    [value]="header.value"
+                    (input)="onHeaderValueInput($index, $event)"
+                  />
+                  <button
+                    type="button"
+                    class="dc-icon-btn"
+                    [attr.aria-label]="'Remove header ' + (header.name || $index + 1)"
+                    (click)="http.removeHeader($index)"
+                  >
+                    <dc-icon name="trash" [size]="13" />
+                  </button>
+                </div>
+              }
+              <div class="dc-kv-footer">
+                <button type="button" class="dc-btn-subtle" (click)="http.addHeader()">
+                  <dc-icon name="plus" [size]="12" />
+                  <span>Add Header</span>
+                </button>
+              </div>
+            </div>
+          }
+
+          @case ('body') {
+            <div class="dc-body-editor">
+              <div class="dc-subbar">
+                <div class="dc-mode-pills" role="group" aria-label="Request body format">
+                  @for (m of bodyModes; track m.mode) {
+                    <button
+                      type="button"
+                      class="dc-chip-btn"
+                      [class.active]="http.draft().bodyMode === m.mode"
+                      (click)="http.setBodyMode(m.mode)"
+                    >
+                      {{ m.label }}
+                    </button>
+                  }
+                </div>
+                @if (http.draft().bodyMode === 'json') {
+                  <button type="button" class="dc-btn-subtle" (click)="http.formatBodyJson()">
+                    Format JSON
+                  </button>
+                }
+              </div>
+
+              @if (http.draft().bodyMode === 'none') {
+                <div class="dc-empty-state">
+                  No request body configured. Choose JSON, GraphQL, Form, or Raw to attach a
+                  payload.
+                </div>
+              } @else {
+                <label class="dc-sr-only" for="dc-http-body-input">Request body payload</label>
+                <textarea
+                  id="dc-http-body-input"
+                  rows="6"
+                  class="dc-code-textarea dc-grow-textarea"
+                  spellcheck="false"
+                  [placeholder]="
+                    http.draft().bodyMode === 'graphql'
+                      ? 'query { workspace { name } }'
+                      : '{ &quot;key&quot;: &quot;value&quot; }'
+                  "
+                  [value]="http.draft().body"
+                  (input)="onBodyInput($event)"
+                ></textarea>
+
+                @if (http.draft().bodyMode === 'graphql' || http.draft().method === 'GRAPHQL') {
+                  <label class="dc-field-label" for="dc-http-gql-vars">
+                    GraphQL Variables (JSON)
+                  </label>
+                  <textarea
+                    id="dc-http-gql-vars"
+                    rows="3"
+                    class="dc-code-textarea"
+                    spellcheck="false"
+                    placeholder='{ "includeCrates": true }'
+                    [value]="http.draft().graphqlVariables"
+                    (input)="onGraphqlVariablesInput($event)"
+                  ></textarea>
+                }
+              }
+            </div>
+          }
+
+          @case ('auth') {
+            <div class="dc-auth-form">
+              <div class="dc-field">
+                <label class="dc-field-label" for="dc-http-auth-kind">Authentication Type</label>
+                <select
+                  id="dc-http-auth-kind"
+                  class="dc-select"
+                  [value]="http.draft().auth.kind"
+                  (change)="onAuthKindChange($event)"
+                >
+                  <option value="none">None</option>
+                  <option value="bearer">Bearer Token</option>
+                  <option value="basic">Basic Auth</option>
+                  <option value="apiKey">API Key</option>
+                </select>
+              </div>
+
+              @switch (http.draft().auth.kind) {
+                @case ('bearer') {
+                  <div class="dc-field">
+                    <label class="dc-field-label" for="dc-http-bearer">
+                      Token (supports response chaining e.g.
+                      {{ '{{login.response.body.token}}' }})
+                    </label>
+                    <input
+                      id="dc-http-bearer"
+                      type="text"
+                      class="dc-input dc-mono-input"
+                      placeholder="{{ '{{login.response.body.token}}' }}"
+                      [value]="http.draft().auth.bearerToken"
+                      (input)="onBearerTokenInput($event)"
+                    />
+                  </div>
+                }
+                @case ('basic') {
+                  <div class="dc-two-col">
+                    <div class="dc-field">
+                      <label class="dc-field-label" for="dc-http-basic-user">Username</label>
+                      <input
+                        id="dc-http-basic-user"
+                        type="text"
+                        class="dc-input"
+                        [value]="http.draft().auth.username"
+                        (input)="onBasicUserInput($event)"
+                      />
+                    </div>
+                    <div class="dc-field">
+                      <label class="dc-field-label" for="dc-http-basic-pass">Password</label>
+                      <input
+                        id="dc-http-basic-pass"
+                        type="password"
+                        class="dc-input"
+                        [value]="http.draft().auth.password"
+                        (input)="onBasicPassInput($event)"
+                      />
+                    </div>
+                  </div>
+                }
+                @case ('apiKey') {
+                  <div class="dc-three-col">
+                    <div class="dc-field">
+                      <label class="dc-field-label" for="dc-http-apikey-name">Key Name</label>
+                      <input
+                        id="dc-http-apikey-name"
+                        type="text"
+                        class="dc-input"
+                        [value]="http.draft().auth.apiKeyName"
+                        (input)="onApiKeyNameInput($event)"
+                      />
+                    </div>
+                    <div class="dc-field">
+                      <label class="dc-field-label" for="dc-http-apikey-val">Key Value</label>
+                      <input
+                        id="dc-http-apikey-val"
+                        type="text"
+                        class="dc-input dc-mono-input"
+                        placeholder="{{ '{{apiKey}}' }}"
+                        [value]="http.draft().auth.apiKeyValue"
+                        (input)="onApiKeyValueInput($event)"
+                      />
+                    </div>
+                    <div class="dc-field">
+                      <label class="dc-field-label" for="dc-http-apikey-in">Add To</label>
+                      <select
+                        id="dc-http-apikey-in"
+                        class="dc-select"
+                        [value]="http.draft().auth.apiKeyIn"
+                        (change)="onApiKeyPlacementChange($event)"
+                      >
+                        <option value="header">Header</option>
+                        <option value="query">Query Param</option>
+                      </select>
+                    </div>
+                  </div>
+                }
+                @case ('none') {
+                  <div class="dc-auth-hint">
+                    <dc-icon name="lock" [size]="13" tone="muted" />
+                    <span>
+                      Sensitive auth headers are automatically redacted before saving to History.
+                    </span>
+                  </div>
+                }
+              }
+            </div>
+          }
+
+          @case ('assertions') {
+            <div class="dc-kv-list">
+              @for (expr of http.draft().assertions; track $index) {
+                <div class="dc-kv-row">
+                  <input
+                    type="text"
+                    class="dc-input dc-mono-input dc-kv-val"
+                    placeholder="status == 200"
+                    [attr.aria-label]="'Assertion ' + ($index + 1)"
+                    [value]="expr"
+                    (input)="onAssertionInput($index, $event)"
+                  />
+                  <button
+                    type="button"
+                    class="dc-icon-btn"
+                    [attr.aria-label]="'Remove assertion ' + ($index + 1)"
+                    (click)="http.removeAssertion($index)"
+                  >
+                    <dc-icon name="trash" [size]="13" />
+                  </button>
+                </div>
+              }
+              <div class="dc-kv-footer">
+                <button type="button" class="dc-btn-subtle" (click)="http.addAssertion()">
+                  <dc-icon name="plus" [size]="12" />
+                  <span>Add Assertion</span>
+                </button>
+                @for (sample of quickAssertions; track sample) {
+                  <button type="button" class="dc-chip-btn" (click)="http.addAssertion(sample)">
+                    + {{ sample }}
+                  </button>
+                }
+              </div>
+            </div>
+          }
+        }
+      </div>
+    </section>
+
+    <section class="dc-pane dc-response-pane" aria-label="Response inspector">
+      <div class="dc-response-summary">
+        @if (http.response(); as res) {
+          <span class="dc-status-badge" [attr.data-bucket]="statusBucket(res.status)">
+            {{ res.status }} {{ res.statusText }}
+          </span>
+          <span class="dc-metric-pill">
+            <dc-icon name="clock" [size]="12" tone="muted" />
+            <span>{{ res.timing.totalMs }} ms</span>
+          </span>
+          <span class="dc-metric-pill">{{ formatBytes(res.totalSizeBytes) }}</span>
+          <span class="dc-metric-pill">{{ res.httpVersion }}</span>
+          @if (res.assertions.length > 0) {
+            <span
+              class="dc-metric-pill"
+              [attr.data-tone]="http.failedAssertionsCount() > 0 ? 'danger' : 'success'"
+            >
+              {{ http.passedAssertionsCount() }}/{{ res.assertions.length }} assertions
+            </span>
+          }
+        } @else {
+          <span class="dc-muted-tag">No response yet - click Send to execute request</span>
+        }
+      </div>
+
+      <div class="dc-tabbar" role="tablist" aria-label="Response sections">
+        @for (tab of responseTabs; track tab.id) {
+          <button
+            type="button"
+            role="tab"
+            class="dc-tab-btn"
+            [id]="'dc-res-tab-' + tab.id"
+            [class.active]="activeResponseTab() === tab.id"
+            [attr.aria-selected]="activeResponseTab() === tab.id"
+            [attr.aria-controls]="'dc-res-panel-' + tab.id"
+            (click)="activeResponseTab.set(tab.id)"
+          >
+            <span>{{ tab.label }}</span>
+            @if (responseTabBadge(tab.id); as badge) {
+              <span class="dc-tab-badge">{{ badge }}</span>
+            }
+          </button>
+        }
+      </div>
+
+      <div
+        class="dc-pane-body"
+        role="tabpanel"
+        [id]="'dc-res-panel-' + activeResponseTab()"
+        [attr.aria-labelledby]="'dc-res-tab-' + activeResponseTab()"
+      >
+        @switch (activeResponseTab()) {
+          @case ('body') {
+            @if (http.response(); as res) {
+              <div class="dc-subbar">
+                <div class="dc-mode-pills" role="group" aria-label="Response body view mode">
+                  <button
+                    type="button"
+                    class="dc-chip-btn"
+                    [class.active]="responseBodyMode() === 'pretty'"
+                    (click)="responseBodyMode.set('pretty')"
+                  >
+                    Pretty
+                  </button>
+                  <button
+                    type="button"
+                    class="dc-chip-btn"
+                    [class.active]="responseBodyMode() === 'raw'"
+                    (click)="responseBodyMode.set('raw')"
+                  >
+                    Raw
+                  </button>
+                </div>
+                <span class="dc-muted-tag">{{ res.contentType ?? 'text/plain' }}</span>
+              </div>
+              <pre class="dc-response-body-pre">{{ displayedResponseBody() }}</pre>
+            } @else {
+              <div class="dc-empty-state">
+                Send a request to inspect formatted JSON, headers, timing waterfall, and assertions.
+              </div>
+            }
+          }
+
+          @case ('headers') {
+            @if (http.response(); as res) {
+              @if (res.cookies.length > 0) {
+                <div class="dc-subbar">
+                  <span class="dc-muted-tag">
+                    Cookies received: {{ res.cookies.length }} ({{ res.cookies[0]?.name }})
+                  </span>
+                </div>
+              }
+              <div class="dc-grid-wrapper">
+                <dc-data-grid
+                  ariaLabel="HTTP response headers"
+                  [tableModel]="responseHeadersTableModel()"
+                />
+              </div>
+            } @else {
+              <div class="dc-empty-state">No response headers available yet.</div>
+            }
+          }
+
+          @case ('timing') {
+            @if (http.response(); as res) {
+              <div class="dc-timing-panel">
+                @for (seg of timingSegments(); track seg.id) {
+                  <div class="dc-timing-row">
+                    <span class="dc-timing-label">{{ seg.label }}</span>
+                    <div class="dc-timing-track">
+                      <div
+                        class="dc-timing-bar"
+                        [attr.data-phase]="seg.id"
+                        [style.margin-left.%]="seg.offsetPct"
+                        [style.width.%]="seg.widthPct"
+                      ></div>
+                    </div>
+                    <span class="dc-timing-ms">{{ seg.ms }} ms</span>
+                  </div>
+                }
+                <div class="dc-timing-total">
+                  <span>Total Duration</span>
+                  <strong>{{ res.timing.totalMs }} ms</strong>
+                </div>
+              </div>
+            } @else {
+              <div class="dc-empty-state">Send a request to inspect phase-by-phase timing.</div>
+            }
+          }
+
+          @case ('assertions') {
+            @if (http.response(); as res) {
+              @if (res.assertions.length === 0) {
+                <div class="dc-empty-state">
+                  No assertions were attached to this request. Add checks in the Assertions tab.
+                </div>
+              } @else {
+                <div class="dc-assertions-list">
+                  @for (item of res.assertions; track $index) {
+                    <div
+                      class="dc-assertion-card"
+                      [attr.data-passed]="item.passed ? 'true' : 'false'"
+                    >
+                      <dc-icon
+                        [name]="item.passed ? 'test-pass' : 'test-fail'"
+                        [size]="15"
+                        [tone]="item.passed ? 'success' : 'danger'"
+                      />
+                      <div class="dc-assertion-copy">
+                        <code class="dc-assertion-expr">{{ item.expression }}</code>
+                        <span class="dc-assertion-msg">{{ item.message }}</span>
+                      </div>
+                    </div>
+                  }
+                </div>
+              }
+            } @else {
+              <div class="dc-empty-state">Send a request to evaluate post-response assertions.</div>
+            }
+          }
+
+          @case ('history') {
+            <div class="dc-history-bar">
+              <div class="dc-search-wrap">
+                <dc-icon name="search" [size]="13" tone="muted" />
+                <label class="dc-sr-only" for="dc-http-history-filter">Filter history</label>
+                <input
+                  id="dc-http-history-filter"
+                  type="text"
+                  class="dc-input dc-history-search"
+                  placeholder="Filter history by URL, method, status..."
+                  [value]="historyQuery()"
+                  (input)="onHistoryFilterInput($event)"
+                />
+              </div>
+
+              <div class="dc-compare-controls">
+                <label class="dc-sr-only" for="dc-compare-left">Left response to compare</label>
+                <select
+                  id="dc-compare-left"
+                  class="dc-select dc-compare-select"
+                  [value]="http.compareLeftId() ?? ''"
+                  (change)="onCompareLeftChange($event)"
+                >
+                  @for (entry of http.history(); track entry.id) {
+                    <option [value]="entry.id">{{ formatHistoryLabel(entry) }}</option>
+                  }
+                </select>
+
+                <label class="dc-sr-only" for="dc-compare-right">Right response to compare</label>
+                <select
+                  id="dc-compare-right"
+                  class="dc-select dc-compare-select"
+                  [value]="http.compareRightId() ?? ''"
+                  (change)="onCompareRightChange($event)"
+                >
+                  @for (entry of http.history(); track entry.id) {
+                    <option [value]="entry.id">{{ formatHistoryLabel(entry) }}</option>
+                  }
+                </select>
+
+                <button
+                  type="button"
+                  class="dc-btn-primary"
+                  [disabled]="!http.selectedComparePair()"
+                  (click)="emitCompareTwoResponses()"
+                >
+                  <dc-icon name="git-diff" [size]="13" />
+                  <span>Compare Two Responses</span>
+                </button>
+
+                @if (selectedHistoryEntry(); as selected) {
+                  <button
+                    type="button"
+                    class="dc-btn-subtle"
+                    (click)="replayHistoryEntry(selected)"
+                  >
+                    <dc-icon name="play" [size]="12" />
+                    <span>Load</span>
+                  </button>
+                }
+
+                <button
+                  type="button"
+                  class="dc-btn-subtle"
+                  [disabled]="http.history().length === 0"
+                  (click)="http.clearHistory()"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            @if (filteredHistory().length === 0) {
+              <div class="dc-empty-state">No matching HTTP history entries.</div>
+            } @else {
+              <div class="dc-grid-wrapper">
+                <dc-data-grid
+                  ariaLabel="HTTP request history"
+                  [tableModel]="historyTableModel()"
+                  [tableOptions]="historyTableOptions"
+                />
+              </div>
+            }
+          }
+        }
+      </div>
+    </section>
+  </div>
+</section>

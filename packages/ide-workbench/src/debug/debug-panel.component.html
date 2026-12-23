@@ -1,0 +1,825 @@
+<section class="dc-debug-panel" aria-label="Integrated Debugger">
+  <header class="dc-debug-header">
+    <div class="dc-launch-group">
+      <dc-icon name="debug" [size]="15" tone="accent" />
+      <label class="dc-sr-only" for="dc-debug-launch-select">Launch configuration</label>
+      <select
+        id="dc-debug-launch-select"
+        class="dc-launch-select"
+        aria-label="Launch configuration"
+        [value]="debug.selectedConfigName()"
+        [disabled]="debug.launchConfigs().length === 0 && debug.launchCompounds().length === 0"
+        (change)="onLaunchConfigChange($event)"
+      >
+        @for (entry of debug.launchConfigs(); track entry.config.name) {
+          <option [value]="entry.config.name">
+            {{ entry.config.name }}{{ formatConfigSourceTag(entry.source) }}
+          </option>
+        }
+        @for (compound of debug.launchCompounds(); track compound.name) {
+          <option [value]="'compound:' + compound.name">{{ compound.name }} [compound]</option>
+        }
+      </select>
+
+      @if (activeFilePath(); as currentFile) {
+        <button
+          type="button"
+          class="dc-chip-btn"
+          [title]="'Debug current file: ' + formatFile(currentFile)"
+          [disabled]="debug.loading()"
+          (click)="onDebugCurrentFile(currentFile)"
+        >
+          <dc-icon name="debug" [size]="11" tone="accent" />
+          <span>Debug File</span>
+        </button>
+      }
+
+      <span
+        class="dc-state-pill"
+        [attr.data-state]="debug.sessionState()"
+        role="status"
+        aria-live="polite"
+      >
+        {{ sessionStateLabel() }}
+      </span>
+    </div>
+
+    <div class="dc-debug-toolbar" role="toolbar" aria-label="Debug session controls">
+      <button
+        type="button"
+        class="dc-tool-btn dc-tool-play"
+        [title]="debug.isPaused() ? 'Continue (F5)' : 'Start Debugging (F5)'"
+        [attr.aria-label]="debug.isPaused() ? 'Continue debugging' : 'Start debugging'"
+        [disabled]="debug.loading() || debug.isRunning()"
+        (click)="onPlayOrContinue()"
+        (keydown)="onToolbarKeydown($event)"
+      >
+        <dc-icon name="play" [size]="13" tone="success" />
+      </button>
+
+      <button
+        type="button"
+        class="dc-tool-btn"
+        title="Step Over (F10)"
+        aria-label="Step Over"
+        [disabled]="!debug.isPaused() || debug.loading()"
+        (click)="debug.stepOver()"
+        (keydown)="onToolbarKeydown($event)"
+      >
+        <dc-icon name="step-over" [size]="13" />
+      </button>
+
+      <button
+        type="button"
+        class="dc-tool-btn"
+        title="Step Into (F11)"
+        aria-label="Step Into"
+        [disabled]="!debug.isPaused() || debug.loading()"
+        (click)="debug.stepInto()"
+        (keydown)="onToolbarKeydown($event)"
+      >
+        <dc-icon name="step-into" [size]="13" />
+      </button>
+
+      <button
+        type="button"
+        class="dc-tool-btn"
+        title="Step Out (Shift+F11)"
+        aria-label="Step Out"
+        [disabled]="!debug.isPaused() || debug.loading()"
+        (click)="debug.stepOut()"
+        (keydown)="onToolbarKeydown($event)"
+      >
+        <dc-icon name="step-out" [size]="13" />
+      </button>
+
+      <span class="dc-toolbar-sep" role="separator" aria-orientation="vertical"></span>
+
+      <button
+        type="button"
+        class="dc-tool-btn"
+        title="Pause"
+        aria-label="Pause execution"
+        [disabled]="!debug.isRunning() || debug.loading()"
+        (click)="debug.pause()"
+        (keydown)="onToolbarKeydown($event)"
+      >
+        <dc-icon name="pause" [size]="13" tone="warning" />
+      </button>
+
+      <button
+        type="button"
+        class="dc-tool-btn"
+        title="Restart Session"
+        aria-label="Restart debug session"
+        [disabled]="!debug.isActive() || debug.loading()"
+        (click)="debug.restart()"
+        (keydown)="onToolbarKeydown($event)"
+      >
+        <dc-icon name="refresh" [size]="13" tone="accent" />
+      </button>
+
+      <button
+        type="button"
+        class="dc-tool-btn"
+        title="Stop Debugging (Shift+F5)"
+        aria-label="Stop debugging"
+        [disabled]="!debug.isActive() || debug.loading()"
+        (click)="debug.stop()"
+        (keydown)="onToolbarKeydown($event)"
+      >
+        <dc-icon name="stop" [size]="13" tone="danger" />
+      </button>
+    </div>
+  </header>
+
+  @if (debug.sessionTreeNodes().length > 0) {
+    <div class="dc-session-tree" role="tree" aria-label="Active debug sessions">
+      <span class="dc-scope-name">Sessions:</span>
+      @for (node of debug.sessionTreeNodes(); track node.snapshot.sessionId) {
+        <div
+          class="dc-session-item"
+          role="treeitem"
+          [attr.aria-selected]="debug.sessionId() === node.snapshot.sessionId"
+          [attr.aria-level]="node.depth + 1"
+          [style.margin-inline-start.px]="node.depth * 14"
+        >
+          <button
+            type="button"
+            class="dc-session-btn"
+            [class.dc-session-active]="debug.sessionId() === node.snapshot.sessionId"
+            (click)="debug.selectSession(node.snapshot.sessionId)"
+          >
+            @if (node.depth > 0) {
+              <span class="dc-session-branch" aria-hidden="true">|-</span>
+            }
+            <span class="dc-session-name">{{ node.snapshot.name }}</span>
+            <span class="dc-state-pill" [attr.data-state]="node.snapshot.state">
+              {{ node.snapshot.state }}
+            </span>
+          </button>
+          <button
+            type="button"
+            class="dc-micro-btn"
+            [attr.aria-label]="'Stop session ' + node.snapshot.name"
+            [title]="'Stop ' + node.snapshot.name"
+            (click)="debug.stopSession(node.snapshot.sessionId)"
+          >
+            <dc-icon name="stop" [size]="10" tone="danger" />
+          </button>
+        </div>
+      }
+    </div>
+  }
+
+  @if (debug.activeExecutionLocation(); as execLoc) {
+    <div class="dc-exec-banner">
+      <dc-icon name="arrow-right" [size]="12" tone="warning" />
+      <span class="dc-exec-reason">Paused ({{ debug.stopReason() ?? 'step' }}):</span>
+      <button
+        type="button"
+        class="dc-link-btn"
+        (click)="emitLocation(execLoc.filePath, execLoc.line, 1, execLoc.frameName)"
+      >
+        {{ execLoc.frameName }} - {{ formatFile(execLoc.filePath) }}:{{ execLoc.line }}
+      </button>
+      <span class="dc-exec-inline-count"> {{ debug.inlineValues().length }} inline value(s) </span>
+    </div>
+  }
+
+  @if (debug.errorMessage(); as err) {
+    <div class="dc-error-banner" role="alert">{{ err }}</div>
+  }
+
+  <div class="dc-tab-strip" role="tablist" aria-label="Debugger views">
+    @for (tab of tabs; track tab.id) {
+      <button
+        type="button"
+        role="tab"
+        class="dc-tab-btn"
+        [id]="'dc-debug-tab-' + tab.id"
+        [attr.aria-selected]="activeTab() === tab.id"
+        [attr.tabindex]="activeTab() === tab.id ? 0 : -1"
+        (click)="activeTab.set(tab.id)"
+        (keydown)="onTablistKeydown($event)"
+      >
+        <span>{{ tab.label }}</span>
+        <span class="dc-tab-count">{{ tabBadgeCount(tab.id) }}</span>
+      </button>
+    }
+  </div>
+
+  <div class="dc-tab-body" role="tabpanel" [attr.aria-labelledby]="'dc-debug-tab-' + activeTab()">
+    @switch (activeTab()) {
+      @case ('variables') {
+        <div class="dc-subbar">
+          <div class="dc-search-box">
+            <dc-icon name="search" [size]="12" tone="muted" />
+            <input
+              type="search"
+              class="dc-search-input"
+              placeholder="Search locals, closures, or globals..."
+              aria-label="Search debug variables"
+              [value]="debug.variableSearchQuery()"
+              (input)="onVariableSearchInput($event)"
+              (keydown.escape)="debug.setVariableSearchQuery('')"
+            />
+          </div>
+          <button
+            type="button"
+            class="dc-chip-btn"
+            [attr.aria-pressed]="debug.numberFormat() === 'hex'"
+            title="Toggle Hex / Decimal integer display"
+            (click)="debug.toggleNumberFormat()"
+          >
+            {{ debug.numberFormat() === 'hex' ? 'Hex' : 'Dec' }}
+          </button>
+        </div>
+
+        <div class="dc-split-grids">
+          <section class="dc-grid-pane dc-grid-pane-main" aria-label="Variables table">
+            <div class="dc-scope-header">
+              <span class="dc-scope-name">Variables</span>
+              <span class="dc-scope-count">{{ variableGridRows().length }}</span>
+              @if (selectedVariableRow(); as row) {
+                <div class="dc-var-actions">
+                  @if (row.expandable) {
+                    <button
+                      type="button"
+                      class="dc-chip-btn"
+                      (click)="debug.toggleVariableExpanded(row.variable.variablesReference)"
+                    >
+                      {{ row.expanded ? 'Collapse' : 'Expand' }}
+                    </button>
+                  }
+                  <button
+                    type="button"
+                    class="dc-chip-btn"
+                    [attr.aria-pressed]="row.variable.pinned"
+                    (click)="debug.togglePinVariable(row.parentRef, row.variable.name)"
+                  >
+                    {{ row.variable.pinned ? 'Unpin' : 'Pin' }}
+                  </button>
+                  @if (debug.activeCapabilities().supportsSetVariable || debug.usingBrowserFake()) {
+                    <button
+                      type="button"
+                      class="dc-chip-btn"
+                      (click)="startVariableEdit(row.parentRef, row.variable)"
+                    >
+                      Edit
+                    </button>
+                  }
+                  <button
+                    type="button"
+                    class="dc-chip-btn"
+                    (click)="addVariableToWatch(row.variable)"
+                  >
+                    Watch
+                  </button>
+                </div>
+              }
+            </div>
+
+            @if (editingVar(); as draft) {
+              <form class="dc-inline-edit-bar" (submit)="commitVariableEdit($event)">
+                <span class="dc-var-name">{{ draft.name }} =</span>
+                <input
+                  type="text"
+                  class="dc-inline-input"
+                  [attr.aria-label]="'Edit value for ' + draft.name"
+                  [value]="draft.value"
+                  (input)="onEditVariableInput($event)"
+                  (keydown.escape)="cancelVariableEdit()"
+                />
+                <button type="submit" class="dc-mini-btn dc-mini-accent">Save</button>
+                <button type="button" class="dc-mini-btn" (click)="cancelVariableEdit()">
+                  Cancel
+                </button>
+              </form>
+            }
+
+            @if (!debug.isPaused()) {
+              <div class="dc-empty-state">
+                Start a debug session and pause at a breakpoint to inspect Locals, Closures, and
+                inline values.
+              </div>
+            } @else if (variableGridRows().length === 0) {
+              <div class="dc-empty-state">No matching variables in active frame.</div>
+            } @else {
+              <div class="dc-grid-wrapper">
+                <dc-data-grid
+                  [tableModel]="variablesTableModel()"
+                  [tableOptions]="variablesTableOptions"
+                  ariaLabel="Debug variables"
+                />
+              </div>
+            }
+          </section>
+
+          <section class="dc-grid-pane dc-grid-pane-watch" aria-label="Watch expressions">
+            <div class="dc-scope-header">
+              <span class="dc-scope-name">Watch</span>
+              <span class="dc-scope-count">{{ watchGridRows().length }}</span>
+              <div class="dc-var-actions">
+                @if (selectedWatchRow(); as wRow) {
+                  <button
+                    type="button"
+                    class="dc-chip-btn dc-chip-danger"
+                    (click)="debug.removeWatch(wRow.watch.id)"
+                  >
+                    Remove
+                  </button>
+                }
+                <button
+                  type="button"
+                  class="dc-micro-btn"
+                  title="Re-evaluate all watches"
+                  aria-label="Refresh watch expressions"
+                  [disabled]="!debug.isPaused()"
+                  (click)="debug.refreshWatches()"
+                >
+                  <dc-icon name="refresh" [size]="11" tone="muted" />
+                </button>
+              </div>
+            </div>
+
+            <form class="dc-watch-form" (submit)="submitWatch($event)">
+              <label class="dc-sr-only" for="dc-watch-expr-input">Watch expression</label>
+              <input
+                id="dc-watch-expr-input"
+                type="text"
+                class="dc-inline-input"
+                placeholder="Add watch expression (e.g. discounted + tax)..."
+                [value]="watchInput()"
+                (input)="onWatchInput($event)"
+              />
+              <button type="submit" class="dc-mini-btn dc-mini-accent">
+                <dc-icon name="plus" [size]="11" />
+                <span>Add</span>
+              </button>
+            </form>
+
+            @if (watchGridRows().length === 0) {
+              <div class="dc-scope-empty">No watch expressions added.</div>
+            } @else {
+              <div class="dc-grid-wrapper">
+                <dc-data-grid
+                  [tableModel]="watchTableModel()"
+                  [tableOptions]="watchTableOptions"
+                  ariaLabel="Debug watch expressions"
+                />
+              </div>
+            }
+          </section>
+        </div>
+      }
+
+      @case ('callStack') {
+        <div class="dc-subbar">
+          <label class="dc-sr-only" for="dc-thread-select">Active thread</label>
+          <select
+            id="dc-thread-select"
+            class="dc-thread-select"
+            aria-label="Active debug thread"
+            [value]="debug.activeThreadId() ?? ''"
+            [disabled]="debug.threads().length === 0"
+            (change)="onThreadChange($event)"
+          >
+            @for (thread of debug.threads(); track thread.id) {
+              <option [value]="thread.id">{{ thread.name }} ({{ thread.state }})</option>
+            }
+          </select>
+
+          <button
+            type="button"
+            class="dc-chip-btn"
+            [attr.aria-pressed]="debug.hideLibraryFrames()"
+            title="Hide external and runtime library frames"
+            (click)="debug.toggleHideLibraryFrames()"
+          >
+            Just My Code
+          </button>
+        </div>
+
+        @if (frameGridRows().length === 0) {
+          <div class="dc-empty-state">No active call stack. Pause execution to inspect frames.</div>
+        } @else {
+          <div class="dc-grid-wrapper dc-grid-fill">
+            <dc-data-grid
+              [tableModel]="callStackTableModel()"
+              [tableOptions]="callStackTableOptions"
+              ariaLabel="Debug call stack"
+            />
+          </div>
+        }
+      }
+
+      @case ('breakpoints') {
+        <div class="dc-subbar">
+          <button
+            type="button"
+            class="dc-chip-btn"
+            [attr.aria-pressed]="debug.breakpointsMuted()"
+            title="Temporarily mute all breakpoints"
+            (click)="debug.muteAll()"
+          >
+            <dc-icon
+              [name]="debug.breakpointsMuted() ? 'bell-off' : 'bell'"
+              [size]="12"
+              [tone]="debug.breakpointsMuted() ? 'warning' : 'default'"
+            />
+            <span>{{ debug.breakpointsMuted() ? 'Muted' : 'Mute All' }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="dc-chip-btn"
+            [attr.aria-pressed]="addBpFormOpen()"
+            (click)="toggleAddBreakpointForm()"
+          >
+            <dc-icon name="plus" [size]="12" />
+            <span>Breakpoint</span>
+          </button>
+
+          <button
+            type="button"
+            class="dc-chip-btn"
+            [attr.aria-pressed]="addGroupFormOpen()"
+            (click)="toggleAddGroupForm()"
+          >
+            <dc-icon name="plus" [size]="12" />
+            <span>Group</span>
+          </button>
+
+          <button
+            type="button"
+            class="dc-chip-btn dc-chip-danger"
+            [disabled]="debug.breakpoints().length === 0"
+            (click)="debug.clearAllBreakpoints()"
+          >
+            Clear
+          </button>
+        </div>
+
+        @if (addBpFormOpen()) {
+          <form class="dc-inline-card-form" (submit)="submitNewBreakpoint($event)">
+            <div class="dc-form-grid">
+              <input
+                type="text"
+                class="dc-inline-input"
+                aria-label="Breakpoint file path"
+                placeholder="/workspace/src/checkout.ts"
+                [value]="newBpDraft().filePath"
+                (input)="updateNewBpField('filePath', $event)"
+              />
+              <input
+                type="number"
+                min="1"
+                class="dc-inline-input dc-line-input"
+                aria-label="Breakpoint line number"
+                placeholder="Line"
+                [value]="newBpDraft().line"
+                (input)="updateNewBpField('line', $event)"
+              />
+            </div>
+            <div class="dc-form-grid">
+              <select
+                class="dc-inline-select"
+                aria-label="Breakpoint kind"
+                [value]="newBpDraft().kind"
+                (change)="updateNewBpKind($event)"
+              >
+                <option value="line">Line Breakpoint</option>
+                <option value="conditional">Conditional Breakpoint</option>
+                <option value="hitCount">Hit Count Breakpoint</option>
+                <option value="logpoint">Logpoint (Non-stopping)</option>
+              </select>
+              <select
+                class="dc-inline-select"
+                aria-label="Breakpoint group"
+                [value]="newBpDraft().group"
+                (change)="updateNewBpField('group', $event)"
+              >
+                <option value="">Ungrouped</option>
+                @for (grp of debug.breakpointGroups(); track grp.name) {
+                  <option [value]="grp.name">{{ grp.name }}</option>
+                }
+              </select>
+            </div>
+            @if (newBpDraft().kind !== 'line') {
+              <input
+                type="text"
+                class="dc-inline-input"
+                [attr.aria-label]="expressionPlaceholder(newBpDraft().kind)"
+                [placeholder]="expressionPlaceholder(newBpDraft().kind)"
+                [value]="newBpDraft().expression"
+                (input)="updateNewBpField('expression', $event)"
+              />
+            }
+            <div class="dc-form-actions">
+              <button type="submit" class="dc-mini-btn dc-mini-accent">Add Breakpoint</button>
+              <button type="button" class="dc-mini-btn" (click)="addBpFormOpen.set(false)">
+                Cancel
+              </button>
+            </div>
+          </form>
+        }
+
+        @if (addGroupFormOpen()) {
+          <form class="dc-inline-card-form" (submit)="submitNewGroup($event)">
+            <input
+              type="text"
+              class="dc-inline-input"
+              aria-label="New breakpoint group name"
+              placeholder="Group name (e.g. Auth Middleware)"
+              [value]="newGroupName()"
+              (input)="onNewGroupNameInput($event)"
+            />
+            <div class="dc-form-actions">
+              <button type="submit" class="dc-mini-btn dc-mini-accent">Create Group</button>
+              <button type="button" class="dc-mini-btn" (click)="addGroupFormOpen.set(false)">
+                Cancel
+              </button>
+            </div>
+          </form>
+        }
+
+        @if (debug.breakpointGroups().length > 0) {
+          <div class="dc-group-strip" aria-label="Breakpoint groups">
+            @for (grp of debug.breakpointGroups(); track grp.name) {
+              <label class="dc-bp-group-chip">
+                <input
+                  type="checkbox"
+                  [checked]="grp.enabled"
+                  [attr.aria-label]="'Toggle breakpoint group ' + grp.name"
+                  (change)="debug.toggleGroup(grp.name)"
+                />
+                <span>{{ grp.name }}</span>
+              </label>
+            }
+          </div>
+        }
+
+        @if (selectedBreakpointRow(); as bpRow) {
+          <div class="dc-subbar dc-bp-action-bar">
+            <span class="dc-bp-selected-label">{{ bpRow.location }}</span>
+            <button
+              type="button"
+              class="dc-chip-btn"
+              (click)="debug.toggleBreakpointEnabled(bpRow.breakpoint.id)"
+            >
+              {{ bpRow.breakpoint.enabled ? 'Disable' : 'Enable' }}
+            </button>
+            <button
+              type="button"
+              class="dc-chip-btn"
+              (click)="
+                emitLocation(
+                  bpRow.breakpoint.filePath,
+                  bpRow.breakpoint.line,
+                  bpRow.breakpoint.column ?? 1
+                )
+              "
+            >
+              Open
+            </button>
+            <button
+              type="button"
+              class="dc-chip-btn"
+              (click)="toggleEditBreakpoint(bpRow.breakpoint)"
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              class="dc-chip-btn dc-chip-danger"
+              (click)="debug.removeBreakpoint(bpRow.breakpoint.id)"
+            >
+              Remove
+            </button>
+          </div>
+        }
+
+        @if (editingBp(); as bpDraft) {
+          <form class="dc-inline-card-form" (submit)="commitBreakpointEdit($event)">
+            <div class="dc-form-grid">
+              <select
+                class="dc-inline-select"
+                aria-label="Edit breakpoint kind"
+                [value]="bpDraft.kind"
+                (change)="updateEditBpKind($event)"
+              >
+                <option value="line">Line</option>
+                <option value="conditional">Conditional</option>
+                <option value="hitCount">Hit Count</option>
+                <option value="logpoint">Logpoint</option>
+              </select>
+              <select
+                class="dc-inline-select"
+                aria-label="Assign breakpoint group"
+                [value]="bpDraft.group"
+                (change)="updateEditBpGroup($event)"
+              >
+                <option value="">Ungrouped</option>
+                @for (grp of debug.breakpointGroups(); track grp.name) {
+                  <option [value]="grp.name">{{ grp.name }}</option>
+                }
+              </select>
+            </div>
+            @if (bpDraft.kind !== 'line') {
+              <input
+                type="text"
+                class="dc-inline-input"
+                [attr.aria-label]="expressionPlaceholder(bpDraft.kind)"
+                [placeholder]="expressionPlaceholder(bpDraft.kind)"
+                [value]="bpDraft.expression"
+                (input)="updateEditBpExpression($event)"
+              />
+            }
+            <div class="dc-form-actions">
+              <button type="submit" class="dc-mini-btn dc-mini-accent">Apply</button>
+              <button type="button" class="dc-mini-btn" (click)="editingBp.set(null)">
+                Cancel
+              </button>
+            </div>
+          </form>
+        }
+
+        @if (breakpointGridRows().length === 0) {
+          <div class="dc-empty-state">No breakpoints configured.</div>
+        } @else {
+          <div class="dc-grid-wrapper dc-grid-fill">
+            <dc-data-grid
+              [tableModel]="breakpointsTableModel()"
+              [tableOptions]="breakpointsTableOptions"
+              ariaLabel="Debug breakpoints"
+            />
+          </div>
+        }
+
+        <div class="dc-exception-bar" aria-label="Exception breakpoints">
+          <span class="dc-scope-name">Exceptions:</span>
+          @for (flt of debug.exceptionFilters(); track flt.filter) {
+            <label class="dc-bp-group-chip">
+              <input
+                type="checkbox"
+                [checked]="flt.enabled"
+                (change)="debug.toggleExceptionFilter(flt.filter)"
+              />
+              <span>{{ flt.label }}</span>
+            </label>
+          }
+        </div>
+      }
+
+      @case ('console') {
+        <dc-debug-console (openLocation)="openLocation.emit($event)" />
+      }
+
+      @case ('adapters') {
+        <div class="dc-subbar">
+          <span class="dc-scope-name">Debug Adapter Registry</span>
+          <span class="dc-scope-count">
+            {{ installedAdapterCount() }} / {{ debug.adapterRegistry().length }} installed
+          </span>
+          <div class="dc-var-actions">
+            <button
+              type="button"
+              class="dc-chip-btn"
+              [disabled]="debug.loading() || debug.installingAdapterId() !== null"
+              (click)="debug.loadAdapterRegistry(workspaceRoot())"
+            >
+              <dc-icon name="refresh" [size]="11" />
+              <span>Refresh</span>
+            </button>
+          </div>
+        </div>
+
+        @if (debug.installProgress(); as progress) {
+          @if (debug.installingAdapterId() !== null) {
+            <div class="dc-install-progress" role="status" aria-live="polite">
+              <span>{{ progress.message }}</span>
+              <progress
+                class="dc-progress-bar"
+                [value]="progress.totalBytes ? progress.bytesDownloaded : null"
+                [max]="progress.totalBytes ?? 100"
+              ></progress>
+            </div>
+          }
+        }
+
+        <div class="dc-adapter-list" role="list" aria-label="Debug adapters">
+          @if (debug.adapterRegistry().length === 0) {
+            <div class="dc-empty-state">
+              No adapter registry entries loaded. Open a workspace or press Refresh.
+            </div>
+          }
+          @for (adapter of debug.adapterRegistry(); track adapter.id) {
+            <article class="dc-adapter-card" role="listitem">
+              <div class="dc-adapter-head">
+                <strong class="dc-adapter-name">{{ adapter.displayName }}</strong>
+                <span class="dc-scope-count">
+                  v{{ adapter.installedVersion ?? adapter.version }}
+                </span>
+                <span class="dc-scope-count">{{ adapter.license }}</span>
+                <span class="dc-scope-count">{{ adapter.transport }}</span>
+                <span
+                  class="dc-state-pill"
+                  [attr.data-state]="adapter.installed ? 'running' : 'idle'"
+                >
+                  {{ adapter.installed ? 'Installed' : 'Not installed' }}
+                </span>
+              </div>
+              <p class="dc-adapter-desc">{{ adapter.description }}</p>
+              <div class="dc-adapter-meta">
+                @if (adapter.installed && adapter.resolvedCommand) {
+                  <span class="dc-adapter-cmd">{{ adapter.resolvedCommand }}</span>
+                } @else {
+                  <span class="dc-adapter-hint">{{ adapter.installHint }}</span>
+                }
+                @if (adapter.requiresRuntime && !adapter.runtimeAvailable) {
+                  <span class="dc-adapter-warn">
+                    Runtime '{{ adapter.requiresRuntime }}' not found on PATH
+                  </span>
+                }
+              </div>
+              <div class="dc-adapter-actions">
+                @if (!adapter.installed && adapter.supportsAutoInstall) {
+                  <button
+                    type="button"
+                    class="dc-mini-btn dc-mini-accent"
+                    [disabled]="debug.installingAdapterId() !== null"
+                    (click)="requestAdapterInstall(adapter)"
+                  >
+                    <dc-icon name="download" [size]="11" />
+                    <span>
+                      {{
+                        debug.installingAdapterId() === adapter.id
+                          ? 'Installing...'
+                          : 'Install v' + adapter.version
+                      }}
+                    </span>
+                  </button>
+                }
+                @if (adapter.managedByIde) {
+                  <button
+                    type="button"
+                    class="dc-chip-btn dc-chip-danger"
+                    [disabled]="debug.installingAdapterId() !== null"
+                    (click)="debug.uninstallAdapter(adapter.id)"
+                  >
+                    Uninstall
+                  </button>
+                }
+              </div>
+            </article>
+          }
+        </div>
+      }
+    }
+  </div>
+
+  <dc-modal-dialog
+    [open]="pendingInstallAdapter() !== null"
+    title="Confirm Debug Adapter Download"
+    width="520px"
+    (closed)="cancelAdapterInstall()"
+  >
+    @if (pendingInstallAdapter(); as target) {
+      <div class="dc-confirm-install">
+        <p>
+          Download and install <strong>{{ target.displayName }}</strong> (<code>
+            v{{ target.version }} </code
+          >) into Dev Commander's local adapter directory?
+        </p>
+        <dl class="dc-confirm-meta">
+          <dt>License</dt>
+          <dd>{{ target.license }}</dd>
+          @if (target.downloadUrl) {
+            <dt>Source URL</dt>
+            <dd class="dc-confirm-mono">{{ target.downloadUrl }}</dd>
+          }
+          @if (target.downloadSha256) {
+            <dt>SHA-256</dt>
+            <dd class="dc-confirm-mono">{{ target.downloadSha256 }}</dd>
+          }
+        </dl>
+        <p class="dc-confirm-note">
+          The archive checksum is verified before extraction. Downloads are blocked in Restricted
+          Mode.
+        </p>
+      </div>
+    }
+    <div dcModalFooter class="dc-confirm-footer">
+      <button type="button" class="dc-mini-btn" (click)="cancelAdapterInstall()">Cancel</button>
+      <button
+        type="button"
+        class="dc-mini-btn dc-mini-accent"
+        data-autofocus
+        (click)="confirmAdapterInstall()"
+      >
+        Download &amp; Verify
+      </button>
+    </div>
+  </dc-modal-dialog>
+</section>

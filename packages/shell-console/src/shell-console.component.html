@@ -1,0 +1,385 @@
+<section
+  class="shell-root"
+  aria-label="Integrated Terminal"
+  [style.--dc-term-font]="consoleFont()"
+  [style.--dc-term-font-size.px]="consoleFontSize()"
+>
+  <dc-shell-tab-bar
+    [tabs]="tabHeaders()"
+    [activeTabId]="activeTabId()"
+    [activeTab]="activeTabHeader()"
+    [sharedMode]="sharedMode()"
+    [shellProfiles]="shellProfiles()"
+    [aiAgentProfiles]="aiAgentProfiles()"
+    [profileMenuOpen]="profileMenuOpen()"
+    [aiMenuOpen]="aiMenuOpen()"
+    [aiPromptOpen]="aiPromptOpen()"
+    [searchOpen]="searchOpen()"
+    [renamingTabId]="renamingTabId()"
+    [renameDraft]="renameDraft()"
+    (tabSelected)="selectTab($event)"
+    (tabClosed)="closeTab($event)"
+    (newTabRequested)="startTerminalFromUi()"
+    (profileMenuToggled)="toggleProfileMenu()"
+    (aiMenuToggled)="toggleAiMenu()"
+    (profileSelected)="launchProfileFromUi($event)"
+    (customProfileRequested)="openCustomProfileForm($event)"
+    (renameStarted)="startRenameById($event)"
+    (renameInput)="renameDraft.set($event)"
+    (renameCommit)="commitRename($event)"
+    (renameCancel)="cancelRename()"
+    (splitRequested)="splitActiveTabFromUi($event)"
+    (aiPromptToggled)="toggleAiPrompt()"
+    (searchToggled)="toggleSearch()"
+    (clearRequested)="clearFocusedPane()"
+    (interruptRequested)="interruptFocusedPane()"
+  />
+
+  @if (customFormOpen()) {
+    <div class="shell-subbar" role="region" aria-label="Custom CLI profile form">
+      <span class="shell-subbar-title">
+        <dc-icon
+          [name]="customKind() === 'aiAgent' ? 'sparkles' : 'terminal'"
+          [size]="13"
+          tone="accent"
+        />
+        <span>New {{ customKind() === 'aiAgent' ? 'AI CLI Agent' : 'Shell' }} Profile</span>
+      </span>
+      <input
+        type="text"
+        class="shell-subbar-input"
+        placeholder="Label (e.g. Aider)"
+        aria-label="Custom profile label"
+        [value]="customLabel()"
+        (input)="customLabel.set(inputValue($event))"
+      />
+      <input
+        type="text"
+        class="shell-subbar-input"
+        placeholder="Command (e.g. aider)"
+        aria-label="Custom profile command"
+        [value]="customCommand()"
+        (input)="customCommand.set(inputValue($event))"
+      />
+      <input
+        type="text"
+        class="shell-subbar-input"
+        placeholder="Args (space separated)"
+        aria-label="Custom profile arguments"
+        [value]="customArgs()"
+        (input)="customArgs.set(inputValue($event))"
+      />
+      <button type="button" class="shell-action-btn active" (click)="saveCustomProfile()">
+        <dc-icon name="plus" [size]="13" />
+        <span>Add &amp; Launch</span>
+      </button>
+      <button type="button" class="shell-action-btn" (click)="customFormOpen.set(false)">
+        <dc-icon name="close" [size]="13" />
+        <span>Cancel</span>
+      </button>
+    </div>
+  }
+
+  @if (searchOpen()) {
+    <div class="shell-subbar" role="search" aria-label="Search terminal scrollback">
+      <div class="shell-search-box">
+        <dc-icon name="search" [size]="13" tone="muted" />
+        <input
+          #searchInput
+          type="search"
+          class="shell-subbar-input shell-search-input"
+          placeholder="Search scrollback..."
+          aria-label="Search scrollback query"
+          [value]="searchQuery()"
+          (input)="onSearchQueryInput($event)"
+          (keydown.enter)="onSearchEnter($event)"
+          (keydown.escape)="closeSearch()"
+        />
+      </div>
+      <span class="shell-search-count" aria-live="polite">
+        @if (searchResultCount() > 0) {
+          {{ searchResultIndex() + 1 }} / {{ searchResultCount() }}
+        } @else if (searchQuery().trim()) {
+          0 matches
+        } @else {
+          Type to search
+        }
+      </span>
+      <button
+        type="button"
+        class="shell-icon-btn"
+        aria-label="Previous search match"
+        title="Previous Match (Shift+Enter)"
+        [disabled]="!searchQuery().trim()"
+        (click)="prevSearchMatch()"
+      >
+        <dc-icon name="chevron-up" [size]="13" />
+      </button>
+      <button
+        type="button"
+        class="shell-icon-btn"
+        aria-label="Next search match"
+        title="Next Match (Enter)"
+        [disabled]="!searchQuery().trim()"
+        (click)="nextSearchMatch()"
+      >
+        <dc-icon name="chevron-down" [size]="13" />
+      </button>
+      <button
+        type="button"
+        class="shell-icon-btn"
+        aria-label="Close scrollback search"
+        title="Close Search (Esc)"
+        (click)="closeSearch()"
+      >
+        <dc-icon name="close" [size]="13" />
+      </button>
+    </div>
+  }
+
+  @if (aiPromptOpen()) {
+    <dc-shell-ai-prompt-bar
+      [shellId]="focusedPaneState()?.profileId ?? 'zsh'"
+      [cwd]="activeCwd()"
+      [aiAvailable]="aiAvailable()"
+      [isDesktop]="isDesktop()"
+      [aiDisabledHint]="aiDisabledHint()"
+      [generator]="aiCommandGenerator()"
+      [errorFixExplainer]="errorFixExplainer()"
+      (runCommand)="runAiCommand($event)"
+      (insertCommand)="insertAiCommand($event)"
+      (closed)="aiPromptOpen.set(false)"
+    />
+  }
+
+  <div class="shell-ai-selection-bar">
+    <button
+      type="button"
+      class="shell-ai-fix-chip"
+      data-testid="shell-explain-fix-btn"
+      [disabled]="!aiAvailable()"
+      [title]="
+        aiAvailable()
+          ? 'Explain or fix selected terminal output (or recent error output) with AI'
+          : aiDisabledHint()
+      "
+      (click)="explainOrFixSelection()"
+    >
+      <dc-icon name="sparkles" [size]="12" tone="accent" />
+      <span>Explain / Fix Output</span>
+    </button>
+  </div>
+
+  @if (focusedPaneError(); as errInfo) {
+    <div class="shell-error-chip-bar" role="status" aria-live="polite">
+      <span class="shell-error-code">Exit {{ errInfo.exitCode }}</span>
+      <button
+        type="button"
+        class="shell-ai-fix-chip"
+        [disabled]="!aiAvailable()"
+        [title]="aiAvailable() ? 'Explain and fix terminal error with AI' : aiDisabledHint()"
+        (click)="explainOrFixSelection(errInfo)"
+      >
+        <dc-icon name="sparkles" [size]="12" tone="accent" />
+        <span>Explain / Fix Error with AI</span>
+      </button>
+      <button
+        type="button"
+        class="shell-tab-close"
+        aria-label="Dismiss error chip"
+        title="Dismiss"
+        (click)="dismissPaneError()"
+      >
+        <dc-icon name="close" [size]="11" />
+      </button>
+    </div>
+  }
+
+  @if (startError(); as startErr) {
+    @if (tabs().length > 0) {
+      <div class="shell-start-error-bar" role="alert">
+        <dc-icon
+          [name]="startErr.kind === 'restricted' ? 'shield-alert' : 'warning'"
+          [size]="13"
+          tone="warning"
+        />
+        <span class="shell-start-error-text">{{ startErrorTitle(startErr) }}</span>
+        @if (startErr.kind === 'restricted') {
+          <button
+            type="button"
+            class="shell-action-btn active"
+            [disabled]="trustPending()"
+            (click)="requestTrustFolder()"
+          >
+            <dc-icon name="shield" [size]="13" />
+            <span>Trust Folder</span>
+          </button>
+        }
+        <button
+          type="button"
+          class="shell-tab-close"
+          aria-label="Dismiss terminal start error"
+          title="Dismiss"
+          (click)="dismissStartError()"
+        >
+          <dc-icon name="close" [size]="11" />
+        </button>
+      </div>
+    }
+  }
+
+  @if (tabs().length > 0) {
+    <div class="shell-tabs-stage">
+      @for (tab of tabs(); track tab.id) {
+        <div
+          class="shell-panes"
+          role="region"
+          [attr.aria-label]="'Terminal session ' + tab.title"
+          [hidden]="tab.id !== activeTabId()"
+          [class.hidden-tab]="tab.id !== activeTabId()"
+          [class.split-right]="tab.splitMode === 'right'"
+          [class.split-down]="tab.splitMode === 'down'"
+        >
+          <div class="shell-pane" [class.focused]="tab.focusedPane === 'primary'">
+            @if (tab.secondary) {
+              <div class="shell-pane-header">
+                <button type="button" class="shell-pane-focus-btn" (click)="focusPane('primary')">
+                  <dc-icon name="terminal" [size]="11" tone="muted" />
+                  <span>Pane 1 - {{ tab.primary.cwd }}</span>
+                </button>
+              </div>
+            }
+
+            <dc-terminal-pane-viewport
+              [sessionId]="tab.primary.sessionId"
+              [cwd]="tab.primary.cwd"
+              [consoleFont]="consoleFont()"
+              [consoleFontSize]="consoleFontSize()"
+              [cursorStyle]="cursorStyle()"
+              [focused]="tab.id === activeTabId() && tab.focusedPane === 'primary'"
+              [exited]="tab.primary.exited"
+              [exitCode]="tab.primary.exitCode"
+              [ariaLabel]="'Interactive terminal for ' + tab.title"
+              [initialReplay]="tab.primary.initialReplay"
+              (dataInput)="onPaneTerminalData(tab.id, 'primary', tab.primary.sessionId, $event)"
+              (resized)="onPaneResized(tab.id, 'primary', tab.primary.sessionId, $event)"
+              (fileLinkClicked)="fileLinkClicked.emit($event)"
+              (urlLinkClicked)="urlLinkClicked.emit($event)"
+              (paneFocused)="focusPane('primary')"
+              (clearRequested)="clearPaneContext(tab.id, 'primary')"
+              (searchResultsChanged)="onViewportSearchResults(tab.primary.sessionId, $event)"
+              (copyNotice)="liveStatusMessage.set($event)"
+            />
+          </div>
+
+          @if (tab.secondary; as secondPane) {
+            <div class="shell-pane" [class.focused]="tab.focusedPane === 'secondary'">
+              <div class="shell-pane-header">
+                <button type="button" class="shell-pane-focus-btn" (click)="focusPane('secondary')">
+                  <dc-icon name="terminal" [size]="11" tone="muted" />
+                  <span>Pane 2 - {{ secondPane.cwd }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="shell-tab-close"
+                  aria-label="Close split terminal pane"
+                  title="Close Split Pane"
+                  (click)="closeSplitPane()"
+                >
+                  <dc-icon name="close" [size]="12" />
+                </button>
+              </div>
+
+              <dc-terminal-pane-viewport
+                [sessionId]="secondPane.sessionId"
+                [cwd]="secondPane.cwd"
+                [consoleFont]="consoleFont()"
+                [consoleFontSize]="consoleFontSize()"
+                [cursorStyle]="cursorStyle()"
+                [focused]="tab.id === activeTabId() && tab.focusedPane === 'secondary'"
+                [exited]="secondPane.exited"
+                [exitCode]="secondPane.exitCode"
+                [ariaLabel]="'Split interactive terminal for ' + tab.title"
+                [initialReplay]="secondPane.initialReplay"
+                (dataInput)="onPaneTerminalData(tab.id, 'secondary', secondPane.sessionId, $event)"
+                (resized)="onPaneResized(tab.id, 'secondary', secondPane.sessionId, $event)"
+                (fileLinkClicked)="fileLinkClicked.emit($event)"
+                (urlLinkClicked)="urlLinkClicked.emit($event)"
+                (paneFocused)="focusPane('secondary')"
+                (clearRequested)="clearPaneContext(tab.id, 'secondary')"
+                (searchResultsChanged)="onViewportSearchResults(secondPane.sessionId, $event)"
+                (copyNotice)="liveStatusMessage.set($event)"
+              />
+            </div>
+          }
+        </div>
+      }
+    </div>
+  } @else {
+    <div class="shell-empty">
+      @if (startError(); as startErr) {
+        <div class="shell-start-error" role="alert">
+          <dc-icon
+            [name]="startErr.kind === 'restricted' ? 'shield-alert' : 'warning'"
+            [size]="24"
+            tone="warning"
+          />
+          <strong class="shell-start-error-title">{{ startErrorTitle(startErr) }}</strong>
+          @if (startErr.kind === 'restricted') {
+            <span class="shell-start-error-detail">
+              Restricted Mode blocks shells and commands in folders you have not trusted yet. Trust
+              this folder only if you know where its code comes from.
+            </span>
+            <code class="shell-start-error-path">{{ startErr.cwd }}</code>
+            <div class="shell-start-error-actions">
+              <button
+                type="button"
+                class="shell-action-btn active"
+                [disabled]="trustPending()"
+                (click)="requestTrustFolder()"
+              >
+                <dc-icon name="shield" [size]="13" />
+                <span>Trust Folder and Start Terminal</span>
+              </button>
+              <button
+                type="button"
+                class="shell-action-btn"
+                (click)="securityCenterRequested.emit()"
+              >
+                <span>Open Security Center</span>
+              </button>
+            </div>
+          } @else {
+            <span class="shell-start-error-detail">{{ startErr.message }}</span>
+            <code class="shell-start-error-path">{{ startErr.cwd }}</code>
+            <div class="shell-start-error-actions">
+              <button
+                type="button"
+                class="shell-action-btn active"
+                [disabled]="starting()"
+                (click)="startTerminalFromUi()"
+              >
+                <dc-icon name="plus" [size]="13" />
+                <span>Try Again</span>
+              </button>
+            </div>
+          }
+        </div>
+      } @else {
+        <dc-icon name="terminal" [size]="24" tone="muted" />
+        <span>{{ starting() ? 'Starting terminal...' : 'No active terminal session.' }}</span>
+        <button
+          type="button"
+          class="shell-action-btn active"
+          [disabled]="starting()"
+          (click)="startTerminalFromUi()"
+        >
+          <dc-icon name="plus" [size]="13" />
+          <span>Start Terminal</span>
+        </button>
+      }
+    </div>
+  }
+
+  <p class="sr-only" role="status" aria-live="polite">{{ liveStatusMessage() }}</p>
+</section>

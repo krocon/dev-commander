@@ -1,0 +1,656 @@
+<section class="dc-db-panel" aria-label="SQL and Database Studio">
+  <header class="dc-db-header">
+    <div class="dc-db-title-group">
+      <h2 class="dc-db-title">Database Studio</h2>
+      @if (selectedConnection(); as conn) {
+        <span class="dc-dialect-badge" [attr.data-dialect]="conn.dialect">
+          {{ dialectLabel(conn.dialect) }}
+        </span>
+      }
+    </div>
+
+    <div class="dc-db-header-controls" role="toolbar" aria-label="Database connection actions">
+      <label class="dc-sr-only" for="dc-db-connection-select">Active data source</label>
+      <select
+        id="dc-db-connection-select"
+        name="connectionId"
+        class="dc-select"
+        [value]="selectedConnection()?.id ?? ''"
+        [disabled]="db.connections().length === 0"
+        (change)="onConnectionChange($event)"
+      >
+        @for (conn of db.connections(); track conn.id) {
+          <option [value]="conn.id">{{ connectionOptionLabel(conn) }}</option>
+        }
+      </select>
+
+      <button
+        type="button"
+        class="dc-btn-primary"
+        [attr.aria-expanded]="addFormOpen()"
+        aria-controls="dc-db-new-source-form"
+        (click)="toggleNewConnectionForm()"
+      >
+        + New Data Source
+      </button>
+
+      <button
+        type="button"
+        class="dc-btn"
+        [disabled]="db.loading() || !selectedConnection()"
+        (click)="testSelectedConnection()"
+      >
+        Test Connection
+      </button>
+
+      <button
+        type="button"
+        class="dc-btn"
+        [disabled]="db.loading() || !selectedConnection()"
+        (click)="refreshSchema()"
+      >
+        Refresh
+      </button>
+    </div>
+  </header>
+
+  @if (db.errorMessage(); as err) {
+    <div class="dc-error-banner" role="alert">{{ err }}</div>
+  }
+
+  @if (db.securityWarnings().length > 0) {
+    <div class="dc-error-banner" role="status">
+      @for (warn of db.securityWarnings(); track warn) {
+        <div>Security warning: {{ warn }}</div>
+      }
+    </div>
+  }
+
+  @if (addFormOpen()) {
+    <form
+      id="dc-db-new-source-form"
+      class="dc-new-source-form"
+      aria-labelledby="dc-new-source-heading"
+      (submit)="submitNewConnection($event)"
+    >
+      <div class="dc-form-header">
+        <h3 id="dc-new-source-heading" class="dc-form-title">New Data Source</h3>
+        <span class="dc-form-hint">
+          Passwords are never stored in JSON; use an OS Keychain reference key.
+        </span>
+      </div>
+
+      <div class="dc-form-grid">
+        <div class="dc-field">
+          <label for="dc-conn-name">Name</label>
+          <input
+            id="dc-conn-name"
+            name="name"
+            type="text"
+            class="dc-input"
+            required
+            placeholder="e.g. Local App SQLite"
+            [value]="newForm().name"
+            (input)="updateFormField('name', $event)"
+          />
+        </div>
+
+        <div class="dc-field">
+          <label for="dc-conn-dialect">Dialect</label>
+          <select
+            id="dc-conn-dialect"
+            name="dialect"
+            class="dc-select"
+            [value]="newForm().dialect"
+            (change)="updateFormDialect($event)"
+          >
+            @for (opt of dialectOptions; track opt.value) {
+              <option [value]="opt.value">{{ opt.label }}</option>
+            }
+          </select>
+        </div>
+
+        <div class="dc-field">
+          <label for="dc-conn-target">
+            {{ newForm().dialect === 'sqlite' ? 'File Path or :memory:' : 'Host' }}
+          </label>
+          <input
+            id="dc-conn-target"
+            name="pathOrHost"
+            type="text"
+            class="dc-input"
+            required
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            [value]="newForm().pathOrHost"
+            (input)="updateFormField('pathOrHost', $event)"
+          />
+        </div>
+
+        @if (newForm().dialect !== 'sqlite') {
+          <div class="dc-field">
+            <label for="dc-conn-port">Port</label>
+            <input
+              id="dc-conn-port"
+              name="port"
+              type="text"
+              inputmode="numeric"
+              class="dc-input"
+              [value]="newForm().port"
+              (input)="updateFormField('port', $event)"
+            />
+          </div>
+
+          <div class="dc-field">
+            <label for="dc-conn-database">Database</label>
+            <input
+              id="dc-conn-database"
+              name="database"
+              type="text"
+              class="dc-input"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              [value]="newForm().database"
+              (input)="updateFormField('database', $event)"
+            />
+          </div>
+
+          <div class="dc-field">
+            <label for="dc-conn-username">Username</label>
+            <input
+              id="dc-conn-username"
+              name="username"
+              type="text"
+              class="dc-input"
+              autocomplete="username"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              [value]="newForm().username"
+              (input)="updateFormField('username', $event)"
+            />
+          </div>
+
+          <div class="dc-field">
+            <label for="dc-conn-credkey">Keychain / Env Credential Key</label>
+            <input
+              id="dc-conn-credkey"
+              name="credentialKey"
+              type="text"
+              class="dc-input"
+              placeholder="env:MY_DB_PASSWORD or keychain:my-db"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              [value]="newForm().credentialKey"
+              (input)="updateFormField('credentialKey', $event)"
+            />
+          </div>
+
+          <div class="dc-field">
+            <label for="dc-conn-ssl">TLS / SSL Mode</label>
+            <select
+              id="dc-conn-ssl"
+              name="sslMode"
+              class="dc-select"
+              [value]="newForm().sslMode"
+              (change)="updateFormSslMode($event)"
+            >
+              @for (opt of sslModeOptions; track opt.value) {
+                <option [value]="opt.value">{{ opt.label }}</option>
+              }
+            </select>
+          </div>
+        }
+
+        <div class="dc-field">
+          <label for="dc-conn-timeout">Query Timeout (ms)</label>
+          <input
+            id="dc-conn-timeout"
+            name="queryTimeoutMs"
+            type="text"
+            inputmode="numeric"
+            class="dc-input"
+            placeholder="30000"
+            [value]="newForm().queryTimeoutMs"
+            (input)="updateFormField('queryTimeoutMs', $event)"
+          />
+        </div>
+
+        <div class="dc-field">
+          <label for="dc-conn-readonly">
+            <input
+              id="dc-conn-readonly"
+              name="readOnly"
+              type="checkbox"
+              [checked]="newForm().readOnly"
+              (change)="updateFormReadOnly($event)"
+            />
+            Read-Only Connection
+          </label>
+        </div>
+      </div>
+
+      <div class="dc-form-actions">
+        <button type="button" class="dc-btn" (click)="testDraftConnection()">Test Draft</button>
+        <button type="submit" class="dc-btn-primary">Save Data Source</button>
+        <button type="button" class="dc-btn-subtle" (click)="cancelNewConnectionForm()">
+          Cancel
+        </button>
+      </div>
+    </form>
+  }
+
+  <div class="dc-db-workspace" [style.--dc-db-schema-w.px]="schemaPaneWidth()">
+    <aside class="dc-schema-explorer" aria-label="Database Schema Explorer">
+      <div class="dc-pane-subheader">
+        <h3 class="dc-pane-title">Schema Explorer</h3>
+        <span class="dc-pane-count">
+          {{ db.tables().length }} tables / {{ db.views().length }} views
+        </span>
+      </div>
+
+      <div class="dc-schema-tree" role="tree" aria-label="Tables and Views">
+        @if (db.tables().length > 0) {
+          <div class="dc-schema-group-label">Tables</div>
+          @for (table of db.tables(); track table.name) {
+            <div class="dc-schema-node" role="treeitem" [attr.aria-selected]="false">
+              <div class="dc-schema-node-row">
+                <button
+                  type="button"
+                  class="dc-tree-toggle"
+                  [attr.aria-expanded]="isTableExpanded(table.name)"
+                  (click)="db.toggleTableExpanded(table.name)"
+                >
+                  <span class="dc-chevron" aria-hidden="true">
+                    {{ isTableExpanded(table.name) ? 'v' : '>' }}
+                  </span>
+                  <span class="dc-node-kind">TBL</span>
+                  <span class="dc-node-name">{{ table.name }}</span>
+                  <span class="dc-node-meta">({{ table.columns.length }})</span>
+                </button>
+                <button
+                  type="button"
+                  class="dc-btn-mini"
+                  [attr.aria-label]="'Preview table ' + table.name"
+                  (click)="previewTable(table.name)"
+                >
+                  Preview
+                </button>
+              </div>
+
+              @if (isTableExpanded(table.name)) {
+                <ul class="dc-column-list" role="group">
+                  @for (col of table.columns; track col.name) {
+                    <li class="dc-column-item">
+                      <span class="dc-col-name">{{ col.name }}</span>
+                      <span class="dc-col-type">{{ col.dataType }}</span>
+                      @if (col.isPrimaryKey) {
+                        <span class="dc-badge-pk">PK</span>
+                      }
+                      @if (col.isForeignKey) {
+                        <span class="dc-badge-fk">FK</span>
+                      }
+                      @if (!col.nullable && !col.isPrimaryKey) {
+                        <span class="dc-badge-nn">NN</span>
+                      }
+                    </li>
+                  }
+                  @for (idx of table.indexes; track idx.name) {
+                    <li class="dc-index-item">
+                      <span class="dc-index-tag">{{ idx.unique ? 'UQ' : 'IDX' }}</span>
+                      <span class="dc-index-name">{{ idx.name }}</span>
+                      <span class="dc-index-cols">({{ idx.columns.join(', ') }})</span>
+                    </li>
+                  }
+                </ul>
+              }
+            </div>
+          }
+        }
+
+        @if (db.views().length > 0) {
+          <div class="dc-schema-group-label">Views</div>
+          @for (view of db.views(); track view.name) {
+            <div class="dc-schema-node" role="treeitem" [attr.aria-selected]="false">
+              <div class="dc-schema-node-row">
+                <button
+                  type="button"
+                  class="dc-tree-toggle"
+                  [attr.aria-expanded]="isTableExpanded(view.name)"
+                  (click)="db.toggleTableExpanded(view.name)"
+                >
+                  <span class="dc-chevron" aria-hidden="true">
+                    {{ isTableExpanded(view.name) ? 'v' : '>' }}
+                  </span>
+                  <span class="dc-node-kind dc-kind-view">VW</span>
+                  <span class="dc-node-name">{{ view.name }}</span>
+                  <span class="dc-node-meta">({{ view.columns.length }})</span>
+                </button>
+                <button
+                  type="button"
+                  class="dc-btn-mini"
+                  [attr.aria-label]="'Preview view ' + view.name"
+                  (click)="previewTable(view.name)"
+                >
+                  Preview
+                </button>
+              </div>
+
+              @if (isTableExpanded(view.name)) {
+                <ul class="dc-column-list" role="group">
+                  @for (col of view.columns; track col.name) {
+                    <li class="dc-column-item">
+                      <span class="dc-col-name">{{ col.name }}</span>
+                      <span class="dc-col-type">{{ col.dataType }}</span>
+                    </li>
+                  }
+                </ul>
+              }
+            </div>
+          }
+        }
+
+        @if (db.tables().length === 0 && db.views().length === 0) {
+          <div class="dc-empty-state">No tables or views in active schema.</div>
+        }
+      </div>
+    </aside>
+
+    <div
+      class="dc-db-sash"
+      role="separator"
+      tabindex="0"
+      aria-label="Resize database schema explorer"
+      aria-orientation="vertical"
+      [attr.aria-valuenow]="schemaPaneWidth()"
+      aria-valuemin="160"
+      aria-valuemax="520"
+      (pointerdown)="startSchemaResize($event)"
+      (dblclick)="schemaPaneWidth.set(240)"
+      (keydown)="onSchemaSashKeydown($event)"
+    ></div>
+
+    <div class="dc-console-and-results">
+      <div class="dc-sql-console">
+        <div class="dc-console-toolbar" role="toolbar" aria-label="SQL console controls">
+          <div class="dc-console-meta">
+            <label for="dc-sql-editor" class="dc-pane-title">SQL Console</label>
+            @if (selectedConnection(); as conn) {
+              <span class="dc-dialect-pill">{{ dialectLabel(conn.dialect) }}</span>
+            }
+            <span class="dc-shortcut-hint">Cmd+Enter to run</span>
+          </div>
+
+          <div class="dc-console-actions">
+            <button
+              type="button"
+              class="dc-btn-primary"
+              [disabled]="db.executing() || !selectedConnection()"
+              (click)="runSelectedOrCurrent()"
+            >
+              {{ db.executing() ? 'Running...' : 'Run (Cmd+Enter)' }}
+            </button>
+            @if (db.executing()) {
+              <button
+                type="button"
+                class="dc-btn"
+                aria-label="Cancel active SQL query"
+                (click)="db.cancelActiveQuery()"
+              >
+                Cancel
+              </button>
+            }
+            <button
+              type="button"
+              class="dc-btn"
+              [disabled]="db.executing() || !selectedConnection()"
+              (click)="explainPrimaryStatement()"
+            >
+              Explain
+            </button>
+            <button type="button" class="dc-btn" (click)="formatSql()">Format SQL</button>
+          </div>
+        </div>
+
+        @if (db.statements().length > 0) {
+          <div class="dc-statement-strip" aria-label="Detected SQL statements">
+            @for (stmt of db.statements(); track stmt.index) {
+              <button
+                type="button"
+                class="dc-stmt-play-btn"
+                [attr.aria-label]="'Run statement at line ' + stmt.startLine"
+                (click)="runStatement(stmt)"
+              >
+                Run L{{ stmt.startLine }}
+              </button>
+            }
+          </div>
+        }
+
+        <textarea
+          #sqlEditor
+          id="dc-sql-editor"
+          name="sqlQuery"
+          class="dc-sql-textarea"
+          rows="6"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          placeholder="Write SQL query here and press Cmd+Enter..."
+          [value]="db.sqlText()"
+          (input)="onSqlInput($event)"
+          (select)="syncSqlSelection($event)"
+          (keyup)="syncSqlSelection($event)"
+          (mouseup)="syncSqlSelection($event)"
+          (keydown)="onSqlKeydown($event)"
+        ></textarea>
+      </div>
+
+      <div class="dc-results-section">
+        <div class="dc-results-toolbar">
+          <div class="dc-results-meta">
+            <h3 class="dc-pane-title">Result Grid</h3>
+            @if (db.queryResult(); as res) {
+              <span class="dc-result-stats">
+                @if (res.columns.length > 0) {
+                  {{ filteredRowCount() }} / {{ res.totalRowsReturned }} rows
+                  @if (res.truncated) {
+                    (truncated)
+                  }
+                } @else {
+                  {{ res.affectedRows }} affected rows
+                }
+                - {{ res.elapsedMs }} ms
+              </span>
+            }
+          </div>
+
+          <div class="dc-results-controls">
+            <search class="dc-result-search">
+              <label class="dc-sr-only" for="dc-result-filter">Filter result rows</label>
+              <input
+                id="dc-result-filter"
+                name="resultFilter"
+                type="search"
+                class="dc-filter-input"
+                placeholder="Quick filter rows..."
+                [value]="db.resultFilter()"
+                (input)="onResultFilterInput($event)"
+                (keydown.escape)="db.clearResultFilter()"
+              />
+            </search>
+
+            <div class="dc-export-group" role="group" aria-label="Export result set">
+              @for (exp of exportActions; track exp.format) {
+                <button
+                  type="button"
+                  class="dc-btn-subtle"
+                  [disabled]="!canExport()"
+                  (click)="exportResult(exp.format)"
+                >
+                  {{ exp.label }}
+                </button>
+              }
+            </div>
+          </div>
+        </div>
+
+        <div class="dc-grid-wrapper">
+          @if (hasTabularResult()) {
+            <dc-data-grid
+              [tableModel]="resultTableModel()"
+              [tableOptions]="resultTableOptions"
+              ariaLabel="SQL query results"
+            />
+          } @else {
+            <div class="dc-empty-state">
+              @if (db.queryResult(); as res) {
+                Statement completed ({{ res.affectedRows }} rows affected, {{ res.elapsedMs }} ms).
+              } @else {
+                Execute a query in the SQL Console or click Preview on any table.
+              }
+            </div>
+          }
+        </div>
+
+        @if (db.selectedCell(); as cell) {
+          <aside class="dc-cell-inspector" aria-label="Cell Detail Inspector">
+            <div class="dc-inspector-header">
+              <div class="dc-inspector-meta">
+                <strong class="dc-inspector-title">
+                  Row {{ cell.rowIndex + 1 }} / {{ cell.columnName }}
+                </strong>
+                <span class="dc-cell-type-badge" [attr.data-null]="cell.cell.type === 'null'">
+                  {{ cell.cell.type === 'null' ? 'NULL' : cell.isJson ? 'JSON' : cell.cell.type }}
+                </span>
+              </div>
+
+              <div class="dc-inspector-columns" role="group" aria-label="Inspect row column">
+                @for (col of currentColumns(); track col; let idx = $index) {
+                  <button
+                    type="button"
+                    class="dc-col-chip"
+                    [class.active]="idx === cell.columnIndex"
+                    (click)="inspectRowColumn(cell.rowIndex, idx)"
+                  >
+                    {{ col }}
+                  </button>
+                }
+                <button
+                  type="button"
+                  class="dc-btn-subtle"
+                  aria-label="Close cell detail inspector"
+                  (click)="db.clearSelectedCell()"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+
+            @if (cell.cell.type === 'null') {
+              <div class="dc-null-callout">NULL (no value stored in this cell)</div>
+            } @else {
+              <pre class="dc-inspector-value">{{ cell.formattedText }}</pre>
+            }
+
+            <form class="dc-form-actions" (submit)="requestCellUpdatePreview($event)">
+              <label class="dc-sr-only" for="dc-cell-edit-input">Edit cell value</label>
+              <input
+                id="dc-cell-edit-input"
+                type="text"
+                class="dc-input"
+                placeholder="New value (or NULL) for SQL UPDATE preview..."
+                [value]="cellEditDraft()"
+                (input)="onCellEditDraftInput($event)"
+              />
+              <button type="submit" class="dc-btn">Preview UPDATE</button>
+            </form>
+
+            @if (db.cellEditPreview(); as upd) {
+              <div class="dc-export-drawer" aria-label="Inline UPDATE Preview">
+                <div class="dc-inspector-header">
+                  <strong class="dc-inspector-title">SQL UPDATE Preview</strong>
+                  <div class="dc-export-drawer-actions">
+                    <button
+                      type="button"
+                      class="dc-btn-primary"
+                      [disabled]="upd.warnings.length > 0"
+                      (click)="db.commitCellEditPreview()"
+                    >
+                      Execute UPDATE
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-btn-subtle"
+                      (click)="db.dismissCellEditPreview()"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+                @for (w of upd.warnings; track w) {
+                  <div class="dc-error-banner" role="alert">{{ w }}</div>
+                }
+                <pre class="dc-inspector-value">{{ upd.sql }}</pre>
+              </div>
+            }
+          </aside>
+        }
+
+        @if (db.explainPlan(); as plan) {
+          <aside class="dc-export-drawer" aria-label="SQL Explain Query Plan">
+            <div class="dc-inspector-header">
+              <strong class="dc-inspector-title">
+                EXPLAIN Plan ({{ dialectLabel(plan.dialect) }} - {{ plan.elapsedMs }} ms)
+              </strong>
+              <button
+                type="button"
+                class="dc-btn-subtle"
+                aria-label="Close explain plan"
+                (click)="db.dismissExplainPlan()"
+              >
+                Close
+              </button>
+            </div>
+            <pre class="dc-inspector-value">{{ explainPlanText() }}</pre>
+          </aside>
+        }
+
+        @if (db.exportPreview(); as preview) {
+          <aside class="dc-export-drawer" aria-label="Exported Query Result">
+            <div class="dc-inspector-header">
+              <strong class="dc-inspector-title">
+                Export {{ preview.label }} ({{ preview.filename }})
+              </strong>
+              <div class="dc-export-drawer-actions">
+                <button
+                  type="button"
+                  class="dc-btn-subtle"
+                  (click)="copyExportContent(preview.content)"
+                >
+                  {{ copiedFeedback() ? 'Copied' : 'Copy' }}
+                </button>
+                <button
+                  type="button"
+                  class="dc-btn-subtle"
+                  aria-label="Close export preview"
+                  (click)="db.clearExportPreview()"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+            <pre class="dc-inspector-value">{{ preview.content }}</pre>
+          </aside>
+        }
+      </div>
+    </div>
+  </div>
+
+  @if (db.statusMessage(); as status) {
+    <footer class="dc-db-status" aria-live="polite">{{ status }}</footer>
+  }
+</section>

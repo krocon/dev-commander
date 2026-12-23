@@ -2,7 +2,7 @@
 
 **Dev Commander** is a native, fast, cross-platform AI agent workbench and software development IDE (modeled after WebStorm / IntelliJ Islands UI) built on **Tauri 2**, **Rust (Edition 2024)**, **Angular 22 (zoneless)**, **GuiExpert Table**, and a Rust-backed **Super-Editor** (`crates/dc-editor-core`).
 
-> **Release status (`v1.6.0`, Beta-ready):** All core roadmap prompts (`001`-`030`), Git/Clone/Compare/Jupyter/Bookmarks waves (`031`-`039`), Paket C hardening/performance milestones (Windows AppContainer, In-IDE PR/MR, sub-2s Release indexing, 30-min macOS soak, allowlist reduction `142 -> 52`), and the `v1.6.0` usability wave (Git Commit Sidebar, GUI `PATH` LSP discovery, Command Palette history, Claude Code CLI routing) are implemented and verified by automated unit, contract, AXE accessibility, and real Tauri 2 Desktop E2E tests. See [`docs/acceptance-gate-2026-12.md`](docs/acceptance-gate-2026-12.md), [`docs/benchmarks-2026-12.md`](docs/benchmarks-2026-12.md), and [`prompts/ANALYSE-2026-12-10.md`](prompts/ANALYSE-2026-12-10.md) for measured evidence and remaining pre-GA gates.
+> **Release status (`v1.6.0`, Beta-ready):** All core roadmap prompts (`001`-`030`), Git/Clone/Compare/Jupyter/Bookmarks waves (`031`-`040`), Paket C hardening/performance milestones (Windows AppContainer, In-IDE PR/MR, sub-2s Release indexing, 30-min macOS soak, allowlist reduction `142 -> 0`), and the `v1.6.0` usability wave (Git Commit Sidebar, GUI `PATH` LSP discovery, Command Palette history, Claude Code CLI routing) are implemented and verified by automated unit, contract, AXE accessibility, and real Tauri 2 Desktop E2E tests. See [`docs/acceptance-gate-2026-12.md`](docs/acceptance-gate-2026-12.md), [`docs/benchmarks-2026-12.md`](docs/benchmarks-2026-12.md), and [`prompts/ANALYSE-2026-12-10.md`](prompts/ANALYSE-2026-12-10.md) for measured evidence and remaining pre-GA gates.
 
 ---
 
@@ -44,7 +44,7 @@ Every capability is rated honestly against real desktop E2E coverage and platfor
    - Interactive side-by-side comparison runs against VS Code / Zed / WebStorm on clean profiles remain open (`docs/benchmarks-2026-12.md`). The 30-minute macOS active+idle soak test was completed on `2026-12-21` (`642.3 MB -> 646.0 MB` total RSS including WebKit XPC child processes, `+3.7 MB` net drift, `30/30` workloads ok, `0` errors).
 3. **No VS Code JS/TS Extension Runtime:** By design (`Prompt 027`), Dev Commander runs sandboxed WebAssembly Components (WIT) and open protocols (LSP, DAP, MCP, ACP) rather than a Node.js VS Code extension host. Open VSX VSIX imports load declarative themes/grammars/snippets honestly and report skipped JS/TS code.
 4. **No Hosted Cloud Services:** Settings Sync (Git/folder) and Live Share Relay (`dc-collab-relay`) are strictly local/self-hosted with zero telemetry by default (`PRIVACY.md`).
-5. **Deferred to Follow-Up Roadmap (`docs/followup-roadmap.md`):** Additional SQL drivers & schema diff (`039`: DuckDB/ClickHouse/MSSQL), native CPU sampling profiler & Emacs mode (`040`), further reduction of the remaining 52 legacy allowlisted `> 1,000`-line files (down from 142), and expanding IDE runtime i18n beyond EN/DE.
+5. **Deferred to Follow-Up Roadmap (`docs/followup-roadmap.md`):** Additional SQL drivers & schema diff (`039`: DuckDB/ClickHouse/MSSQL), native CPU sampling profiler & Emacs mode (`040`), and expanding IDE runtime i18n beyond EN/DE.
 
 ---
 

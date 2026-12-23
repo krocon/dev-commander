@@ -1,0 +1,217 @@
+<section class="dc-explorer" [attr.aria-label]="i18n.t('panel.explorer.title')">
+  <header class="dc-explorer-header">
+    <div class="dc-filter-bar">
+      <input
+        type="search"
+        class="dc-filter-input"
+        [placeholder]="i18n.t('panel.explorer.filterPlaceholder')"
+        aria-label="Filter project files"
+        [value]="filterQuery()"
+        (input)="onFilterInput($event)"
+        (keydown.escape)="explorer.clearFilter()"
+      />
+      @if (filterQuery()) {
+        <button
+          type="button"
+          class="dc-filter-clear"
+          aria-label="Clear filter"
+          (click)="explorer.clearFilter()"
+        >
+          <dc-icon name="close" [size]="12" />
+        </button>
+      }
+      <span class="dc-filter-count" aria-live="polite">{{ totalRowCount() }}</span>
+    </div>
+    <div class="dc-explorer-actions" role="toolbar" aria-label="Explorer actions">
+      <button
+        type="button"
+        class="dc-icon-btn"
+        title="New File"
+        aria-label="New File"
+        (click)="startCreateInSelection('newFile')"
+      >
+        <dc-icon name="file-plus" [size]="14" />
+      </button>
+      <button
+        type="button"
+        class="dc-icon-btn"
+        title="New Folder"
+        aria-label="New Folder"
+        (click)="startCreateInSelection('newFolder')"
+      >
+        <dc-icon name="folder-plus" [size]="14" />
+      </button>
+      <button
+        type="button"
+        class="dc-icon-btn"
+        title="More Explorer Actions"
+        aria-label="More Explorer Actions"
+        (click)="openHeaderOverflowMenu($event)"
+      >
+        <dc-icon name="more-horizontal" [size]="14" />
+      </button>
+    </div>
+  </header>
+
+  @if (inlinePrompt(); as prompt) {
+    <form
+      class="dc-inline-prompt"
+      (submit)="submitInlinePrompt($event)"
+      aria-label="Explorer input prompt"
+    >
+      <label class="dc-prompt-label" for="dc-explorer-prompt-input">{{ prompt.title }}</label>
+      <div class="dc-prompt-row">
+        <input
+          #promptInput
+          id="dc-explorer-prompt-input"
+          type="text"
+          class="dc-prompt-input"
+          [value]="prompt.value"
+          (input)="updatePromptValue($event)"
+          (keydown.escape)="cancelInlinePrompt()"
+        />
+        <button type="submit" class="dc-prompt-btn dc-prompt-confirm">OK</button>
+        <button type="button" class="dc-prompt-btn" (click)="cancelInlinePrompt()">Cancel</button>
+      </div>
+    </form>
+  }
+
+  @if (errorMessage(); as err) {
+    <div class="dc-explorer-banner dc-banner-error" role="alert">{{ err }}</div>
+  }
+
+  <div
+    #treeViewport
+    class="dc-tree-viewport"
+    role="tree"
+    aria-label="Project files"
+    (scroll)="onViewportScroll($event)"
+  >
+    @if (totalRowCount() === 0) {
+      <div class="dc-tree-empty">
+        @if (filterQuery()) {
+          No files matching "{{ filterQuery() }}"
+        } @else {
+          <p>{{ i18n.t('panel.explorer.noProject') }}</p>
+          <button
+            type="button"
+            class="dc-prompt-btn dc-prompt-confirm"
+            (click)="openFolderRequested.emit()"
+          >
+            {{ i18n.t('panel.explorer.openFolder') }}
+          </button>
+        }
+      </div>
+    } @else {
+      <div class="dc-tree-spacer" [style.height.px]="totalHeightPx()">
+        <div class="dc-tree-window" [style.transform]="windowTransform()">
+          @for (row of virtualRows(); track row.id) {
+            <div
+              role="treeitem"
+              class="dc-tree-row"
+              [attr.data-row-path]="row.node.path"
+              [attr.draggable]="row.depth > 0 ? 'true' : null"
+              [class.selected]="selectedPath() === row.node.path"
+              [class.drop-target]="dropTargetPath() === row.node.path"
+              [class.excluded]="row.node.isExcluded"
+              [class.ignored]="row.node.isIgnored"
+              [class.dc-git-modified]="row.gitStatus === 'modified'"
+              [class.dc-git-added]="row.gitStatus === 'added'"
+              [class.dc-git-untracked]="row.gitStatus === 'untracked'"
+              [class.dc-git-ignored]="row.gitStatus === 'ignored'"
+              [class.dc-git-conflict]="row.gitStatus === 'conflict'"
+              [class.dc-git-deleted]="row.gitStatus === 'deleted'"
+              [class.dc-git-renamed]="row.gitStatus === 'renamed'"
+              [attr.aria-level]="row.depth + 1"
+              [attr.aria-selected]="selectedPath() === row.node.path"
+              [attr.aria-expanded]="row.node.isDir ? row.expanded : null"
+              [attr.tabindex]="isRowFocusable(row) ? 0 : -1"
+              [style.height.px]="rowHeightPx"
+              [style.padding-left]="
+                'calc(' + row.depth + ' * var(--dc-tree-indent-px, 14px) + 8px)'
+              "
+              (click)="onRowClick(row)"
+              (dblclick)="onRowDoubleClick(row)"
+              (contextmenu)="onRowContextMenu($event, row)"
+              (keydown)="onRowKeydown($event, row)"
+              (dragstart)="onRowDragStart($event, row)"
+              (dragover)="onRowDragOver($event, row)"
+              (dragleave)="onRowDragLeave(row)"
+              (drop)="onRowDrop($event, row)"
+              (dragend)="onRowDragEnd()"
+            >
+              @if (row.depth > 0) {
+                <span
+                  class="pe-indent-guide"
+                  aria-hidden="true"
+                  [style.left]="
+                    'calc(' + (row.depth - 1) + ' * var(--dc-tree-indent-px, 14px) + 15px)'
+                  "
+                ></span>
+              }
+              <span class="dc-tree-chevron" aria-hidden="true">
+                @if (row.node.isDir) {
+                  @if (row.loading) {
+                    <dc-icon name="spinner" [size]="12" [spin]="true" tone="muted" />
+                  } @else if (row.expanded) {
+                    <dc-icon name="chevron-down" [size]="12" tone="muted" />
+                  } @else {
+                    <dc-icon name="chevron-right" [size]="12" tone="muted" />
+                  }
+                }
+              </span>
+
+              <dc-file-icon
+                [path]="row.node.path"
+                [isDir]="row.node.isDir"
+                [expanded]="row.expanded"
+                [directoryMark]="row.node.directoryMark"
+                [size]="15"
+              />
+
+              <span class="dc-tree-name" [title]="row.node.path">{{ row.node.name }}</span>
+
+              @if (directoryMarkLabel(row.node.directoryMark); as markLabel) {
+                <span class="dc-mark-pill" [attr.data-mark]="row.node.directoryMark">
+                  {{ markLabel }}
+                </span>
+              }
+
+              @if (row.gitStatus !== 'clean' && row.gitStatus !== 'ignored') {
+                <span class="dc-git-pill" [attr.aria-label]="'Git status: ' + row.gitStatus">
+                  {{ gitStatusCode(row.gitStatus) }}
+                </span>
+              }
+            </div>
+          }
+        </div>
+      </div>
+    }
+  </div>
+
+  @if (statusMessage(); as status) {
+    <footer class="dc-explorer-status" aria-live="polite">{{ status }}</footer>
+  }
+
+  @if (historyOpen() || pendingMove() !== null || pendingDelete() !== null) {
+    @defer (when historyOpen() || pendingMove() !== null || pendingDelete() !== null) {
+      <dc-project-explorer-overlays
+        [historyOpen]="historyOpen()"
+        [historyTargetPath]="historyTargetPath()"
+        [historyTargetName]="historyTargetName()"
+        [historySnapshots]="historySnapshots()"
+        [selectedSnapshotId]="selectedSnapshotId()"
+        [historyPreviewContent]="historyPreviewContent()"
+        [pendingMove]="pendingMove()"
+        [pendingDelete]="pendingDelete()"
+        (closeHistory)="explorer.closeLocalHistory()"
+        (selectSnapshot)="explorer.selectHistorySnapshot($event)"
+        (restoreSnapshot)="restoreSelectedSnapshot()"
+        (cancelMove)="cancelPendingMove()"
+        (confirmMove)="confirmPendingMove()"
+        (cancelDelete)="cancelDeleteConfirmation()"
+        (confirmDelete)="confirmPendingDelete($event)"
+      />
+    }
+  }
+</section>

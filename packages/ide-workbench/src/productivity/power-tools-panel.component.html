@@ -1,0 +1,648 @@
+<section class="dc-pt-panel" aria-label="Power Tools Workbench Panel">
+  <header class="dc-pt-header">
+    <div class="dc-pt-title">
+      <dc-icon name="layers" [size]="15" tone="accent" />
+      <span>Power Tools</span>
+      @if (productivity.viewModes().lightEditMode) {
+        <span class="dc-pt-pill dc-pt-pill-warn">LightEdit</span>
+      }
+      @if (productivity.activeViewModeLabel() !== 'Standard') {
+        <span class="dc-pt-pill dc-pt-pill-accent">
+          {{ productivity.activeViewModeLabel() }}
+        </span>
+      }
+    </div>
+
+    <div class="dc-pt-modes" role="group" aria-label="View mode quick toggles">
+      <button
+        type="button"
+        class="dc-pt-chip"
+        [class.active]="productivity.viewModes().zenMode"
+        [attr.aria-pressed]="productivity.viewModes().zenMode"
+        title="Toggle Zen Mode"
+        (click)="productivity.toggleViewMode('zenMode')"
+      >
+        <dc-icon name="maximize" [size]="12" />
+        <span>Zen</span>
+      </button>
+      <button
+        type="button"
+        class="dc-pt-chip"
+        [class.active]="productivity.viewModes().presentationMode"
+        [attr.aria-pressed]="productivity.viewModes().presentationMode"
+        title="Toggle Presentation Mode"
+        (click)="productivity.toggleViewMode('presentationMode')"
+      >
+        <dc-icon name="eye" [size]="12" />
+        <span>Present</span>
+      </button>
+      <button
+        type="button"
+        class="dc-pt-chip"
+        [class.active]="productivity.viewModes().screencastMode"
+        [attr.aria-pressed]="productivity.viewModes().screencastMode"
+        title="Toggle Screencast Keystroke HUD"
+        (click)="productivity.toggleViewMode('screencastMode')"
+      >
+        <dc-icon name="keyboard" [size]="12" />
+        <span>HUD</span>
+      </button>
+      <button
+        type="button"
+        class="dc-pt-chip"
+        [class.active]="productivity.viewModes().shortcutTrainerEnabled"
+        [attr.aria-pressed]="productivity.viewModes().shortcutTrainerEnabled"
+        title="Toggle Shortcut Trainer"
+        (click)="productivity.toggleViewMode('shortcutTrainerEnabled')"
+      >
+        <dc-icon name="sparkles" [size]="12" />
+        <span>Trainer ({{ productivity.totalMissedShortcuts() }})</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="dc-pt-tabs" role="tablist" aria-label="Power Tools sections">
+    @for (tab of tabs; track tab.id) {
+      <button
+        type="button"
+        role="tab"
+        class="dc-pt-tab"
+        [id]="'dc-pt-tab-' + tab.id"
+        [class.active]="activeTab() === tab.id"
+        [attr.aria-selected]="activeTab() === tab.id"
+        [attr.tabindex]="activeTab() === tab.id ? 0 : -1"
+        [attr.aria-controls]="'dc-pt-panel-' + tab.id"
+        (click)="activeTab.set(tab.id)"
+        (keydown)="onTabsKeydown($event)"
+      >
+        <dc-icon [name]="tab.icon" [size]="13" />
+        <span>{{ tab.label }}</span>
+        <span class="dc-pt-tab-badge">{{ tabCount(tab.id) }}</span>
+      </button>
+    }
+  </div>
+
+  <div
+    class="dc-pt-body"
+    role="tabpanel"
+    [id]="'dc-pt-panel-' + activeTab()"
+    [attr.aria-labelledby]="'dc-pt-tab-' + activeTab()"
+  >
+    @switch (activeTab()) {
+      @case ('scratches') {
+        <div class="dc-pt-toolbar">
+          <select
+            class="dc-pt-select"
+            aria-label="New scratch language"
+            [value]="newScratchLang()"
+            (change)="onScratchLangChange($event)"
+          >
+            @for (lang of scratchLanguages; track lang.id) {
+              <option [value]="lang.id">{{ lang.label }}</option>
+            }
+          </select>
+          <input
+            type="text"
+            class="dc-pt-input"
+            placeholder="Optional scratch filename..."
+            aria-label="Scratch filename"
+            [value]="newScratchName()"
+            (input)="onScratchNameInput($event)"
+            (keydown.enter)="createScratch()"
+          />
+          <button type="button" class="dc-pt-btn dc-pt-btn-accent" (click)="createScratch()">
+            <dc-icon name="plus" [size]="12" />
+            <span>New Scratch</span>
+          </button>
+        </div>
+
+        <div class="dc-pt-split">
+          <div class="dc-pt-list-pane" role="listbox" aria-label="Scratch files">
+            @for (scratch of productivity.scratches(); track scratch.id) {
+              <div
+                class="dc-pt-list-row"
+                [class.selected]="productivity.activeScratch()?.id === scratch.id"
+              >
+                <button
+                  type="button"
+                  role="option"
+                  class="dc-pt-list-btn"
+                  [attr.aria-selected]="productivity.activeScratch()?.id === scratch.id"
+                  (click)="productivity.selectScratch(scratch.id)"
+                >
+                  <dc-file-icon [path]="scratch.name" [size]="14" />
+                  <span class="dc-pt-list-copy">
+                    <span class="dc-pt-list-name">{{ scratch.name }}</span>
+                    <span class="dc-pt-list-meta">
+                      {{ scratch.language }} - {{ scratch.byteLen }} B
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="dc-pt-icon-btn"
+                  [attr.aria-label]="'Delete scratch ' + scratch.name"
+                  title="Delete scratch"
+                  (click)="productivity.deleteScratch(scratch.id)"
+                >
+                  <dc-icon name="trash" [size]="12" />
+                </button>
+              </div>
+            } @empty {
+              <div class="dc-pt-empty">No scratch files yet. Create one above.</div>
+            }
+          </div>
+
+          <div class="dc-pt-editor-pane">
+            @if (productivity.activeScratch(); as scratch) {
+              <div class="dc-pt-subbar">
+                <span class="dc-pt-mono">{{ scratch.path }}</span>
+                <div class="dc-pt-btn-group">
+                  <button
+                    type="button"
+                    class="dc-pt-btn dc-pt-btn-accent"
+                    (click)="productivity.runScratch(scratch.id)"
+                  >
+                    <dc-icon name="play" [size]="12" />
+                    <span>Run</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="dc-pt-btn"
+                    (click)="openScratchInEditor.emit(scratch)"
+                  >
+                    <dc-icon name="external-link" [size]="12" />
+                    <span>Open Tab</span>
+                  </button>
+                </div>
+              </div>
+
+              <textarea
+                class="dc-pt-textarea"
+                [attr.aria-label]="'Edit scratch ' + scratch.name"
+                [value]="scratch.content"
+                (input)="onScratchContentInput(scratch.id, $event)"
+              ></textarea>
+
+              @if (scratch.lastRunOutput) {
+                <div
+                  class="dc-pt-output"
+                  role="status"
+                  aria-live="polite"
+                  [attr.data-status]="scratch.lastRunStatus ?? 'idle'"
+                >
+                  {{ scratch.lastRunOutput }}
+                </div>
+              }
+            } @else {
+              <div class="dc-pt-empty">Select or create a scratch file to begin editing.</div>
+            }
+          </div>
+        </div>
+      }
+
+      @case ('ssr') {
+        <div class="dc-pt-toolbar dc-pt-toolbar-wrap">
+          <div class="dc-pt-presets" role="group" aria-label="Curated SSR presets">
+            @for (tpl of productivity.ssrTemplates(); track tpl.id) {
+              <button
+                type="button"
+                class="dc-pt-chip"
+                [class.active]="productivity.ssrSearchPattern() === tpl.searchPattern"
+                [title]="tpl.description"
+                (click)="applySsrTemplate(tpl.id)"
+              >
+                {{ tpl.name }}
+              </button>
+            }
+          </div>
+
+          <div class="dc-pt-ssr-inputs">
+            <input
+              type="text"
+              class="dc-pt-input dc-pt-mono"
+              placeholder="Search pattern (e.g. console.log($ARG$))"
+              aria-label="Structural search pattern"
+              [value]="productivity.ssrSearchPattern()"
+              (input)="onSsrPatternInput($event)"
+              (keydown.enter)="runSsrSearch()"
+            />
+            <input
+              type="text"
+              class="dc-pt-input dc-pt-mono"
+              placeholder="Replace template (e.g. logger.debug($ARG$))"
+              aria-label="Structural replacement template"
+              [value]="productivity.ssrReplaceTemplate()"
+              (input)="onSsrReplaceInput($event)"
+              (keydown.enter)="runSsrSearch()"
+            />
+            <button type="button" class="dc-pt-btn dc-pt-btn-accent" (click)="runSsrSearch()">
+              <dc-icon name="search" [size]="12" />
+              <span>Search</span>
+            </button>
+            <button
+              type="button"
+              class="dc-pt-btn"
+              [disabled]="pendingSsrCount() === 0"
+              (click)="applyAllSsr()"
+            >
+              <dc-icon name="replace-all" [size]="12" />
+              <span>Replace All ({{ pendingSsrCount() }})</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="dc-pt-grid-wrap">
+          @if (productivity.ssrMatches().length === 0) {
+            <div class="dc-pt-empty">No structural matches found for current pattern.</div>
+          } @else {
+            <dc-data-grid
+              [tableModel]="ssrTableModel()"
+              [tableOptions]="ssrTableOptions"
+              ariaLabel="Structural search matches"
+            />
+          }
+        </div>
+
+        @if (selectedSsrMatch(); as match) {
+          <div class="dc-pt-action-bar">
+            <span class="dc-pt-mono">
+              {{ match.relPath }}:{{ match.line }} -> {{ match.replacementPreview }}
+            </span>
+            <div class="dc-pt-btn-group">
+              <button
+                type="button"
+                class="dc-pt-btn dc-pt-btn-accent"
+                [disabled]="!!match.applied"
+                (click)="productivity.applySsrMatch(match.id)"
+              >
+                <dc-icon name="replace" [size]="12" />
+                <span>{{ match.applied ? 'Applied' : 'Replace Match' }}</span>
+              </button>
+              <button type="button" class="dc-pt-btn" (click)="navigateToSsr(match)">
+                <dc-icon name="external-link" [size]="12" />
+                <span>Open</span>
+              </button>
+            </div>
+          </div>
+        }
+      }
+
+      @case ('todos') {
+        <div class="dc-pt-toolbar dc-pt-toolbar-wrap">
+          <div class="dc-pt-btn-group" role="group" aria-label="TODO scope filter">
+            <button
+              type="button"
+              class="dc-pt-chip"
+              [class.active]="productivity.todoScopeFilter() === 'project'"
+              [attr.aria-pressed]="productivity.todoScopeFilter() === 'project'"
+              (click)="setTodoScope('project')"
+            >
+              Project
+            </button>
+            <button
+              type="button"
+              class="dc-pt-chip"
+              [class.active]="productivity.todoScopeFilter() === 'currentFile'"
+              [attr.aria-pressed]="productivity.todoScopeFilter() === 'currentFile'"
+              (click)="setTodoScope('currentFile')"
+            >
+              Current File
+            </button>
+            <button
+              type="button"
+              class="dc-pt-chip"
+              [class.active]="productivity.todoScopeFilter() === 'changedFiles'"
+              [attr.aria-pressed]="productivity.todoScopeFilter() === 'changedFiles'"
+              (click)="setTodoScope('changedFiles')"
+            >
+              Changed Files
+            </button>
+          </div>
+
+          <div class="dc-pt-btn-group" role="group" aria-label="TODO tag filter">
+            @for (tag of todoTags; track tag) {
+              <button
+                type="button"
+                class="dc-pt-chip"
+                [class.active]="productivity.todoTagFilter() === tag"
+                [attr.aria-pressed]="productivity.todoTagFilter() === tag"
+                (click)="productivity.setTodoTagFilter(tag)"
+              >
+                {{ tag }} ({{ productivity.todoCountsByTag()[tag] }})
+              </button>
+            }
+          </div>
+
+          <input
+            type="search"
+            class="dc-pt-input"
+            placeholder="Filter TODO text or path..."
+            aria-label="Filter TODO items"
+            [value]="productivity.todoSearchQuery()"
+            (input)="onTodoSearchInput($event)"
+          />
+        </div>
+
+        <div class="dc-pt-grid-wrap">
+          @if (productivity.filteredTodos().length === 0) {
+            <div class="dc-pt-empty">No TODO items match the selected scope and tag filter.</div>
+          } @else {
+            <dc-data-grid
+              [tableModel]="todoTableModel()"
+              [tableOptions]="todoTableOptions"
+              ariaLabel="TODO explorer results"
+            />
+          }
+        </div>
+      }
+
+      @case ('hierarchy') {
+        <div class="dc-pt-toolbar dc-pt-toolbar-wrap">
+          <div class="dc-pt-btn-group" role="group" aria-label="Hierarchy type">
+            <button
+              type="button"
+              class="dc-pt-chip"
+              [class.active]="hierarchyMode() === 'call'"
+              [attr.aria-pressed]="hierarchyMode() === 'call'"
+              (click)="hierarchyMode.set('call')"
+            >
+              Call Hierarchy
+            </button>
+            <button
+              type="button"
+              class="dc-pt-chip"
+              [class.active]="hierarchyMode() === 'type'"
+              [attr.aria-pressed]="hierarchyMode() === 'type'"
+              (click)="hierarchyMode.set('type')"
+            >
+              Type Hierarchy
+            </button>
+          </div>
+
+          @if (hierarchyMode() === 'call') {
+            <div class="dc-pt-btn-group" role="group" aria-label="Call hierarchy direction">
+              <button
+                type="button"
+                class="dc-pt-chip"
+                [class.active]="productivity.callHierarchyDirection() === 'incoming'"
+                [attr.aria-pressed]="productivity.callHierarchyDirection() === 'incoming'"
+                (click)="productivity.setCallHierarchyDirection('incoming')"
+              >
+                Incoming Calls
+              </button>
+              <button
+                type="button"
+                class="dc-pt-chip"
+                [class.active]="productivity.callHierarchyDirection() === 'outgoing'"
+                [attr.aria-pressed]="productivity.callHierarchyDirection() === 'outgoing'"
+                (click)="productivity.setCallHierarchyDirection('outgoing')"
+              >
+                Outgoing Calls
+              </button>
+            </div>
+          } @else {
+            <div class="dc-pt-btn-group" role="group" aria-label="Type hierarchy direction">
+              <button
+                type="button"
+                class="dc-pt-chip"
+                [class.active]="productivity.typeHierarchyDirection() === 'supertypes'"
+                [attr.aria-pressed]="productivity.typeHierarchyDirection() === 'supertypes'"
+                (click)="productivity.setTypeHierarchyDirection('supertypes')"
+              >
+                Supertypes
+              </button>
+              <button
+                type="button"
+                class="dc-pt-chip"
+                [class.active]="productivity.typeHierarchyDirection() === 'subtypes'"
+                [attr.aria-pressed]="productivity.typeHierarchyDirection() === 'subtypes'"
+                (click)="productivity.setTypeHierarchyDirection('subtypes')"
+              >
+                Subtypes
+              </button>
+            </div>
+          }
+
+          <input
+            type="text"
+            class="dc-pt-input dc-pt-mono"
+            placeholder="Symbol or type name..."
+            aria-label="Inspect hierarchy target symbol"
+            [value]="hierarchyQuery()"
+            (input)="onHierarchyQueryInput($event)"
+            (keydown.enter)="inspectHierarchy()"
+          />
+          <button type="button" class="dc-pt-btn dc-pt-btn-accent" (click)="inspectHierarchy()">
+            <dc-icon name="search" [size]="12" />
+            <span>Inspect</span>
+          </button>
+        </div>
+
+        <div class="dc-pt-tree" role="tree" aria-label="Symbol hierarchy tree">
+          @for (row of flattenedHierarchy(); track row.node.id) {
+            <div
+              class="dc-pt-tree-row"
+              role="treeitem"
+              [class.selected]="selectedHierarchyNodeId() === row.node.id"
+              [attr.aria-selected]="selectedHierarchyNodeId() === row.node.id"
+              [attr.aria-expanded]="row.hasChildren ? row.expanded : null"
+              [style.padding-left.px]="8 + row.depth * 18"
+            >
+              @if (row.hasChildren) {
+                <button
+                  type="button"
+                  class="dc-pt-icon-btn"
+                  [attr.aria-label]="(row.expanded ? 'Collapse ' : 'Expand ') + row.node.name"
+                  (click)="toggleHierarchyNode(row.node.id)"
+                >
+                  <dc-icon [name]="row.expanded ? 'chevron-down' : 'chevron-right'" [size]="12" />
+                </button>
+              } @else {
+                <span class="dc-pt-tree-spacer" aria-hidden="true"></span>
+              }
+
+              <button
+                type="button"
+                class="dc-pt-tree-btn"
+                (click)="navigateToHierarchyNode(row.node)"
+              >
+                <dc-symbol-icon [kind]="row.node.symbolKind" [size]="14" />
+                <span class="dc-pt-tree-name">{{ row.node.name }}</span>
+                @if (row.node.detail) {
+                  <span class="dc-pt-tree-detail">{{ row.node.detail }}</span>
+                }
+                <span class="dc-pt-tree-loc">{{ row.node.relPath }}:{{ row.node.line }}</span>
+              </button>
+            </div>
+          } @empty {
+            <div class="dc-pt-empty">No hierarchy nodes found.</div>
+          }
+        </div>
+      }
+
+      @case ('timeline') {
+        <div class="dc-pt-toolbar dc-pt-toolbar-wrap">
+          <div class="dc-pt-btn-group" role="group" aria-label="Timeline source filter">
+            <button
+              type="button"
+              class="dc-pt-chip"
+              [class.active]="productivity.timelineSourceFilter() === 'all'"
+              [attr.aria-pressed]="productivity.timelineSourceFilter() === 'all'"
+              (click)="setTimelineFilter('all')"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              class="dc-pt-chip"
+              [class.active]="productivity.timelineSourceFilter() === 'git'"
+              [attr.aria-pressed]="productivity.timelineSourceFilter() === 'git'"
+              (click)="setTimelineFilter('git')"
+            >
+              <dc-icon name="git-commit" [size]="12" />
+              <span>Git</span>
+            </button>
+            <button
+              type="button"
+              class="dc-pt-chip"
+              [class.active]="productivity.timelineSourceFilter() === 'localHistory'"
+              [attr.aria-pressed]="productivity.timelineSourceFilter() === 'localHistory'"
+              (click)="setTimelineFilter('localHistory')"
+            >
+              <dc-icon name="clock" [size]="12" />
+              <span>Local History</span>
+            </button>
+          </div>
+
+          <div class="dc-pt-file-badge">
+            <dc-file-icon [path]="productivity.activeFilePath()" [size]="14" />
+            <span class="dc-pt-mono">{{ shortFilePath(productivity.activeFilePath()) }}</span>
+          </div>
+
+          <button type="button" class="dc-pt-btn" (click)="captureSnapshot()">
+            <dc-icon name="save" [size]="12" />
+            <span>Save Snapshot</span>
+          </button>
+        </div>
+
+        <div class="dc-pt-grid-wrap">
+          @if (productivity.filteredTimelineEntries().length === 0) {
+            <div class="dc-pt-empty">No timeline entries for active file.</div>
+          } @else {
+            <dc-data-grid
+              [tableModel]="timelineTableModel()"
+              [tableOptions]="timelineTableOptions"
+              ariaLabel="File timeline combining Git commits and Local History"
+            />
+          }
+        </div>
+
+        @if (selectedTimelineEntry(); as entry) {
+          <div class="dc-pt-action-bar">
+            <span class="dc-pt-mono">
+              [{{ entry.source === 'git' ? 'Git' : 'Local History' }} {{ entry.refId }}]
+              {{ entry.title }}
+            </span>
+            <button
+              type="button"
+              class="dc-pt-btn dc-pt-btn-accent"
+              (click)="emitTimelineDiff(entry)"
+            >
+              <dc-icon name="git-diff" [size]="12" />
+              <span>Compare with Current</span>
+            </button>
+          </div>
+        }
+      }
+
+      @case ('macros') {
+        <div class="dc-pt-toolbar dc-pt-toolbar-wrap">
+          @if (!productivity.recordingMacro()) {
+            <button
+              type="button"
+              class="dc-pt-btn dc-pt-btn-danger"
+              (click)="productivity.startMacroRecording()"
+            >
+              <dc-icon name="record" [size]="12" />
+              <span>Start Recording</span>
+            </button>
+          } @else {
+            <button
+              type="button"
+              class="dc-pt-btn dc-pt-btn-accent"
+              [disabled]="productivity.recordedSteps().length === 0"
+              (click)="stopAndSaveMacro()"
+            >
+              <dc-icon name="stop" [size]="12" />
+              <span>Stop &amp; Save ({{ productivity.recordedSteps().length }})</span>
+            </button>
+            <button type="button" class="dc-pt-btn" (click)="cancelMacroRecording()">
+              <dc-icon name="close" [size]="12" />
+              <span>Cancel</span>
+            </button>
+            <span class="dc-pt-status-note">
+              Run editor or workbench actions to record steps automatically.
+            </span>
+          }
+
+          <input
+            type="text"
+            class="dc-pt-input"
+            placeholder="Macro name..."
+            aria-label="Macro name"
+            [value]="newMacroName()"
+            (input)="onMacroNameInput($event)"
+            (keydown.enter)="stopAndSaveMacro()"
+          />
+
+          @if (productivity.lastPlayedMacro(); as played) {
+            <span class="dc-pt-status-note">
+              Last played: {{ played.name }} ({{ played.runCount }}x)
+            </span>
+          }
+        </div>
+
+        <div class="dc-pt-grid-wrap">
+          @if (productivity.macros().length === 0) {
+            <div class="dc-pt-empty">
+              No saved macros. Press Start Recording to capture editor commands.
+            </div>
+          } @else {
+            <dc-data-grid
+              [tableModel]="macroTableModel()"
+              [tableOptions]="macroTableOptions"
+              ariaLabel="Saved editor macros"
+            />
+          }
+        </div>
+
+        @if (selectedMacro(); as macro) {
+          <div class="dc-pt-action-bar">
+            <div class="dc-pt-macro-steps">
+              <span class="dc-pt-macro-title">{{ macro.name }}:</span>
+              @for (step of macro.steps; track step.id) {
+                <span class="dc-pt-step-pill">{{ step.label }}</span>
+              }
+            </div>
+            <div class="dc-pt-btn-group">
+              <button type="button" class="dc-pt-btn dc-pt-btn-accent" (click)="playMacro(macro)">
+                <dc-icon name="play" [size]="12" />
+                <span>Play</span>
+              </button>
+              <button
+                type="button"
+                class="dc-pt-btn"
+                [attr.aria-label]="'Delete macro ' + macro.name"
+                (click)="deleteMacro(macro.id)"
+              >
+                <dc-icon name="trash" [size]="12" />
+                <span>Delete</span>
+              </button>
+            </div>
+          </div>
+        }
+      }
+    }
+  </div>
+</section>

@@ -1,0 +1,545 @@
+<section class="dc-test-panel" aria-label="Test Explorer and Code Coverage">
+  <header class="dc-test-header">
+    <div class="dc-title-group">
+      <dc-icon name="flask" [size]="15" tone="accent" />
+      <span class="dc-title">Test Explorer</span>
+
+      <div class="dc-summary-pills" aria-label="Test summary counts">
+        <span class="dc-stat-pill dc-stat-pass">
+          <dc-icon name="test-pass" [size]="12" tone="success" />
+          <span>{{ runner.counts().passed }}</span>
+        </span>
+        <span class="dc-stat-pill dc-stat-fail">
+          <dc-icon name="test-fail" [size]="12" tone="danger" />
+          <span>{{ runner.counts().failed }}</span>
+        </span>
+        <span class="dc-stat-pill dc-stat-skip">
+          <dc-icon name="test-skip" [size]="12" tone="muted" />
+          <span>{{ runner.counts().skipped }}</span>
+        </span>
+        @if (runner.flakyCount() > 0) {
+          <span class="dc-stat-pill dc-stat-flaky" title="Tests with pass/fail transitions">
+            <dc-icon name="warning" [size]="12" tone="warning" />
+            <span>{{ runner.flakyCount() }} flaky</span>
+          </span>
+        }
+      </div>
+    </div>
+
+    <div class="dc-header-right">
+      <label class="dc-sr-only" for="dc-test-fw-select">Filter by test framework</label>
+      <select
+        id="dc-test-fw-select"
+        class="dc-fw-select"
+        aria-label="Filter by test framework"
+        [value]="runner.frameworkFilter()"
+        (change)="onFrameworkFilterChange($event)"
+      >
+        <option value="all">All Frameworks</option>
+        @for (fw of runner.detectedFrameworks(); track fw.framework) {
+          <option [value]="fw.framework">{{ frameworkLabel(fw.framework) }}</option>
+        }
+      </select>
+    </div>
+  </header>
+
+  <div class="dc-primary-toolbar" role="toolbar" aria-label="Test execution controls">
+    <button
+      type="button"
+      class="dc-action-btn dc-action-accent"
+      [disabled]="runner.isRunning()"
+      (click)="runner.runAll()"
+      (keydown)="onToolbarKeydown($event)"
+    >
+      <dc-icon name="play" [size]="12" />
+      <span>Run All</span>
+    </button>
+
+    <button
+      type="button"
+      class="dc-action-btn"
+      data-testid="test-run-coverage"
+      [disabled]="runner.isRunning()"
+      title="Run tests and collect line/branch coverage"
+      (click)="runner.runAll(true)"
+      (keydown)="onToolbarKeydown($event)"
+    >
+      <dc-icon name="flask" [size]="12" tone="accent" />
+      <span>Coverage</span>
+    </button>
+
+    <button
+      type="button"
+      class="dc-action-btn"
+      data-testid="test-run-watch"
+      [disabled]="runner.isRunning() || !runner.activeRunnerSupportsWatch()"
+      [title]="
+        runner.activeRunnerSupportsWatch()
+          ? 'Run active runner in native watch mode'
+          : 'Active runner does not support native watch mode (use Live Unit Testing)'
+      "
+      (click)="runner.runAll(false, true)"
+      (keydown)="onToolbarKeydown($event)"
+    >
+      <dc-icon name="clock" [size]="12" tone="muted" />
+      <span>Watch</span>
+    </button>
+
+    <button
+      type="button"
+      class="dc-action-btn"
+      [disabled]="runner.isRunning() || runner.counts().failed === 0"
+      (click)="runner.runFailed()"
+      (keydown)="onToolbarKeydown($event)"
+    >
+      <dc-icon name="refresh" [size]="12" tone="danger" />
+      <span>Run Failed</span>
+    </button>
+
+    @if (runner.isRunning()) {
+      <button
+        type="button"
+        class="dc-action-btn dc-action-danger"
+        (click)="runner.cancelActiveRun()"
+        (keydown)="onToolbarKeydown($event)"
+      >
+        <dc-icon name="stop" [size]="12" tone="danger" />
+        <span>Stop</span>
+      </button>
+    }
+
+    <button
+      type="button"
+      class="dc-live-pill"
+      [attr.aria-pressed]="runner.liveTestingEnabled()"
+      title="Continuously re-run affected tests when workspace files change"
+      (click)="runner.toggleLiveTesting()"
+      (keydown)="onToolbarKeydown($event)"
+    >
+      <dc-icon
+        name="record"
+        [size]="12"
+        [tone]="runner.liveTestingEnabled() ? 'success' : 'muted'"
+      />
+      <span>Live Unit Testing</span>
+    </button>
+
+    <span class="dc-toolbar-sep" role="separator" aria-orientation="vertical"></span>
+
+    <div class="dc-chip-group" role="group" aria-label="Filter tests by status">
+      @for (chip of filterChips; track chip.id) {
+        <button
+          type="button"
+          class="dc-filter-chip"
+          [attr.aria-pressed]="runner.statusFilter() === chip.id"
+          [attr.data-filter]="chip.id"
+          (click)="runner.setStatusFilter(chip.id)"
+          (keydown)="onToolbarKeydown($event)"
+        >
+          <span>{{ chip.label }}</span>
+          <span class="dc-chip-count">{{ filterChipCount(chip.id) }}</span>
+        </button>
+      }
+    </div>
+
+    <div class="dc-search-box">
+      <dc-icon name="search" [size]="12" tone="muted" />
+      <input
+        type="search"
+        class="dc-search-input"
+        placeholder="Search tests or files..."
+        aria-label="Search tests or files"
+        [value]="runner.searchQuery()"
+        (input)="onSearchInput($event)"
+        (keydown.escape)="runner.setSearchQuery('')"
+      />
+    </div>
+  </div>
+
+  @if (runner.errorMessage(); as err) {
+    <div class="dc-error-banner" role="alert">{{ err }}</div>
+  }
+
+  <div class="dc-tab-strip" role="tablist" aria-label="Test Explorer views">
+    @for (tab of tabs; track tab.id) {
+      <button
+        type="button"
+        role="tab"
+        class="dc-tab-btn"
+        [id]="'dc-test-tab-' + tab.id"
+        [attr.aria-selected]="activeTab() === tab.id"
+        [attr.tabindex]="activeTab() === tab.id ? 0 : -1"
+        (click)="activeTab.set(tab.id)"
+        (keydown)="onTablistKeydown($event)"
+      >
+        <span>{{ tab.label }}</span>
+        <span class="dc-tab-count">{{ tabCount(tab.id) }}</span>
+      </button>
+    }
+  </div>
+
+  <div class="dc-tab-body" role="tabpanel" [attr.aria-labelledby]="'dc-test-tab-' + activeTab()">
+    @switch (activeTab()) {
+      @case ('tests') {
+        <div class="dc-tree-toolbar">
+          <span class="dc-tree-meta">
+            {{ runner.flattenedVisibleNodes().length }} item(s) shown
+          </span>
+          <div class="dc-tree-actions">
+            <button
+              type="button"
+              class="dc-micro-btn"
+              title="Expand all nodes"
+              aria-label="Expand all test nodes"
+              (click)="runner.expandAll()"
+            >
+              <dc-icon name="expand-all" [size]="13" tone="muted" />
+            </button>
+            <button
+              type="button"
+              class="dc-micro-btn"
+              title="Collapse all nodes"
+              aria-label="Collapse all test nodes"
+              (click)="runner.collapseAll()"
+            >
+              <dc-icon name="collapse-all" [size]="13" tone="muted" />
+            </button>
+            <button
+              type="button"
+              class="dc-micro-btn"
+              title="Re-discover workspace tests"
+              aria-label="Refresh test discovery"
+              [disabled]="runner.loading()"
+              (click)="runner.discover(workspaceRoot())"
+            >
+              <dc-icon name="refresh" [size]="13" tone="muted" [spin]="runner.loading()" />
+            </button>
+          </div>
+        </div>
+
+        <div class="dc-tests-split">
+          <div class="dc-tree-scroll" role="tree" aria-label="Workspace test hierarchy">
+            @if (runner.flattenedVisibleNodes().length === 0) {
+              <div class="dc-empty-state">No tests match the active status or search filters.</div>
+            } @else {
+              @for (row of runner.flattenedVisibleNodes(); track row.node.id) {
+                <div
+                  class="dc-tree-row"
+                  role="treeitem"
+                  [attr.aria-level]="row.depth + 1"
+                  [attr.aria-expanded]="row.hasChildren ? row.expanded : null"
+                  [attr.aria-selected]="runner.selectedNodeId() === row.node.id"
+                  [class.selected]="runner.selectedNodeId() === row.node.id"
+                  [style.padding-inline-start.px]="8 + row.depth * 14"
+                >
+                  @if (row.hasChildren) {
+                    <button
+                      type="button"
+                      class="dc-chevron-btn"
+                      [attr.aria-label]="(row.expanded ? 'Collapse ' : 'Expand ') + row.node.label"
+                      (click)="runner.toggleNodeExpanded(row.node.id)"
+                    >
+                      <dc-icon
+                        [name]="row.expanded ? 'chevron-down' : 'chevron-right'"
+                        [size]="12"
+                        tone="muted"
+                      />
+                    </button>
+                  } @else {
+                    <span class="dc-chevron-spacer" aria-hidden="true"></span>
+                  }
+
+                  <dc-icon
+                    [name]="statusIconName(row.node.status)"
+                    [size]="13"
+                    [tone]="statusIconTone(row.node.status)"
+                    [spin]="row.node.status === 'running'"
+                  />
+
+                  @if (row.node.kind === 'file' && row.node.filePath) {
+                    <dc-file-icon [path]="row.node.filePath" [size]="13" />
+                  }
+
+                  <button
+                    type="button"
+                    class="dc-tree-label-btn"
+                    [title]="row.node.fullName"
+                    (click)="onSelectTreeRow(row)"
+                    (dblclick)="jumpToNode(row.node)"
+                  >
+                    <span class="dc-tree-label">{{ row.node.label }}</span>
+                  </button>
+
+                  @if (row.node.kind === 'package') {
+                    <span class="dc-fw-badge">{{ frameworkLabel(row.node.framework) }}</span>
+                  }
+
+                  @if (row.flaky; as flakyInfo) {
+                    @if (flakyInfo.stability === 'flaky') {
+                      <span
+                        class="dc-flaky-badge"
+                        [title]="
+                          'Flaky: ' +
+                          flakyInfo.transitions +
+                          ' transitions across ' +
+                          flakyInfo.totalRuns +
+                          ' runs'
+                        "
+                      >
+                        Flaky
+                      </span>
+                    } @else if (flakyInfo.stability === 'regression') {
+                      <span class="dc-regression-badge">Regression</span>
+                    }
+                  }
+
+                  @if (formatDuration(row.node.durationMs); as dur) {
+                    <span class="dc-duration-badge" [class.slow]="isSlowNode(row.node)">
+                      {{ dur }}
+                    </span>
+                  }
+
+                  <div class="dc-row-actions">
+                    <button
+                      type="button"
+                      class="dc-micro-btn"
+                      [title]="'Run ' + row.node.label"
+                      [attr.aria-label]="'Run ' + row.node.label"
+                      [disabled]="runner.isRunning()"
+                      (click)="runner.runNode(row.node.id)"
+                    >
+                      <dc-icon name="play" [size]="11" tone="success" />
+                    </button>
+                    @if (
+                      (row.node.kind === 'test' || row.node.kind === 'suite') &&
+                      runner.runnerSupportsDebug(row.node.framework, row.node.runnerId)
+                    ) {
+                      <button
+                        type="button"
+                        class="dc-micro-btn"
+                        [title]="'Debug ' + row.node.label"
+                        [attr.aria-label]="'Debug ' + row.node.label"
+                        (click)="debugNodeRequested.emit(row.node)"
+                      >
+                        <dc-icon name="debug" [size]="11" tone="accent" />
+                      </button>
+                    }
+                    @if (row.node.status === 'failed' || row.node.status === 'error') {
+                      <button
+                        type="button"
+                        class="dc-micro-btn"
+                        data-testid="test-fix-with-agent"
+                        [title]="'Fix failed test with Agent: ' + row.node.label"
+                        [attr.aria-label]="'Fix failed test with Agent: ' + row.node.label"
+                        (click)="fixWithAgentRequested.emit(row.node)"
+                      >
+                        <dc-icon name="bot" [size]="11" tone="warning" />
+                      </button>
+                    }
+                    @if (row.node.filePath) {
+                      <button
+                        type="button"
+                        class="dc-micro-btn"
+                        [title]="'Jump to ' + row.node.filePath"
+                        [attr.aria-label]="'Open source for ' + row.node.label"
+                        (click)="jumpToNode(row.node)"
+                      >
+                        <dc-icon name="locate" [size]="11" tone="muted" />
+                      </button>
+                    }
+                  </div>
+                </div>
+              }
+            }
+          </div>
+
+          @if (inspectedFailureNode(); as failedNode) {
+            <aside class="dc-failure-inspector" aria-label="Failure inspector">
+              <div class="dc-failure-header">
+                <div class="dc-failure-title-group">
+                  <dc-icon name="test-fail" [size]="14" tone="danger" />
+                  <strong class="dc-failure-name">{{ failedNode.fullName }}</strong>
+                </div>
+
+                <div class="dc-failure-actions">
+                  <button
+                    type="button"
+                    class="dc-action-btn"
+                    data-testid="test-inspector-fix-with-agent"
+                    (click)="fixWithAgentRequested.emit(failedNode)"
+                  >
+                    <dc-icon name="bot" [size]="12" tone="warning" />
+                    <span>Fix with Agent</span>
+                  </button>
+                  @if (failedNode.failure?.diff) {
+                    <button
+                      type="button"
+                      class="dc-action-btn dc-action-accent"
+                      (click)="openExpectedActualDiff(failedNode)"
+                    >
+                      <dc-icon name="git-diff" [size]="12" />
+                      <span>Open Expected vs Actual Diff</span>
+                    </button>
+                  }
+                  @if (failedNode.filePath) {
+                    <button type="button" class="dc-action-btn" (click)="jumpToNode(failedNode)">
+                      Go to Test
+                    </button>
+                  }
+                </div>
+              </div>
+
+              @if (failedNode.failure; as detail) {
+                <div class="dc-failure-message">{{ detail.message }}</div>
+
+                @if (detail.diff; as diff) {
+                  <div class="dc-diff-preview">
+                    <div class="dc-diff-box dc-diff-expected">
+                      <span class="dc-diff-box-title">Expected</span>
+                      <pre class="dc-diff-code">{{ diff.expected }}</pre>
+                    </div>
+                    <div class="dc-diff-box dc-diff-actual">
+                      <span class="dc-diff-box-title">Actual</span>
+                      <pre class="dc-diff-code">{{ diff.actual }}</pre>
+                    </div>
+                  </div>
+                }
+
+                @if (detail.stackFrames.length > 0) {
+                  <div class="dc-stack-section">
+                    <span class="dc-stack-title">Stack Trace</span>
+                    <ul class="dc-stack-list">
+                      @for (frame of detail.stackFrames; track frame.raw) {
+                        <li>
+                          <button
+                            type="button"
+                            class="dc-stack-link"
+                            (click)="
+                              emitLocation(
+                                frame.filePath,
+                                frame.line ?? 1,
+                                frame.column ?? 1,
+                                frame.functionName ?? undefined
+                              )
+                            "
+                          >
+                            <span class="dc-stack-fn">
+                              {{ frame.functionName ?? 'anonymous' }}
+                            </span>
+                            <span class="dc-stack-loc">
+                              {{ frame.filePath }}:{{ frame.line ?? 1 }}:{{ frame.column ?? 1 }}
+                            </span>
+                          </button>
+                        </li>
+                      }
+                    </ul>
+                  </div>
+                }
+              }
+            </aside>
+          }
+        </div>
+      }
+
+      @case ('coverage') {
+        <div class="dc-coverage-bar">
+          @if (runner.coverageReport(); as cov) {
+            <div class="dc-cov-kpis" aria-label="Overall code coverage metrics">
+              <span class="dc-cov-kpi" [attr.data-tier]="coverageTier(cov.linePct)">
+                Lines {{ cov.linePct.toFixed(1) }}%
+              </span>
+              <span class="dc-cov-kpi" [attr.data-tier]="coverageTier(cov.branchPct)">
+                Branches {{ cov.branchPct.toFixed(1) }}%
+              </span>
+              <span class="dc-cov-kpi" [attr.data-tier]="coverageTier(cov.functionPct)">
+                Functions {{ cov.functionPct.toFixed(1) }}%
+              </span>
+            </div>
+          }
+
+          <div class="dc-search-box">
+            <dc-icon name="search" [size]="12" tone="muted" />
+            <input
+              type="search"
+              class="dc-search-input"
+              placeholder="Filter coverage files..."
+              aria-label="Filter coverage files"
+              [value]="runner.coverageSearchQuery()"
+              (input)="onCoverageSearchInput($event)"
+              (keydown.escape)="runner.setCoverageSearchQuery('')"
+            />
+          </div>
+
+          <button type="button" class="dc-action-btn" (click)="runner.refreshCoverage()">
+            <dc-icon name="refresh" [size]="12" />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        <div class="dc-grid-wrapper">
+          @if (runner.coverageRows().length === 0) {
+            <div class="dc-empty-state">
+              No coverage data available. Run tests with coverage enabled to populate this grid.
+            </div>
+          } @else {
+            <dc-data-grid
+              [tableModel]="coverageTableModel()"
+              [tableOptions]="coverageTableOptions"
+              ariaLabel="Code coverage summary table"
+            />
+          }
+        </div>
+
+        @if (runner.selectedCoverageRow(); as selRow) {
+          <aside class="dc-cov-detail" aria-label="Selected file uncovered lines">
+            <div class="dc-cov-detail-file">
+              <dc-file-icon [path]="selRow.filePath" [size]="14" />
+              <span class="dc-cov-detail-path">{{ selRow.filePath }}</span>
+              <span class="dc-cov-detail-metric">
+                {{ selRow.linesCovered }}/{{ selRow.linesTotal }} lines
+              </span>
+            </div>
+
+            <div class="dc-cov-uncovered-actions">
+              @if (selRow.uncoveredLines.length === 0) {
+                <span class="dc-cov-all-covered">100% line coverage</span>
+              } @else {
+                <span class="dc-cov-label">Uncovered:</span>
+                @for (ln of selRow.uncoveredLines.slice(0, 8); track ln) {
+                  <button
+                    type="button"
+                    class="dc-line-pill"
+                    (click)="emitLocation(selRow.filePath, ln, 1, 'Uncovered line ' + ln)"
+                  >
+                    L{{ ln }}
+                  </button>
+                }
+                <button
+                  type="button"
+                  class="dc-action-btn dc-action-accent"
+                  (click)="
+                    emitLocation(
+                      selRow.filePath,
+                      selRow.firstUncoveredLine ?? 1,
+                      1,
+                      'First uncovered line'
+                    )
+                  "
+                >
+                  Jump to Uncovered
+                </button>
+              }
+            </div>
+          </aside>
+        }
+      }
+    }
+  </div>
+
+  <footer class="dc-test-footer" role="status" aria-live="polite">
+    <span>{{ footerStatusText() }}</span>
+    @if (runner.liveTestingEnabled()) {
+      <span class="dc-footer-live"> Live Watch: {{ runner.liveTestingStatus() }} </span>
+    }
+  </footer>
+</section>

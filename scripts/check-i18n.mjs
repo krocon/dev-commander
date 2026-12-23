@@ -252,9 +252,14 @@ function extractVerifiedDynamicKeys() {
   for (const actionFile of [
     'action-catalog.service.ts',
     'bookmark-actions.ts',
+    'code-actions.ts',
+    'edit-actions.ts',
     'file-actions.ts',
     'git-actions.ts',
+    'navigate-actions.ts',
     'notebook-actions.ts',
+    'tools-actions.ts',
+    'view-actions.ts',
     'window-help-actions.ts',
   ]) {
     const actionSrc = fs.readFileSync(

@@ -1,0 +1,750 @@
+<section class="dc-docker-panel" aria-label="Docker and Registry Explorer">
+  <header class="dc-docker-header">
+    <div class="dc-docker-title-group">
+      <span class="dc-docker-title">
+        <dc-icon name="docker" [size]="15" tone="accent" />
+        <span>Docker</span>
+      </span>
+      <span
+        class="dc-runtime-badge"
+        [attr.data-state]="daemonStatus().available ? 'online' : 'offline'"
+        [title]="daemonStatus().socketPath ?? daemonStatus().message"
+      >
+        {{ runtimeLabel() }}
+        @if (daemonStatus().version; as ver) {
+          <span class="dc-runtime-version">v{{ ver }}</span>
+        }
+      </span>
+    </div>
+
+    <div class="dc-header-actions" role="toolbar" aria-label="Docker daemon controls">
+      @if (docker.usingBrowserFake()) {
+        <button
+          type="button"
+          class="dc-btn-subtle"
+          title="Toggle simulated offline daemon notice"
+          (click)="docker.toggleSimulatedOffline()"
+        >
+          {{ daemonStatus().available ? 'Simulate Offline' : 'Simulate Online' }}
+        </button>
+      }
+      <button
+        type="button"
+        class="dc-icon-btn"
+        title="Refresh Docker resources"
+        aria-label="Refresh Docker resources"
+        [disabled]="docker.loading()"
+        (click)="refresh()"
+      >
+        <dc-icon name="refresh" [size]="13" [spin]="docker.loading()" />
+      </button>
+    </div>
+  </header>
+
+  @if (!daemonStatus().available) {
+    <div class="dc-offline-banner" role="status" aria-live="polite">
+      <div class="dc-offline-copy">
+        <strong class="dc-offline-title">Docker daemon not running</strong>
+        <span class="dc-offline-msg">{{ daemonStatus().message }}</span>
+      </div>
+      <button
+        type="button"
+        class="dc-btn-primary"
+        [disabled]="docker.loading()"
+        (click)="retryDaemon()"
+      >
+        Retry
+      </button>
+    </div>
+  }
+
+  @if (docker.errorMessage(); as err) {
+    <div class="dc-error-banner" role="alert">{{ err }}</div>
+  }
+
+  @if (pendingDestructiveAction(); as pending) {
+    <div
+      class="dc-confirm-banner"
+      role="alertdialog"
+      aria-label="Confirm destructive Docker action"
+      (keydown.escape)="cancelDestructiveAction()"
+    >
+      <span class="dc-confirm-text">{{ pending.title }}</span>
+      <div class="dc-confirm-actions">
+        <button type="button" class="dc-action-btn" (click)="cancelDestructiveAction()">
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="dc-action-btn dc-action-danger"
+          (click)="confirmDestructiveAction()"
+        >
+          {{ pending.confirmLabel }}
+        </button>
+      </div>
+    </div>
+  }
+
+  <nav class="dc-tab-strip" role="tablist" aria-label="Docker sections">
+    @for (tab of tabs; track tab.id) {
+      <button
+        type="button"
+        role="tab"
+        class="dc-tab-btn"
+        [class.active]="activeTab() === tab.id"
+        [attr.aria-selected]="activeTab() === tab.id"
+        [attr.aria-controls]="'dc-docker-panel-' + tab.id"
+        [id]="'dc-docker-tab-' + tab.id"
+        (click)="docker.setActiveTab(tab.id)"
+      >
+        <span>{{ tab.label }}</span>
+        <span class="dc-tab-count">{{ tabCount(tab.id) }}</span>
+      </button>
+    }
+  </nav>
+
+  <div class="dc-filter-row">
+    <input
+      type="search"
+      class="dc-filter-input"
+      placeholder="Filter containers, images, services, or registries..."
+      aria-label="Filter Docker items"
+      [value]="docker.filterQuery()"
+      (input)="onFilterInput($event)"
+      (keydown.escape)="docker.clearFilter()"
+    />
+    @if (docker.filterQuery()) {
+      <button
+        type="button"
+        class="dc-btn-subtle"
+        aria-label="Clear Docker filter"
+        (click)="docker.clearFilter()"
+      >
+        Clear
+      </button>
+    }
+  </div>
+
+  <div
+    class="dc-tab-body"
+    role="tabpanel"
+    [id]="'dc-docker-panel-' + activeTab()"
+    [attr.aria-labelledby]="'dc-docker-tab-' + activeTab()"
+  >
+    @switch (activeTab()) {
+      @case ('containers') {
+        <div class="dc-action-bar" role="toolbar" aria-label="Container quick actions">
+          <label class="dc-sr-only" for="dc-container-select">Selected container</label>
+          <select
+            id="dc-container-select"
+            class="dc-target-select"
+            aria-label="Selected container"
+            [value]="selectedContainer()?.id ?? ''"
+            [disabled]="filteredContainers().length === 0"
+            (change)="onContainerSelectChange($event)"
+          >
+            @for (item of filteredContainers(); track item.id) {
+              <option [value]="item.id">{{ item.name }} ({{ item.state }})</option>
+            }
+          </select>
+
+          <button
+            type="button"
+            class="dc-action-btn"
+            [disabled]="!daemonStatus().available || !canStartSelected()"
+            (click)="runContainerAction('start')"
+          >
+            Start
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn"
+            [disabled]="!daemonStatus().available || !canStopSelected()"
+            (click)="runContainerAction('stop')"
+          >
+            Stop
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn"
+            [disabled]="!daemonStatus().available || !selectedContainer()"
+            (click)="runContainerAction('restart')"
+          >
+            Restart
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn"
+            [disabled]="!daemonStatus().available || !selectedContainer()"
+            (click)="togglePauseSelected()"
+          >
+            {{ selectedContainer()?.state === 'paused' ? 'Unpause' : 'Pause' }}
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn"
+            [disabled]="!daemonStatus().available || !selectedContainer()"
+            (click)="openSelectedLogs()"
+          >
+            Logs
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn dc-action-accent"
+            [disabled]="!daemonStatus().available || selectedContainer()?.state !== 'running'"
+            (click)="execShellInSelected()"
+          >
+            Exec Shell
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn dc-action-danger"
+            [disabled]="!daemonStatus().available || !selectedContainer()"
+            (click)="requestRemoveSelectedContainer()"
+          >
+            Remove
+          </button>
+        </div>
+
+        <div class="dc-grid-wrapper">
+          @if (filteredContainers().length === 0) {
+            <div class="dc-empty-state">
+              @if (!daemonStatus().available) {
+                Start your container runtime and click Retry to inspect containers.
+              } @else {
+                No containers match the current filter.
+              }
+            </div>
+          } @else {
+            <dc-data-grid
+              [tableModel]="containersTableModel()"
+              [tableOptions]="containersTableOptions"
+              ariaLabel="Docker containers table"
+            />
+          }
+        </div>
+      }
+
+      @case ('images') {
+        <div class="dc-action-bar" role="toolbar" aria-label="Image actions">
+          <label class="dc-sr-only" for="dc-image-select">Selected image</label>
+          <select
+            id="dc-image-select"
+            class="dc-target-select"
+            aria-label="Selected image"
+            [value]="selectedImage()?.id ?? ''"
+            [disabled]="filteredImages().length === 0"
+            (change)="onImageSelectChange($event)"
+          >
+            @for (img of filteredImages(); track img.id) {
+              <option [value]="img.id">{{ img.repository }}:{{ img.tag }}</option>
+            }
+          </select>
+
+          <button
+            type="button"
+            class="dc-action-btn dc-action-accent"
+            [disabled]="!daemonStatus().available"
+            (click)="togglePullForm()"
+          >
+            + Pull Image
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn"
+            [disabled]="!daemonStatus().available"
+            (click)="toggleBuildForm()"
+          >
+            Build
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn"
+            [disabled]="!selectedImage() || !daemonStatus().available"
+            (click)="runSelectedImage()"
+          >
+            Run
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn"
+            [disabled]="!daemonStatus().available"
+            (click)="requestPruneUnusedImages()"
+          >
+            Prune Unused
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn dc-action-danger"
+            [disabled]="!daemonStatus().available || !selectedImage()"
+            (click)="requestRemoveSelectedImage()"
+          >
+            Remove
+          </button>
+        </div>
+
+        @if (pullFormOpen()) {
+          <form
+            class="dc-inline-form"
+            aria-label="Pull container image"
+            (submit)="submitPullImage($event)"
+          >
+            <label class="dc-form-label" for="dc-pull-ref-input">Image reference</label>
+            <div class="dc-form-row">
+              <input
+                id="dc-pull-ref-input"
+                type="text"
+                class="dc-form-input"
+                placeholder="e.g. nginx:alpine or ghcr.io/org/app:latest"
+                [value]="pullImageInput()"
+                (input)="onPullImageInput($event)"
+              />
+              <button type="submit" class="dc-btn-primary">Pull</button>
+              <button type="button" class="dc-btn-subtle" (click)="togglePullForm()">Cancel</button>
+            </div>
+          </form>
+        }
+
+        @if (buildFormOpen()) {
+          <form
+            class="dc-inline-form"
+            aria-label="Build Docker image"
+            (submit)="submitBuildImage($event)"
+          >
+            <div class="dc-form-grid">
+              <div class="dc-field">
+                <label class="dc-form-label" for="dc-build-df">Dockerfile</label>
+                <input
+                  id="dc-build-df"
+                  type="text"
+                  class="dc-form-input"
+                  placeholder="Dockerfile"
+                  [value]="buildDockerfileInput()"
+                  (input)="onBuildDockerfileInput($event)"
+                />
+              </div>
+              <div class="dc-field">
+                <label class="dc-form-label" for="dc-build-tag">Tag</label>
+                <input
+                  id="dc-build-tag"
+                  type="text"
+                  class="dc-form-input"
+                  placeholder="my-app:local"
+                  [value]="buildTagInput()"
+                  (input)="onBuildTagInput($event)"
+                />
+              </div>
+            </div>
+            <div class="dc-form-actions">
+              <button type="submit" class="dc-btn-primary">Build Image</button>
+              <button type="button" class="dc-btn-subtle" (click)="toggleBuildForm()">
+                Cancel
+              </button>
+            </div>
+          </form>
+        }
+
+        <div class="dc-grid-wrapper">
+          @if (filteredImages().length === 0) {
+            <div class="dc-empty-state">No local container images found.</div>
+          } @else {
+            <dc-data-grid
+              [tableModel]="imagesTableModel()"
+              [tableOptions]="imagesTableOptions"
+              ariaLabel="Docker images table"
+            />
+          }
+        </div>
+      }
+
+      @case ('compose') {
+        <div class="dc-action-bar" role="toolbar" aria-label="Docker Compose actions">
+          <label class="dc-sr-only" for="dc-compose-select">Selected Compose service</label>
+          <select
+            id="dc-compose-select"
+            class="dc-target-select"
+            aria-label="Selected Compose service"
+            [value]="selectedComposeRow()?.key ?? ''"
+            [disabled]="composeRows().length === 0"
+            (change)="onComposeSelectChange($event)"
+          >
+            @for (row of composeRows(); track row.key) {
+              <option [value]="row.key">{{ row.projectName }} / {{ row.service.name }}</option>
+            }
+          </select>
+
+          <button
+            type="button"
+            class="dc-action-btn dc-action-accent"
+            [disabled]="!selectedComposeRow() || !daemonStatus().available"
+            (click)="runComposeAction('up')"
+          >
+            Up
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn"
+            [disabled]="!selectedComposeRow() || !daemonStatus().available"
+            (click)="runComposeAction('down')"
+          >
+            Down
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn"
+            [disabled]="!selectedComposeRow() || !daemonStatus().available"
+            (click)="runComposeAction('restart')"
+          >
+            Restart
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn"
+            [disabled]="!selectedComposeRow() || !daemonStatus().available"
+            (click)="runComposeAction('logs')"
+          >
+            Logs
+          </button>
+          <button
+            type="button"
+            class="dc-action-btn"
+            [disabled]="!selectedComposeRow()"
+            (click)="openSelectedComposeFile()"
+          >
+            Open Line
+          </button>
+        </div>
+
+        <div class="dc-grid-wrapper">
+          @if (composeRows().length === 0) {
+            <div class="dc-empty-state">
+              No compose.yaml or docker-compose.yml files discovered in this workspace.
+            </div>
+          } @else {
+            <dc-data-grid
+              [tableModel]="composeTableModel()"
+              [tableOptions]="composeTableOptions"
+              ariaLabel="Docker Compose services table"
+            />
+          }
+        </div>
+      }
+
+      @case ('volumes') {
+        <div class="dc-action-bar" role="toolbar" aria-label="Volume actions">
+          <label class="dc-sr-only" for="dc-volume-select">Selected volume</label>
+          <select
+            id="dc-volume-select"
+            class="dc-target-select"
+            aria-label="Selected volume"
+            [value]="selectedVolume()?.name ?? ''"
+            [disabled]="filteredVolumes().length === 0"
+            (change)="onVolumeSelectChange($event)"
+          >
+            @for (vol of filteredVolumes(); track vol.name) {
+              <option [value]="vol.name">{{ vol.name }}</option>
+            }
+          </select>
+
+          <button
+            type="button"
+            class="dc-action-btn dc-action-danger"
+            [disabled]="!daemonStatus().available || !selectedVolume()"
+            (click)="requestRemoveSelectedVolume()"
+          >
+            Remove
+          </button>
+        </div>
+
+        <div class="dc-grid-wrapper">
+          @if (filteredVolumes().length === 0) {
+            <div class="dc-empty-state">No Docker volumes found.</div>
+          } @else {
+            <dc-data-grid
+              [tableModel]="volumesTableModel()"
+              [tableOptions]="volumesTableOptions"
+              ariaLabel="Docker volumes table"
+            />
+          }
+        </div>
+      }
+
+      @case ('networks') {
+        <div class="dc-action-bar" role="toolbar" aria-label="Network actions">
+          <label class="dc-sr-only" for="dc-network-select">Selected network</label>
+          <select
+            id="dc-network-select"
+            class="dc-target-select"
+            aria-label="Selected network"
+            [value]="selectedNetwork()?.id ?? ''"
+            [disabled]="filteredNetworks().length === 0"
+            (change)="onNetworkSelectChange($event)"
+          >
+            @for (net of filteredNetworks(); track net.id) {
+              <option [value]="net.id">{{ net.name }} ({{ net.driver }})</option>
+            }
+          </select>
+
+          <button
+            type="button"
+            class="dc-action-btn dc-action-danger"
+            [disabled]="!daemonStatus().available || !selectedNetwork()"
+            (click)="requestRemoveSelectedNetwork()"
+          >
+            Remove
+          </button>
+        </div>
+
+        <div class="dc-grid-wrapper">
+          @if (filteredNetworks().length === 0) {
+            <div class="dc-empty-state">No Docker networks found.</div>
+          } @else {
+            <dc-data-grid
+              [tableModel]="networksTableModel()"
+              [tableOptions]="networksTableOptions"
+              ariaLabel="Docker networks table"
+            />
+          }
+        </div>
+      }
+
+      @case ('registries') {
+        <div class="dc-registry-shell">
+          <div class="dc-action-bar" role="toolbar" aria-label="Registry Explorer actions">
+            <button
+              type="button"
+              class="dc-action-btn dc-action-accent"
+              title="Add Registry"
+              aria-label="Add Registry"
+              (click)="openAddRegistryForm()"
+            >
+              + Add
+            </button>
+            <button
+              type="button"
+              class="dc-action-btn dc-action-danger"
+              title="Remove Selected Registry"
+              aria-label="Remove Selected Registry"
+              [disabled]="!selectedRegistry()"
+              (click)="removeSelectedRegistry()"
+            >
+              - Remove
+            </button>
+            <button
+              type="button"
+              class="dc-action-btn"
+              title="Edit Selected Registry"
+              aria-label="Edit Selected Registry"
+              [disabled]="!selectedRegistry()"
+              (click)="openEditRegistryForm()"
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              class="dc-action-btn"
+              title="Refresh Registry Repositories"
+              aria-label="Refresh Registry Repositories"
+              [disabled]="!selectedRegistry()"
+              (click)="docker.refreshRegistryRepositories()"
+            >
+              Refresh
+            </button>
+            @if (selectedTagRef(); as pullRef) {
+              <button
+                type="button"
+                class="dc-action-btn"
+                [disabled]="!daemonStatus().available"
+                (click)="pullSelectedRegistryTag()"
+              >
+                Pull {{ pullRef }}
+              </button>
+            }
+          </div>
+
+          @if (registryForm(); as form) {
+            <form
+              class="dc-registry-form"
+              aria-label="Configure container registry"
+              (submit)="submitRegistryForm($event)"
+            >
+              <div class="dc-registry-form-grid">
+                <div class="dc-field">
+                  <label class="dc-form-label" for="dc-reg-name">Display Name</label>
+                  <input
+                    id="dc-reg-name"
+                    type="text"
+                    class="dc-form-input"
+                    required
+                    [value]="form.name"
+                    (input)="updateRegistryField('name', $event)"
+                  />
+                </div>
+                <div class="dc-field">
+                  <label class="dc-form-label" for="dc-reg-kind">Provider</label>
+                  <select
+                    id="dc-reg-kind"
+                    class="dc-form-input"
+                    [value]="form.kind"
+                    (change)="updateRegistryKind($event)"
+                  >
+                    @for (opt of registryKindOptions; track opt.value) {
+                      <option [value]="opt.value">{{ opt.label }}</option>
+                    }
+                  </select>
+                </div>
+                <div class="dc-field">
+                  <label class="dc-form-label" for="dc-reg-url">Registry URL</label>
+                  <input
+                    id="dc-reg-url"
+                    type="url"
+                    class="dc-form-input"
+                    required
+                    [value]="form.url"
+                    (input)="updateRegistryField('url', $event)"
+                  />
+                </div>
+                <div class="dc-field">
+                  <label class="dc-form-label" for="dc-reg-user">Username (optional)</label>
+                  <input
+                    id="dc-reg-user"
+                    type="text"
+                    class="dc-form-input"
+                    [value]="form.username"
+                    (input)="updateRegistryField('username', $event)"
+                  />
+                </div>
+                <div class="dc-field">
+                  <label class="dc-form-label" for="dc-reg-ns">Namespace / Org</label>
+                  <input
+                    id="dc-reg-ns"
+                    type="text"
+                    class="dc-form-input"
+                    [value]="form.namespace"
+                    (input)="updateRegistryField('namespace', $event)"
+                  />
+                </div>
+              </div>
+              <div class="dc-form-actions">
+                <button type="submit" class="dc-btn-primary">
+                  {{ form.mode === 'add' ? 'Add Registry' : 'Save Changes' }}
+                </button>
+                <button type="button" class="dc-btn-subtle" (click)="cancelRegistryForm()">
+                  Cancel
+                </button>
+              </div>
+            </form>
+          }
+
+          @if (registries().length === 0) {
+            <div class="dc-empty-state">
+              No registries configured. Use Add to configure a container registry.
+            </div>
+          } @else {
+            <div class="dc-registry-split">
+              <div class="dc-registry-sidebar" role="listbox" aria-label="Configured registries">
+                @for (reg of registries(); track reg.id) {
+                  <button
+                    type="button"
+                    role="option"
+                    class="dc-registry-item"
+                    [class.selected]="selectedRegistry()?.id === reg.id"
+                    [attr.aria-selected]="selectedRegistry()?.id === reg.id"
+                    (click)="docker.selectRegistry(reg.id)"
+                  >
+                    <span class="dc-registry-item-name">{{ reg.name }}</span>
+                    <span class="dc-registry-item-meta">
+                      {{ registryKindLabel(reg.kind) }} - {{ reg.url }}
+                    </span>
+                  </button>
+                }
+              </div>
+
+              <div class="dc-registry-browser">
+                <div class="dc-repo-strip" role="listbox" aria-label="Registry repositories">
+                  @if (filteredRepositories().length === 0) {
+                    <span class="dc-repo-empty">No repositories found for this registry.</span>
+                  } @else {
+                    @for (repo of filteredRepositories(); track repo.name) {
+                      <button
+                        type="button"
+                        role="option"
+                        class="dc-repo-pill"
+                        [class.selected]="selectedRepository()?.name === repo.name"
+                        [attr.aria-selected]="selectedRepository()?.name === repo.name"
+                        (click)="onSelectRepository(repo.name)"
+                      >
+                        {{ repo.name }} ({{ repo.tags.length }})
+                      </button>
+                    }
+                  }
+                </div>
+
+                <div class="dc-grid-wrapper">
+                  @if (!selectedRepository() || selectedRepository()!.tags.length === 0) {
+                    <div class="dc-empty-state">Select a repository to inspect its tags.</div>
+                  } @else {
+                    <dc-data-grid
+                      [tableModel]="registryTagsTableModel()"
+                      [tableOptions]="registryTagsTableOptions"
+                      ariaLabel="Registry tags table"
+                    />
+                  }
+                </div>
+              </div>
+            </div>
+          }
+        </div>
+      }
+    }
+  </div>
+
+  @if (docker.logsOpen()) {
+    <aside class="dc-logs-drawer" aria-label="Container Logs">
+      <header class="dc-logs-header">
+        <span class="dc-logs-title">{{ docker.logsTitle() }}</span>
+        <div class="dc-logs-controls">
+          <input
+            type="search"
+            class="dc-logs-filter"
+            placeholder="Search logs..."
+            aria-label="Filter container logs"
+            [value]="docker.logsFilter()"
+            (input)="onLogsFilterInput($event)"
+          />
+          @if (docker.logsContainerId(); as cid) {
+            @if (docker.streamingLogs()) {
+              <button type="button" class="dc-btn-subtle" (click)="docker.stopLiveContainerLogs()">
+                Stop Follow
+              </button>
+            } @else {
+              <button
+                type="button"
+                class="dc-btn-subtle"
+                (click)="docker.startLiveContainerLogs(cid)"
+              >
+                Follow Live
+              </button>
+            }
+            <button type="button" class="dc-btn-subtle" (click)="docker.openContainerLogs(cid)">
+              Reload
+            </button>
+          }
+          <button
+            type="button"
+            class="dc-btn-subtle"
+            aria-label="Close Logs"
+            (click)="docker.closeLogs()"
+          >
+            Close
+          </button>
+        </div>
+      </header>
+      <pre class="dc-logs-output">{{ filteredLogText() }}</pre>
+    </aside>
+  }
+
+  @if (docker.statusMessage(); as status) {
+    <footer class="dc-docker-status" aria-live="polite">{{ status }}</footer>
+  }
+</section>

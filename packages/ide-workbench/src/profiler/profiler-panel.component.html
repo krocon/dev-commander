@@ -1,0 +1,506 @@
+<section class="dc-pf-panel" aria-label="Performance Profiler">
+  <header class="dc-pf-header">
+    <div class="dc-pf-title-group">
+      <dc-icon name="flame" [size]="14" tone="accent" />
+      <span class="dc-pf-title">Profiler</span>
+      <span
+        class="dc-pf-tag"
+        [attr.title]="
+          profiler.isDesktopRuntime()
+            ? 'Active profiler capture or file source'
+            : 'Sample profile until live capture or file load is run'
+        "
+      >
+        {{ profiler.profileSourceLabel() }}
+      </span>
+    </div>
+
+    <div class="dc-pf-tabs" role="tablist" aria-label="Profiler views">
+      @for (tab of tabs; track tab.id) {
+        <button
+          type="button"
+          role="tab"
+          class="dc-pf-tab"
+          [id]="'dc-pf-tab-' + tab.id"
+          [attr.aria-selected]="activeTab() === tab.id"
+          [attr.tabindex]="activeTab() === tab.id ? 0 : -1"
+          (click)="activeTab.set(tab.id)"
+          (keydown)="onTabsKeydown($event)"
+        >
+          <dc-icon [name]="tab.icon" [size]="12" />
+          <span>{{ tab.label }}</span>
+          <span class="dc-pf-badge">{{ tabBadge(tab.id) }}</span>
+        </button>
+      }
+    </div>
+
+    <div class="dc-pf-row">
+      @if (profiler.isDesktopRuntime()) {
+        <button
+          type="button"
+          class="dc-pf-btn"
+          title="Open .cpuprofile or .folded file from disk"
+          (click)="profiler.openCpuProfileFile()"
+        >
+          <dc-icon name="folder-open" [size]="11" />
+          <span>Open CPU</span>
+        </button>
+        <button
+          type="button"
+          class="dc-pf-btn"
+          title="Compare two CPU profile files"
+          (click)="profiler.compareCpuProfileFiles()"
+        >
+          <dc-icon name="git-diff" [size]="11" />
+          <span>Diff CPU</span>
+        </button>
+        <button
+          type="button"
+          class="dc-pf-btn"
+          title="Compare two V8 .heapsnapshot files"
+          (click)="profiler.compareHeapSnapshotFiles()"
+        >
+          <dc-icon name="layers" [size]="11" />
+          <span>Diff Heap</span>
+        </button>
+      }
+
+      <button
+        type="button"
+        class="dc-pf-btn"
+        [class.dc-pf-btn-danger]="profiler.recording()"
+        [class.dc-pf-btn-accent]="!profiler.recording()"
+        (click)="profiler.toggleRecording()"
+      >
+        <dc-icon [name]="profiler.recording() ? 'stop' : 'play'" [size]="11" />
+        <span>{{ profiler.recording() ? 'Stop' : 'Record' }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="dc-pf-chip"
+        [class.active]="profiler.diffMode()"
+        [attr.aria-pressed]="profiler.diffMode()"
+        (click)="profiler.toggleDiffMode()"
+      >
+        <dc-icon name="activity" [size]="11" />
+        <span>Diff</span>
+      </button>
+
+      @if (profiler.diffMode()) {
+        <button
+          type="button"
+          class="dc-pf-chip"
+          [class.active]="profiler.diffNormalized()"
+          [attr.aria-pressed]="profiler.diffNormalized()"
+          title="Toggle share-normalized percentage diff vs absolute microseconds"
+          (click)="profiler.toggleDiffNormalized()"
+        >
+          <span>{{ profiler.diffNormalized() ? 'Normalized %' : 'Absolute' }}</span>
+        </button>
+      }
+    </div>
+  </header>
+
+  <div class="dc-pf-body" role="tabpanel" [attr.aria-labelledby]="'dc-pf-tab-' + activeTab()">
+    @switch (activeTab()) {
+      @case ('flamegraph') {
+        <div class="dc-pf-toolbar">
+          <label class="dc-pf-sr" for="dc-pf-search">Search flamegraph frames</label>
+          <input
+            id="dc-pf-search"
+            type="search"
+            class="dc-pf-input"
+            placeholder="Search function or module (e.g. rope, tree_sitter, Angular)..."
+            [value]="profiler.searchQuery()"
+            (input)="onFlameSearch($event)"
+          />
+          @if (profiler.searchQuery().trim().length > 0) {
+            <span class="dc-pf-tag"> matches: {{ profiler.matchedTotalPct() }}% self time </span>
+          }
+
+          <button
+            type="button"
+            class="dc-pf-btn"
+            [disabled]="profiler.zoomedFrameId() === null"
+            (click)="profiler.zoomOut()"
+          >
+            <dc-icon name="zoom-out" [size]="12" />
+            <span>Zoom Out</span>
+          </button>
+          <button
+            type="button"
+            class="dc-pf-btn"
+            [disabled]="profiler.zoomedFrameId() === null"
+            (click)="profiler.resetZoom()"
+          >
+            <span>Reset Zoom</span>
+          </button>
+
+          @if (activeInspectorFrame(); as frame) {
+            <button
+              type="button"
+              class="dc-pf-btn dc-pf-btn-accent"
+              (click)="emitLocation(frame.filePath, frame.line, frame.name)"
+            >
+              <dc-icon name="external-link" [size]="12" />
+              <span>Open {{ frame.relPath }}:{{ frame.line }}</span>
+            </button>
+          }
+        </div>
+
+        <div class="dc-pf-flame-wrap">
+          <canvas
+            #flameCanvas
+            class="dc-pf-canvas"
+            width="820"
+            height="136"
+            tabindex="0"
+            role="application"
+            aria-label="Interactive CPU Flamegraph canvas. Click a frame to zoom, double-click to open source, Escape to reset zoom."
+            (mousemove)="onCanvasMouseMove($event)"
+            (mouseleave)="hoveredFrameId.set(null)"
+            (click)="onCanvasClick($event)"
+            (dblclick)="onCanvasDoubleClick($event)"
+            (keydown)="onCanvasKeydown($event)"
+          ></canvas>
+
+          <div class="dc-pf-tooltip-bar" role="status" aria-live="polite">
+            @if (activeInspectorFrame(); as frame) {
+              <span class="dc-pf-mono dc-pf-strong">{{ frame.name }}</span>
+              <span class="dc-pf-tag">Self: {{ frame.selfMs }} ms ({{ frame.selfPct }}%)</span>
+              <span class="dc-pf-tag">
+                Total: {{ frame.durationMs }} ms ({{ frame.totalPct }}%)
+              </span>
+              <span class="dc-pf-tag">{{ frame.samples }} samples</span>
+              @if (profiler.diffMode()) {
+                <span class="dc-pf-tag" [attr.data-diff]="frame.diffDeltaMs > 0 ? 'reg' : 'imp'">
+                  Diff: {{ frame.diffDeltaMs > 0 ? '+' : '' }}{{ frame.diffDeltaMs }} ms
+                </span>
+              }
+            } @else {
+              <span class="dc-pf-muted">
+                Hover or click any frame to inspect timing and zoom into its call subtree.
+              </span>
+            }
+          </div>
+        </div>
+
+        <div class="dc-pf-grid-wrap">
+          <dc-data-grid
+            [tableModel]="profiler.diffMode() ? diffTableModel() : callTreeTableModel()"
+            [tableOptions]="callTreeTableOptions"
+            [ariaLabel]="
+              profiler.diffMode()
+                ? 'Differential CPU flamegraph comparison'
+                : 'CPU profile top-down call tree'
+            "
+          />
+        </div>
+      }
+
+      @case ('hotspotsHeap') {
+        <div class="dc-pf-toolbar">
+          <span class="dc-pf-strong">Bottom-Up Hotspots &amp; Heap Snapshot A/B Delta</span>
+          <button
+            type="button"
+            class="dc-pf-chip"
+            [class.active]="profiler.leakOnlyFilter()"
+            [attr.aria-pressed]="profiler.leakOnlyFilter()"
+            (click)="profiler.toggleLeakOnlyFilter()"
+          >
+            <dc-icon name="warning" [size]="11" tone="warning" />
+            <span>Leaks Only ({{ profiler.leakSuspectCount() }})</span>
+          </button>
+          <span class="dc-pf-tag">
+            Retained Delta: {{ profiler.totalRetainedDeltaKb() > 0 ? '+' : ''
+            }}{{ profiler.totalRetainedDeltaKb() }} KB
+          </span>
+          @if (selectedHotspot(); as hs) {
+            <button
+              type="button"
+              class="dc-pf-btn dc-pf-push-right"
+              (click)="emitLocation(hs.filePath, hs.line, hs.functionName)"
+            >
+              <dc-icon name="file-code" [size]="12" />
+              <span>Open Hotspot</span>
+            </button>
+          }
+          @if (selectedHeapDelta(); as hd) {
+            <button
+              type="button"
+              class="dc-pf-btn"
+              (click)="emitLocation(hd.filePath, hd.line, hd.constructorName)"
+            >
+              <dc-icon name="external-link" [size]="12" />
+              <span>Open Allocator</span>
+            </button>
+          }
+        </div>
+
+        <div class="dc-pf-dual-grids">
+          <section class="dc-pf-grid-section" aria-label="CPU Bottom-Up Hotspots">
+            <div class="dc-pf-pane-head">
+              <span class="dc-pf-strong">Hotspots (Self Time)</span>
+              <span class="dc-pf-tag">{{ profiler.hotspots().length }} functions</span>
+            </div>
+            <div class="dc-pf-grid-wrap">
+              <dc-data-grid
+                [tableModel]="hotspotsTableModel()"
+                [tableOptions]="hotspotsTableOptions"
+                ariaLabel="CPU Bottom-Up Hotspots table"
+              />
+            </div>
+          </section>
+
+          <section class="dc-pf-grid-section" aria-label="Heap Snapshot A/B Delta">
+            <div class="dc-pf-pane-head">
+              <span class="dc-pf-strong">Heap Snapshot A/B Delta</span>
+              <span class="dc-pf-tag">{{ profiler.filteredHeapDeltas().length }} types</span>
+            </div>
+            <div class="dc-pf-grid-wrap">
+              <dc-data-grid
+                [tableModel]="heapTableModel()"
+                [tableOptions]="heapTableOptions"
+                ariaLabel="Heap Snapshot A/B Delta table"
+              />
+            </div>
+          </section>
+        </div>
+      }
+
+      @case ('advancedDebug') {
+        <div class="dc-pf-subtabs" role="tablist" aria-label="Advanced debug views">
+          @for (sub of visibleAdvancedDebugTabs(); track sub.id) {
+            <button
+              type="button"
+              role="tab"
+              class="dc-pf-chip"
+              [class.active]="activeDebugTab() === sub.id"
+              [attr.aria-selected]="activeDebugTab() === sub.id"
+              (click)="activeDebugTab.set(sub.id)"
+            >
+              {{ sub.label }}
+            </button>
+          }
+        </div>
+
+        @switch (activeDebugTab()) {
+          @case ('attach') {
+            <div class="dc-pf-toolbar">
+              <label class="dc-pf-sr" for="dc-pf-proc-filter">Filter OS processes</label>
+              <input
+                id="dc-pf-proc-filter"
+                type="search"
+                class="dc-pf-input"
+                placeholder="Filter by PID, runtime, command line, or debug port..."
+                [value]="profiler.processFilterQuery()"
+                (input)="onProcessFilter($event)"
+              />
+              @if (selectedProcess(); as proc) {
+                <button
+                  type="button"
+                  class="dc-pf-btn dc-pf-btn-accent"
+                  (click)="attachSelectedProcess(proc)"
+                >
+                  <dc-icon name="debug" [size]="12" />
+                  <span>Attach PID {{ proc.pid }}</span>
+                </button>
+              }
+            </div>
+
+            <div class="dc-pf-grid-wrap">
+              <dc-data-grid
+                [tableModel]="processTableModel()"
+                [tableOptions]="processTableOptions"
+                ariaLabel="OS Process Picker for Attach to Process"
+              />
+            </div>
+          }
+
+          @case ('disassembly') {
+            @if (supportsDisassemble()) {
+              <div class="dc-pf-toolbar">
+                @if (!profiler.isDesktopRuntime()) {
+                  <button
+                    type="button"
+                    class="dc-pf-btn dc-pf-btn-accent"
+                    (click)="profiler.stepInstruction()"
+                  >
+                    <dc-icon name="step-into" [size]="12" />
+                    <span>Step Instruction</span>
+                  </button>
+                } @else {
+                  <button
+                    type="button"
+                    class="dc-pf-btn dc-pf-btn-accent"
+                    [disabled]="!(debug?.isPaused() ?? false)"
+                    (click)="loadLiveDisassembly()"
+                  >
+                    <dc-icon name="refresh" [size]="12" />
+                    <span>Load Disassembly</span>
+                  </button>
+                }
+                <span class="dc-pf-muted"> DAP disassemble view (instruction granularity) </span>
+              </div>
+
+              <div class="dc-pf-disasm-list" role="list" aria-label="Disassembly listing">
+                @if (activeDisassemblyRows().length === 0) {
+                  <div class="dc-pf-status">
+                    Pause at a native frame and press Load Disassembly to inspect instructions.
+                  </div>
+                }
+                @for (line of activeDisassemblyRows(); track line.address) {
+                  <div class="dc-pf-disasm-row" role="listitem" [class.current]="line.isCurrentIp">
+                    <button
+                      type="button"
+                      class="dc-pf-bp-btn"
+                      [attr.aria-pressed]="line.hasBreakpoint"
+                      [attr.aria-label]="'Toggle breakpoint at ' + line.address"
+                      (click)="profiler.toggleDisassemblyBreakpoint(line.address)"
+                    >
+                      <dc-icon
+                        name="breakpoint"
+                        [size]="11"
+                        [tone]="line.hasBreakpoint ? 'danger' : 'muted'"
+                      />
+                    </button>
+                    <span class="dc-pf-mono dc-pf-addr">{{ line.address }}</span>
+                    <span class="dc-pf-mono dc-pf-opcode">{{ line.opcode }}</span>
+                    <span class="dc-pf-mono dc-pf-instr">{{ line.instruction }}</span>
+                    <span class="dc-pf-mono dc-pf-ops">{{ line.operands }}</span>
+                    @if (line.sourceFile && line.sourceLine > 0) {
+                      <button
+                        type="button"
+                        class="dc-pf-link-btn dc-pf-push-right"
+                        (click)="
+                          emitLocation(
+                            line.sourceFile,
+                            line.sourceLine,
+                            line.symbol ?? line.address
+                          )
+                        "
+                      >
+                        {{ line.relPath }}:{{ line.sourceLine }}
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+            }
+          }
+
+          @case ('memory') {
+            @if (supportsReadMemory()) {
+              <div class="dc-pf-toolbar">
+                <label class="dc-pf-sr" for="dc-pf-mem-search">Search hex memory</label>
+                <input
+                  id="dc-pf-mem-search"
+                  type="search"
+                  class="dc-pf-input dc-pf-mono"
+                  placeholder="Filter hex address, bytes, or ASCII..."
+                  [value]="profiler.memorySearchQuery()"
+                  (input)="onMemorySearch($event)"
+                />
+                @if (!profiler.isDesktopRuntime()) {
+                  <button type="button" class="dc-pf-btn" (click)="profiler.stepInstruction()">
+                    <dc-icon name="step-into" [size]="12" />
+                    <span>Step &amp; Diff Bytes</span>
+                  </button>
+                } @else {
+                  <input
+                    type="text"
+                    class="dc-pf-input dc-pf-mono"
+                    aria-label="Memory reference address"
+                    placeholder="0x... memory reference"
+                    [value]="memoryRefInput()"
+                    (input)="onMemoryRefInput($event)"
+                  />
+                  <button
+                    type="button"
+                    class="dc-pf-btn dc-pf-btn-accent"
+                    [disabled]="!(debug?.isPaused() ?? false) || !memoryRefInput().trim()"
+                    (click)="loadLiveMemory()"
+                  >
+                    <dc-icon name="refresh" [size]="12" />
+                    <span>Read Memory</span>
+                  </button>
+                }
+              </div>
+
+              <div class="dc-pf-grid-wrap">
+                @if (profiler.isDesktopRuntime() && activeMemoryRows().length === 0) {
+                  <div class="dc-pf-status">
+                    Enter a memory reference from a paused variable or frame and press Read Memory.
+                  </div>
+                } @else {
+                  <dc-data-grid
+                    [tableModel]="memoryTableModel()"
+                    ariaLabel="Hex Memory Viewer with changed byte highlights"
+                  />
+                }
+              </div>
+            }
+          }
+        }
+      }
+
+      @case ('ideSelfProfiler') {
+        <div class="dc-pf-toolbar">
+          <span class="dc-pf-strong">IDE Startup &amp; Frame Diagnostics</span>
+          <button
+            type="button"
+            class="dc-pf-btn dc-pf-push-right"
+            (click)="profiler.refreshSelfDiagnostics()"
+          >
+            <dc-icon name="refresh" [size]="12" />
+            <span>Refresh Telemetry</span>
+          </button>
+        </div>
+
+        <div class="dc-pf-self-scroll">
+          <div class="dc-pf-kpi-grid">
+            <div class="dc-pf-kpi-card">
+              <span class="dc-pf-muted">Cold Start Total</span>
+              <strong class="dc-pf-kpi-val">{{ profiler.totalStartupMs() }} ms</strong>
+              <span class="dc-pf-tag">Budget &lt; 800 ms</span>
+            </div>
+            <div class="dc-pf-kpi-card">
+              <span class="dc-pf-muted">Tauri IPC p95 Latency</span>
+              <strong class="dc-pf-kpi-val">{{ profiler.ipcLatencyP95Ms() }} ms</strong>
+              <span class="dc-pf-tag">
+                p50: {{ profiler.ipcLatencyP50Ms() }} ms / p99: {{ profiler.ipcLatencyP99Ms() }} ms
+              </span>
+            </div>
+            <div class="dc-pf-kpi-card">
+              <span class="dc-pf-muted">Editor Frame Budget</span>
+              <strong class="dc-pf-kpi-val">{{ profiler.editorFrameMs() }} ms</strong>
+              <span class="dc-pf-tag"> Target &lt; {{ profiler.frameBudgetMs }} ms (60 fps) </span>
+            </div>
+          </div>
+
+          <div class="dc-pf-phase-list">
+            @for (phase of profiler.startupPhases(); track phase.id) {
+              <div class="dc-pf-phase-row">
+                <div class="dc-pf-phase-meta">
+                  <span class="dc-pf-strong">{{ phase.phase }}</span>
+                  <span class="dc-pf-mono">
+                    {{ phase.durationMs }} ms / {{ phase.budgetMs }} ms
+                  </span>
+                </div>
+                <div class="dc-pf-phase-track">
+                  <div
+                    class="dc-pf-phase-bar"
+                    [attr.data-ok]="phase.withinBudget ? 'true' : 'false'"
+                    [style.margin-left.%]="phaseOffsetPct(phase.startMs)"
+                    [style.width.%]="phaseWidthPct(phase.durationMs)"
+                  ></div>
+                </div>
+              </div>
+            }
+          </div>
+        </div>
+      }
+    }
+  </div>
+</section>

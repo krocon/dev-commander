@@ -1,0 +1,881 @@
+<section class="dc-as-panel" aria-label="Agent Sessions Center">
+  <header class="dc-as-toolbar">
+    <div class="dc-as-title-group">
+      <dc-icon name="layers" [size]="14" tone="accent" />
+      <span class="dc-as-title">Agent Sessions</span>
+      <span class="dc-as-badge" data-testid="as-total-count">
+        {{ sessionsSvc.sessions().length }}
+      </span>
+      @if (sessionsSvc.runningCount() > 0) {
+        <span class="dc-as-badge dc-as-badge-running">
+          {{ sessionsSvc.runningCount() }} running
+        </span>
+      }
+      @if (sessionsSvc.awaitingApprovalCount() > 0) {
+        <span class="dc-as-badge dc-as-badge-warn">
+          {{ sessionsSvc.awaitingApprovalCount() }} awaiting approval
+        </span>
+      }
+    </div>
+
+    <div class="dc-as-view-tabs" role="tablist" aria-label="Agent Sessions views">
+      @for (tab of viewTabs; track tab.id) {
+        <button
+          type="button"
+          role="tab"
+          class="dc-as-btn"
+          [id]="'dc-as-view-' + tab.id"
+          [class.active]="sessionsSvc.activeSubView() === tab.id"
+          [attr.aria-selected]="sessionsSvc.activeSubView() === tab.id"
+          (click)="switchSubView(tab.id)"
+        >
+          {{ tab.label }}
+        </button>
+      }
+    </div>
+
+    <div class="dc-as-actions">
+      <button
+        type="button"
+        id="dc-as-new-task-btn"
+        class="dc-as-btn primary"
+        (click)="openComposer(false)"
+      >
+        <dc-icon name="plus" [size]="12" />
+        <span>New Task</span>
+      </button>
+      <button
+        type="button"
+        id="dc-as-multi-agent-btn"
+        class="dc-as-btn"
+        (click)="openComposer(true)"
+      >
+        <dc-icon name="git-branch" [size]="12" />
+        <span>Multi-Agent</span>
+      </button>
+      <button
+        type="button"
+        id="dc-as-refresh-btn"
+        class="dc-as-btn"
+        aria-label="Refresh agent sessions"
+        (click)="sessionsSvc.refresh()"
+      >
+        <dc-icon name="refresh" [size]="12" />
+      </button>
+      <label class="dc-as-check-inline">
+        <input
+          type="checkbox"
+          [checked]="sessionsSvc.includeArchived()"
+          (change)="onToggleArchived($event)"
+        />
+        <span>Archived</span>
+      </label>
+    </div>
+  </header>
+
+  @if (sessionsSvc.errorMessage(); as err) {
+    <div class="dc-as-banner dc-as-banner-error" role="alert">
+      <span>{{ err }}</span>
+      <button type="button" class="dc-as-mini" (click)="sessionsSvc.errorMessage.set(null)">
+        Dismiss
+      </button>
+    </div>
+  }
+
+  @if (sessionsSvc.lastNotice(); as notice) {
+    <div class="dc-as-banner dc-as-banner-info" role="status">
+      <span>{{ notice }}</span>
+      <button type="button" class="dc-as-mini" (click)="sessionsSvc.lastNotice.set(null)">
+        OK
+      </button>
+    </div>
+  }
+
+  <!-- Live Pending Approvals (Built-in Tool / Plan / Budget & ACP Permission Gates) -->
+  @if (sessionsSvc.pendingApprovalList().length > 0) {
+    <section
+      class="dc-as-approvals-stack"
+      aria-label="Pending Agent Approvals"
+      data-testid="agent-sessions-pending-approvals"
+    >
+      @for (
+        appr of sessionsSvc.pendingApprovalList();
+        track appr.sessionId + ':' + appr.approvalId
+      ) {
+        <div
+          class="dc-as-approval-card"
+          role="alert"
+          [attr.data-approval-session-id]="appr.sessionId"
+          [attr.data-approval-id]="appr.approvalId"
+        >
+          <div class="dc-as-approval-head">
+            <strong>{{ appr.title }}</strong>
+            <span class="dc-as-tag">{{ appr.approvalKind }}</span>
+            @if (appr.toolName) {
+              <span class="dc-as-mono">{{ appr.toolName }}</span>
+            }
+          </div>
+          @if (appr.commandOrDiffPreview) {
+            <pre class="dc-as-approval-preview">{{ appr.commandOrDiffPreview }}</pre>
+          }
+          @if (appr.planMarkdown) {
+            <pre class="dc-as-approval-preview">{{ appr.planMarkdown }}</pre>
+          }
+          @if (appr.budgetSpentUsd !== null && appr.budgetSpentUsd !== undefined) {
+            <span class="dc-as-muted">
+              Spent: USD {{ appr.budgetSpentUsd.toFixed(4) }}
+              @if (appr.budgetLimitUsd !== null && appr.budgetLimitUsd !== undefined) {
+                / Limit: USD {{ appr.budgetLimitUsd.toFixed(2) }}
+              }
+            </span>
+          }
+          <div class="dc-as-approval-actions">
+            @if (appr.acpOptions.length > 0) {
+              @for (opt of appr.acpOptions; track opt.optionId) {
+                <button
+                  type="button"
+                  class="dc-as-btn"
+                  [class.primary]="opt.kind.startsWith('allow')"
+                  [class.danger]="opt.kind.startsWith('reject')"
+                  data-testid="session-approval-option"
+                  [attr.data-option-id]="opt.optionId"
+                  (click)="sessionsSvc.respondToApproval(appr, { optionId: opt.optionId })"
+                >
+                  {{ opt.name }}
+                </button>
+              }
+              <button
+                type="button"
+                class="dc-as-btn danger"
+                data-testid="session-approval-cancel"
+                (click)="sessionsSvc.respondToApproval(appr, { cancelled: true })"
+              >
+                Cancel
+              </button>
+            } @else {
+              <button
+                type="button"
+                class="dc-as-btn primary"
+                data-testid="session-approval-approve"
+                (click)="sessionsSvc.respondToApproval(appr, { approved: true })"
+              >
+                Approve
+              </button>
+              <button
+                type="button"
+                class="dc-as-btn danger"
+                data-testid="session-approval-reject"
+                (click)="sessionsSvc.respondToApproval(appr, { approved: false })"
+              >
+                Reject
+              </button>
+            }
+          </div>
+        </div>
+      }
+    </section>
+  }
+
+  <!-- New Task / Multi-Agent Composer Drawer -->
+  @if (sessionsSvc.composerOpen()) {
+    <form
+      id="dc-as-composer"
+      class="dc-as-composer"
+      aria-label="Create new agent task"
+      (submit)="submitComposer($event)"
+    >
+      <div class="dc-as-composer-row">
+        <label class="dc-as-field">
+          <span>Task Title</span>
+          <input
+            id="dc-as-composer-title"
+            type="text"
+            class="dc-as-input"
+            placeholder="e.g. Add multiply helper to math.ts"
+            [value]="draftTitle()"
+            (input)="draftTitle.set(inputVal($event))"
+          />
+        </label>
+        <label class="dc-as-field">
+          <span>Isolation</span>
+          <select
+            id="dc-as-composer-isolation"
+            class="dc-as-select"
+            [value]="draftIsolation()"
+            (change)="draftIsolation.set($any($event.target).value)"
+          >
+            <option value="worktree">Git Worktree (agent/&lt;slug&gt;)</option>
+            <option value="workspace">Current Workspace</option>
+          </select>
+        </label>
+        @if (draftIsolation() === 'worktree') {
+          <label class="dc-as-field">
+            <span>Uncommitted User Changes</span>
+            <select
+              id="dc-as-composer-base-policy"
+              class="dc-as-select"
+              [value]="draftBasePolicy()"
+              (change)="draftBasePolicy.set($any($event.target).value)"
+            >
+              <option value="cleanHead">Clean HEAD (never copy uncommitted edits)</option>
+              <option value="stashCopy">Stash Copy (copy edits, leave workspace untouched)</option>
+            </select>
+          </label>
+        }
+      </div>
+
+      <label class="dc-as-field dc-as-field-full">
+        <span>Task Prompt</span>
+        <textarea
+          id="dc-as-composer-prompt"
+          class="dc-as-textarea"
+          rows="2"
+          placeholder="Describe the task for the agent(s)..."
+          [value]="draftPrompt()"
+          (input)="draftPrompt.set(inputVal($event))"
+        ></textarea>
+      </label>
+
+      <div class="dc-as-composer-row">
+        <label class="dc-as-check-inline">
+          <input
+            id="dc-as-composer-multi-toggle"
+            type="checkbox"
+            [checked]="draftMultiMode()"
+            (change)="draftMultiMode.set(checkedVal($event))"
+          />
+          <span>Run on multiple agents simultaneously (separate worktrees)</span>
+        </label>
+
+        @if (!draftMultiMode()) {
+          <label class="dc-as-field">
+            <span>Agent</span>
+            <select
+              id="dc-as-composer-agent"
+              class="dc-as-select"
+              [value]="draftAgentId()"
+              (change)="draftAgentId.set(inputVal($event))"
+            >
+              @for (opt of availableAgentOptions(); track opt.id) {
+                <option [value]="opt.id">{{ opt.label }}</option>
+              }
+            </select>
+          </label>
+        } @else {
+          <div class="dc-as-multi-targets" role="group" aria-label="Select agents to compare">
+            @for (opt of availableAgentOptions(); track opt.id) {
+              <label class="dc-as-check-inline">
+                <input
+                  type="checkbox"
+                  [checked]="draftMultiTargets().includes(opt.id)"
+                  (change)="toggleMultiTarget(opt.id, checkedVal($event))"
+                />
+                <span>{{ opt.label }}</span>
+              </label>
+            }
+          </div>
+        }
+
+        <div class="dc-as-composer-btns">
+          <button type="submit" id="dc-as-composer-submit" class="dc-as-btn primary">
+            {{ draftMultiMode() ? 'Launch Parallel Agents' : 'Start Session' }}
+          </button>
+          <button type="button" class="dc-as-btn" (click)="sessionsSvc.closeNewTaskComposer()">
+            Cancel
+          </button>
+        </div>
+      </div>
+    </form>
+  }
+
+  <!-- Worktree Force-Delete Confirmation Dialog -->
+  @if (sessionsSvc.pendingForceDelete(); as confirmDel) {
+    <div
+      id="dc-as-delete-confirm"
+      class="dc-as-confirm-bar"
+      role="alertdialog"
+      aria-label="Confirm force deletion of worktree with unmerged commits"
+    >
+      <div class="dc-as-confirm-text">
+        <strong>Unmerged work detected in {{ confirmDel.session.branchName }}:</strong>
+        <span>{{ confirmDel.message }}</span>
+      </div>
+      <div class="dc-as-confirm-actions">
+        <button
+          type="button"
+          id="dc-as-confirm-force-delete"
+          class="dc-as-btn danger"
+          (click)="confirmForceDeleteWorktree(confirmDel.session.id)"
+        >
+          Delete Anyway (Force)
+        </button>
+        <button type="button" class="dc-as-btn" (click)="sessionsSvc.pendingForceDelete.set(null)">
+          Keep Worktree
+        </button>
+      </div>
+    </div>
+  }
+
+  <!-- Sub-View Switch -->
+  @switch (sessionsSvc.activeSubView()) {
+    @case ('table') {
+      <div class="dc-as-session-bar">
+        @if (sessionsSvc.selectedSummary(); as sel) {
+          <span class="dc-as-selected-label">
+            Selected: <strong>{{ sel.title }}</strong> ({{ sel.agentLabel }} ·
+            {{ sel.branchName ?? 'workspace' }})
+          </span>
+          <div class="dc-as-row-actions">
+            <button
+              type="button"
+              id="dc-as-act-open"
+              class="dc-as-btn primary"
+              (click)="onOpenSession(sel)"
+            >
+              Open
+            </button>
+            <button
+              type="button"
+              id="dc-as-act-review"
+              class="dc-as-btn"
+              (click)="openReviewFor(sel.id)"
+            >
+              Review ({{ sel.changedFilesCount }})
+            </button>
+            @if (sel.status === 'running' || sel.status === 'awaitingApproval') {
+              <button
+                type="button"
+                id="dc-as-act-stop"
+                class="dc-as-btn danger"
+                (click)="sessionsSvc.stopSession(sel.id)"
+              >
+                Stop
+              </button>
+            } @else {
+              <button
+                type="button"
+                id="dc-as-act-resume"
+                class="dc-as-btn"
+                (click)="sessionsSvc.resumeSession(sel.id)"
+              >
+                Resume
+              </button>
+            }
+            <button
+              type="button"
+              id="dc-as-act-duplicate"
+              class="dc-as-btn"
+              (click)="sessionsSvc.duplicateSession(sel.id, false)"
+            >
+              Duplicate
+            </button>
+            <button
+              type="button"
+              id="dc-as-act-archive"
+              class="dc-as-btn"
+              (click)="sessionsSvc.archiveSession(sel.id, !sel.archived)"
+            >
+              {{ sel.archived ? 'Unarchive' : 'Archive' }}
+            </button>
+            @if (sel.worktreePath) {
+              <button
+                type="button"
+                id="dc-as-act-delete-wt"
+                class="dc-as-btn danger"
+                (click)="sessionsSvc.deleteWorktree(sel.id, true, false)"
+              >
+                Delete Worktree
+              </button>
+            }
+          </div>
+        } @else {
+          <span class="dc-as-muted">
+            No active sessions yet. Click "New Task" or launch from Editor, Problems, Tests, PR, or
+            TODO.
+          </span>
+        }
+      </div>
+
+      <div class="dc-as-grid-wrap">
+        <dc-data-grid
+          [tableModel]="sessionsTableModel()"
+          [tableOptions]="sessionsTableOptions"
+          ariaLabel="Agent Sessions table"
+        />
+      </div>
+    }
+
+    @case ('review') {
+      <div class="dc-as-review-pane" id="dc-as-review-pane">
+        @if (sessionsSvc.selectedSummary(); as sel) {
+          <div class="dc-as-review-header">
+            <div>
+              <strong>Review: {{ sel.title }}</strong>
+              <span class="dc-as-muted">
+                · {{ sel.branchName ?? 'workspace' }} · {{ sel.changedFilesCount }} file(s) (+{{
+                  sel.additions
+                }}
+                / -{{ sel.deletions }})
+              </span>
+            </div>
+            <div class="dc-as-review-gates">
+              <label class="dc-as-check-inline">
+                <input
+                  id="dc-as-gate-tests"
+                  type="checkbox"
+                  [checked]="gateTests()"
+                  (change)="gateTests.set(checkedVal($event))"
+                />
+                <span>Tests ({{ gateBadge(sel.gates.tests.status) }})</span>
+              </label>
+              <label class="dc-as-check-inline">
+                <input
+                  id="dc-as-gate-lint"
+                  type="checkbox"
+                  [checked]="gateLint()"
+                  (change)="gateLint.set(checkedVal($event))"
+                />
+                <span>Lint ({{ gateBadge(sel.gates.lint.status) }})</span>
+              </label>
+              <label class="dc-as-check-inline">
+                <input
+                  id="dc-as-gate-build"
+                  type="checkbox"
+                  [checked]="gateBuild()"
+                  (change)="gateBuild.set(checkedVal($event))"
+                />
+                <span>Build ({{ gateBadge(sel.gates.build.status) }})</span>
+              </label>
+              <button
+                type="button"
+                id="dc-as-run-gates-btn"
+                class="dc-as-btn"
+                [disabled]="sessionsSvc.gatesRunning()"
+                (click)="runSelectedGates(sel.id)"
+              >
+                {{ sessionsSvc.gatesRunning() ? 'Running Gates...' : 'Run Gates' }}
+              </button>
+            </div>
+          </div>
+
+          @if (sel.gates.tests.ranAtMs || sel.gates.lint.ranAtMs || sel.gates.build.ranAtMs) {
+            <div class="dc-as-gate-results" id="dc-as-gate-results">
+              @if (sel.gates.tests.enabled) {
+                <span class="dc-as-gate-pill" [attr.data-gate-status]="sel.gates.tests.status">
+                  Tests: {{ sel.gates.tests.summary }} ({{ sel.gates.tests.durationMs }}ms)
+                </span>
+                @if (gateTestFailurePreview(sel.gates.tests); as failPreview) {
+                  <div class="dc-as-gate-detail" data-testid="agent-session-gate-test-failures">
+                    {{ failPreview }}
+                  </div>
+                }
+              }
+              @if (sel.gates.lint.enabled) {
+                <span class="dc-as-gate-pill" [attr.data-gate-status]="sel.gates.lint.status">
+                  Lint: {{ sel.gates.lint.summary }} ({{ sel.gates.lint.durationMs }}ms)
+                </span>
+              }
+              @if (sel.gates.build.enabled) {
+                <span class="dc-as-gate-pill" [attr.data-gate-status]="sel.gates.build.status">
+                  Build: {{ sel.gates.build.summary }} ({{ sel.gates.build.durationMs }}ms)
+                </span>
+              }
+            </div>
+          }
+
+          <!-- Integration & PR Bar -->
+          <div class="dc-as-integrate-bar">
+            @if (sel.worktreePath) {
+              <button
+                type="button"
+                id="dc-as-integrate-merge"
+                class="dc-as-btn primary"
+                (click)="integrateSelected(sel.id, 'merge')"
+              >
+                Merge into Branch
+              </button>
+              <button
+                type="button"
+                id="dc-as-integrate-rebase"
+                class="dc-as-btn"
+                (click)="integrateSelected(sel.id, 'rebase')"
+              >
+                Rebase
+              </button>
+              <button
+                type="button"
+                id="dc-as-integrate-cherry"
+                class="dc-as-btn"
+                (click)="integrateSelected(sel.id, 'cherryPick')"
+              >
+                Cherry-Pick
+              </button>
+              <button
+                type="button"
+                id="dc-as-create-pr-toggle"
+                class="dc-as-btn"
+                (click)="showPrForm.set(!showPrForm())"
+              >
+                Create Pull Request
+              </button>
+            }
+            <button type="button" class="dc-as-btn" (click)="sessionsSvc.loadReviewDiff(sel.id)">
+              Refresh Diff
+            </button>
+          </div>
+
+          @if (showPrForm()) {
+            <div class="dc-as-pr-form">
+              <input
+                id="dc-as-pr-title"
+                type="text"
+                class="dc-as-input"
+                placeholder="Pull Request title"
+                [value]="prTitle() || sel.title"
+                (input)="prTitle.set(inputVal($event))"
+              />
+              <input
+                id="dc-as-pr-body"
+                type="text"
+                class="dc-as-input"
+                placeholder="Summary of changes"
+                [value]="prBody()"
+                (input)="prBody.set(inputVal($event))"
+              />
+              <button
+                type="button"
+                id="dc-as-pr-submit"
+                class="dc-as-btn primary"
+                (click)="submitCreatePr(sel)"
+              >
+                Create PR (gh / glab)
+              </button>
+            </div>
+          }
+
+          <!-- Files & Granular Hunks + Inline Comment to Agent -->
+          <div class="dc-as-review-body">
+            @if (sessionsSvc.reviewDiff(); as diff) {
+              @if (diff.files.length === 0) {
+                <p class="dc-as-muted">No file changes relative to base commit yet.</p>
+              } @else {
+                <div class="dc-as-review-progress" data-testid="review-accept-progress">
+                  <span>
+                    Review progress: {{ diff.acceptedHunkCount ?? 0 }}/{{
+                      diff.totalHunkCount ?? 0
+                    }}
+                    hunks accepted ({{ diff.acceptedFiles?.length ?? 0 }}/{{ diff.files.length }}
+                    files)
+                  </span>
+                </div>
+                @for (file of diff.files; track file.filePath) {
+                  <article
+                    class="dc-as-diff-file"
+                    [class.dc-as-accepted]="file.status === 'accepted'"
+                    [attr.data-file-path]="file.filePath"
+                    [attr.data-review-status]="file.status"
+                  >
+                    <div class="dc-as-diff-file-head">
+                      <span class="dc-as-mono">{{ file.filePath }}</span>
+                      @if (file.status === 'accepted') {
+                        <span class="dc-as-accepted-badge" data-testid="file-accepted-badge">
+                          Accepted
+                        </span>
+                      }
+                      <span class="dc-as-muted">
+                        +{{ file.addedLines }} / -{{ file.removedLines }}
+                      </span>
+                      <div class="dc-as-row-actions">
+                        <button
+                          type="button"
+                          class="dc-as-mini"
+                          (click)="openInDiffViewer(sel, file)"
+                        >
+                          Diff Viewer
+                        </button>
+                        <button
+                          type="button"
+                          class="dc-as-mini"
+                          (click)="
+                            sessionsSvc.applyReviewDecision(sel.id, file.filePath, null, 'accept')
+                          "
+                        >
+                          Accept File
+                        </button>
+                        <button
+                          type="button"
+                          class="dc-as-mini danger"
+                          (click)="
+                            sessionsSvc.applyReviewDecision(sel.id, file.filePath, null, 'reject')
+                          "
+                        >
+                          Reject File
+                        </button>
+                      </div>
+                    </div>
+
+                    @for (hunk of file.hunks; track hunk.id) {
+                      <div
+                        class="dc-as-hunk"
+                        [class.dc-as-accepted]="hunk.status === 'accepted'"
+                        [attr.data-hunk-id]="hunk.id"
+                        [attr.data-review-status]="hunk.status"
+                      >
+                        <div class="dc-as-hunk-head">
+                          <span class="dc-as-mono">
+                            @@ -{{ hunk.oldStart }},{{ hunk.oldLines }} +{{ hunk.newStart }},{{
+                              hunk.newLines
+                            }}
+                            @@
+                          </span>
+                          @if (hunk.status === 'accepted') {
+                            <span class="dc-as-accepted-badge" data-testid="hunk-accepted-badge">
+                              Accepted
+                            </span>
+                          }
+                          <div class="dc-as-row-actions">
+                            <button
+                              type="button"
+                              class="dc-as-mini"
+                              (click)="
+                                sessionsSvc.applyReviewDecision(
+                                  sel.id,
+                                  file.filePath,
+                                  hunk.id,
+                                  'accept'
+                                )
+                              "
+                            >
+                              Accept Hunk
+                            </button>
+                            <button
+                              type="button"
+                              class="dc-as-mini danger"
+                              (click)="
+                                sessionsSvc.applyReviewDecision(
+                                  sel.id,
+                                  file.filePath,
+                                  hunk.id,
+                                  'reject'
+                                )
+                              "
+                            >
+                              Reject Hunk
+                            </button>
+                            <button
+                              type="button"
+                              class="dc-as-mini"
+                              (click)="
+                                startInlineComment(
+                                  file.filePath,
+                                  hunk.newStart,
+                                  hunk.oldText,
+                                  hunk.newText
+                                )
+                              "
+                            >
+                              Comment to Agent
+                            </button>
+                          </div>
+                        </div>
+                        <pre class="dc-as-hunk-code">{{
+                          formatHunkCode(hunk.oldText, hunk.newText)
+                        }}</pre>
+                      </div>
+                    }
+                  </article>
+                }
+              }
+            } @else {
+              <p class="dc-as-muted">Loading review diff...</p>
+            }
+
+            <!-- Inline Comment Composer -->
+            @if (inlineCommentTarget(); as target) {
+              <form
+                id="dc-as-inline-comment-form"
+                class="dc-as-inline-comment"
+                (submit)="submitInlineComment($event, sel.id)"
+              >
+                <span class="dc-as-mono">
+                  Inline comment on {{ target.filePath }}:{{ target.line }}
+                </span>
+                <input
+                  id="dc-as-inline-comment-input"
+                  type="text"
+                  class="dc-as-input"
+                  placeholder="Change this so that..."
+                  [value]="inlineCommentText()"
+                  (input)="inlineCommentText.set(inputVal($event))"
+                />
+                <button type="submit" id="dc-as-inline-comment-send" class="dc-as-btn primary">
+                  Send to Agent
+                </button>
+                <button type="button" class="dc-as-btn" (click)="inlineCommentTarget.set(null)">
+                  Cancel
+                </button>
+              </form>
+            }
+          </div>
+        } @else {
+          <p class="dc-as-muted">Select a session from the table to review its changes.</p>
+        }
+      </div>
+    }
+
+    @case ('compare') {
+      <div class="dc-as-compare-grid" id="dc-as-compare-grid">
+        @for (sess of sessionsSvc.activeComparisonSessions(); track sess.id) {
+          <article class="dc-as-compare-card" [attr.data-session-id]="sess.id">
+            <header class="dc-as-compare-head">
+              <strong>{{ sess.agentLabel }}</strong>
+              <span class="dc-as-status-pill" [attr.data-status]="sess.status">
+                {{ statusLabel(sess.status) }}
+              </span>
+            </header>
+            <div class="dc-as-compare-meta">
+              <span>Title: {{ sess.title }}</span>
+              <span>Branch: {{ sess.branchName ?? 'workspace' }}</span>
+              <span>
+                Changes: {{ sess.changedFilesCount }} file(s) (+{{ sess.additions }} / -{{
+                  sess.deletions
+                }})
+              </span>
+              <span>Gates: {{ formatGatesSummary(sess.gates) }}</span>
+              <span
+                >Cost: {{ formatCost(sess) }} · Duration:
+                {{ formatDuration(sess.durationMs) }}</span
+              >
+            </div>
+            @if (sessionsSvc.compareDiffs()[sess.id]; as cmpDiff) {
+              <div class="dc-as-compare-diff" data-testid="compare-session-diff">
+                @if (cmpDiff.files.length === 0) {
+                  <span class="dc-as-muted">No changed files relative to base commit.</span>
+                } @else {
+                  @for (file of cmpDiff.files; track file.filePath) {
+                    <div class="dc-as-compare-file">
+                      <div class="dc-as-compare-file-head">
+                        <span class="dc-as-mono">{{ file.filePath }}</span>
+                        <span class="dc-as-muted">
+                          +{{ file.addedLines }} / -{{ file.removedLines }}
+                        </span>
+                      </div>
+                      @if (file.hunks.length > 0) {
+                        <pre class="dc-as-compare-hunk">{{
+                          formatHunkCode(file.hunks[0].oldText, file.hunks[0].newText)
+                        }}</pre>
+                      }
+                    </div>
+                  }
+                }
+              </div>
+            } @else {
+              <span class="dc-as-muted">Diff preview loads automatically in Compare view.</span>
+            }
+            <div class="dc-as-compare-actions">
+              <button type="button" class="dc-as-btn" (click)="openReviewFor(sess.id)">
+                Inspect Diff
+              </button>
+              @if (sess.worktreePath) {
+                <button
+                  type="button"
+                  class="dc-as-btn primary"
+                  (click)="integrateSelected(sess.id, 'merge')"
+                >
+                  Integrate Winner
+                </button>
+              }
+            </div>
+          </article>
+        } @empty {
+          <p class="dc-as-muted">
+            Launch a Multi-Agent task to compare multiple agents side-by-side in separate worktrees.
+          </p>
+        }
+      </div>
+    }
+
+    @case ('settings') {
+      <form id="dc-as-settings-form" class="dc-as-settings" (submit)="submitSettings($event)">
+        <div class="dc-as-composer-row">
+          <label class="dc-as-field">
+            <span>Max Concurrent Sessions</span>
+            <input
+              id="dc-as-set-max-concurrent"
+              type="number"
+              min="1"
+              max="16"
+              class="dc-as-input"
+              [value]="settingsMaxConcurrent()"
+              (input)="settingsMaxConcurrent.set(numVal($event, 4))"
+            />
+          </label>
+          <label class="dc-as-field">
+            <span>Global Budget (USD)</span>
+            <input
+              id="dc-as-set-budget-usd"
+              type="number"
+              step="0.5"
+              min="0"
+              class="dc-as-input"
+              [value]="settingsBudgetUsd()"
+              (input)="settingsBudgetUsd.set(numVal($event, 10))"
+            />
+          </label>
+          <label class="dc-as-field">
+            <span>Global Token Limit</span>
+            <input
+              id="dc-as-set-budget-tokens"
+              type="number"
+              step="10000"
+              min="0"
+              class="dc-as-input"
+              [value]="settingsBudgetTokens()"
+              (input)="settingsBudgetTokens.set(numVal($event, 1000000))"
+            />
+          </label>
+        </div>
+        <div class="dc-as-composer-row">
+          <label class="dc-as-field">
+            <span>Worktree Base Directory (outside repo, optional)</span>
+            <input
+              id="dc-as-set-wt-base"
+              type="text"
+              class="dc-as-input"
+              placeholder="Default: <app_config_dir>/worktrees"
+              [value]="settingsWorktreeBase()"
+              (input)="settingsWorktreeBase.set(inputVal($event))"
+            />
+          </label>
+          <label class="dc-as-field">
+            <span>Worktree Setup Command (sandboxed, e.g. pnpm install)</span>
+            <input
+              id="dc-as-set-setup-cmd"
+              type="text"
+              class="dc-as-input"
+              placeholder="Optional setup command"
+              [value]="settingsSetupCmd()"
+              (input)="settingsSetupCmd.set(inputVal($event))"
+            />
+          </label>
+          <label class="dc-as-field">
+            <span>Copy Ignored Files (comma-separated)</span>
+            <input
+              id="dc-as-set-copy-files"
+              type="text"
+              class="dc-as-input"
+              placeholder=".env, .env.local"
+              [value]="settingsCopyFiles()"
+              (input)="settingsCopyFiles.set(inputVal($event))"
+            />
+          </label>
+        </div>
+        <div class="dc-as-composer-btns">
+          <button type="submit" id="dc-as-settings-save" class="dc-as-btn primary">
+            Save Settings
+          </button>
+        </div>
+      </form>
+    }
+  }
+</section>

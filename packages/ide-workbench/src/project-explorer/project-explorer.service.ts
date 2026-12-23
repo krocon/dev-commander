@@ -1,8 +1,13 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { createLazyBackendProxy } from '@dev-commander/ui-kit';
 import { SettingsStoreService } from '../settings/settings-store.service';
-import { GitStatusLookup, GitWorkingTreeStore } from './project-explorer-git-index';
+import { GitWorkingTreeStore } from './project-explorer-git-index';
 import { ExplorerFsRefresher } from './project-explorer-fs-refresh';
+import {
+  DEFAULT_BROWSER_GIT_STATUSES,
+  buildVisibleTreeRows,
+  isInsideRoot,
+} from './project-explorer-tree.helper';
 import {
   baseNameOf,
   classifyFileKindFromName,
@@ -84,14 +89,7 @@ export class ProjectExplorerService {
   private openedFileRevealSeq = 0;
   private readonly filterQuerySignal = signal<string>('');
   private readonly gitStatusMap = signal<ReadonlyMap<string, GitFileStatus>>(
-    this.backend.isBrowserFake === true
-      ? new Map([
-          ['/workspace/dev-commander/apps/ide/src/app.component.ts', 'modified'],
-          ['/workspace/dev-commander/crates/dc-core/src/workspace.rs', 'added'],
-          ['/workspace/dev-commander/crates/dc-core/src/local_history.rs', 'untracked'],
-          ['/workspace/dev-commander/dist', 'ignored'],
-        ])
-      : new Map(),
+    this.backend.isBrowserFake === true ? new Map(DEFAULT_BROWSER_GIT_STATUSES) : new Map(),
   );
 
   // Local History drawer state
@@ -139,126 +137,21 @@ export class ProjectExplorerService {
    * Flattened visible tree rows ready for O(viewport) virtualized rendering across 100k+ files.
    */
   readonly visibleRows = computed<readonly FlatTreeRow[]>(() => {
-    const projects = this.openProjects();
-    const expanded = this.expandedSet();
-    const loading = this.loadingSet();
-    const childrenByPath = this.childrenMap();
-    const gitMap = this.gitTrees.lookup();
-    const query = this.filterQuerySignal().trim().toLowerCase();
     const dirSettings = this.settingsStore?.committed().directories;
-    const hideIgnored = dirSettings?.hideIgnoredFiles ?? false;
     const extraExcluded = (dirSettings?.excludedPatterns ?? '')
       .split(/[,;\s]+/)
       .map((p) => p.trim())
       .filter((p) => p.length > 0);
-
-    const rows: FlatTreeRow[] = [];
-
-    const visitChildren = (project: ProjectMetadata, parentPath: string, depth: number): void => {
-      const children = childrenByPath.get(parentPath) ?? [];
-      for (const rawNode of children) {
-        if (hideIgnored && rawNode.isIgnored) {
-          continue;
-        }
-        const matchedExcluded =
-          rawNode.isExcluded ||
-          extraExcluded.some(
-            (pat) =>
-              rawNode.name === pat ||
-              rawNode.relativePath === pat ||
-              rawNode.relativePath.startsWith(`${pat}/`),
-          );
-        const node =
-          matchedExcluded === rawNode.isExcluded ? rawNode : { ...rawNode, isExcluded: true };
-        const isExpanded = node.isDir && expanded.has(node.path);
-        const gitStatus = this.resolveGitStatus(node, gitMap);
-
-        if (query.length > 0) {
-          const matchesSelf =
-            node.name.toLowerCase().includes(query) ||
-            node.relativePath.toLowerCase().includes(query);
-          const descendantRows: FlatTreeRow[] = [];
-          if (node.isDir && childrenByPath.has(node.path)) {
-            this.collectMatchingDescendants(
-              project,
-              node.path,
-              depth + 1,
-              query,
-              childrenByPath,
-              expanded,
-              loading,
-              gitMap,
-              descendantRows,
-            );
-          }
-          if (!matchesSelf && descendantRows.length === 0) {
-            continue;
-          }
-          rows.push({
-            id: `${project.id}::${node.path}`,
-            projectId: project.id,
-            projectRoot: project.rootPath,
-            node,
-            depth,
-            expanded: isExpanded || descendantRows.length > 0,
-            loading: loading.has(node.path),
-            gitStatus,
-            badge: getFileBadge(node),
-          });
-          rows.push(...descendantRows);
-        } else {
-          rows.push({
-            id: `${project.id}::${node.path}`,
-            projectId: project.id,
-            projectRoot: project.rootPath,
-            node,
-            depth,
-            expanded: isExpanded,
-            loading: loading.has(node.path),
-            gitStatus,
-            badge: getFileBadge(node),
-          });
-          if (isExpanded) {
-            visitChildren(project, node.path, depth + 1);
-          }
-        }
-      }
-    };
-
-    for (const project of projects) {
-      const rootNode: ProjectTreeNode = {
-        name: project.name,
-        path: project.rootPath,
-        relativePath: '',
-        isDir: true,
-        isSymlink: false,
-        size: 0,
-        fileKind: 'directory',
-        extension: null,
-        isHidden: false,
-        isIgnored: false,
-        isExcluded: false,
-        directoryMark: null,
-        hasChildren: true,
-      };
-      const isExpanded = expanded.has(project.rootPath);
-      rows.push({
-        id: `${project.id}::root`,
-        projectId: project.id,
-        projectRoot: project.rootPath,
-        node: rootNode,
-        depth: 0,
-        expanded: isExpanded || query.length > 0,
-        loading: loading.has(project.rootPath),
-        gitStatus: 'clean',
-        badge: { label: project.monogram, variant: 'project' },
-      });
-      if (isExpanded || query.length > 0) {
-        visitChildren(project, project.rootPath, 1);
-      }
-    }
-
-    return rows;
+    return buildVisibleTreeRows({
+      projects: this.openProjects(),
+      expanded: this.expandedSet(),
+      loading: this.loadingSet(),
+      childrenByPath: this.childrenMap(),
+      gitMap: this.gitTrees.lookup(),
+      query: this.filterQuerySignal().trim().toLowerCase(),
+      hideIgnored: dirSettings?.hideIgnoredFiles ?? false,
+      extraExcluded,
+    });
   });
 
   private initializing: Promise<void> | null = null;
@@ -1006,68 +899,8 @@ export class ProjectExplorerService {
     );
   }
 
-  private resolveGitStatus(node: ProjectTreeNode, gitMap: GitStatusLookup): GitFileStatus {
-    return gitMap.statusFor(node);
-  }
-
-  private collectMatchingDescendants(
-    project: ProjectMetadata,
-    parentPath: string,
-    depth: number,
-    query: string,
-    childrenByPath: ReadonlyMap<string, readonly ProjectTreeNode[]>,
-    expanded: ReadonlySet<string>,
-    loading: ReadonlySet<string>,
-    gitMap: GitStatusLookup,
-    out: FlatTreeRow[],
-  ): void {
-    const children = childrenByPath.get(parentPath) ?? [];
-    for (const node of children) {
-      const matchesSelf =
-        node.name.toLowerCase().includes(query) || node.relativePath.toLowerCase().includes(query);
-      const nested: FlatTreeRow[] = [];
-      if (node.isDir && childrenByPath.has(node.path)) {
-        this.collectMatchingDescendants(
-          project,
-          node.path,
-          depth + 1,
-          query,
-          childrenByPath,
-          expanded,
-          loading,
-          gitMap,
-          nested,
-        );
-      }
-      if (matchesSelf || nested.length > 0) {
-        out.push({
-          id: `${project.id}::${node.path}`,
-          projectId: project.id,
-          projectRoot: project.rootPath,
-          node,
-          depth,
-          expanded: node.isDir && (expanded.has(node.path) || nested.length > 0),
-          loading: loading.has(node.path),
-          gitStatus: this.resolveGitStatus(node, gitMap),
-          badge: getFileBadge(node),
-        });
-        out.push(...nested);
-      }
-    }
-  }
-
   private reportError(err: unknown): void {
     const message = err instanceof Error ? err.message : String(err);
     this.errorMessageSignal.set(message);
   }
-}
-
-function isInsideRoot(rootPath: string, candidate: string): boolean {
-  const root = rootPath.replace(/[\\/]+$/, '');
-  return (
-    candidate === rootPath ||
-    candidate === root ||
-    candidate.startsWith(`${root}/`) ||
-    candidate.startsWith(`${root}\\`)
-  );
 }
