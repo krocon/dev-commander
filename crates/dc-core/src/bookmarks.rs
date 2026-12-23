@@ -236,6 +236,62 @@ impl BookmarkStore {
         Ok(updated)
     }
 
+    /// Lists bookmarks belonging to `file_path` (normalized with `/` separators), sorted in
+    /// standard display order.
+    pub fn list_bookmarks_for_file(&self, file_path: &str) -> DcResult<Vec<BookmarkEntry>> {
+        let normalized = normalize_bookmark_path(file_path)?;
+        let _guard = self.acquire_lock()?;
+        let mut data = self.load_locked()?;
+        data.bookmarks
+            .retain(|b| paths_equal(&b.file_path, &normalized));
+        sort_bookmarks(&mut data.bookmarks);
+        Ok(data.bookmarks)
+    }
+
+    /// Atomically batch-updates persisted 1-based line numbers for bookmarks in `file_path`.
+    /// Unknown bookmark IDs or IDs belonging to other files are ignored. Returns `Ok(true)` if
+    /// at least one bookmark line changed and was persisted to disk.
+    pub fn update_lines_for_file(
+        &self,
+        file_path: &str,
+        updates: &[(String, usize)],
+    ) -> DcResult<bool> {
+        if updates.is_empty() {
+            return Ok(false);
+        }
+        let normalized = normalize_bookmark_path(file_path)?;
+        for (_, line) in updates {
+            if *line == 0 {
+                return Err(DcError::new(
+                    DcErrorCode::InvalidInput,
+                    "Bookmark line number must be >= 1",
+                ));
+            }
+        }
+
+        let _guard = self.acquire_lock()?;
+        let mut data = self.load_locked()?;
+        let mut changed = false;
+
+        for (id, new_line) in updates {
+            if let Some(entry) = data
+                .bookmarks
+                .iter_mut()
+                .find(|b| b.id == *id && paths_equal(&b.file_path, &normalized))
+                && entry.line != *new_line
+            {
+                entry.line = *new_line;
+                changed = true;
+            }
+        }
+
+        if changed {
+            sort_bookmarks(&mut data.bookmarks);
+            self.save_locked(&data)?;
+        }
+        Ok(changed)
+    }
+
     /// Removes a bookmark by id. Returns `true` if a bookmark was removed.
     pub fn remove_bookmark(&self, bookmark_id: &str) -> DcResult<bool> {
         let _guard = self.acquire_lock()?;
@@ -285,6 +341,16 @@ fn normalize_bookmark_path(path: &str) -> DcResult<String> {
         ));
     }
     Ok(trimmed.replace('\\', "/"))
+}
+
+fn paths_equal(a: &str, b: &str) -> bool {
+    let na = a.replace('\\', "/");
+    let nb = b.replace('\\', "/");
+    if cfg!(windows) {
+        na.eq_ignore_ascii_case(&nb)
+    } else {
+        na == nb
+    }
 }
 
 fn sort_bookmarks(entries: &mut [BookmarkEntry]) {
@@ -454,6 +520,74 @@ mod tests {
             store
                 .upsert_mnemonic_bookmark("src/a.rs", 1, '!', None)
                 .expect_err("invalid char")
+                .code,
+            DcErrorCode::InvalidInput
+        );
+    }
+
+    #[test]
+    fn batch_updates_bookmark_lines_for_file_atomically() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = BookmarkStore::new(dir.path());
+
+        let bm1 = store
+            .upsert_mnemonic_bookmark("src/app.ts", 10, '1', Some("Top".to_string()))
+            .expect("bm1");
+        let bm2 = store
+            .toggle_bookmark("src/app.ts", 20, Some("Mid".to_string()))
+            .expect("bm2")
+            .expect("created");
+        let other = store
+            .toggle_bookmark("src/other.ts", 5, None)
+            .expect("other")
+            .expect("created");
+
+        let for_app = store
+            .list_bookmarks_for_file("src\\app.ts")
+            .expect("list for app");
+        assert_eq!(for_app.len(), 2);
+
+        // No-op when lines already match.
+        assert!(
+            !store
+                .update_lines_for_file("src/app.ts", &[(bm1.id.clone(), 10), (bm2.id.clone(), 20)])
+                .expect("noop update")
+        );
+
+        // Shifts lines for src/app.ts only; ignores other file's bookmark id.
+        assert!(
+            store
+                .update_lines_for_file(
+                    "src/app.ts",
+                    &[
+                        (bm1.id.clone(), 14),
+                        (bm2.id.clone(), 24),
+                        (other.id.clone(), 99),
+                        ("unknown-id".to_string(), 3),
+                    ],
+                )
+                .expect("update lines")
+        );
+
+        let all = store.list_bookmarks().expect("list all");
+        assert_eq!(
+            all.iter().find(|b| b.id == bm1.id).map(|b| b.line),
+            Some(14)
+        );
+        assert_eq!(
+            all.iter().find(|b| b.id == bm2.id).map(|b| b.line),
+            Some(24)
+        );
+        assert_eq!(
+            all.iter().find(|b| b.id == other.id).map(|b| b.line),
+            Some(5)
+        );
+
+        // Line 0 rejected.
+        assert_eq!(
+            store
+                .update_lines_for_file("src/app.ts", &[(bm1.id.clone(), 0)])
+                .expect_err("line 0")
                 .code,
             DcErrorCode::InvalidInput
         );

@@ -594,6 +594,9 @@ export class WorkbenchEditorTabsService {
       buildFrameSelectionSignature(buffer.id, frame),
     );
     const filePath = buffer.path ?? buffer.title;
+    if (frame.trackedBookmarks && frame.trackedBookmarks.length > 0 && filePath) {
+      this.wb.searchService.applyTrackedBookmarkLines(filePath, frame.trackedBookmarks);
+    }
     const prev = this.wb.runtime.lastRecordedLocation;
     const lineDelta =
       prev && prev.filePath === filePath ? Math.abs(prev.line - frame.caret.line) : 99;

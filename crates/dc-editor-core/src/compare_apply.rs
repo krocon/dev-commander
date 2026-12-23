@@ -247,6 +247,8 @@ impl EditorSession {
         } else if prev_manual_ro {
             fresh.set_read_only_with_reason(Some(ReadOnlyReason::ManualToggle));
         }
+        fresh.bookmarks = std::mem::take(&mut self.bookmarks);
+        fresh.bookmarks.on_full_reload(fresh.line_count());
         *self = fresh;
     }
 

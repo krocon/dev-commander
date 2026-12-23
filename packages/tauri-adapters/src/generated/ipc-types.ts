@@ -7282,6 +7282,11 @@ export type TokenKind =
   | 'operator'
   | 'plain';
 
+export interface TrackedBookmarkLine {
+  id: string;
+  line: number;
+}
+
 export type TrustDecision = 'trusted' | 'restricted';
 
 export type TrustPromptState = 'trusted' | 'restricted' | 'undecided';
@@ -7429,6 +7434,10 @@ export interface ViewportFrame {
    * Active Vim modal status when Vim mode is enabled on this session.
    */
   vimState?: VimStatusDto | null;
+  /**
+   * Live in-memory tracked bookmark lines for this buffer (0 extra IPCs per keystroke).
+   */
+  trackedBookmarks?: TrackedBookmarkLine[];
 }
 
 export type VimHostAction =

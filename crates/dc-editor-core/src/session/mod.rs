@@ -4,6 +4,7 @@
 //! Derived from `krocon/editlicious` (MIT) (`ed-core/src/editor/layout.rs`, `model.rs`, `mod.rs`).
 
 use crate::angular_template::AngularViewportHighlighter;
+use crate::bookmarks::{BookmarkLineTracker, TrackedBookmarkLine};
 use crate::brackets::{
     BracketColorSpan, MatchingBracketPair, compute_bracket_color_spans,
     compute_viewport_brackets_and_match,
@@ -291,6 +292,9 @@ pub struct ViewportFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub vim_state: Option<VimStatusDto>,
+    /// Live in-memory tracked bookmark lines for this buffer (0 extra IPCs per keystroke).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracked_bookmarks: Vec<TrackedBookmarkLine>,
 }
 
 const fn default_tab_size() -> u8 {
@@ -548,4 +552,5 @@ pub struct EditorSession {
     pub(crate) semantic_tokens: Vec<SemanticTokenSpan>,
     pub(crate) vim: VimState,
     pub(crate) ignored_spell_words: BTreeSet<String>,
+    pub(crate) bookmarks: BookmarkLineTracker,
 }

@@ -839,6 +839,47 @@ export class SearchReplaceService {
     return this.bookmarksSignal().filter((b) => searchNormalizePath(b.filePath) === clean);
   }
 
+  /**
+   * Applies live in-memory tracked bookmark line shifts reported by `ViewportFrame.trackedBookmarks`
+   * (0 extra IPCs per keystroke). No-op when all lines already match so reactive signals stay quiet.
+   */
+  applyTrackedBookmarkLines(
+    filePath: string,
+    tracked: readonly { readonly id: string; readonly line: number }[],
+  ): boolean {
+    if (!filePath || tracked.length === 0) {
+      return false;
+    }
+    const clean = searchNormalizePath(filePath);
+    const isWindowsDrive = clean.length >= 2 && clean[1] === ':';
+    const cleanCmp = isWindowsDrive ? clean.toLowerCase() : clean;
+    const byId = new Map<string, number>();
+    for (const item of tracked) {
+      if (item.line >= 1) {
+        byId.set(item.id, Math.trunc(item.line));
+      }
+    }
+    if (byId.size === 0) {
+      return false;
+    }
+    const current = this.bookmarksSignal();
+    let changed = false;
+    const next = current.map((entry) => {
+      const shifted = byId.get(entry.id);
+      const entryNorm = searchNormalizePath(entry.filePath);
+      const entryCmp = isWindowsDrive ? entryNorm.toLowerCase() : entryNorm;
+      if (shifted !== undefined && shifted !== entry.line && entryCmp === cleanCmp) {
+        changed = true;
+        return { ...entry, line: shifted };
+      }
+      return entry;
+    });
+    if (changed) {
+      this.bookmarksSignal.set(next);
+    }
+    return changed;
+  }
+
   async readFileContext(
     filePath: string,
     lineNumber: number,

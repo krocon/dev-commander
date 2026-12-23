@@ -7,6 +7,7 @@
 
 pub mod angular_template;
 pub mod ast;
+pub mod bookmarks;
 pub mod brackets;
 pub mod collab_hooks;
 pub mod compare_apply;
@@ -52,6 +53,7 @@ pub use ast::{
     extract_structure_outline, extract_tag_tree_spans, highlight_occurrences, move_statement_down,
     move_statement_up, parse_syntax_tree, reparse_after_edit, shrink_selection, surround_with,
 };
+pub use bookmarks::{BookmarkLineTracker, TrackedBookmarkLine};
 pub use brackets::{
     BracketColorSpan, MatchingBracketPair, compute_bracket_color_spans, compute_linked_tag_edit,
     compute_viewport_brackets_and_match, find_matching_bracket,

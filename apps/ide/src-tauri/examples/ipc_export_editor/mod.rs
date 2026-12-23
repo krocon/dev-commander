@@ -9,9 +9,9 @@ use dc_editor_core::{
     Document, EditorDerivedEvent, EditorPosition, EditorSession, EditorSessionStore,
     EnclosingBlockRange, FoldKind, FoldRange, LargeFileProfile, LargeFileTier, MatchingBracketPair,
     ReadOnlyReason, RecentEditEntry, SearchMatch, SpellIssue, SsrMatch, StickyLine, TagLineDepths,
-    TextContextLimits, TextContextSlice, TextSafetyFinding, TextSafetyIssueKind, ViewportFrame,
-    VimHostAction, VimKeyInput, VimKeyResponse, VimMode, VimStatusDto, buffer_sticky_lines,
-    buffer_tag_depths,
+    TextContextLimits, TextContextSlice, TextSafetyFinding, TextSafetyIssueKind,
+    TrackedBookmarkLine, ViewportFrame, VimHostAction, VimKeyInput, VimKeyResponse, VimMode,
+    VimStatusDto, buffer_sticky_lines, buffer_tag_depths,
 };
 use dev_commander_ide_lib::ipc_dtos::BufferSummaryDto;
 
@@ -29,6 +29,7 @@ pub(super) fn register_types(c: &mut TypeCollector) {
     c.register::<AstNodeKind>();
     c.register::<StickyLine>();
     c.register::<TagLineDepths>();
+    c.register::<TrackedBookmarkLine>();
     c.register::<ViewportFrame>();
     c.register::<EditorDerivedEvent>();
     c.register::<LargeFileTier>();

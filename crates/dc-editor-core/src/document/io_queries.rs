@@ -358,6 +358,10 @@ impl Document {
         self.state_id != self.saved_state_id
     }
 
+    pub fn state_id(&self) -> u64 {
+        self.state_id
+    }
+
     pub(super) fn mint_state_id(&mut self) -> u64 {
         let id = self.next_state_id;
         self.next_state_id = self.next_state_id.saturating_add(1);

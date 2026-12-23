@@ -190,7 +190,17 @@ impl EditorSession {
             })
             .collect();
 
+        let before_state_id = self.document.state_id();
+        let pre_bookmark_starts = self.bookmarks.snapshot_pre_edit_line_starts(&self.document);
+
         let deltas = self.document.apply_edits(edits, coalesce);
+        self.bookmarks.on_forward_edits(
+            &pre_bookmark_starts,
+            &deltas,
+            &self.document,
+            before_state_id,
+            self.document.state_id(),
+        );
         self.decorations.track_edit(&deltas);
         self.highlighter.invalidate_from_line(earliest_line);
         self.semantic_tokens.retain(|tok| tok.line < earliest_line);
@@ -251,7 +261,14 @@ impl EditorSession {
             return None;
         }
         let sec = self.snapshot_secondary_char_offsets();
+        let pre_bookmark_starts = self.bookmarks.snapshot_pre_edit_line_starts(&self.document);
         let (deltas, restored_sel) = self.document.undo_with_selection()?;
+        self.bookmarks.on_history_deltas(
+            &pre_bookmark_starts,
+            &deltas,
+            &self.document,
+            self.document.state_id(),
+        );
         let earliest = deltas.iter().map(|d| d.0).min().unwrap_or(0);
         self.sync_after_history_deltas(&deltas, sec, restored_sel);
         Some(earliest)
@@ -262,9 +279,16 @@ impl EditorSession {
             return false;
         }
         let sec = self.snapshot_secondary_char_offsets();
+        let pre_bookmark_starts = self.bookmarks.snapshot_pre_edit_line_starts(&self.document);
         let Some((deltas, restored_sel)) = self.document.redo_with_selection() else {
             return false;
         };
+        self.bookmarks.on_history_deltas(
+            &pre_bookmark_starts,
+            &deltas,
+            &self.document,
+            self.document.state_id(),
+        );
         self.sync_after_history_deltas(&deltas, sec, restored_sel);
         true
     }
@@ -278,10 +302,19 @@ impl EditorSession {
     ) -> DcResult<usize> {
         self.enforce_writable()?;
         let sec = self.snapshot_secondary_char_offsets();
+        let before_state_id = self.document.state_id();
+        let pre_bookmark_starts = self.bookmarks.snapshot_pre_edit_line_starts(&self.document);
         let deltas = crate::search::replace_match(&mut self.document, matched, replacement);
         if deltas.is_empty() {
             return Ok(0);
         }
+        self.bookmarks.on_forward_edits(
+            &pre_bookmark_starts,
+            &deltas,
+            &self.document,
+            before_state_id,
+            self.document.state_id(),
+        );
         self.sync_after_history_deltas(&deltas, sec, None);
         Ok(1)
     }
@@ -296,9 +329,18 @@ impl EditorSession {
     ) -> DcResult<usize> {
         self.enforce_writable()?;
         let sec = self.snapshot_secondary_char_offsets();
+        let before_state_id = self.document.state_id();
+        let pre_bookmark_starts = self.bookmarks.snapshot_pre_edit_line_starts(&self.document);
         let (count, deltas) =
             crate::search::replace_all(&mut self.document, query, replacement, options, None)?;
         if !deltas.is_empty() {
+            self.bookmarks.on_forward_edits(
+                &pre_bookmark_starts,
+                &deltas,
+                &self.document,
+                before_state_id,
+                self.document.state_id(),
+            );
             self.sync_after_history_deltas(&deltas, sec, None);
         }
         Ok(count)

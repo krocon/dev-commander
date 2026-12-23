@@ -359,6 +359,11 @@ export interface FrameLine {
   runnableScript?: string | null;
 }
 
+export interface TrackedBookmarkLine {
+  readonly id: string;
+  readonly line: number;
+}
+
 export interface ViewportFrame {
   totalLines: number;
   totalBytes?: number;
@@ -388,6 +393,7 @@ export interface ViewportFrame {
   largeFileProfile?: LargeFileProfile;
   textSafetyFindings?: readonly TextSafetyFinding[];
   vimState?: VimStatusDto | null;
+  trackedBookmarks?: readonly TrackedBookmarkLine[];
 }
 
 export interface SearchOptions {

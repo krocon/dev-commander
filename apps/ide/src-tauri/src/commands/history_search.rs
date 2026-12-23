@@ -175,10 +175,15 @@ pub async fn toggle_bookmark(
     file_path: String,
     line: usize,
     description: Option<String>,
+    state: State<'_, BackendState>,
 ) -> DcResult<Option<BookmarkEntry>> {
     let dir = app_config_dir();
+    let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        BookmarkStore::new(&dir).toggle_bookmark(&file_path, line, description)
+        crate::editor_bookmarks::flush_open_session_bookmarks_for_path(&editors, &file_path, &dir);
+        let result = BookmarkStore::new(&dir).toggle_bookmark(&file_path, line, description)?;
+        crate::editor_bookmarks::sync_open_sessions_for_path(&editors, &file_path, &dir);
+        Ok(result)
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -241,12 +246,28 @@ pub async fn lsp_extract_rust_runnables(source: String) -> DcResult<Vec<RustRunn
 pub async fn set_bookmark_mnemonic(
     bookmark_id: String,
     mnemonic: Option<String>,
+    state: State<'_, BackendState>,
 ) -> DcResult<BookmarkEntry> {
     let dir = app_config_dir();
     let ch = mnemonic.and_then(|s| s.chars().next());
-    tokio::task::spawn_blocking(move || BookmarkStore::new(&dir).set_mnemonic(&bookmark_id, ch))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let store = BookmarkStore::new(&dir);
+        if let Ok(all) = store.list_bookmarks()
+            && let Some(target) = all.into_iter().find(|b| b.id == bookmark_id)
+        {
+            crate::editor_bookmarks::flush_open_session_bookmarks_for_path(
+                &editors,
+                &target.file_path,
+                &dir,
+            );
+        }
+        let updated = store.set_mnemonic(&bookmark_id, ch)?;
+        crate::editor_bookmarks::sync_all_open_session_bookmarks(&editors, &dir);
+        Ok(updated)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
@@ -255,6 +276,7 @@ pub async fn set_line_bookmark_mnemonic(
     line: usize,
     mnemonic: String,
     description: Option<String>,
+    state: State<'_, BackendState>,
 ) -> DcResult<BookmarkEntry> {
     let trimmed = mnemonic.trim();
     let mut chars = trimmed.chars();
@@ -270,8 +292,13 @@ pub async fn set_line_bookmark_mnemonic(
         }
     };
     let dir = app_config_dir();
+    let editors = Arc::clone(&state.editors);
     tokio::task::spawn_blocking(move || {
-        BookmarkStore::new(&dir).upsert_mnemonic_bookmark(&file_path, line, ch, description)
+        crate::editor_bookmarks::flush_open_session_bookmarks_for_path(&editors, &file_path, &dir);
+        let updated =
+            BookmarkStore::new(&dir).upsert_mnemonic_bookmark(&file_path, line, ch, description)?;
+        crate::editor_bookmarks::sync_open_sessions_for_path(&editors, &file_path, &dir);
+        Ok(updated)
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -291,11 +318,29 @@ pub async fn update_bookmark_description(
 }
 
 #[tauri::command]
-pub async fn remove_bookmark(bookmark_id: String) -> DcResult<bool> {
+pub async fn remove_bookmark(
+    bookmark_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<bool> {
     let dir = app_config_dir();
-    tokio::task::spawn_blocking(move || BookmarkStore::new(&dir).remove_bookmark(&bookmark_id))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let store = BookmarkStore::new(&dir);
+        if let Ok(all) = store.list_bookmarks()
+            && let Some(target) = all.into_iter().find(|b| b.id == bookmark_id)
+        {
+            crate::editor_bookmarks::flush_open_session_bookmarks_for_path(
+                &editors,
+                &target.file_path,
+                &dir,
+            );
+        }
+        let removed = store.remove_bookmark(&bookmark_id)?;
+        crate::editor_bookmarks::sync_all_open_session_bookmarks(&editors, &dir);
+        Ok(removed)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]

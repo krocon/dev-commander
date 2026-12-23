@@ -198,10 +198,13 @@ impl EditorSession {
             })
             .collect();
 
+        let pre_bookmark_starts = self.bookmarks.snapshot_pre_edit_line_starts(&self.document);
         let deltas = self.document.apply_collab_patches(patches);
         if deltas.is_empty() {
             return deltas;
         }
+        self.bookmarks
+            .on_sequential_deltas(&pre_bookmark_starts, &deltas, &self.document);
 
         // Apply each sequential delta in order to decorations and caret char offsets.
         let mut earliest_char = usize::MAX;

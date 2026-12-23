@@ -370,4 +370,45 @@ describe('Design 039: IntelliJ-Style Mnemonic Bookmarks', () => {
     expect(mnemonicReqSpy).toHaveBeenLastCalledWith(4);
     expect(overviewSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('tracks live bookmark line shifts from ViewportFrame.trackedBookmarks without extra IPCs', async () => {
+    await TestBed.configureTestingModule({
+      imports: [App],
+      providers: [...(appConfig.providers ?? [])],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const searchService = TestBed.inject(SearchReplaceService);
+    const filePath = '/workspace/dev-commander/src/tracked.ts';
+    const created = await searchService.setLineBookmarkMnemonic(filePath, 10, '4', 'Anchor');
+    expect(created.line).toBe(10);
+
+    // No-op when tracked lines already match.
+    expect(searchService.applyTrackedBookmarkLines(filePath, [{ id: created.id, line: 10 }])).toBe(
+      false,
+    );
+
+    // Shifts in-memory line from 10 -> 13 cleanly.
+    expect(searchService.applyTrackedBookmarkLines(filePath, [{ id: created.id, line: 13 }])).toBe(
+      true,
+    );
+    expect(searchService.findBookmarkByMnemonic('4')?.line).toBe(13);
+
+    // Undo shift back to 10 restores original line cleanly.
+    expect(searchService.applyTrackedBookmarkLines(filePath, [{ id: created.id, line: 10 }])).toBe(
+      true,
+    );
+    expect(searchService.findBookmarkByMnemonic('4')?.line).toBe(10);
+
+    // Different file path never overwrites another file's bookmark.
+    expect(
+      searchService.applyTrackedBookmarkLines('/workspace/dev-commander/src/other.ts', [
+        { id: created.id, line: 99 },
+      ]),
+    ).toBe(false);
+    expect(searchService.findBookmarkByMnemonic('4')?.line).toBe(10);
+  });
 });

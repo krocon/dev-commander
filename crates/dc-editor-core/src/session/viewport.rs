@@ -306,6 +306,7 @@ impl EditorSession {
             large_file_profile,
             text_safety_findings,
             vim_state: self.vim.enabled.then(|| self.vim.status_dto()),
+            tracked_bookmarks: self.bookmarks.entries().to_vec(),
         }
     }
 }

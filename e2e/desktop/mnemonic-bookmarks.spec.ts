@@ -228,6 +228,175 @@ test.describe('Real Desktop E2E: IntelliJ-Style Mnemonic Bookmarks', () => {
         10_000,
       );
 
+      // Close Bookmarks Overview via its modal close button so we can test live dynamic bookmark line-tracking (Design 040)
+      await app.evalAsync(
+        `
+          const overview = document.querySelector('[data-testid="dc-bookmarks-overview"]');
+          const dialog = overview?.closest('dialog');
+          const closeBtn = dialog?.querySelector('.dc-modal-close, button[aria-label="Close"], button[aria-label="Schließen"]');
+          if (closeBtn instanceof HTMLElement) {
+            closeBtn.click();
+          } else if (dialog) {
+            dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+          }
+        `,
+      );
+      await app.waitFor(
+        `return !document.querySelector('[data-testid="dc-bookmarks-overview"]');`,
+        {},
+        10_000,
+      );
+
+      // Move caret to line 1 in alpha.ts and insert 2 newlines ABOVE mnemonic '1' (line 7 -> line 9)
+      await app.waitFor(
+        `
+          const row1 = document.querySelector('.se-row[data-line="1"] .se-code-line');
+          if (!row1) return false;
+          const rect = row1.getBoundingClientRect();
+          row1.dispatchEvent(new PointerEvent('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            clientX: rect.left + 2,
+            clientY: rect.top + rect.height / 2,
+          }));
+          row1.dispatchEvent(new PointerEvent('pointerup', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            clientX: rect.left + 2,
+            clientY: rect.top + rect.height / 2,
+          }));
+          return true;
+        `,
+        {},
+        10_000,
+      );
+      await app.waitFor(
+        `return !!document.querySelector('.se-row.active-line[data-line="1"]');`,
+        {},
+        10_000,
+      );
+
+      // Press Enter twice on the editor IME textarea -> gutter badge '1' must shift live to line 9 without saving!
+      for (let i = 0; i < 2; i += 1) {
+        await app.evalAsync(
+          `
+            const target = document.querySelector('dc-super-editor textarea.se-ime-capture')
+              || document.querySelector('[data-dc-editor-surface="true"]');
+            if (target instanceof HTMLElement) target.focus();
+            (target || window).dispatchEvent(new KeyboardEvent('keydown', {
+              key: 'Enter',
+              code: 'Enter',
+              bubbles: true,
+              cancelable: true,
+            }));
+          `,
+        );
+      }
+
+      await app.waitFor(
+        `
+          const oldBadge = document.querySelector('.se-row[data-line="7"] [data-testid="editor-gutter-bookmark"][data-mnemonic="1"]');
+          const shiftedBadge = document.querySelector('.se-row[data-line="9"] [data-testid="editor-gutter-bookmark"][data-mnemonic="1"]');
+          return !oldBadge && !!shiftedBadge;
+        `,
+        {},
+        10_000,
+      );
+
+      // Zero disk writes while typing: bookmarks.json still holds line 7 before save.
+      const beforeSaveData = JSON.parse(fs.readFileSync(bookmarksJsonPath, 'utf8')) as {
+        bookmarks: { filePath: string; line: number; mnemonic?: string }[];
+      };
+      expect(
+        beforeSaveData.bookmarks.some(
+          (b) => b.filePath.endsWith('alpha.ts') && b.line === 7 && b.mnemonic === '1',
+        ),
+      ).toBe(true);
+
+      // Undo twice -> gutter badge '1' returns cleanly to line 7!
+      for (let i = 0; i < 2; i += 1) {
+        await app.evalAsync(
+          `
+            const target = document.querySelector('dc-super-editor textarea.se-ime-capture')
+              || document.querySelector('[data-dc-editor-surface="true"]');
+            if (target instanceof HTMLElement) target.focus();
+            (target || window).dispatchEvent(new KeyboardEvent('keydown', {
+              key: 'z',
+              code: 'KeyZ',
+              metaKey: args.isMac,
+              ctrlKey: !args.isMac,
+              bubbles: true,
+              cancelable: true,
+            }));
+          `,
+          { isMac },
+        );
+      }
+      await app.waitFor(
+        `
+          const restoredBadge = document.querySelector('.se-row[data-line="7"] [data-testid="editor-gutter-bookmark"][data-mnemonic="1"]');
+          return !!restoredBadge;
+        `,
+        {},
+        10_000,
+      );
+
+      // Insert 2 newlines again (line 7 -> line 9) and SAVE (Cmd+S / Ctrl+S) -> persists line 9!
+      for (let i = 0; i < 2; i += 1) {
+        await app.evalAsync(
+          `
+            const target = document.querySelector('dc-super-editor textarea.se-ime-capture')
+              || document.querySelector('[data-dc-editor-surface="true"]');
+            if (target instanceof HTMLElement) target.focus();
+            (target || window).dispatchEvent(new KeyboardEvent('keydown', {
+              key: 'Enter',
+              code: 'Enter',
+              bubbles: true,
+              cancelable: true,
+            }));
+          `,
+        );
+      }
+      await app.waitFor(
+        `return !!document.querySelector('.se-row[data-line="9"] [data-testid="editor-gutter-bookmark"][data-mnemonic="1"]');`,
+        {},
+        10_000,
+      );
+
+      await app.evalAsync(
+        `
+          const target = document.querySelector('dc-super-editor textarea.se-ime-capture')
+            || document.querySelector('[data-dc-editor-surface="true"]');
+          if (target instanceof HTMLElement) target.focus();
+          (target || window).dispatchEvent(new KeyboardEvent('keydown', {
+            key: 's',
+            code: 'KeyS',
+            metaKey: args.isMac,
+            ctrlKey: !args.isMac,
+            bubbles: true,
+            cancelable: true,
+          }));
+        `,
+        { isMac },
+      );
+
+      // Wait until bookmarks.json reflects the saved shifted line 9 on disk.
+      await expect
+        .poll(
+          () => {
+            const persisted = JSON.parse(fs.readFileSync(bookmarksJsonPath, 'utf8')) as {
+              bookmarks: { filePath: string; line: number; mnemonic?: string }[];
+            };
+            return persisted.bookmarks.some(
+              (b) => b.filePath.endsWith('alpha.ts') && b.line === 9 && b.mnemonic === '1',
+            );
+          },
+          { timeout: 10_000 },
+        )
+        .toBe(true);
+
       // Close session 1 before testing cold restart persistence
       await app.close();
       app = null;
@@ -241,7 +410,7 @@ test.describe('Real Desktop E2E: IntelliJ-Style Mnemonic Bookmarks', () => {
       // Open beta.ts first so alpha.ts is not the active tab
       await openExplorerFile(app, 'beta.ts');
 
-      // Press Ctrl+1 -> must load persisted bookmark from bookmarks.json and jump to alpha.ts:7
+      // Press Ctrl+1 -> must load persisted shifted bookmark from bookmarks.json and jump to alpha.ts:9
       await app.evalAsync(
         `
           const surface = document.querySelector('[data-dc-editor-surface="true"]');
@@ -259,9 +428,9 @@ test.describe('Real Desktop E2E: IntelliJ-Style Mnemonic Bookmarks', () => {
       await app.waitFor(
         `
           const activeTab = document.querySelector('.se-tab.active');
-          const row7Active = document.querySelector('.se-row.active-line[data-line="7"]');
-          const badge = document.querySelector('.se-row[data-line="7"] [data-testid="editor-gutter-bookmark"][data-mnemonic="1"]');
-          return !!activeTab && (activeTab.textContent || '').includes('alpha.ts') && !!row7Active && !!badge;
+          const row9Active = document.querySelector('.se-row.active-line[data-line="9"]');
+          const badge = document.querySelector('.se-row[data-line="9"] [data-testid="editor-gutter-bookmark"][data-mnemonic="1"]');
+          return !!activeTab && (activeTab.textContent || '').includes('alpha.ts') && !!row9Active && !!badge;
         `,
         {},
         15_000,

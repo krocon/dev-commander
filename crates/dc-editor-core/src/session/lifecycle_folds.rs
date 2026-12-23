@@ -45,7 +45,31 @@ impl EditorSession {
             semantic_tokens: Vec::new(),
             vim: VimState::default(),
             ignored_spell_words: BTreeSet::new(),
+            bookmarks: BookmarkLineTracker::new(),
         }
+    }
+
+    /// Replaces the tracked bookmark lines for this session from the persistent store.
+    pub fn sync_tracked_bookmarks(&mut self, entries: Vec<TrackedBookmarkLine>) {
+        self.bookmarks
+            .sync_from_store(entries, self.line_count(), self.document.state_id());
+    }
+
+    /// Returns the live in-memory tracked bookmark lines for this session.
+    #[must_use]
+    pub fn tracked_bookmarks(&self) -> &[TrackedBookmarkLine] {
+        self.bookmarks.entries()
+    }
+
+    /// Returns `true` when any tracked bookmark line differs from its last persisted line.
+    #[must_use]
+    pub fn has_dirty_tracked_bookmarks(&self) -> bool {
+        self.bookmarks.has_line_changes()
+    }
+
+    /// Marks the current tracked bookmark lines as persisted to `BookmarkStore`.
+    pub fn mark_tracked_bookmarks_persisted(&mut self) {
+        self.bookmarks.mark_persisted();
     }
 
     pub fn open_file(path: &Path, cancel: Option<&AtomicBool>) -> DcResult<Self> {
@@ -238,6 +262,7 @@ impl EditorSession {
         self.semantic_tokens.clear();
         self.carets = vec![Caret::at(EditorPosition::new(1, 1))];
         self.secondary_carets = vec![Caret::at(EditorPosition::new(1, 1))];
+        self.bookmarks.on_full_reload(self.line_count());
         Ok(())
     }
 

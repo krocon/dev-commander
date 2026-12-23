@@ -383,15 +383,9 @@ pub(crate) use crate::remote_editor_mirror::{
     sync_session_open_to_lsp, sync_session_save_to_lsp,
 };
 
-fn paths_match(a: &Path, b: &Path) -> bool {
-    if a == b {
-        return true;
-    }
-    if let (Ok(ca), Ok(cb)) = (dc_core::canonicalize(a), dc_core::canonicalize(b)) {
-        return ca == cb;
-    }
-    false
-}
+use crate::editor_bookmarks::{
+    paths_match, persist_session_bookmarks_if_dirty, seed_session_bookmarks,
+};
 
 pub(crate) use crate::remote_routing::{
     install_folding_ranges_for_uri, install_semantic_tokens_for_uri,
@@ -1076,6 +1070,7 @@ pub async fn editor_open_file(
             workspace_root_for_ec.as_deref(),
             apply_ec,
         )?;
+        seed_session_bookmarks(&mut session, &file_path, &app_config_dir());
         let title = title_for_path(&file_path);
         let lang = lsp_language_id_for(session.language(), Some(&file_path));
         let allow_lsp = !session.large_file_profile().disable_lsp_sync;
@@ -1356,14 +1351,17 @@ pub async fn editor_save_file(
         };
 
         let title = title_for_path(&check_path);
+        let config_dir = app_config_dir();
         let summary = editors.with_session(&buffer_id, |session| {
             session.on_snapshot_saved(check_path.clone(), revision);
             if path_changed {
+                seed_session_bookmarks(session, &check_path, &config_dir);
                 if let Some(old_p) = old_path.as_deref() {
                     lsp.sync_close_document(&path_to_file_uri(old_p));
                 }
                 sync_session_open_to_lsp(session, &lsp);
             } else {
+                persist_session_bookmarks_if_dirty(session, &check_path, &config_dir);
                 sync_session_save_to_lsp(session, &lsp);
             }
             Ok(summarize_session(&buffer_id, &title, session))

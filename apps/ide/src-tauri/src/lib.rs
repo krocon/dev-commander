@@ -22,6 +22,7 @@ mod debug_test_http_commands;
 mod devtools_profiler_commands;
 #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
 mod e2e_harness;
+mod editor_bookmarks;
 mod editor_commands;
 mod editor_compare_commands;
 mod editor_structure_commands;
