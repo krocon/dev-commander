@@ -2,6 +2,17 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
+## [1.7.0] - 2026-12-23
+
+Feature, localization, and maintainability release on top of `v1.6.0`: dynamic in-memory bookmark line tracking with lossless undo/redo and atomic save persistence (Design 040), six-language IDE runtime localization and native OS menus (`EN`, `DE`, `FR`, `ES`, `PL`, `RU`, Design 041), complete elimination of the legacy 1,000-line file-size allowlist (`52 -> 0`), and automated SHA-256 packaging manifest synchronization.
+
+### Highlights
+
+- **Dynamic Bookmark Line Tracking with Lossless Undo/Redo (Design 040):** Added `BookmarkLineTracker` in `crates/dc-editor-core/src/bookmarks.rs` keyed by `Document::state_id` so line bookmarks move immediately during edits, multiline insertions/deletions, and undo/redo without extra IPC calls or disk writes while typing (`ViewportFrame.tracked_bookmarks` adds 0 bytes when no bookmarks exist). Wired atomic persistence on save (`BookmarkStore::update_lines_for_file`) and flush/resync guards around bookmark CRUD in `apps/ide/src-tauri/src/editor_bookmarks.rs`, verified by Rust, Vitest, `perf:gate`, and real Tauri 2 Desktop E2E tests.
+- **Six-Language Runtime i18n & Native OS Menus (Design 041):** Expanded IDE runtime localization from EN/DE to `EN`, `DE`, `FR`, `ES`, `PL`, and `RU` (`1,413` keys x `6` = `8,478` strings across lazy-loaded Angular catalogs with 0 initial-bundle overhead), added full CLDR pluralization (including Slavic `one`/`few`/`many`/`other` branches for Polish & Russian) and BCP-47 formatting, localized all 12 top-level native OS menus, 84 menu items, macOS app menu, and clipboard labels via `apps/ide/src-tauri/src/menu_i18n/`, updated Settings Appearance, Onboarding Step 1, and Settings Sync to support all 6 locales, and extended `pnpm i18n:check`, `pnpm ipc:check`, and Vitest (`i18n-six-languages.spec.ts`).
+- **Modular Codebase Milestone (Legacy Allowlist `52 -> 0`):** Refactored all remaining 27 Rust and 25 Angular/TypeScript allowlist files below the strict 1,000-line ceiling (`1,414` source files checked, `0` allowlist entries, `0` boundary violations, `0` cycles).
+- **Packaging Automation & Docs:** Added fail-closed `scripts/update-packaging-checksums.mjs` (`pnpm packaging:checksums`, with `--check` mode and unit tests in `scripts/release-scripts.test.mjs`) to synchronize SHA-256 checksums across Homebrew, Winget, Flatpak, and AUR manifests directly from release `SHA256SUMS.txt`, and refreshed `README.md` and the 6-language promo website (`site/`).
+
 ## [1.6.0] - 2026-12-22
 
 Feature and usability release on top of `v1.5.0`: WebStorm-style left-dock Git Commit Sidebar, cross-platform GUI `PATH` augmentation for LSP discovery and package-manager installation with live progress feedback, Command Palette recent history and native `Find Action...` menu entry, and unified Claude Code CLI provider routing across AI Git, Merge, Terminal, and Editor workflows.

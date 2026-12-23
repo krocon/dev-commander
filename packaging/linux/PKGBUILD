@@ -1,6 +1,6 @@
 # Maintainer: Marc Kronberg <https://github.com/krocon/dev-commander>
 pkgname=dev-commander-bin
-pkgver=1.6.0
+pkgver=1.7.0
 pkgrel=1
 pkgdesc="Fast cross-platform native IDE and AI agent workbench built with Tauri 2 and Rust"
 arch=('x86_64' 'aarch64')
@@ -13,8 +13,9 @@ options=('!strip')
 
 source_x86_64=("https://github.com/krocon/dev-commander/releases/download/v${pkgver}/Dev.Commander_${pkgver}_amd64.AppImage")
 source_aarch64=("https://github.com/krocon/dev-commander/releases/download/v${pkgver}/Dev.Commander_${pkgver}_aarch64.AppImage")
-sha256sums_x86_64=('49a158d5fe84ac86f0cd03705600853a332fb3065b17a2ab4c6b78a7e9398d76')
-sha256sums_aarch64=('eb370b2e22e84b47f4a07bba5cf08de8b1a8d7fe7738138a9d595f6fa3aa6bd3')
+# Update checksums from GitHub Release SHA256SUMS.txt on tagged release publication
+sha256sums_x86_64=('0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums_aarch64=('0000000000000000000000000000000000000000000000000000000000000000')
 
 package() {
   local appimage

@@ -11,10 +11,10 @@ This directory contains ready-to-submit package manager manifests synchronized t
 
 ## Release Publication Steps
 
-1. Tag and publish a GitHub Release (`v1.6.0`) via `.github/workflows/release.yml`.
+1. Tag and publish a GitHub Release (`v1.7.0`) via `.github/workflows/release.yml`.
 2. Sync exact SHA-256 checksums from the GitHub Release `SHA256SUMS.txt` into all 4 manifests:
    ```bash
-   gh release download v1.6.0 -p SHA256SUMS.txt -O - \
+   gh release download v1.7.0 -p SHA256SUMS.txt -O - \
      | pnpm packaging:checksums -- --sums -
    ```
    (Or pass a downloaded file via `pnpm packaging:checksums -- --sums SHA256SUMS.txt`; append `--check` to verify without writing.)

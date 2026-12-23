@@ -2,13 +2,13 @@
 
 **Dev Commander** is a native, fast, cross-platform AI agent workbench and software development IDE (modeled after WebStorm / IntelliJ Islands UI) built on **Tauri 2**, **Rust (Edition 2024)**, **Angular 22 (zoneless)**, **GuiExpert Table**, and a Rust-backed **Super-Editor** (`crates/dc-editor-core`).
 
-> **Release status (`v1.6.0`, Beta-ready):** All core roadmap prompts (`001`-`030`), Git/Clone/Compare/Jupyter/Bookmarks/i18n waves (`031`-`041`), Paket C hardening/performance milestones (Windows AppContainer, In-IDE PR/MR, sub-2s Release indexing, 30-min macOS soak, allowlist reduction `142 -> 0`), and the `v1.6.0` usability wave (Git Commit Sidebar, GUI `PATH` LSP discovery, Command Palette history, Claude Code CLI routing) are implemented and verified by automated unit, contract, AXE accessibility, and real Tauri 2 Desktop E2E tests. See [`docs/acceptance-gate-2026-12.md`](docs/acceptance-gate-2026-12.md), [`docs/benchmarks-2026-12.md`](docs/benchmarks-2026-12.md), and [`prompts/ANALYSE-2026-12-10.md`](prompts/ANALYSE-2026-12-10.md) for measured evidence and remaining pre-GA gates.
+> **Release status (`v1.7.0`, Beta-ready):** All core roadmap prompts (`001`-`030`), Git/Clone/Compare/Jupyter/Bookmarks/i18n waves (`031`-`041`), Paket C hardening/performance milestones (Windows AppContainer, In-IDE PR/MR, sub-2s Release indexing, 30-min macOS soak, allowlist reduction `142 -> 0`), and the `v1.6.0`/`v1.7.0` usability waves (Git Commit Sidebar, GUI `PATH` LSP discovery, Command Palette history, Claude Code CLI routing, dynamic bookmark line tracking, 6-language runtime i18n) are implemented and verified by automated unit, contract, AXE accessibility, and real Tauri 2 Desktop E2E tests. See [`docs/acceptance-gate-2026-12.md`](docs/acceptance-gate-2026-12.md), [`docs/benchmarks-2026-12.md`](docs/benchmarks-2026-12.md), and [`prompts/ANALYSE-2026-12-10.md`](prompts/ANALYSE-2026-12-10.md) for measured evidence and remaining pre-GA gates.
 
 ---
 
 ## Feature Maturity Matrix
 
-Every capability is rated honestly against real desktop E2E coverage and platform readiness (as of `2026-12-22`, `v1.6.0`):
+Every capability is rated honestly against real desktop E2E coverage and platform readiness (as of `2026-12-23`, `v1.7.0`):
 
 | Area | Capability | Maturity | Notes / Verification |
 |---|---|---|---|
@@ -30,7 +30,7 @@ Every capability is rated honestly against real desktop E2E coverage and platfor
 | **Live Share / Collab** | Rust-to-Rust CRDT <-> Rope text sync, ChaCha20-Poly1305 E2EE, Localhost/LAN-TLS/self-hosted `dc-collab-relay`, host-authoritative RBAC & `.dccollabignore` | **Beta** | Dual-instance Desktop E2E (`e2e/desktop/collab-live-sync.spec.ts`), CRDT fuzzing & WSS E2EE tests |
 | **i18n, Sync & Onboarding** | Runtime 6-language localization (`EN`/`DE`/`FR`/`ES`/`PL`/`RU`, 1,413 keys x 6 lazy-loaded catalogs, CLDR plurals incl. Slavic `one`/`few`/`many`/`other`, 44 guarded templates, native OS menus in all 6 languages, bilingual search), Command Palette recent history + `Find Action...`, cloud-free Settings Sync (JSON/Folder/Git with 4-stage secret stripping & 3-way conflict merge), 5-step Onboarding Importer (VS Code/Cursor/JetBrains/Zed), Recent Projects management | **Beta** | `pnpm i18n:check`, `i18n-six-languages.spec.ts`, `e2e/i18n-german-layout-a11y.spec.ts` (1024x768, 0 AXE violations), `e2e/desktop/i18n-sync-onboarding.spec.ts` |
 | **Security & Trust** | Workspace Trust / Restricted Mode (302 dangerous commands fail-closed), macOS Seatbelt, Linux `bwrap`/Landlock & Windows AppContainer agent sandboxes, `.dcaiignore`, secret redaction, scrubbed crash reports (`PRIVACY.md`) | **Stable** (Trust, macOS/Linux Sandbox) / **Beta** (Windows AppContainer) | Trust & macOS Seatbelt tests + `windows-latest` AppContainer CI integration tests passing; fail-closed downgrade to `Ask` if AppContainer is unavailable |
-| **Release & Updater** | Multi-OS release pipeline (macOS Universal signed & notarized, Win x64/arm64, Linux x64/arm64), Minisign/Ed25519 auto-updater (`stable`/`beta` channels), dirty-buffer restart guard, CycloneDX 1.5 SBOM, automated packaging checksum updater | **Beta** | `v1.6.0` signed & notarized on GitHub Releases (`e2e/desktop/release-updater-crash.spec.ts`, `pnpm release:scripts:test`); Windows Authenticode secrets optional/open |
+| **Release & Updater** | Multi-OS release pipeline (macOS Universal signed & notarized, Win x64/arm64, Linux x64/arm64), Minisign/Ed25519 auto-updater (`stable`/`beta` channels), dirty-buffer restart guard, CycloneDX 1.5 SBOM, automated packaging checksum updater | **Beta** | `v1.7.0` signed & notarized release pipeline on GitHub Releases (`e2e/desktop/release-updater-crash.spec.ts`, `pnpm release:scripts:test`); Windows Authenticode secrets optional/open |
 
 ---
 
@@ -111,7 +111,7 @@ docs/
 
 ## Installation, Signing, Auto-Updater & Privacy
 
-Dev Commander targets cross-platform desktop installers (`v1.6.0`) via **GitHub Releases** together with `SHA256SUMS.txt`, a **CycloneDX 1.5 SBOM**, and version-scoped release notes:
+Dev Commander targets cross-platform desktop installers (`v1.7.0`) via **GitHub Releases** together with `SHA256SUMS.txt`, a **CycloneDX 1.5 SBOM**, and version-scoped release notes:
 
 - **macOS (Universal Apple Silicon + Intel `.dmg` / `.app`):** Built with `hardenedRuntime: true` and minimal entitlements (`apps/ide/src-tauri/Entitlements.plist` for IDE & Super-Editor with `wasmtime` Tree-sitter JIT; `apps/ide/src-tauri/Entitlements-minimal.plist` without JIT for File-Compare, Git-Browser, and Shell Console; no `disable-library-validation`). Tagged releases (`v*`) enforce Apple Developer-ID signing, notarization, stapling, and `codesign`/`stapler validate`/`spctl --assess` verification across all `.app` and `.dmg` bundles (fail-closed if secrets are missing or the updater pubkey is a placeholder; unsigned dev builds continue via `workflow_dispatch`). Homebrew Cask manifest prepared in `packaging/homebrew/dev-commander.rb`.
 - **Windows (`x64` & `arm64` `.msi` / `-setup.exe`):** winget manifests prepared in `packaging/winget/`. **Signing status (open/optional):** `.github/workflows/release.yml` includes an optional Authenticode signing hook with RFC-3161 timestamping when `WINDOWS_CERTIFICATE` secrets are configured; without those secrets, Windows builds remain unsigned and SmartScreen may warn until a Windows signing certificate is provisioned.
