@@ -2,6 +2,21 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Live Color Editor (Design 042):** `View -> Live Color Editor...` (also in the Command Palette and in Settings > Appearance) opens a second window that edits a copy of the active theme while the app shows every change at once. A color pointer names the colors of any area, including terminal, minimap, and graphs; an eyedropper takes colors from the app window and, on macOS and Windows, from the whole screen. Equal colors can be changed together in one undo step, links between colors stay, and WCAG contrast is checked along the way. Built-in themes never change.
+- **Your Own Themes:** Saved copies appear in both theme lists and can be renamed and deleted in Settings > Appearance. They stay on this computer; Settings Sync transfers the theme they are based on.
+
+### Changed
+
+- **Quitting Asks First:** `Cmd+Q` now asks about unsaved files and unsaved colors instead of ending the app at once.
+
+### Fixed
+
+- Closing one window no longer makes the other windows ask about their unsaved files.
+
 ## [1.7.0] - 2026-12-23
 
 Feature, localization, and maintainability release on top of `v1.6.0`: dynamic in-memory bookmark line tracking with lossless undo/redo and atomic save persistence (Design 040), six-language IDE runtime localization and native OS menus (`EN`, `DE`, `FR`, `ES`, `PL`, `RU`, Design 041), complete elimination of the legacy 1,000-line file-size allowlist (`52 -> 0`), and automated SHA-256 packaging manifest synchronization.

@@ -144,7 +144,7 @@ export const RU_THEME_STUDIO_CATALOG: I18nCatalog = {
   'themeStudio.token.dc-text': 'Текст',
   'themeStudio.token.dc-text-muted': 'Приглушённый текст',
   'themeStudio.token.dc-accent': 'Акцент',
-  'themeStudio.token.dc-accent-fg': 'Текст на акценте',
+  'themeStudio.token.dc-accent-fg': 'Текст акцента',
   'themeStudio.token.dc-accent-subtle': 'Слабый акцент',
   'themeStudio.token.dc-bg-control': 'Кнопка',
   'themeStudio.token.dc-bg-control-hover': 'Кнопка под мышью',

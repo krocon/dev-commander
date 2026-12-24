@@ -147,7 +147,7 @@ export const FR_THEME_STUDIO_CATALOG: I18nCatalog = {
   'themeStudio.token.dc-text': 'Texte',
   'themeStudio.token.dc-text-muted': 'Texte atténué',
   'themeStudio.token.dc-accent': 'Accent',
-  'themeStudio.token.dc-accent-fg': 'Texte sur accent',
+  'themeStudio.token.dc-accent-fg': "Texte d'accent",
   'themeStudio.token.dc-accent-subtle': 'Accent léger',
   'themeStudio.token.dc-bg-control': 'Bouton',
   'themeStudio.token.dc-bg-control-hover': 'Bouton survolé',

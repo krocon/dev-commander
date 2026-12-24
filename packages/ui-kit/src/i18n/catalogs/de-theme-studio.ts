@@ -146,7 +146,7 @@ export const DE_THEME_STUDIO_CATALOG: I18nCatalog = {
   'themeStudio.token.dc-text': 'Text',
   'themeStudio.token.dc-text-muted': 'Gedämpfter Text',
   'themeStudio.token.dc-accent': 'Akzent',
-  'themeStudio.token.dc-accent-fg': 'Text auf Akzent',
+  'themeStudio.token.dc-accent-fg': 'Akzenttext',
   'themeStudio.token.dc-accent-subtle': 'Schwacher Akzent',
   'themeStudio.token.dc-bg-control': 'Knopf',
   'themeStudio.token.dc-bg-control-hover': 'Knopf unter der Maus',

@@ -54,6 +54,12 @@ Reihenfolge: **`036` -> `037`**. Unabhaengig von `031` - `035`, aber nicht paral
 | 040 | `040-dynamic-bookmark-line-tracking.design.md` | Dynamisches Bookmark-Line-Tracking beim Editieren: `BookmarkLineTracker` in `dc-editor-core` mit `state_id`-verlustfreiem Undo/Redo, `ViewportFrame::tracked_bookmarks` (0 extra IPCs/Taste, 0 Disk-Writes beim Tippen, 0 Byte Overhead ohne Bookmarks), atomare Persistenz bei Save (`BookmarkStore::update_lines_for_file`) + Flush/Resync bei Bookmark-CRUD (`editor_bookmarks.rs`), Rust-, Vitest- & Real-Desktop-E2E (`e2e/desktop/mnemonic-bookmarks.spec.ts`) | P1 | Erledigt (2026-12-23; Rust-, Vitest-, perf:gate & Real-Desktop-E2E gruen) |
 | 041 | `041-i18n-six-languages.design.md` | 6-Sprachen-Runtime-i18n (`EN`, `DE`, `FR`, `ES`, `PL`, `RU`): lazy Angular-Sprachkataloge (`1.413` Keys x `6` = `8.478` Strings, 0 Byte Initial-Bundle-Zuwachs), CLDR-Pluralisierung (inkl. slawischer `one`/`few`/`many`/`other`-Zweige fuer PL/RU) & BCP-47-Formatierung, native OS-Menues in allen 6 Sprachen (`menu_i18n/{fr,es,pl,ru}.rs`, 12 Menues + 84 Items), Settings/Onboarding-Sprachauswahl & Sync-Unterstuetzung, `pnpm i18n:check` & `pnpm ipc:check` erweitert | P2 | Erledigt (2026-12-23; `pnpm check` & `i18n-six-languages.spec.ts` gruen) |
 
+### 0.4 Umgesetzt auf `feat/live-color-editor`: eigene Themes & Live-Farbeditor (`042`)
+
+| Nr. | Design-Notiz | Fokus / Ergebnis | Prio | Status |
+|---|---|---|---|---|
+| 042 | `042-live-color-editor.design.md`, `042-live-color-editor.plan.md` | Eigene Themes (`user_themes.json`, in Rust geprueft; waehlen, umbenennen, loeschen) und der **Live Color Editor** in einem zweiten Fenster mit eigenem Capability: Live-Vorschau, Farbzeiger, Pipette (App-Fenster, Bildschirm), gleiche Farben gemeinsam aendern, Verknuepfungen, WCAG-Kontrast, Verlauf, Nachfrage auch bei `Cmd+Q` | P2 | Umgesetzt; offen: Abnahme im echten Fenster (Ziehgefuehl, Bildschirm-Pipette), Windows, Linux |
+
 ---
 
 ## 1. Leitlinie

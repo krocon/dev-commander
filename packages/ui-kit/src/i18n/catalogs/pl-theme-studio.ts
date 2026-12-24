@@ -144,7 +144,7 @@ export const PL_THEME_STUDIO_CATALOG: I18nCatalog = {
   'themeStudio.token.dc-text': 'Tekst',
   'themeStudio.token.dc-text-muted': 'Przygaszony tekst',
   'themeStudio.token.dc-accent': 'Akcent',
-  'themeStudio.token.dc-accent-fg': 'Tekst na akcencie',
+  'themeStudio.token.dc-accent-fg': 'Tekst akcentu',
   'themeStudio.token.dc-accent-subtle': 'Delikatny akcent',
   'themeStudio.token.dc-bg-control': 'Przycisk',
   'themeStudio.token.dc-bg-control-hover': 'Przycisk pod myszą',
