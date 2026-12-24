@@ -130,6 +130,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           (applied)="wb.onSettingsApplied($event)"
           (closed)="wb.closeSettings()"
           (openOnboardingRequested)="wb.openOnboarding()"
+          (openThemeStudioRequested)="wb.themeStudio.open()"
           (openExternalUrlRequested)="wb.openExternalUrl($event)"
           (openSyncConflictDiffRequested)="wb.openSyncConflictInDiff($event)"
           (syncPickFolderRequested)="
