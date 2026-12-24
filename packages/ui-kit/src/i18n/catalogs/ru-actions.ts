@@ -67,6 +67,8 @@ export const RU_ACTIONS_CATALOG: I18nCatalog = {
   'action.view.splitRight': 'Разделить редактор вправо',
   'action.view.splitDown': 'Разделить редактор вниз',
   'action.editor.compareWithClipboard': 'Сравнить с буфером обмена',
+  'action.view.themeStudio': 'Живой редактор цветов...',
+  'action.view.themeStudioPick': 'Указатель цветов: найти цвета области',
   'action.view.zenMode': 'Переключить режим «Дзен»',
   'action.view.presentationMode': 'Переключить режим презентации',
   'action.view.screencastMode': 'Переключить режим скринкаста',

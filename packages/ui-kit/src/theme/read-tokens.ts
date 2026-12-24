@@ -16,6 +16,9 @@ export function readStylesheetTokens(doc: Document): Record<string, string> {
   const root = doc.documentElement;
   const best = new Map<string, { weight: number; value: string }>();
   for (const sheet of Array.from(doc.styleSheets)) {
+    if (sheet.disabled) {
+      continue; // the markers of the color pointer
+    }
     let rules: CSSRuleList;
     try {
       rules = sheet.cssRules;
