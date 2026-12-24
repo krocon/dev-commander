@@ -178,7 +178,11 @@ pub fn build_ide_window<R: Runtime, M: Manager<R>>(
             );
             #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
             {
-                if label_for_csp == MAIN_WINDOW_LABEL
+                if [
+                    MAIN_WINDOW_LABEL,
+                    crate::theme_studio_commands::STUDIO_WINDOW_LABEL,
+                ]
+                .contains(&label_for_csp.as_str())
                     && crate::e2e_harness::is_bridge_enabled()
                     && let Some(connect_src) = csp_map.get_mut("connect-src")
                 {

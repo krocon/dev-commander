@@ -4,7 +4,7 @@ import { expect, test, type Locator, type Page, type TestInfo } from '@playwrigh
 /**
  * Live color editor (design 042) with two real pages: the app and the window of the editor, that is
  * a popup without the desktop shell. Not covered: what only real windows have (focus, position,
- * closing with a question), see `scripts/theme-studio-app-check.mjs`.
+ * closing with a question), see `desktop/live-color-editor.spec.ts`.
  */
 
 const SURFACE = '--dc-bg-surface';

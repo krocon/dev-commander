@@ -468,7 +468,8 @@ export class StudioStore {
       case 'Shift+Mod+Z':
       case 'Mod+Shift+Z':
         if (isTextField(e.target) && (this.pending || !isColorField(e.target))) {
-          return false; // the field undoes its text; an entered color is a step of ours
+          // the field undoes its text; an entered color is a step of ours
+          return this.mac() && undoText(e);
         }
         this.travel(e.shiftKey ? 'redo' : 'undo');
         return true;
@@ -651,4 +652,13 @@ function isTextField(target: EventTarget | null): boolean {
     target instanceof HTMLInputElement &&
     !['checkbox', 'radio', 'range', 'button', 'color'].includes(target.type)
   );
+}
+
+/**
+ * On macOS the keys of the Edit menu do it, and its "Undo" is an action of the main window:
+ * nothing would happen here.
+ */
+function undoText(e: KeyboardEvent): boolean {
+  document.execCommand(e.shiftKey ? 'redo' : 'undo');
+  return true;
 }

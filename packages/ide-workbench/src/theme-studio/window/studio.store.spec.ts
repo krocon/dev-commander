@@ -394,12 +394,17 @@ describe('StudioStore', () => {
       Object.defineProperty(e, 'target', { value: field });
       return store.handleKey(e);
     };
+    const undoText = vi.fn();
+    document.execCommand = undoText;
     store.setColor(BG, '#010203', 'commit');
     store.pending = () => undefined;
-    expect(undo()).toBe(false);
+    expect(undo()).toBe(true);
+    expect(undoText).toHaveBeenCalledWith('undo');
+    expect(store.canUndo()).toBe(true);
     store.pending = null;
     expect(undo()).toBe(true);
     expect(store.canUndo()).toBe(false);
+    expect(undoText).toHaveBeenCalledOnce();
   });
 
   describe('pointer', () => {
@@ -675,11 +680,23 @@ describe('StudioStore', () => {
       init(NORTON);
       store.setColor(BG, '#000001', 'commit');
       const field = document.createElement('input');
-      expect(press('z', { ...meta, code: 'KeyZ' }, field)).toBe(false);
+      // macOS: the Edit menu has these keys, and its entry works in the main window only
+      const undoText = vi.fn();
+      document.execCommand = undoText;
+      expect(press('z', { ...meta, code: 'KeyZ' }, field)).toBe(true);
+      expect(press('Z', { ...meta, shiftKey: true, code: 'KeyZ' }, field)).toBe(true);
+      expect(undoText.mock.calls).toEqual([['undo'], ['redo']]);
       expect(store.dirty()).toBe(true);
       expect(press('v', { ...meta, code: 'KeyV' }, field)).toBe(false);
       expect(press('Enter', { code: 'Enter' }, field)).toBe(false);
       expect(press('Escape', { code: 'Escape' })).toBe(false);
+    });
+
+    it('a text field undoes its text by itself where the menu has no part in it', () => {
+      init(NORTON, { platform: 'windows' });
+      const e = new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true });
+      Object.defineProperty(e, 'target', { value: document.createElement('input') });
+      expect(store.handleKey(e)).toBe(false);
     });
 
     it('the shortcut of the main window switches the pointer, if there is one', () => {
