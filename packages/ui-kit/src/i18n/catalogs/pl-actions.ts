@@ -67,6 +67,8 @@ export const PL_ACTIONS_CATALOG: I18nCatalog = {
   'action.view.splitRight': 'Podziel edytor w prawo',
   'action.view.splitDown': 'Podziel edytor w dół',
   'action.editor.compareWithClipboard': 'Porównaj ze schowkiem',
+  'action.view.themeStudio': 'Edytor kolorów na żywo...',
+  'action.view.themeStudioPick': 'Wskaźnik kolorów: znajdź kolory obszaru',
   'action.view.zenMode': 'Przełącz tryb Zen',
   'action.view.presentationMode': 'Przełącz tryb prezentacji',
   'action.view.screencastMode': 'Przełącz tryb nagrywania ekranu',

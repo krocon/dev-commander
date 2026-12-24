@@ -264,6 +264,8 @@ export type ActionHandler = () => void;
 
 @Injectable({ providedIn: 'root' })
 export class ActionCatalogService {
+  /** While set, only this action runs (the color pointer is on). */
+  readonly onlyAction = signal<string | null>(null);
   private readonly definitions = signal<readonly ActionDefinition[]>(BUILTIN_ACTIONS);
   private readonly handlers = signal<ReadonlyMap<string, ActionHandler>>(new Map());
   private readonly enabledOverrides = signal<ReadonlyMap<string, boolean>>(new Map());
@@ -356,7 +358,8 @@ export class ActionCatalogService {
   }
 
   execute(actionId: string): boolean {
-    if (!this.isEnabled(actionId)) {
+    const only = this.onlyAction();
+    if ((only !== null && actionId !== only) || !this.isEnabled(actionId)) {
       return false;
     }
     const handler = this.handlers().get(actionId);

@@ -10,6 +10,7 @@ import {
 import { ScreenReaderModePreference } from '../settings.models';
 import { SettingsStoreService } from '../settings-store.service';
 import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-styles';
+import { UserThemesManagerComponent } from './user-themes-manager.component';
 
 const UI_ZOOM_OPTIONS: readonly number[] = [80, 90, 100, 110, 120, 125, 135, 150];
 const UI_FONT_OPTIONS: readonly string[] = [
@@ -113,6 +114,18 @@ const UI_FONT_OPTIONS: readonly string[] = [
             [disabled]="draft().appearance.syncWithOs"
             (change)="onIdeThemeChange($event)"
           >
+            @if (userThemes().length > 0) {
+              <optgroup [label]="i18n.t('settings.userThemes.title')">
+                @for (theme of userThemes(); track theme.id) {
+                  <option
+                    [value]="theme.id"
+                    [selected]="theme.id === draft().appearance.ideThemeId"
+                  >
+                    {{ theme.name }}
+                  </option>
+                }
+              </optgroup>
+            }
             <optgroup [label]="i18n.t('settings.appearance.lightThemes')">
               @for (theme of lightThemes(); track theme.id) {
                 <option [value]="theme.id" [selected]="theme.id === draft().appearance.ideThemeId">
@@ -171,6 +184,13 @@ const UI_FONT_OPTIONS: readonly string[] = [
             <span>{{ i18n.t('settings.appearance.matchIdeTheme') }}</span>
           </label>
         </div>
+
+        <dc-user-themes-manager
+          [class.dc-search-hit]="
+            matches('my themes live color editor rename delete farben eigene themes palette')
+          "
+          (openThemeStudio)="openThemeStudioRequested.emit()"
+        />
 
         <div
           class="dc-row-inline"
@@ -476,11 +496,13 @@ const UI_FONT_OPTIONS: readonly string[] = [
       </div>
     </div>
   `,
+  imports: [UserThemesManagerComponent],
   styles: [SETTINGS_PAGE_STYLES],
 })
 export class SettingsAppearancePageComponent {
   readonly searchQuery = input<string>('');
   readonly openOnboardingRequested = output<void>();
+  readonly openThemeStudioRequested = output<void>();
   readonly store = inject(SettingsStoreService);
   readonly i18n = inject(I18nService);
   private readonly themeService = inject(ThemeService);
@@ -491,10 +513,13 @@ export class SettingsAppearancePageComponent {
   readonly iconThemes = BUILTIN_ICON_THEMES;
 
   readonly allThemes = computed(() => this.themeService.themes());
+  readonly userThemes = computed(() => this.allThemes().filter((t) => t.user));
   readonly lightThemes = computed(() =>
-    this.themeService.themes().filter((t) => t.mode === 'light'),
+    this.allThemes().filter((t) => !t.user && t.mode === 'light'),
   );
-  readonly darkThemes = computed(() => this.themeService.themes().filter((t) => t.mode === 'dark'));
+  readonly darkThemes = computed(() =>
+    this.allThemes().filter((t) => !t.user && t.mode === 'dark'),
+  );
 
   matches(keywords: string): boolean {
     return matchesSettingsSearch(this.searchQuery(), keywords);

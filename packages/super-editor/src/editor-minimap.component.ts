@@ -321,6 +321,7 @@ export function computeMinimapLayout(
     <div
       #containerEl
       class="mm-container"
+      data-theme-tokens="--ed-text --syn-keyword --syn-string --syn-number --syn-type --syn-function --syn-property --syn-comment --syn-operator --dc-accent"
       role="slider"
       tabindex="0"
       aria-label="Code minimap navigation"
@@ -513,6 +514,7 @@ export class EditorMinimapComponent {
           'data-ed-scheme',
           'data-ed-scheme-mode',
           'data-dc-color-scheme',
+          'data-dc-look',
           'style',
           'class',
         ],

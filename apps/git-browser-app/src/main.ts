@@ -2,10 +2,17 @@ import { inject, provideAppInitializer, provideBrowserGlobalErrorListeners } fro
 import { bootstrapApplication } from '@angular/platform-browser';
 import { DIFF_BACKEND_API } from '@dev-commander/file-compare';
 import { GIT_BACKEND_API } from '@dev-commander/git-browser';
-import { createTauriAppearancePersistence } from '@dev-commander/tauri-adapters/appearance';
+import {
+  createTauriAppearancePersistence,
+  createTauriUserThemesPersistence,
+} from '@dev-commander/tauri-adapters/appearance';
 import { createDiffBackend } from '@dev-commander/tauri-adapters/diff';
 import { createGitBackend } from '@dev-commander/tauri-adapters/git';
-import { APPEARANCE_PERSISTENCE, I18nService } from '@dev-commander/ui-kit';
+import {
+  APPEARANCE_PERSISTENCE,
+  I18nService,
+  USER_THEMES_PERSISTENCE,
+} from '@dev-commander/ui-kit';
 import { App } from './app/app';
 
 bootstrapApplication(App, {
@@ -17,6 +24,7 @@ bootstrapApplication(App, {
         .catch(() => undefined),
     ),
     { provide: APPEARANCE_PERSISTENCE, useFactory: createTauriAppearancePersistence },
+    { provide: USER_THEMES_PERSISTENCE, useFactory: createTauriUserThemesPersistence },
     { provide: GIT_BACKEND_API, useFactory: createGitBackend },
     { provide: DIFF_BACKEND_API, useFactory: createDiffBackend },
   ],

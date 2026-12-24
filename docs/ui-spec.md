@@ -61,6 +61,7 @@ Zweigeteilter Dialog mit Suchfeld links (Baum-Navigation), Breadcrumb-Header rec
 1. **Appearance & Behavior > Appearance (`img_setup_01.png`):**
    - **Theme** (20+ auswaehlbare IDE-Themes, z. B. Islands Light/Dark, IntelliJ Light, Darcula, One Dark, Gruvbox Light/Dark, Nord, Dracula, Catppuccin Latte/Mocha, Solarized Light/Dark, Tokyo Night, Monokai Pro, GitHub Light/Dark, High Contrast) + `Sync with OS`.
    - **Editor color scheme** (unabhaengig vom IDE-Theme waehlbar!).
+   - **Your own themes**: eigene Themes umbenennen und loeschen; `Live Color Editor...` (auch View-Menue und Befehlspalette) oeffnet ein zweites Fenster, das eine Kopie des aktiven Themes bearbeitet, waehrend die App jede Farbe sofort zeigt. Aufbau: `prompts/042-live-color-editor.design.md`, Abschnitt 4.
    - `Different tool window background`, Accessibility (Zoom, Custom UI Font & Size, Screen Reader, Contrast Scrollbars, Rot-Gruen-Sehschwaeche-Anpassung), UI Options (`Compact mode`, Full path in header, Project colors in toolbar, Smooth scrolling, Icons in menus, Background image), Tree Views (Indent guides, smaller indents), Tool Windows (Show bars/names + Layout-Vorschau).
 2. **Keymap (`img_setup_keymaps.png`):**
    - Keymap-Profile (`macOS`, `WebStorm`, `VS Code`, `Windows/Linux`, eigene Kopien), Suche nach Name oder Tastenkombination, Kategorienbaum, Konfliktwarnung am unteren Rand.

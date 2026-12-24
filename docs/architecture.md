@@ -723,3 +723,20 @@ Jedes Paket unter `packages/*` (7 Pakete) und jeder Rust-Crate unter `crates/*` 
   - `MnemonicPickerDialogComponent` bietet ein `0-9`/`A-Z`-Raster mit 1-Tasten-Sofortzuweisung, Belegt-Indikator + Tooltip, `Backspace`/`Delete`-Entfernen und `Escape`-Abbruch. `BookmarksOverviewDialogComponent` bietet Live-Filter, Tabs, Tastaturnavigation (`Arrow`/`Enter`/`F2`-Umbenennen/`Delete`), Code-Zeilen-Vorschau und Wechsel ins dauerhafte Bookmarks-Toolwindow.
   - `SuperEditorComponent` rendert Bookmark-Badges (`[bookmarks]` reaktiv aus `SearchReplaceService.bookmarks()`, `0` IPC pro Tastendruck) im Gutter (Merkzeichen-Pill oder Bookmark-Icon mit Tooltip, Klick -> Mnemonic-Picker, `Shift+Klick` -> Toggle, Rechtsklick -> Gutter-Kontextmenue). Gespeicherte Zeilennummern werden beim Sprung in `dc-editor-core` stabil in `[1, totalLines]` geclampt.
 - **Nachweis**: Rust `dc-core::bookmarks` (3 Tests), Vitest (`apps/ide/src/app/mnemonic-bookmarks.spec.ts`, 5 Tests), Playwright AXE (`e2e/bookmarks-a11y.spec.ts` in `islands-light`, `islands-dark`, `high-contrast-dark`), Real-Desktop-E2E (`e2e/desktop/mnemonic-bookmarks.spec.ts` inkl. Kalt-Neustart-Persistenz gegen `bookmarks.json`).
+
+## 28. Eigene Themes & Live-Farbeditor (Design 042)
+
+- **Eigene Themes (`crates/dc-core/src/user_themes.rs`, `packages/ui-kit/src/theme/`)**:
+  - Ein `UserTheme` ist eine Farbtabelle ueber einem eingebauten Theme und Schema (`baseThemeId`, `baseSchemeId`); Radien, Abstaende, Schatten und Modus kommen weiter von dort. `data-dc-theme` und `data-ed-scheme` behalten deshalb die Ids der Basis. Farben erreichen das DOM nur ueber `ThemeService` (`<style id="dc-user-theme">`), geprueft nach denselben Regeln in Rust und TypeScript.
+  - Gespeichert wird in `user_themes.json` im App-Ordner (atomar, begrenzt, kaputte Datei wird `.bad`). Settings-Sync uebertraegt statt eines eigenen Themes dessen Basis.
+  - Bedienhilfen (Farbfehlsicht, Kontrast-Scrollleisten, Tool-Fenster-Hintergrund, Dateifarben aus) gewinnen immer gegen Theme und Vorschau.
+- **Zweites Fenster (`theme-studio`)**:
+  - Der Entwurf samt Verlauf lebt im Editor-Fenster, das Hauptfenster zeigt ihn nur und speichert als einziges. Dazwischen leitet `dc_core::theme_studio::hub` typisierte, begrenzte Nachrichten weiter; je Richtung ist eine unterwegs, wartende Farbaenderungen werden zusammengelegt.
+  - Das Capability `theme-studio` erlaubt sechs eigene Commands und nichts aus `core:default`. Hat das Fenster den Fokus, laesst `menu.rs` ausser `app.quit` keine Menue-Aktion durch.
+  - **Beenden (`quit.rs`)**: `Cmd+Q` ist ein eigener Menuepunkt und fragt erst nach ungespeicherten Farben, dann je Fenster nach ungespeicherten Dateien. `dc://close-requested` geht nur noch an das betroffene Fenster. Grenze: Beenden ueber das Dock oder Abmelden geht am Dialog vorbei.
+- **Farbzeiger und Pipette (`packages/ide-workbench/src/theme-studio/host/pick/`)**:
+  - Der Zeiger gibt allen Farb-Tokens fuer einen Augenblick Markerfarben und liest die berechneten Stile unter der Maus. Er schluckt Maus und Tasten und loest nie etwas aus.
+  - **Regel fuer gemalte Flaechen:** Wer Farben per Skript zeichnet (Canvas, xterm), nennt sie in `data-theme-tokens` an einem Element, das die Maus trifft, und zeichnet neu, wenn sich `data-dc-look` aendert (`injectThemeRevision()` aus `ui-kit`). `painted-areas.spec.ts` fuehrt die Liste.
+  - Bildschirm-Pipette: `NSColorSampler` unter macOS, `EyeDropper` der WebView unter Windows, unter Linux nur das App-Fenster. Sie liefert genau eine Farbe, nie ein Bild.
+- **Neue Abhaengigkeit:** `block2` (nur macOS, war schon ueber `objc2-app-kit` im Baum) fuer den Rueckruf von `NSColorSampler`.
+- **Nachweis**: Rust `theme_studio_{hub,messages,placement}_tests`, `user_themes`, `quit`; Vitest `packages/ide-workbench/src/theme-studio/**`, `apps/ide/src/app/live-color-editor.spec.ts`; Playwright mit zwei Seiten und AXE (`e2e/live-color-editor.spec.ts`); echte App unter macOS (`e2e/desktop/live-color-editor.spec.ts`: Rechte des Fensters, Vorschau, Griff, Speichern, Fensterlage, Nachfrage beim Beenden). Von Hand abzunehmen: Ziehgefuehl, Bildschirm-Pipette, Windows, Linux.

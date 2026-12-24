@@ -6,6 +6,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "get_cli_launch_context",
     "list_themes",
     "load_appearance_settings",
+    "load_user_themes",
     "save_appearance_settings",
     "set_unsaved_changes_state",
     "confirm_close_window",

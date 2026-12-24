@@ -19,6 +19,11 @@ pub(super) fn register_types(c: &mut TypeCollector) {
     c.register::<dc_core::SafeDeleteUsage>();
     c.register::<dc_core::SafeDeleteReport>();
     c.register::<dc_core::ThemeDescriptor>();
+    c.register::<dc_core::UserTheme>();
+    c.register::<dc_core::UserThemeDraft>();
+    c.register::<dc_core::theme_studio::messages::StudioMsg>();
+    c.register::<dc_core::theme_studio::messages::StudioHostMsg>();
+    c.register::<dc_core::theme_studio::messages::StudioRelayEvent>();
     c.register::<dc_core::WorkspaceLayout>();
     c.register::<dc_core::KeymapConfig>();
     c.register::<dc_core::KeymapConflict>();

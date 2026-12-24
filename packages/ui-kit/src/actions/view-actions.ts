@@ -89,6 +89,24 @@ export const VIEW_ACTIONS: readonly ActionDefinition[] = [
     shortcuts: {},
   },
   {
+    id: 'view.themeStudio',
+    title: 'Live Color Editor...',
+    category: 'View',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'view.themeStudioPick',
+    title: 'Color Pointer: Find the Colors of an Area',
+    category: 'View',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Alt+Shift+Cmd+C',
+      'webstorm-win-linux': 'Ctrl+Alt+Shift+C',
+      vscode: 'Alt+Shift+Cmd+C',
+    },
+  },
+  {
     id: 'view.zenMode',
     title: 'Toggle Zen Mode',
     category: 'View',

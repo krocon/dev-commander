@@ -148,6 +148,7 @@ export function classifyTerminalShortcut(
         role="region"
         [attr.aria-label]="ariaLabel()"
         [attr.data-session-id]="sessionId()"
+        data-theme-tokens="--term-fg --term-bg --term-cursor --ed-selection --term-ansi-0 --term-ansi-1 --term-ansi-2 --term-ansi-3 --term-ansi-4 --term-ansi-5 --term-ansi-6 --term-ansi-7"
       ></div>
 
       @if (fallbackMode()) {
@@ -567,7 +568,7 @@ export class TerminalPaneViewportComponent {
         });
         this.themeObserver.observe(document.documentElement, {
           attributes: true,
-          attributeFilter: ['data-dc-theme', 'data-ed-scheme', 'style', 'class'],
+          attributeFilter: ['data-dc-theme', 'data-ed-scheme', 'data-dc-look', 'style', 'class'],
         });
       }
 

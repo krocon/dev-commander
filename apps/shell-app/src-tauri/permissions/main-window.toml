@@ -8,6 +8,7 @@ permissions = [
   "allow-get-cli-launch-context",
   "allow-list-themes",
   "allow-load-appearance-settings",
+  "allow-load-user-themes",
   "allow-save-appearance-settings",
   "allow-set-unsaved-changes-state",
   "allow-confirm-close-window",

@@ -68,6 +68,8 @@ export const FR_ACTIONS_CATALOG: I18nCatalog = {
   'action.view.splitRight': "Scinder l'éditeur à droite",
   'action.view.splitDown': "Scinder l'éditeur en bas",
   'action.editor.compareWithClipboard': 'Comparer avec le presse-papiers',
+  'action.view.themeStudio': 'Éditeur de couleurs en direct...',
+  'action.view.themeStudioPick': 'Pointeur de couleurs : trouver les couleurs d’une zone',
   'action.view.zenMode': 'Activer/désactiver le mode Zen',
   'action.view.presentationMode': 'Activer/désactiver le mode Présentation',
   'action.view.screencastMode': 'Activer/désactiver le mode Screencast',

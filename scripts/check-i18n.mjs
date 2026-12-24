@@ -80,6 +80,23 @@ const ENFORCED_TEMPLATES = [
   // Design 039: Mnemonic Bookmarks lazy modal dialogs.
   'packages/ide-workbench/src/search/mnemonic-picker-dialog.component.ts',
   'packages/ide-workbench/src/search/bookmarks-overview-dialog.component.ts',
+  // Design 042: live color editor and the themes of the user.
+  'packages/ide-workbench/src/settings/pages/user-themes-manager.component.ts',
+  'packages/ide-workbench/src/theme-studio/host/pick/pick-overlay.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/studio-app.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/studio-header.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/studio-toolbar.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/studio-footer.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/studio-grip.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/picked-list.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/token-list.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/color-editor/color-editor.component.html',
+  'packages/ide-workbench/src/theme-studio/window/color-editor/color-fields.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/color-editor/contrast-rows.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/color-editor/same-color.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/color-editor/strip-slider.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/color-editor/sv-area.component.ts',
+  'packages/ide-workbench/src/theme-studio/window/color-editor/used-colors.component.ts',
 ];
 
 function collectFiles(dirPath, exts, out = []) {
@@ -320,6 +337,33 @@ function extractVerifiedDynamicKeys() {
       dynamicValid.add(`errors.code.${variant}`);
       dynamicValid.add(`errors.code.${variant[0].toLowerCase()}${variant.slice(1)}`);
     }
+  }
+
+  // Live color editor: names of the colors, their groups, and what a color of a spot is there for
+  const tokenSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'packages/ui-kit/src/theme/tokens.ts'),
+    'utf8',
+  );
+  for (const m of tokenSrc.matchAll(/'--([a-z0-9-]+)'/g)) {
+    dynamicValid.add(`themeStudio.token.${m[1]}`);
+  }
+  for (const m of tokenSrc.matchAll(/numbers\('--([a-z-]+)-', (\d+), (\d+)\)/g)) {
+    dynamicValid.add(`themeStudio.token.${m[1]}`);
+    for (let n = Number(m[2]); n <= Number(m[3]); n++) {
+      dynamicValid.add(`themeStudio.token.${m[1]}-${n}`);
+    }
+  }
+  const groups = /THEME_TOKEN_GROUPS = \[([\s\S]*?)\]/.exec(tokenSrc);
+  for (const m of groups?.[1].matchAll(/'([a-z]+)'/g) ?? []) {
+    dynamicValid.add(`themeStudio.group.${m[1]}`);
+  }
+  const studioSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'packages/ide-workbench/src/theme-studio/theme-studio.models.ts'),
+    'utf8',
+  );
+  const roles = /export type PickRole =([^;]*);/.exec(studioSrc);
+  for (const m of roles?.[1].matchAll(/'([a-z]+)'/g) ?? []) {
+    dynamicValid.add(`themeStudio.role.${m[1]}`);
   }
 
   // 6. Palette tabs & kinds derived dynamically from tab.id / item.kind

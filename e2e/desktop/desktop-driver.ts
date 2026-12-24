@@ -29,6 +29,27 @@ export interface LaunchDesktopAppOptions {
   readonly configDir?: string;
 }
 
+export interface DesktopWindow {
+  readonly label: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** What only the debug bridge can do (macOS, or `DC_DESKTOP_E2E_DRIVER=debug-bridge`). */
+export interface DesktopWindows {
+  /** `evalAsync` in another window; short, as a page that still loads never answers. */
+  evalIn<TResult = unknown>(window: string, body: string, args?: unknown): Promise<TResult>;
+  list(): Promise<readonly DesktopWindow[]>;
+  /** Presses the close button of a window. */
+  close(window: string): Promise<void>;
+  /** Chooses an entry of the native menu. */
+  menu(id: string): Promise<void>;
+  /** Whether the app has ended by itself. */
+  exited(): boolean;
+}
+
 export interface DesktopAppSession {
   readonly transport: DesktopDriverTransport;
   readonly configDir: string;
@@ -50,6 +71,8 @@ export interface DesktopAppSession {
     timeoutMs?: number,
     intervalMs?: number,
   ): Promise<TResult>;
+  /** Absent with `tauri-driver`. */
+  readonly windows?: DesktopWindows;
   /** Cleanly exits the Tauri app and removes its isolated temporary config directory. */
   close(): Promise<void>;
 }
@@ -386,26 +409,42 @@ async function launchViaDebugBridge(
 
   const baseUrl = `http://127.0.0.1:${port}`;
 
-  const evalAsync = async <TResult, TArgs>(
-    body: string,
-    args?: TArgs,
-    timeoutMs = 30_000,
-  ): Promise<TResult> => {
-    const script = `const args = ${JSON.stringify(args ?? null)};\n${body}`;
-    const res = await fetch(`${baseUrl}/eval`, {
+  const post = async (route: string, body: unknown): Promise<Response> => {
+    const res = await fetch(`${baseUrl}/${route}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-e2e-token': token,
       },
-      body: JSON.stringify({ script, timeoutMs }),
+      body: JSON.stringify(body),
     });
     if (!res.ok) {
-      throw new Error(`Desktop bridge /eval HTTP ${res.status}: ${await res.text()}`);
+      throw new Error(`Desktop bridge /${route} HTTP ${res.status}: ${await res.text()}`);
     }
+    return res;
+  };
+
+  const evalIn = async <TResult>(
+    window: string,
+    body: string,
+    args?: unknown,
+    timeoutMs = 30_000,
+  ): Promise<TResult> => {
+    const script = `const args = ${JSON.stringify(args ?? null)};\n${body}`;
+    const res = await post('eval', { script, timeoutMs, window });
     const data = (await res.json()) as { ok: boolean; value?: TResult; error?: string | null };
     if (!data.ok) {
       throw new Error(`Desktop WebView eval error: ${data.error ?? 'unknown error'}`);
+    }
+    return data.value as TResult;
+  };
+  const evalAsync: EvalAsync = (body, args, timeoutMs) => evalIn('main', body, args, timeoutMs);
+
+  const windowRequest = async <TResult>(request: object): Promise<TResult> => {
+    const res = await post('window', request);
+    const data = (await res.json()) as { ok: boolean; value?: TResult; error?: string };
+    if (!data.ok) {
+      throw new Error(`Desktop bridge /window: ${data.error ?? 'failed'}`);
     }
     return data.value as TResult;
   };
@@ -415,6 +454,13 @@ async function launchViaDebugBridge(
     configDir,
     workspaceRoot: opts.workspaceRoot ?? '',
     evalAsync,
+    windows: {
+      evalIn: (window, body, args) => evalIn(window, body, args, 2_000),
+      list: () => windowRequest({ action: 'list' }),
+      close: (window) => windowRequest({ action: 'close', window }),
+      menu: (id) => windowRequest({ action: 'menu', id }),
+      exited: () => child.exitCode !== null,
+    },
     waitFor: <TResult, TArgs>(
       body: string,
       args?: TArgs,

@@ -1,0 +1,61 @@
+{
+  "studio": [
+    { "type": "draft", "name": "Darcula (2)", "tokens": { "--dc-bg": "#0000aa" }, "dirty": false },
+    { "type": "patch", "tokens": { "--syn-keyword": "#ff0000" }, "dirty": true },
+    { "type": "pick", "mode": "token", "delayMs": 3000 },
+    { "type": "editing", "token": "--dc-bg" },
+    { "type": "editing", "token": null },
+    { "type": "flash", "token": "--dc-bg" },
+    { "type": "save", "requestId": 1, "name": "Darcula (2)", "asCopy": false },
+    { "type": "asked" },
+    { "type": "keepOpen" },
+    { "type": "end" }
+  ],
+  "host": [
+    {
+      "type": "init",
+      "theme": {
+        "id": "darcula",
+        "name": "Darcula",
+        "dark": true,
+        "builtIn": true,
+        "tokens": { "--dc-bg": "#0000aa", "--ed-bg": "var(--dc-bg)" }
+      },
+      "draft": null,
+      "takenNames": ["Darcula", "Nord"],
+      "language": "de",
+      "platform": "macos",
+      "pickShortcut": "Cmd+Alt+Shift+E"
+    },
+    {
+      "type": "init",
+      "theme": { "id": "user-mine", "name": "Mine", "dark": false, "builtIn": false, "tokens": {} },
+      "draft": { "name": "Mine", "tokens": { "--dc-bg": "#123456" } },
+      "takenNames": [],
+      "language": "en",
+      "platform": "linux",
+      "pickShortcut": null
+    },
+    { "type": "pickState", "mode": "token", "countdownMs": 2000 },
+    {
+      "type": "picked",
+      "purpose": "token",
+      "items": [
+        { "role": "text", "token": "--dc-text", "value": "rgb(255, 255, 255)", "mixed": false },
+        { "role": "background", "token": null, "value": "rgba(0, 0, 0, 0.5)", "mixed": false }
+      ],
+      "selected": 0
+    },
+    { "type": "saved", "requestId": 1, "id": "user-darcula-2", "name": "Darcula (2)" },
+    { "type": "saveFailed", "requestId": 1, "message": "Read or write error." },
+    { "type": "language", "language": "en" }
+  ],
+  "relay": [
+    { "type": "peerReady" },
+    { "type": "peerClosed" },
+    { "type": "closeRequested", "quit": true },
+    { "type": "studioFocus", "focused": true },
+    { "type": "studio", "msg": { "type": "end" } },
+    { "type": "host", "msg": { "type": "language", "language": "en" } }
+  ]
+}

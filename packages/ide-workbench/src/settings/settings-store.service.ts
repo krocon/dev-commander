@@ -3,6 +3,7 @@ import {
   KeyboardDispatcherService,
   ThemeService,
   findThemeById,
+  resolveThemeId,
   normalizeChord,
 } from '@dev-commander/ui-kit';
 import {
@@ -135,6 +136,28 @@ export class SettingsStoreService {
     this.lastErrorState.set(null);
   }
 
+  /**
+   * A change that is final at once, also while the settings are open: "Cancel" there keeps it.
+   * Used for the themes of the user, which are saved outside of this document.
+   */
+  commitNow(updater: (prev: IdeSettingsDocument) => IdeSettingsDocument): void {
+    const committed = updater(
+      this.editingState()
+        ? this.committedState()
+        : this.syncCommittedFromRuntimeServices(this.committedState()),
+    );
+    this.userCommitted = true;
+    this.committedState.set(committed);
+    this.draftState.set(
+      this.editingState() ? updater(this.draftState()) : cloneIdeSettings(committed),
+    );
+    this.applyDomAndThemeState(committed, true, true);
+    if (this.editingState()) {
+      this.applyDomAndThemeState(this.draftState(), true, false);
+    }
+    this.persistDocument(committed);
+  }
+
   updateDraft(updater: (prev: IdeSettingsDocument) => IdeSettingsDocument): void {
     const next = updater(this.draftState());
     this.draftState.set(next);
@@ -161,11 +184,11 @@ export class SettingsStoreService {
         toolWindowStripeStyle: resolvedStripeStyle,
         showToolWindowNames: resolvedShowToolWindowNames,
       };
-      const resolvedIdeTheme = findThemeById(merged.ideThemeId).id;
+      const resolvedIdeTheme = resolveThemeId(merged.ideThemeId);
       const linkEditor = merged.linkEditorToIdeTheme;
       const resolvedEditorScheme = linkEditor
         ? resolvedIdeTheme
-        : findThemeById(merged.editorSchemeId).id;
+        : resolveThemeId(merged.editorSchemeId);
 
       const nextAppearance: AppearanceSettings = {
         ...merged,
@@ -649,9 +672,9 @@ export class SettingsStoreService {
         return { ok: false, error };
       }
       const name = parsed.name?.trim() || 'Imported Scheme';
-      const baseSchemeId = findThemeById(
+      const baseSchemeId = resolveThemeId(
         parsed.baseSchemeId ?? this.draftState().appearance.editorSchemeId,
-      ).id;
+      );
       const overrides: Record<string, ColorTokenStyleOverride> = {};
       if (parsed.tokenOverrides && typeof parsed.tokenOverrides === 'object') {
         for (const [tokenId, style] of Object.entries(parsed.tokenOverrides)) {
@@ -699,10 +722,10 @@ export class SettingsStoreService {
   private syncCommittedFromRuntimeServices(base: IdeSettingsDocument): IdeSettingsDocument {
     const themePrefs = this.themeService.preferences();
     const keymapCfg = this.keyboardDispatcher.config();
-    const effectiveIdeTheme = findThemeById(themePrefs.ideThemeId).id;
+    const effectiveIdeTheme = resolveThemeId(themePrefs.ideThemeId);
     const effectiveEditorScheme = themePrefs.linkEditorToIdeTheme
       ? effectiveIdeTheme
-      : findThemeById(themePrefs.editorSchemeId).id;
+      : resolveThemeId(themePrefs.editorSchemeId);
     const isCustomScheme = Boolean(
       base.colorSchemeOverrides.customSchemes[base.colorSchemeOverrides.activeSchemeName],
     );

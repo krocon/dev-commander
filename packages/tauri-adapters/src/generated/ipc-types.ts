@@ -7,6 +7,17 @@ export const IDE_IPC_COMMANDS = [
   'list_themes',
   'load_appearance_settings',
   'save_appearance_settings',
+  'load_user_themes',
+  'save_user_theme',
+  'delete_user_theme',
+  'theme_studio_open',
+  'theme_studio_subscribe',
+  'theme_studio_send',
+  'theme_studio_host_send',
+  'theme_studio_focus_main',
+  'theme_studio_set_height',
+  'theme_studio_pick_screen_color',
+  'theme_studio_close',
   'load_workspace_layout',
   'save_workspace_layout',
   'load_keymap_config',
@@ -48,6 +59,7 @@ export const IDE_IPC_COMMANDS = [
   'write_text_file',
   'set_unsaved_changes_state',
   'confirm_close_window',
+  'close_request_heard',
   'load_ide_settings_doc',
   'save_ide_settings_doc',
   'editor_list_buffers',
@@ -6906,6 +6918,72 @@ export interface StructuredTestRunReport {
   omittedFailures: number;
 }
 
+export interface StudioDraft {
+  name: string;
+  tokens: Record<string, string>;
+}
+
+export type StudioHostMsg =
+  | {
+      type: 'init';
+      theme: StudioTheme;
+      draft: StudioDraft | null;
+      takenNames: string[];
+      language: string;
+      platform: string;
+      pickShortcut: string | null;
+    }
+  | { type: 'pickState'; mode: StudioPickMode; countdownMs: number }
+  | { type: 'picked'; purpose: StudioPickMode; items: StudioPickItem[]; selected: number }
+  | { type: 'saved'; requestId: number; id: string; name: string }
+  | { type: 'saveFailed'; requestId: number; message: string }
+  | { type: 'language'; language: string };
+
+export type StudioMsg =
+  | { type: 'draft'; name: string; tokens: Record<string, string>; dirty: boolean }
+  | { type: 'patch'; tokens: Record<string, string>; dirty: boolean }
+  | { type: 'pick'; mode: StudioPickMode; delayMs: number }
+  | { type: 'editing'; token: string | null }
+  | { type: 'flash'; token: string }
+  | { type: 'save'; requestId: number; name: string; asCopy: boolean }
+  | { type: 'asked' }
+  | { type: 'keepOpen' }
+  | { type: 'end' };
+
+export interface StudioPickItem {
+  role: StudioPickRole;
+  /**
+   * `None`: not a color of the theme.
+   */
+  token: string | null;
+  value: string;
+  /**
+   * The color is mixed from this token and others.
+   */
+  mixed: boolean;
+}
+
+export type StudioPickMode = 'off' | 'token' | 'color';
+
+export type StudioPickRole =
+  'text' | 'icon' | 'background' | 'border' | 'outline' | 'fill' | 'stroke' | 'declared';
+
+export type StudioRelayEvent =
+  | { type: 'peerReady' }
+  | { type: 'peerClosed' }
+  | { type: 'closeRequested'; quit: boolean }
+  | { type: 'studioFocus'; focused: boolean }
+  | { type: 'studio'; msg: StudioMsg }
+  | { type: 'host'; msg: StudioHostMsg };
+
+export interface StudioTheme {
+  id: string;
+  name: string;
+  dark: boolean;
+  builtIn: boolean;
+  tokens: Record<string, string>;
+}
+
 export interface SymbolQueryHit {
   relPath: string;
   name: string;
@@ -7357,6 +7435,28 @@ export interface UserRuleEntry {
   content: string;
   globs: string[];
   enabled: boolean;
+}
+
+export interface UserTheme {
+  id: string;
+  name: string;
+  /**
+   * Built-in IDE theme that provides radii, spacing, shadows, and the mode.
+   */
+  baseThemeId: string;
+  /**
+   * Built-in editor scheme that provides the editor's mode.
+   */
+  baseSchemeId: string;
+  tokens: Record<string, string>;
+}
+
+export interface UserThemeDraft {
+  id: string | null;
+  name: string;
+  baseThemeId: string;
+  baseSchemeId: string;
+  tokens: Record<string, string>;
 }
 
 export type ValidationSeverity = 'error' | 'warning';

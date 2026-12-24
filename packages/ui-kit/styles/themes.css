@@ -192,6 +192,36 @@
   --ed-diff-modified: rgba(204, 121, 167, 0.22);
 }
 
+/* A theme of the user (stylesheet #dc-user-theme) lies over every theme block, and a preview of
+   the live color editor even over colors on <html>. These settings still win over both. */
+:root:root:root:root:root[data-dc-user-theme][data-dc-alt-toolwindow='true'] {
+  --dc-bg-toolwindow: var(--dc-bg-tabwell) !important;
+}
+
+:root:root:root:root:root[data-dc-user-theme][data-dc-contrast-scrollbars='true'] {
+  --dc-scrollbar-thumb: var(--dc-text-muted) !important;
+  --dc-scrollbar-thumb-hover: var(--dc-text) !important;
+}
+
+:root:root:root:root:root[data-dc-user-theme][data-dc-cvd='true'] {
+  --dc-success: #0072b2 !important;
+  --dc-danger: #d55e00 !important;
+  --dc-warning: #e69f00 !important;
+  --ed-diff-added: rgba(0, 114, 178, 0.22) !important;
+  --ed-diff-removed: rgba(213, 94, 0, 0.22) !important;
+  --ed-diff-modified: rgba(204, 121, 167, 0.22) !important;
+}
+
+:root:root:root:root:root[data-dc-user-theme][data-dc-vcs-file-colors='false'] {
+  --dc-vcs-modified: var(--dc-text) !important;
+  --dc-vcs-added: var(--dc-text) !important;
+  --dc-vcs-untracked: var(--dc-text) !important;
+  --dc-vcs-conflict: var(--dc-text) !important;
+  --dc-vcs-deleted: var(--dc-text-muted) !important;
+  --dc-vcs-ignored: var(--dc-text-muted) !important;
+  --dc-vcs-renamed: var(--dc-text) !important;
+}
+
 /* ---------- LIGHT IDE THEMES ---------- */
 
 :root[data-dc-theme='intellij-light'] {

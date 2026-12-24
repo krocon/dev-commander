@@ -1,0 +1,141 @@
+@if (token(); as token) {
+  <header>
+    <h2>{{ names().label }}</h2>
+    <p>
+      {{ names().group }}
+      @if (changed()) {
+        <span class="changed"><i aria-hidden="true"></i>{{ i18n.t('themeStudio.changed') }}</span>
+      }
+      @if (following().length > 0) {
+        <span [title]="followingNames()">{{
+          i18n.t('themeStudio.followers', { count: following().length })
+        }}</span>
+      }
+    </p>
+    @if (link(); as l) {
+      <p class="link">
+        <dc-icon [name]="l.linked ? 'link' : 'unlink'" [size]="14" />
+        <span class="source" [title]="l.text">{{ l.text }}</span>
+        @if (l.linked) {
+          <button type="button" (click)="store.edit(l.source)">
+            {{ i18n.t('themeStudio.editSource') }}
+          </button>
+        }
+        <button type="button" (click)="switchLink(l.linked)">
+          {{ l.linked ? i18n.t('themeStudio.unlink') : i18n.t('themeStudio.relink') }}
+        </button>
+      </p>
+    }
+  </header>
+
+  <dc-same-color [token]="token" />
+
+  <div class="top">
+    <dc-sv-area
+      [hue]="color().hsv.h"
+      [s]="color().hsv.s"
+      [v]="color().hsv.v"
+      (moved)="moveArea($event)"
+    />
+    <div class="compare">
+      <button
+        type="button"
+        data-id="old"
+        [disabled]="isBefore()"
+        [title]="i18n.t('themeStudio.restoreOld')"
+        [attr.aria-label]="i18n.t('themeStudio.restoreOld')"
+        (click)="store.restoreStart(token)"
+      >
+        <dc-swatch [color]="before()" />
+      </button>
+      <dc-swatch [color]="now()" />
+      <span aria-hidden="true">{{ i18n.t('themeStudio.oldColor') }}</span>
+      <span aria-hidden="true">{{ i18n.t('themeStudio.newColor') }}</span>
+    </div>
+  </div>
+
+  <div class="strips">
+    <span aria-hidden="true">{{ i18n.t('themeStudio.hue') }}</span>
+    <dc-strip-slider
+      [label]="i18n.t('themeStudio.hue')"
+      [value]="color().hsv.h"
+      [max]="360"
+      unit="°"
+      [track]="hues"
+      (moved)="moveHue($event)"
+    />
+    <span class="number" aria-hidden="true">{{ color().hsv.h.toFixed(0) }}°</span>
+    <span aria-hidden="true">{{ i18n.t('themeStudio.opacity') }}</span>
+    <dc-strip-slider
+      [label]="i18n.t('themeStudio.opacity')"
+      [value]="color().a * 100"
+      [max]="100"
+      unit=" %"
+      [track]="opaque()"
+      (moved)="moveOpacity($event)"
+    />
+    <span class="number" aria-hidden="true">{{ (color().a * 100).toFixed(0) }} %</span>
+  </div>
+
+  <dc-color-fields
+    [token]="token"
+    [name]="names().label"
+    [color]="color()"
+    [invalid]="invalid()"
+    (moved)="moveTo($event)"
+    (refused)="invalid.set(true)"
+  />
+  @if (invalid()) {
+    <p id="studio-invalid" class="error" role="alert">{{ i18n.t('themeStudio.invalidColor') }}</p>
+  }
+
+  <div class="pipette" role="group" [attr.aria-label]="i18n.t('themeStudio.eyedropper')">
+    <button
+      type="button"
+      class="btn"
+      [attr.aria-pressed]="store.pick().mode === 'color'"
+      (click)="store.toggleEyedropper()"
+    >
+      <dc-icon name="eyedropper" [size]="14" />{{ i18n.t('themeStudio.fromWindow') }}
+    </button>
+    @if (store.screenPicker()) {
+      <button
+        type="button"
+        class="btn"
+        [disabled]="store.sampling()"
+        (click)="store.pickFromScreen()"
+      >
+        <dc-icon name="monitor" [size]="14" />{{ i18n.t('themeStudio.fromScreen') }}
+      </button>
+    }
+  </div>
+
+  <dc-used-colors (chosen)="use($event)" />
+  <dc-contrast-rows [token]="token" />
+
+  <div class="actions">
+    <button
+      type="button"
+      class="btn"
+      [disabled]="!canReset()"
+      [title]="i18n.t('themeStudio.resetTip')"
+      (click)="store.resetToken(token)"
+    >
+      {{ i18n.t('themeStudio.reset') }}
+    </button>
+    <button
+      type="button"
+      class="btn"
+      [title]="i18n.t('themeStudio.showInWindowTip')"
+      (click)="store.flash(token)"
+    >
+      {{ i18n.t('themeStudio.showInWindow') }}
+    </button>
+  </div>
+} @else {
+  <div class="empty">
+    <dc-icon name="locate" [size]="28" />
+    <h2>{{ i18n.t('themeStudio.emptyTitle') }}</h2>
+    <p>{{ i18n.t('themeStudio.emptyText') }}</p>
+  </div>
+}

@@ -311,6 +311,7 @@ import { SettingsHostingAccountsPageComponent } from './pages/settings-hosting-a
                 <dc-settings-appearance-page
                   [searchQuery]="searchQuery()"
                   (openOnboardingRequested)="openOnboardingRequested.emit()"
+                  (openThemeStudioRequested)="openThemeStudio()"
                 />
               }
               @case ('settings-sync') {
@@ -640,6 +641,7 @@ export class SettingsDialogComponent {
   readonly closed = output<void>();
   readonly applied = output<IdeSettingsDocument>();
   readonly openOnboardingRequested = output<void>();
+  readonly openThemeStudioRequested = output<void>();
   readonly openExternalUrlRequested = output<string>();
   readonly openSyncConflictDiffRequested = output<SyncConflictPayloadDto>();
   readonly syncPickFolderRequested = output<void>();
@@ -821,6 +823,14 @@ export class SettingsDialogComponent {
     this.store.cancel();
     void this.i18n.previewLocale(this.initialLocaleOnOpen);
     this.closed.emit();
+  }
+
+  /** The editor shows its colors in the main window: make room, unless something would be lost. */
+  protected openThemeStudio(): void {
+    if (!this.store.isDirty()) {
+      this.onCancel();
+    }
+    this.openThemeStudioRequested.emit();
   }
 
   openJsonTransfer(mode: 'export' | 'import'): void {

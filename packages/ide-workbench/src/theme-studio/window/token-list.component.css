@@ -1,0 +1,150 @@
+:host {
+  display: flex;
+  flex: 1 0 200px;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.bar {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px 6px;
+}
+
+.filters {
+  display: flex;
+  gap: 2px;
+
+  button {
+    padding: 2px 8px;
+    color: var(--dc-text-muted);
+    font: inherit;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    background: none;
+    border: 0;
+    border-radius: var(--dc-radius-sm);
+    cursor: pointer;
+
+    &:hover {
+      color: var(--dc-text);
+    }
+
+    &[aria-pressed='true'] {
+      color: var(--dc-text);
+      background: var(--dc-bg-hover);
+    }
+  }
+}
+
+.rows {
+  flex: 1;
+  min-height: 0;
+  padding: 0 6px 8px;
+  overflow: auto;
+}
+
+.group,
+.token {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 0 6px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: var(--dc-radius-sm);
+  cursor: pointer;
+}
+
+.group {
+  height: 26px;
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 600;
+
+  dc-icon {
+    color: var(--dc-text-muted);
+    text-align: center;
+  }
+}
+
+.count {
+  color: var(--dc-text-muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.token {
+  height: 28px;
+  font-size: 12px;
+
+  &:hover {
+    background: var(--dc-bg-hover);
+  }
+
+  &.current {
+    color: var(--dc-text);
+    background: var(--dc-bg-selected);
+
+    .value,
+    .warn {
+      color: inherit;
+    }
+
+    .dot {
+      background: currentcolor;
+    }
+  }
+}
+
+.label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.value {
+  color: var(--dc-text-muted);
+  font-family: var(--dc-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+
+  /* the value comes from another color */
+  &.follows {
+    font-style: italic;
+  }
+}
+
+.warn {
+  color: var(--dc-danger);
+}
+
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  background: var(--dc-accent);
+  border-radius: 50%;
+}
+
+.none {
+  margin: 12px 6px;
+  color: var(--dc-text-muted);
+  font-size: 12px;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--dc-accent);
+  outline-offset: -2px;
+}
+
+/* the ring of the focus would vanish on the selection */
+.token.current:focus-visible {
+  outline-color: var(--dc-text);
+}

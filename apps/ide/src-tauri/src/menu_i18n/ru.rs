@@ -58,6 +58,7 @@ pub(super) fn item_label(action_id: &str) -> Option<&'static str> {
         "view.splitRight" => Some("Разделить вправо"),
         "view.splitDown" => Some("Разделить вниз"),
         "editor.compareWithClipboard" => Some("Сравнить с буфером обмена"),
+        "view.themeStudio" => Some("Живой редактор цветов..."),
 
         // Navigate
         "navigate.goToFile" => Some("Перейти к файлу..."),

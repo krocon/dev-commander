@@ -5,7 +5,7 @@ use crate::{
     StandaloneBridgeState, app_config_dir, join_err, require_welcome_or_trusted_local_workspace,
 };
 use dc_core::{
-    AppearanceSettings, DcError, DcErrorCode, DcResult, ThemeDescriptor, builtin_themes,
+    AppearanceSettings, DcError, DcErrorCode, DcResult, ThemeDescriptor, UserTheme, builtin_themes,
 };
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -23,6 +23,15 @@ pub async fn list_themes() -> DcResult<Vec<ThemeDescriptor>> {
 pub async fn load_appearance_settings() -> DcResult<AppearanceSettings> {
     let dir = app_config_dir();
     tokio::task::spawn_blocking(move || dc_core::load_appearance_settings(&dir))
+        .await
+        .map_err(join_err)?
+}
+
+/// The themes the user saved in the IDE; the standalone apps only show them.
+#[tauri::command]
+pub async fn load_user_themes() -> DcResult<Vec<UserTheme>> {
+    let dir = app_config_dir();
+    tokio::task::spawn_blocking(move || dc_core::load_user_themes(&dir))
         .await
         .map_err(join_err)?
 }

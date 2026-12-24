@@ -60,6 +60,7 @@ pub(super) fn item_label(action_id: &str) -> Option<&'static str> {
         "view.splitRight" => Some("Scinder à droite"),
         "view.splitDown" => Some("Scinder en bas"),
         "editor.compareWithClipboard" => Some("Comparer avec le presse-papiers"),
+        "view.themeStudio" => Some("Éditeur de couleurs en direct..."),
 
         // Navigate (5)
         "navigate.goToFile" => Some("Aller au fichier..."),

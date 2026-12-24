@@ -178,7 +178,11 @@ pub fn build_ide_window<R: Runtime, M: Manager<R>>(
             );
             #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
             {
-                if label_for_csp == MAIN_WINDOW_LABEL
+                if [
+                    MAIN_WINDOW_LABEL,
+                    crate::theme_studio_commands::STUDIO_WINDOW_LABEL,
+                ]
+                .contains(&label_for_csp.as_str())
                     && crate::e2e_harness::is_bridge_enabled()
                     && let Some(connect_src) = csp_map.get_mut("connect-src")
                 {
@@ -208,14 +212,20 @@ pub fn build_ide_window<R: Runtime, M: Manager<R>>(
             }
         });
 
+    // The IDE draws its own title bar. The color editor has a normal one, and the page must
+    // not lie under it: its lower edge would be missing.
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(
-            MACOS_TRAFFIC_LIGHT_X,
-            MACOS_TRAFFIC_LIGHT_Y,
-        ));
+    let builder = if window_label == crate::theme_studio_commands::STUDIO_WINDOW_LABEL {
+        builder.title_bar_style(tauri::TitleBarStyle::Transparent)
+    } else {
+        builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(
+                MACOS_TRAFFIC_LIGHT_X,
+                MACOS_TRAFFIC_LIGHT_Y,
+            ))
+    };
     #[cfg(target_os = "macos")]
     let builder = match macos::configuration_without_writing_tools() {
         Some(configuration) => builder.with_webview_configuration(configuration),

@@ -8,6 +8,7 @@ import { ES_GIT_CATALOG } from './es-git';
 import { ES_HOSTING_CATALOG } from './es-hosting';
 import { ES_NOTEBOOK_CATALOG } from './es-notebook';
 import { ES_SETTINGS_CATALOG } from './es-settings';
+import { ES_THEME_STUDIO_CATALOG } from './es-theme-studio';
 import { ES_WORKBENCH_CATALOG } from './es-workbench';
 
 export const ES_CATALOG: I18nCatalog = {
@@ -21,4 +22,5 @@ export const ES_CATALOG: I18nCatalog = {
   ...ES_COMPARE_CATALOG,
   ...ES_NOTEBOOK_CATALOG,
   ...ES_SETTINGS_CATALOG,
+  ...ES_THEME_STUDIO_CATALOG,
 };

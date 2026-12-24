@@ -81,6 +81,7 @@ import { WorkbenchGitContextActionsService } from './services/workbench-git-cont
 import { WorkbenchGitService } from './services/workbench-git.service';
 import { WorkbenchGitWorkingCopy } from './services/workbench-git-working-copy';
 import { WorkbenchRunDebugService } from './services/workbench-run-debug.service';
+import { WorkbenchThemeStudioService } from './services/workbench-theme-studio.service';
 import { WorkbenchToolsService } from './services/workbench-tools.service';
 import { LazyWorkbenchServices } from './services/lazy-workbench-services';
 import { WorkbenchAiService } from './services/workbench-ai.service';
@@ -144,6 +145,7 @@ export class IdeWorkbenchController {
   readonly gitActions = inject(WorkbenchGitContextActionsService);
   readonly cloneService = inject(WorkbenchCloneService);
   readonly clipboardCompare = inject(WorkbenchClipboardCompareService);
+  readonly themeStudio = inject(WorkbenchThemeStudioService);
   readonly run = inject(WorkbenchRunDebugService);
   readonly tools = inject(WorkbenchToolsService);
   readonly ai = inject(WorkbenchAiService);
@@ -438,6 +440,7 @@ export class IdeWorkbenchController {
     this.gitActions.registerActions(this.actionCatalog);
     this.cloneService.registerActions(this.actionCatalog);
     this.clipboardCompare.registerActions(this.actionCatalog);
+    this.themeStudio.registerActions(this.actionCatalog);
     this.run.registerActions(this.actionCatalog);
     this.tools.registerActions(this.actionCatalog);
     this.ai.registerActions(this.actionCatalog);

@@ -60,7 +60,10 @@
     "./release": "./src/entrypoints/release.ts",
     "./release-service": "./src/entrypoints/release-service.ts",
     "./onboarding": "./src/entrypoints/onboarding.ts",
-    "./sync-onboarding-service": "./src/entrypoints/sync-onboarding-service.ts"
+    "./sync-onboarding-service": "./src/entrypoints/sync-onboarding-service.ts",
+    "./theme-studio-api": "./src/entrypoints/theme-studio-api.ts",
+    "./theme-studio-host": "./src/entrypoints/theme-studio-host.ts",
+    "./theme-studio-window": "./src/entrypoints/theme-studio-window.ts"
   },
   "dependencies": {
     "@dev-commander/file-compare": "workspace:*",

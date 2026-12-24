@@ -1,5 +1,4 @@
-use std::sync::atomic::Ordering;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 #[cfg(all(not(debug_assertions), feature = "desktop-e2e"))]
 compile_error!("The `desktop-e2e` feature must never be enabled in release builds.");
@@ -14,6 +13,7 @@ mod collab_commands;
 mod collab_hooks;
 #[cfg(test)]
 mod collab_trust_tests;
+mod color_sampler;
 #[cfg(test)]
 mod command_manifest;
 mod commands;
@@ -53,6 +53,7 @@ mod notebook_commands;
 #[cfg(test)]
 mod notebook_trust_tests;
 mod platform_wave4_commands;
+mod quit;
 mod release_commands;
 mod remote_commands;
 mod remote_dev_routing;
@@ -66,10 +67,12 @@ mod sync_onboarding_commands;
 #[cfg(test)]
 mod sync_onboarding_trust_tests;
 pub mod test_runner_helpers;
+mod theme_studio_commands;
 mod trust;
 mod wave2_commands;
 mod wave3_commands;
 mod webview_windows;
+mod window_events;
 
 /// Public re-exports of command-layer IPC DTO structs for `export_ipc_types` (`ts-rs`).
 pub mod ipc_dtos {
@@ -101,6 +104,8 @@ pub fn run() {
         .manage(commands::BackendState::default())
         .manage(wave2_commands::IdeCliLaunchState::from_env())
         .manage(macos_activity::AppActivityManager::new())
+        .manage(theme_studio_commands::ThemeStudioState::default())
+        .manage(quit::QuitState::default())
         .setup(|app| {
             let boot_start = std::time::Instant::now();
             let activity_reason = if cfg!(all(debug_assertions, feature = "desktop-e2e")) {
@@ -152,16 +157,7 @@ pub fn run() {
 
     builder
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                git_clone_commands::on_window_destroyed(window.label());
-            }
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let state = window.state::<commands::BackendState>();
-                if !state.allow_close.load(Ordering::SeqCst) && state.has_any_unsaved_changes() {
-                    api.prevent_close();
-                    let _ = window.emit("dc://close-requested", ());
-                }
-            }
+            window_events::handle(window, event);
         })
         .on_menu_event(|app, event| {
             menu::emit_menu_action(app, event.id().as_ref());
@@ -171,6 +167,17 @@ pub fn run() {
             commands::list_themes,
             commands::load_appearance_settings,
             commands::save_appearance_settings,
+            commands::load_user_themes,
+            commands::save_user_theme,
+            commands::delete_user_theme,
+            theme_studio_commands::theme_studio_open,
+            theme_studio_commands::theme_studio_subscribe,
+            theme_studio_commands::theme_studio_send,
+            theme_studio_commands::theme_studio_host_send,
+            theme_studio_commands::theme_studio_focus_main,
+            theme_studio_commands::theme_studio_set_height,
+            theme_studio_commands::theme_studio_pick_screen_color,
+            theme_studio_commands::theme_studio_close,
             commands::load_workspace_layout,
             commands::save_workspace_layout,
             commands::load_keymap_config,
@@ -212,6 +219,7 @@ pub fn run() {
             commands::write_text_file,
             commands::set_unsaved_changes_state,
             commands::confirm_close_window,
+            commands::close_request_heard,
             commands::load_ide_settings_doc,
             commands::save_ide_settings_doc,
             editor_commands::editor_list_buffers,

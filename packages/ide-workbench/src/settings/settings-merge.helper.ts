@@ -1,5 +1,5 @@
 import { InjectionToken } from '@angular/core';
-import { KeymapProfileId, findThemeById, normalizeChord } from '@dev-commander/ui-kit';
+import { KeymapProfileId, normalizeChord, resolveThemeId } from '@dev-commander/ui-kit';
 import {
   AppearanceSettings,
   BuildDeploymentSettings,
@@ -82,10 +82,10 @@ export function mergeWithDefaults(
     showToolWindowNames: resolvedShowToolWindowNames,
     screenReaderMode: resolvedScreenReaderMode,
     supportScreenReaders: resolvedSupportScreenReaders,
-    ideThemeId: findThemeById(partial.appearance?.ideThemeId ?? base.appearance.ideThemeId).id,
-    editorSchemeId: findThemeById(
+    ideThemeId: resolveThemeId(partial.appearance?.ideThemeId ?? base.appearance.ideThemeId),
+    editorSchemeId: resolveThemeId(
       partial.appearance?.editorSchemeId ?? base.appearance.editorSchemeId,
-    ).id,
+    ),
     uiZoom: Math.round(clamp(partial.appearance?.uiZoom ?? base.appearance.uiZoom, 80, 150)),
     customUiFontSize: Math.round(
       clamp(partial.appearance?.customUiFontSize ?? base.appearance.customUiFontSize, 10, 24),
@@ -240,7 +240,7 @@ export function mergeWithDefaults(
       if (cleanName) {
         customSchemes[cleanName] = {
           name: cleanName,
-          baseSchemeId: findThemeById(scheme.baseSchemeId ?? appearance.editorSchemeId).id,
+          baseSchemeId: resolveThemeId(scheme.baseSchemeId ?? appearance.editorSchemeId),
           tokenOverrides: schemeTokens,
         };
       }
@@ -251,9 +251,9 @@ export function mergeWithDefaults(
     activeSchemeName:
       partial.colorSchemeOverrides?.activeSchemeName?.trim() ||
       base.colorSchemeOverrides.activeSchemeName,
-    baseSchemeId: findThemeById(
+    baseSchemeId: resolveThemeId(
       partial.colorSchemeOverrides?.baseSchemeId ?? appearance.editorSchemeId,
-    ).id,
+    ),
     customSchemes,
     tokenOverrides,
   };

@@ -316,6 +316,14 @@ export class IdeBackendApi {
     await invokeCommand<void>('set_unsaved_changes_state', { hasUnsaved });
   }
 
+  /** "This page lives and takes care of the question": a silent one is passed over. */
+  async closeRequestHeard(): Promise<void> {
+    if (!this.isDesktop) {
+      return;
+    }
+    await invokeCommand<void>('close_request_heard');
+  }
+
   async confirmCloseWindow(): Promise<void> {
     if (!this.isDesktop) {
       return;

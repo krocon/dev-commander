@@ -3,20 +3,24 @@ use super::*;
 #[tauri::command]
 pub async fn set_unsaved_changes_state(
     has_unsaved: bool,
+    window: tauri::WebviewWindow,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
-    state
-        .has_unsaved_changes
-        .store(has_unsaved, Ordering::SeqCst);
+    state.set_window_unsaved(window.label(), has_unsaved);
     Ok(())
 }
 
+/// The page of the calling window got the question whether it may close.
 #[tauri::command]
-pub async fn confirm_close_window(app: AppHandle, state: State<'_, BackendState>) -> DcResult<()> {
-    state.allow_close.store(true, Ordering::SeqCst);
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.close();
-    }
+pub async fn close_request_heard(app: AppHandle, window: tauri::WebviewWindow) -> DcResult<()> {
+    crate::quit::close_request_heard(&app, window.label());
+    Ok(())
+}
+
+/// The user has decided about the unsaved files of the calling window.
+#[tauri::command]
+pub async fn confirm_close_window(app: AppHandle, window: tauri::WebviewWindow) -> DcResult<()> {
+    crate::quit::confirm_close(&app, window.label());
     Ok(())
 }
 
@@ -47,6 +51,30 @@ pub async fn save_appearance_settings(
 ) -> DcResult<AppearanceSettings> {
     let dir = app_config_dir();
     tokio::task::spawn_blocking(move || dc_core::save_appearance_settings(&dir, settings))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn load_user_themes() -> DcResult<Vec<UserTheme>> {
+    let dir = app_config_dir();
+    tokio::task::spawn_blocking(move || dc_core::load_user_themes(&dir))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn save_user_theme(theme: UserThemeDraft) -> DcResult<UserTheme> {
+    let dir = app_config_dir();
+    tokio::task::spawn_blocking(move || dc_core::save_user_theme(&dir, theme))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn delete_user_theme(id: String) -> DcResult<()> {
+    let dir = app_config_dir();
+    tokio::task::spawn_blocking(move || dc_core::delete_user_theme(&dir, &id))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }

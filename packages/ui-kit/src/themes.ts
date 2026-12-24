@@ -1,3 +1,6 @@
+import { signal } from '@angular/core';
+import { UserTheme, isUserThemeId, userThemeDefinition } from './theme/user-theme';
+
 export type ThemeMode = 'light' | 'dark';
 
 export interface IdeThemeDefinition {
@@ -13,6 +16,8 @@ export interface IdeThemeDefinition {
   readonly editorBg: string;
   readonly editorText: string;
   readonly description: string;
+  /** Set for a theme the user saved. */
+  readonly user?: UserTheme;
 }
 
 export const BUILTIN_THEMES: readonly IdeThemeDefinition[] = [
@@ -374,8 +379,35 @@ export const BUILTIN_THEMES: readonly IdeThemeDefinition[] = [
 export const DEFAULT_LIGHT_THEME_ID = 'islands-light';
 export const DEFAULT_DARK_THEME_ID = 'islands-dark';
 
+/** `null` until the saved themes are read; see `UserThemesService`. */
+const savedThemes = signal<readonly IdeThemeDefinition[] | null>(null);
+
+const builtinTheme = (id: string): IdeThemeDefinition =>
+  BUILTIN_THEMES.find((theme) => theme.id === id) ?? BUILTIN_THEMES[0];
+
+/** The themes the user saved, as they appear in the lists (a signal read). */
+export function userThemeDefinitions(): readonly IdeThemeDefinition[] {
+  return savedThemes() ?? [];
+}
+
+/** Called by `UserThemesService` only; `null` = not read yet. */
+export function registerUserThemes(themes: readonly UserTheme[] | null): void {
+  savedThemes.set(
+    themes?.map((theme) => userThemeDefinition(theme, builtinTheme(theme.baseThemeId))) ?? null,
+  );
+}
+
+/** Built-in or saved theme; an unknown id gives the default theme. */
 export function findThemeById(id: string): IdeThemeDefinition {
-  return BUILTIN_THEMES.find((theme) => theme.id === id) ?? BUILTIN_THEMES[0];
+  return userThemeDefinitions().find((theme) => theme.id === id) ?? builtinTheme(id);
+}
+
+/**
+ * The id to keep in the settings. An unknown one becomes the default theme, but the id of a
+ * saved theme is kept until those themes are read.
+ */
+export function resolveThemeId(id: string): string {
+  return savedThemes() === null && isUserThemeId(id) ? id : findThemeById(id).id;
 }
 
 function channelLuminance(byte: number): number {

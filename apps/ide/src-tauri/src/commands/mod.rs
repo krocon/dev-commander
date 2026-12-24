@@ -31,11 +31,11 @@ use dc_core::{
     AppInfo, AppearanceSettings, BookmarkEntry, BookmarkStore, DcError, DcErrorCode, DcResult,
     DeleteResult, DirectoryMark, FrameworkGeneratorKind, GeneratedFile, HistoryAction,
     HistorySnapshot, KeyBindingEntry, KeymapConfig, KeymapConflict, LocalHistoryStore,
-    ProjectTreeNode, ReplaceSummary, RunConfiguration, ThemeDescriptor, WorkspaceFileEntry,
-    WorkspaceLayout, WorkspacePackagesReport, WorkspaceSearchHit, WorkspaceSearchOptions,
-    WorkspaceState, WorkspaceWatcher, atomic_write_bytes, builtin_themes, current_app_info,
-    find_linked_files, generate_framework_files, load_run_configurations, save_run_configurations,
-    scan_workspace_packages, write_generated_files,
+    ProjectTreeNode, ReplaceSummary, RunConfiguration, ThemeDescriptor, UserTheme, UserThemeDraft,
+    WorkspaceFileEntry, WorkspaceLayout, WorkspacePackagesReport, WorkspaceSearchHit,
+    WorkspaceSearchOptions, WorkspaceState, WorkspaceWatcher, atomic_write_bytes, builtin_themes,
+    current_app_info, find_linked_files, generate_framework_files, load_run_configurations,
+    save_run_configurations, scan_workspace_packages, write_generated_files,
 };
 use dc_diff::{DiffOptions, FullDiffResult, MergeResult, compute_diff, merge_three_way};
 use dc_docker::{
@@ -67,7 +67,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 
 pub(crate) const PREVIEW_PORT_MIN: u16 = 41730;
@@ -171,7 +171,8 @@ pub struct BackendState {
     pub extension_host: Arc<dc_ext::ExtensionHostManager>,
     pub updater_runtime: crate::release_commands::UpdaterRuntimeState,
     pub http_cookie_jar: dc_http::HttpCookieJar,
-    pub has_unsaved_changes: AtomicBool,
+    /// Labels of the windows whose frontend holds unsaved changes.
+    unsaved_windows: Mutex<BTreeSet<String>>,
     pub allow_close: AtomicBool,
     active_workspace_root: Arc<Mutex<Option<PathBuf>>>,
     pub(crate) active_preview_ports: Arc<RwLock<BTreeSet<u16>>>,
@@ -220,7 +221,7 @@ impl Default for BackendState {
             extension_host: Arc::new(dc_ext::ExtensionHostManager::new()),
             updater_runtime: crate::release_commands::UpdaterRuntimeState::default(),
             http_cookie_jar: dc_http::new_cookie_jar(),
-            has_unsaved_changes: AtomicBool::new(false),
+            unsaved_windows: Mutex::new(BTreeSet::new()),
             allow_close: AtomicBool::new(false),
             active_workspace_root: Arc::new(Mutex::new(None)),
             active_preview_ports: Arc::new(RwLock::new(BTreeSet::new())),
@@ -237,11 +238,33 @@ impl BackendState {
         format!("buf-{id}")
     }
 
-    pub fn has_any_unsaved_changes(&self) -> bool {
-        if self.has_unsaved_changes.load(Ordering::SeqCst) {
-            return true;
+    fn unsaved_windows(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.unsaved_windows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn set_window_unsaved(&self, label: &str, unsaved: bool) {
+        let mut windows = self.unsaved_windows();
+        if unsaved {
+            windows.insert(label.to_string());
+        } else {
+            windows.remove(label);
         }
-        self.editors.has_any_dirty()
+    }
+
+    pub fn forget_window(&self, label: &str) {
+        self.set_window_unsaved(label, false);
+    }
+
+    pub fn has_any_unsaved_changes(&self) -> bool {
+        !self.unsaved_windows().is_empty() || self.editors.has_any_dirty()
+    }
+
+    /// Buffers in Rust do not know their window, so a dirty one counts for each of them; the
+    /// frontend of a window without changes confirms at once.
+    pub fn window_may_have_unsaved_changes(&self, label: &str) -> bool {
+        self.unsaved_windows().contains(label) || self.editors.has_any_dirty()
     }
 
     pub fn set_active_workspace_root(&self, root: Option<PathBuf>) {

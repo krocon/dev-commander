@@ -8,6 +8,7 @@ import { FR_GIT_CATALOG } from './fr-git';
 import { FR_HOSTING_CATALOG } from './fr-hosting';
 import { FR_NOTEBOOK_CATALOG } from './fr-notebook';
 import { FR_SETTINGS_CATALOG } from './fr-settings';
+import { FR_THEME_STUDIO_CATALOG } from './fr-theme-studio';
 import { FR_WORKBENCH_CATALOG } from './fr-workbench';
 
 export const FR_CATALOG: I18nCatalog = {
@@ -21,4 +22,5 @@ export const FR_CATALOG: I18nCatalog = {
   ...FR_COMPARE_CATALOG,
   ...FR_NOTEBOOK_CATALOG,
   ...FR_SETTINGS_CATALOG,
+  ...FR_THEME_STUDIO_CATALOG,
 };

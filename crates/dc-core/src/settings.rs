@@ -1,6 +1,7 @@
 use crate::error::DcResult;
 use crate::fs::{atomic_write_json, read_json_optional};
 use crate::theme::find_theme;
+use crate::user_themes::is_user_theme_id;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -73,10 +74,12 @@ impl Default for AppearanceSettings {
 impl AppearanceSettings {
     /// Clamps numeric fields and resolves unknown theme IDs back to valid defaults.
     pub fn sanitized(mut self) -> Self {
-        if find_theme(&self.ide_theme_id).is_none() {
+        // Whether a user theme still exists is for the frontend: it falls back to a built-in.
+        let known = |id: &str| find_theme(id).is_some() || is_user_theme_id(id);
+        if !known(&self.ide_theme_id) {
             self.ide_theme_id = "islands-light".to_string();
         }
-        if self.link_editor_to_ide_theme || find_theme(&self.editor_scheme_id).is_none() {
+        if self.link_editor_to_ide_theme || !known(&self.editor_scheme_id) {
             self.editor_scheme_id = self.ide_theme_id.clone();
         }
         if !VALID_ICON_THEMES.contains(&self.icon_theme_id.as_str()) {

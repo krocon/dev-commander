@@ -10,8 +10,10 @@
 //!    before the WebView opens (never touching the user's real OS config dir).
 //! 2. When `DC_DESKTOP_E2E_TOKEN` is set (macOS debug-bridge mode where `tauri-driver` is
 //!    unavailable), expose an authenticated loopback HTTP control endpoint on `127.0.0.1:0`
-//!    (`GET /health`, `POST /eval`, `POST /quit`) that executes async JS inside the real
-//!    `main` WebView and receives results back over the debug-only `dc-e2e://` URI scheme.
+//!    (`GET /health`, `POST /eval`, `POST /window`, `POST /quit`) that executes async JS inside
+//!    a real WebView (`main`, or the window named in the request) and receives results back over
+//!    the debug-only `dc-e2e://` URI scheme. `/window` does what a page cannot: it chooses a menu
+//!    entry, presses a close button, and tells where a window is.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -63,6 +65,20 @@ struct EvalRequestBody {
     script: String,
     #[serde(default)]
     timeout_ms: Option<u64>,
+    /// Label of the window; `main` if absent.
+    #[serde(default)]
+    window: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+enum WindowRequest {
+    /// The open windows: label, inner size and position in logical pixels.
+    List,
+    /// The close button of a window.
+    Close { window: String },
+    /// Chooses an entry of the native menu.
+    Menu { id: String },
 }
 
 struct E2eBridgeState {
@@ -436,6 +452,13 @@ async fn handle_connection(
             let body = serde_json::to_value(&reply).unwrap_or_else(|_| json!({ "ok": false }));
             write_json_response(&mut stream, 200, "OK", &body).await;
         }
+        ("POST", "/window") => {
+            let reply = match serde_json::from_slice(&req.body) {
+                Ok(request) => handle_window_request(&app, request),
+                Err(err) => json!({ "ok": false, "error": err.to_string() }),
+            };
+            write_json_response(&mut stream, 200, "OK", &reply).await;
+        }
         ("POST", "/quit") => {
             write_json_response(&mut stream, 200, "OK", &json!({ "ok": true })).await;
             app.exit(0);
@@ -452,16 +475,46 @@ async fn handle_connection(
     }
 }
 
+fn handle_window_request(app: &AppHandle<Wry>, request: WindowRequest) -> Value {
+    match request {
+        WindowRequest::List => {
+            let windows: Vec<Value> = app
+                .webview_windows()
+                .into_iter()
+                .filter_map(|(label, window)| {
+                    let scale = window.scale_factor().ok()?;
+                    let size = window.inner_size().ok()?.to_logical::<f64>(scale);
+                    let at = window.outer_position().ok()?.to_logical::<f64>(scale);
+                    Some(json!({
+                        "label": label,
+                        "x": at.x, "y": at.y, "width": size.width, "height": size.height,
+                    }))
+                })
+                .collect();
+            json!({ "ok": true, "value": windows })
+        }
+        WindowRequest::Close { window } => match app.get_webview_window(&window) {
+            Some(found) => json!({ "ok": found.close().is_ok() }),
+            None => json!({ "ok": false, "error": format!("no window {window}") }),
+        },
+        WindowRequest::Menu { id } => {
+            crate::menu::emit_menu_action(app, &id);
+            json!({ "ok": true })
+        }
+    }
+}
+
 async fn execute_webview_eval(
     app: &AppHandle<Wry>,
     bridge: &Arc<E2eBridgeState>,
     req: &EvalRequestBody,
 ) -> EvalReply {
-    let Some(window) = app.get_webview_window("main") else {
+    let label = req.window.as_deref().unwrap_or("main");
+    let Some(window) = app.get_webview_window(label) else {
         return EvalReply {
             ok: false,
             value: Value::Null,
-            error: Some("main webview window not found".to_string()),
+            error: Some(format!("{label} webview window not found")),
         };
     };
 
