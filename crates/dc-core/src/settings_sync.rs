@@ -15,6 +15,7 @@ use crate::settings_sync_secrets::{
     is_safe_https_or_loopback_url, read_regular_file_bounded, sanitize_ide_settings_doc,
     strip_secrets_from_json, validate_sync_target_path,
 };
+use crate::user_themes::{keep_local_theme_ids, to_portable_theme_ids};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -604,13 +605,14 @@ pub fn build_sync_profile_bundle(
     device_label: Option<&str>,
 ) -> DcResult<(SyncProfileBundle, SyncSecretStripReport)> {
     let mut audit = SyncSecretStripReport::default();
-    let appearance = load_appearance_settings(config_dir)?;
+    let mut appearance = load_appearance_settings(config_dir)?;
     let keymap = load_keymap_config(config_dir)?;
     let code_completion = load_code_completion_settings(config_dir)?;
     let mut profiles = load_profile_store(config_dir)?;
     // Never sync machine-specific absolute project paths in project_profiles.
     profiles.project_profiles.clear();
-    let ide_settings_doc = load_sanitized_ide_settings_doc(config_dir, &mut audit)?;
+    let mut ide_settings_doc = load_sanitized_ide_settings_doc(config_dir, &mut audit)?;
+    to_portable_theme_ids(config_dir, &mut appearance, ide_settings_doc.as_mut());
     let snippets = load_sanitized_snippets(config_dir, &mut audit)?;
     let extensions = load_sanitized_extensions(config_dir)?;
     let ai_providers = load_sanitized_ai_providers(config_dir, &mut audit)?;
@@ -845,6 +847,8 @@ pub(crate) fn apply_sync_profile_bundle(
     if VALID_LOCALE_PREFERENCES.contains(&bundle.locale.as_str()) {
         appearance.locale = bundle.locale.clone();
     }
+    let mut ide_settings_doc = bundle.ide_settings_doc.clone();
+    keep_local_theme_ids(config_dir, &mut appearance, ide_settings_doc.as_mut())?;
     save_appearance_settings(config_dir, appearance)?;
     save_keymap_config(config_dir, bundle.keymap.clone())?;
     save_code_completion_settings(config_dir, bundle.code_completion.clone())?;
@@ -854,8 +858,7 @@ pub(crate) fn apply_sync_profile_bundle(
     merged_profiles.project_profiles = existing_profiles.project_profiles;
     save_profile_store(config_dir, merged_profiles)?;
 
-    if let Some(doc) = &bundle.ide_settings_doc {
-        let mut clean_doc = doc.clone();
+    if let Some(mut clean_doc) = ide_settings_doc {
         let mut audit = SyncSecretStripReport::default();
         sanitize_ide_settings_doc(&mut clean_doc, &mut audit);
         // Merge sanitized synced settings on top of existing local ide_settings.json so local

@@ -52,6 +52,30 @@ pub async fn save_appearance_settings(
 }
 
 #[tauri::command]
+pub async fn load_user_themes() -> DcResult<Vec<UserTheme>> {
+    let dir = app_config_dir();
+    tokio::task::spawn_blocking(move || dc_core::load_user_themes(&dir))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn save_user_theme(theme: UserThemeDraft) -> DcResult<UserTheme> {
+    let dir = app_config_dir();
+    tokio::task::spawn_blocking(move || dc_core::save_user_theme(&dir, theme))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn delete_user_theme(id: String) -> DcResult<()> {
+    let dir = app_config_dir();
+    tokio::task::spawn_blocking(move || dc_core::delete_user_theme(&dir, &id))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
 pub async fn load_workspace_layout() -> DcResult<WorkspaceLayout> {
     let dir = app_config_dir();
     tokio::task::spawn_blocking(move || dc_core::load_workspace_layout(&dir))

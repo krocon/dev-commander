@@ -13,6 +13,7 @@ permissions = [
   "allow-get-app-info",
   "allow-list-themes",
   "allow-load-appearance-settings",
+  "allow-load-user-themes",
   "allow-load-workspace-layout",
   "allow-load-keymap-config",
   "allow-detect-keymap-conflicts",

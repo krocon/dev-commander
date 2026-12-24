@@ -34,6 +34,7 @@ pub mod tasks;
 pub mod theme;
 pub mod todos;
 pub mod updater;
+pub mod user_themes;
 pub mod workspace;
 pub mod workspace_multi;
 
@@ -205,6 +206,11 @@ pub use updater::{
     download_and_verify_update_artifact, evaluate_updater_policy, evaluate_updater_policy_async,
     evaluate_updater_policy_with_env, is_newer_version, load_release_settings,
     save_release_settings, validate_updater_url, verify_minisign_signature,
+};
+pub use user_themes::{
+    MAX_THEME_NAME_CHARS, MAX_THEME_TOKENS, MAX_USER_THEMES, UserTheme, UserThemeDraft,
+    delete_user_theme, is_user_theme_id, load_user_themes, save_user_theme, theme_color_value_ok,
+    theme_name_ok, theme_token_name_ok,
 };
 pub use workspace::{
     DirectoryMark, MAX_RECENT_PROJECTS, ProjectMetadata, WORKSPACE_FILE_NAME, WorkspaceState,
