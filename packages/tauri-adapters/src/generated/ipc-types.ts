@@ -10,6 +10,14 @@ export const IDE_IPC_COMMANDS = [
   'load_user_themes',
   'save_user_theme',
   'delete_user_theme',
+  'theme_studio_open',
+  'theme_studio_subscribe',
+  'theme_studio_send',
+  'theme_studio_host_send',
+  'theme_studio_focus_main',
+  'theme_studio_set_height',
+  'theme_studio_pick_screen_color',
+  'theme_studio_close',
   'load_workspace_layout',
   'save_workspace_layout',
   'load_keymap_config',
@@ -6907,6 +6915,71 @@ export interface StructuredTestRunReport {
   affectedFiles: string[];
   failures: StructuredTestFailure[];
   omittedFailures: number;
+}
+
+export interface StudioDraft {
+  name: string;
+  tokens: Record<string, string>;
+}
+
+export type StudioHostMsg =
+  | {
+      type: 'init';
+      theme: StudioTheme;
+      draft: StudioDraft | null;
+      takenNames: string[];
+      language: string;
+      platform: string;
+      pickShortcut: string | null;
+    }
+  | { type: 'pickState'; mode: StudioPickMode; countdownMs: number }
+  | { type: 'picked'; purpose: StudioPickMode; items: StudioPickItem[]; selected: number }
+  | { type: 'saved'; requestId: number; id: string; name: string }
+  | { type: 'saveFailed'; requestId: number; message: string }
+  | { type: 'language'; language: string };
+
+export type StudioMsg =
+  | { type: 'draft'; name: string; tokens: Record<string, string>; dirty: boolean }
+  | { type: 'patch'; tokens: Record<string, string>; dirty: boolean }
+  | { type: 'pick'; mode: StudioPickMode; delayMs: number }
+  | { type: 'editing'; token: string | null }
+  | { type: 'flash'; token: string }
+  | { type: 'save'; requestId: number; name: string; asCopy: boolean }
+  | { type: 'keepOpen' }
+  | { type: 'end' };
+
+export interface StudioPickItem {
+  role: StudioPickRole;
+  /**
+   * `None`: not a color of the theme.
+   */
+  token: string | null;
+  value: string;
+  /**
+   * The color is mixed from this token and others.
+   */
+  mixed: boolean;
+}
+
+export type StudioPickMode = 'off' | 'token' | 'color';
+
+export type StudioPickRole =
+  'text' | 'icon' | 'background' | 'border' | 'outline' | 'fill' | 'stroke' | 'declared';
+
+export type StudioRelayEvent =
+  | { type: 'peerReady' }
+  | { type: 'peerClosed' }
+  | { type: 'closeRequested'; quit: boolean }
+  | { type: 'studioFocus'; focused: boolean }
+  | { type: 'studio'; msg: StudioMsg }
+  | { type: 'host'; msg: StudioHostMsg };
+
+export interface StudioTheme {
+  id: string;
+  name: string;
+  dark: boolean;
+  builtIn: boolean;
+  tokens: Record<string, string>;
 }
 
 export interface SymbolQueryHit {

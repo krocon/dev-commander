@@ -32,6 +32,7 @@ pub mod settings_sync_fs;
 pub mod settings_sync_secrets;
 pub mod tasks;
 pub mod theme;
+pub mod theme_studio;
 pub mod todos;
 pub mod updater;
 pub mod user_themes;

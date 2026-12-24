@@ -887,9 +887,24 @@ function main() {
       manifestViolations.push('apps/ide/src-tauri/permissions/main-ide.toml: file missing');
     } else {
       const mainPermRaw = fs.readFileSync(mainPermPath, 'utf8');
+      // Commands of the live color editor window only: the main window must not have them.
+      const studioOnly = new Set([
+        'theme_studio_send',
+        'theme_studio_focus_main',
+        'theme_studio_set_height',
+        'theme_studio_pick_screen_color',
+        'theme_studio_close',
+      ]);
       for (const cmd of ideRegistered) {
         const allowId = `allow-${cmd.replace(/_/g, '-')}`;
-        if (!mainPermRaw.includes(`"${allowId}"`)) {
+        const granted = mainPermRaw.includes(`"${allowId}"`);
+        if (studioOnly.has(cmd)) {
+          if (granted) {
+            manifestViolations.push(
+              `apps/ide/src-tauri/permissions/main-ide.toml: "${allowId}" belongs to the color editor window only`,
+            );
+          }
+        } else if (!granted) {
           manifestViolations.push(
             `apps/ide/src-tauri/permissions/main-ide.toml: missing "${allowId}"`,
           );

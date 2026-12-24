@@ -58,6 +58,7 @@ pub(super) fn item_label(action_id: &str) -> Option<&'static str> {
         "view.splitRight" => Some("Podziel w prawo"),
         "view.splitDown" => Some("Podziel w dół"),
         "editor.compareWithClipboard" => Some("Porównaj ze schowkiem"),
+        "view.themeStudio" => Some("Edytor kolorów na żywo..."),
 
         // Navigate
         "navigate.goToFile" => Some("Przejdź do pliku..."),

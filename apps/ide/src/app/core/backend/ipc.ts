@@ -1,5 +1,6 @@
 export {
   createIpcChannel,
+  desktopWindowLabel,
   invokeCommand,
   isDesktopRuntime,
   isDesktopWindowFullscreen,

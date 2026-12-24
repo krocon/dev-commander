@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 #[cfg(any(test, all(debug_assertions, feature = "desktop-e2e")))]
@@ -428,6 +428,20 @@ pub async fn updater_install_and_restart(
                 "Staged update version '{staged_ver}' does not match requested '{}'",
                 request.version
             ),
+        ));
+    }
+
+    // the restart would drop a theme that is being edited; no snapshot saves it
+    if app
+        .state::<crate::theme_studio_commands::ThemeStudioState>()
+        .hub
+        .has_changes()
+    {
+        return Err(DcError::localized(
+            DcErrorCode::InvalidInput,
+            "errors.themeStudioUnsaved",
+            std::collections::BTreeMap::new(),
+            "The live color editor has unsaved changes. Save or discard them first.",
         ));
     }
 

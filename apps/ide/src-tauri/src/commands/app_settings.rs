@@ -3,20 +3,17 @@ use super::*;
 #[tauri::command]
 pub async fn set_unsaved_changes_state(
     has_unsaved: bool,
+    window: tauri::WebviewWindow,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
-    state
-        .has_unsaved_changes
-        .store(has_unsaved, Ordering::SeqCst);
+    state.set_window_unsaved(window.label(), has_unsaved);
     Ok(())
 }
 
+/// The user has decided about the unsaved files of the calling window.
 #[tauri::command]
-pub async fn confirm_close_window(app: AppHandle, state: State<'_, BackendState>) -> DcResult<()> {
-    state.allow_close.store(true, Ordering::SeqCst);
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.close();
-    }
+pub async fn confirm_close_window(app: AppHandle, window: tauri::WebviewWindow) -> DcResult<()> {
+    crate::quit::confirm_close(&app, window.label());
     Ok(())
 }
 

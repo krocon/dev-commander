@@ -1572,6 +1572,7 @@ name = "dev-commander-ide"
 version = "1.7.0"
 dependencies = [
  "arboard",
+ "block2",
  "dc-acp",
  "dc-ai",
  "dc-arch",

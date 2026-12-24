@@ -263,6 +263,12 @@ const APP_MENUS: &[MenuSpec] = &[
                 "Mit Zwischenablage vergleichen",
                 None,
             ),
+            item(
+                "view.themeStudio",
+                "Live Color Editor...",
+                "Live-Farbeditor...",
+                None,
+            ),
         ],
     },
     MenuSpec {
@@ -615,6 +621,10 @@ pub fn build_native_menu_for_locale<R: Runtime>(
         let settings_item = MenuItemBuilder::with_id("file.settings", settings_lbl)
             .accelerator("Cmd+,")
             .build(app)?;
+        // not the predefined entry: that one ends the process without asking anybody
+        let quit_item = MenuItemBuilder::with_id(crate::quit::QUIT_ACTION, quit_lbl)
+            .accelerator("Cmd+Q")
+            .build(app)?;
         let app_submenu = SubmenuBuilder::new(app, "Dev Commander")
             .item(&PredefinedMenuItem::about(app, Some(about_lbl), None)?)
             .separator()
@@ -629,7 +639,7 @@ pub fn build_native_menu_for_locale<R: Runtime>(
             )?)
             .item(&PredefinedMenuItem::show_all(app, Some(show_all_lbl))?)
             .separator()
-            .item(&PredefinedMenuItem::quit(app, Some(quit_lbl))?)
+            .item(&quit_item)
             .build()?;
         root = root.item(&app_submenu);
     }
@@ -672,7 +682,21 @@ fn focused_window_label(focused: Option<String>) -> String {
     focused.unwrap_or_else(|| crate::webview_windows::MAIN_WINDOW_LABEL.to_string())
 }
 
+/// While the live color editor has the focus, the menu bar (it belongs to the whole app on
+/// macOS) must not run actions in the main window.
+fn menu_action_passes(studio_focused: bool) -> bool {
+    !studio_focused
+}
+
 pub fn emit_menu_action<R: Runtime>(app: &AppHandle<R>, action_id: &str) {
+    if action_id == crate::quit::QUIT_ACTION {
+        crate::quit::request_quit(app);
+        return;
+    }
+    let studio = app.state::<crate::theme_studio_commands::ThemeStudioState>();
+    if !menu_action_passes(studio.hub.studio_focused()) {
+        return;
+    }
     if FOCUSED_WINDOW_ONLY_ACTIONS.contains(&action_id) {
         let focused = app
             .webview_windows()
@@ -735,7 +759,7 @@ mod tests {
             }
         }
 
-        assert_eq!(total_items, 84);
+        assert_eq!(total_items, 85);
         assert!(translated_titles >= 11, "expected German top-level menus");
         assert!(
             translated_items >= 60,

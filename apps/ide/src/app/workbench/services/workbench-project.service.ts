@@ -178,14 +178,18 @@ export class WorkbenchProjectService {
     if (!this.registerCleanup(() => unlistenMenu())) {
       return;
     }
-    const unlistenCloseReq = await listenDesktopEvent<unknown>('dc://close-requested', () => {
-      if (this.wb.computed.hasDirtyBuffers()) {
-        this.wb.runtime.pendingUnsavedAction.set({ kind: 'closeWindow' });
-        this.wb.unsavedCloseModalOpen.set(true);
-      } else {
-        void this.wb.backend.confirmCloseWindow();
-      }
-    });
+    // Window-targeted as well: each window answers for its own files only (quit.rs).
+    const unlistenCloseReq = await listenDesktopEventForThisWindow<unknown>(
+      'dc://close-requested',
+      () => {
+        if (this.wb.computed.hasDirtyBuffers()) {
+          this.wb.runtime.pendingUnsavedAction.set({ kind: 'closeWindow' });
+          this.wb.unsavedCloseModalOpen.set(true);
+        } else {
+          void this.wb.backend.confirmCloseWindow();
+        }
+      },
+    );
     if (!this.registerCleanup(() => unlistenCloseReq())) {
       return;
     }

@@ -98,6 +98,14 @@ export async function listenDesktopEventForThisWindow<T>(
   return getCurrentWebviewWindow().listen<T>(eventName, (event) => handler(event.payload));
 }
 
+/** The label of this window; `null` outside of the desktop app. Known before anything is loaded. */
+export function desktopWindowLabel(): string | null {
+  const { __TAURI_INTERNALS__: internals } = globalThis as {
+    __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } };
+  };
+  return internals?.metadata?.currentWindow?.label ?? null;
+}
+
 export async function isDesktopWindowFullscreen(): Promise<boolean> {
   if (!isDesktopRuntime()) {
     return false;

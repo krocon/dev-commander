@@ -1,6 +1,7 @@
 use super::os_server_watch::spawn_static_server;
 use super::workspace_fs::LARGE_FILE_PREVIEW_BYTES;
 use super::*;
+use tauri::Manager;
 use tempfile::TempDir;
 
 #[tokio::test]

@@ -1,0 +1,16 @@
+# IPC commands of the live color editor window ("theme-studio").
+#
+# The window only edits a draft: it talks to the main window through the relay and changes its
+# own height. Files, settings, and everything else stay with the main window.
+
+[[set]]
+identifier = "ide-theme-studio"
+description = "Relay, own window height, eyedropper of the system, and closing for the live color editor window."
+permissions = [
+  "allow-theme-studio-subscribe",
+  "allow-theme-studio-send",
+  "allow-theme-studio-focus-main",
+  "allow-theme-studio-set-height",
+  "allow-theme-studio-pick-screen-color",
+  "allow-theme-studio-close",
+]
