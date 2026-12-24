@@ -358,12 +358,12 @@ describe('StudioStore', () => {
       expect(store.confirming()).toBe(true);
       store.keepEditing();
       expect(store.confirming()).toBe(false);
-      expect(types()).toEqual(['keepOpen']);
+      expect(types()).toEqual(['asked', 'keepOpen']);
       expect(relay.studioOpen).toBe(true);
       relay.askClose(false);
       expect(store.confirming()).toBe(true);
       store.discard();
-      expect(types()).toEqual(['end']);
+      expect(types()).toEqual(['asked', 'end']);
       await settle();
       expect(relay.studioOpen).toBe(false);
     });

@@ -1,10 +1,15 @@
 //! Forwards the messages between the two windows and keeps the little that Rust must know:
-//! are there unsaved changes, is a close question open, was a quit held back, does the
+//! are there unsaved changes, does a page answer to a close question, was a quit held back, does the
 //! studio have the keyboard focus.
 
 use super::messages::{StudioHostMsg, StudioMsg, StudioRelayEvent, check_host, check_studio};
 use crate::error::DcResult;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// A page that does not say within this time that it asks the user hangs: the next attempt to
+/// close goes through.
+pub const ANSWER_TIME: Duration = Duration::from_secs(5);
 
 /// A window's channel. `false`: sending failed - note that a real channel does not
 /// report a page that is gone.
@@ -23,8 +28,8 @@ struct State {
     main: Option<Arc<dyn Sink>>,
     studio: Option<Arc<dyn Sink>>,
     dirty: bool,
-    /// The studio was asked and has not answered yet.
-    asking: bool,
+    /// When the studio was asked, as long as it has not said that it heard it.
+    unheard_since: Option<Instant>,
     /// The open question holds back a quit.
     quit: bool,
     focused: bool,
@@ -53,7 +58,7 @@ impl Hub {
                     s.studio = Some(sink.clone());
                     // a new (or reloaded) page holds no draft yet and answers no old question
                     s.dirty = false;
-                    s.asking = false;
+                    s.unheard_since = None;
                     s.quit = false;
                     s.main.clone()
                 }
@@ -84,14 +89,18 @@ impl Hub {
                     s.dirty = *dirty;
                     if !dirty {
                         // undone or saved: an open question is settled
-                        s.asking = false;
+                        s.unheard_since = None;
                         s.quit = false;
                     }
                 }
                 // the studio closes now; a quit that waits goes on after that
                 StudioMsg::End {} => s.dirty = false,
+                StudioMsg::Asked {} => {
+                    s.unheard_since = None;
+                    return Ok(());
+                }
                 StudioMsg::KeepOpen {} => {
-                    s.asking = false;
+                    s.unheard_since = None;
                     s.quit = false;
                     return Ok(());
                 }
@@ -121,7 +130,7 @@ impl Hub {
             let mut s = self.lock();
             s.studio = None;
             s.dirty = false;
-            s.asking = false;
+            s.unheard_since = None;
             s.focused = false;
             s.main.clone()
         };
@@ -130,11 +139,14 @@ impl Hub {
         }
     }
 
-    /// Closing must wait for the user's answer in the studio. While a question is open
-    /// this is `false`: the second attempt always goes through.
-    pub fn must_ask(&self) -> bool {
+    /// Closing must wait for the user's answer in the studio - also while the question is open
+    /// already. Only a page that did not react for [`ANSWER_TIME`] is passed over.
+    pub fn must_ask(&self, now: Instant) -> bool {
         let s = self.lock();
-        s.studio.is_some() && s.dirty && !s.asking
+        let silent = s
+            .unheard_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= ANSWER_TIME);
+        s.studio.is_some() && s.dirty && !silent
     }
 
     /// Unsaved colors, whether a question is open or not.
@@ -144,14 +156,14 @@ impl Hub {
     }
 
     /// Asks the studio; `false` = it cannot be asked, do not hold anything back.
-    pub fn request_close(&self, quit: bool) -> bool {
+    pub fn request_close(&self, quit: bool, now: Instant) -> bool {
         let studio = {
             let mut s = self.lock();
             let Some(studio) = s.studio.clone() else {
                 return false;
             };
             // before sending: the answer may come at once
-            s.asking = true;
+            s.unheard_since.get_or_insert(now);
             s.quit = quit;
             studio
         };
@@ -159,7 +171,7 @@ impl Hub {
             return true;
         }
         let mut s = self.lock();
-        s.asking = false;
+        s.unheard_since = None;
         s.quit = false;
         false
     }

@@ -12,7 +12,7 @@ use crate::theme::{builtin_themes, find_theme};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 pub const USER_THEMES_FILE_NAME: &str = "user_themes.json";
@@ -22,6 +22,7 @@ pub const MAX_THEME_TOKENS: usize = 200;
 pub const MAX_THEME_VALUE_CHARS: usize = 120;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const SCHEMA_VERSION: u32 = 1;
+const MAX_BAD_FILES: u32 = 20;
 const ID_PREFIX: &str = "user-";
 const MAX_ID_CHARS: usize = 64;
 
@@ -203,19 +204,49 @@ fn lock() -> MutexGuard<'static, ()> {
     FILE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[derive(Default)]
+struct Saved {
+    themes: Vec<UserTheme>,
+    /// Entries that do not pass the checks (edited by hand, or on a base this version does not
+    /// have). Nobody sees them, but they stay in the file.
+    left_out: Vec<Value>,
+}
+
+impl Saved {
+    fn has_id(&self, id: &str) -> bool {
+        self.themes.iter().any(|theme| theme.id == id)
+            || self
+                .left_out
+                .iter()
+                .any(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+    }
+}
+
 /// Reads the saved themes; entries that do not pass the checks are left out. A file that
 /// cannot be read as themes is set aside as `user_themes.json.bad`, so the app always starts
 /// and nothing of the user is overwritten.
 pub fn load_user_themes(config_dir: &Path) -> DcResult<Vec<UserTheme>> {
     let _guard = lock();
-    read(config_dir)
+    Ok(read(config_dir)?.themes)
 }
 
-fn read(config_dir: &Path) -> DcResult<Vec<UserTheme>> {
+/// The first free name for a file set aside; after many of them the last one is used again.
+fn bad_path(config_dir: &Path) -> PathBuf {
+    let name = |n: u32| match n {
+        1 => config_dir.join(format!("{USER_THEMES_FILE_NAME}.bad")),
+        n => config_dir.join(format!("{USER_THEMES_FILE_NAME}.bad-{n}")),
+    };
+    (1..MAX_BAD_FILES)
+        .map(name)
+        .find(|path| !path.exists())
+        .unwrap_or_else(|| name(MAX_BAD_FILES))
+}
+
+fn read(config_dir: &Path) -> DcResult<Saved> {
     let path = config_dir.join(USER_THEMES_FILE_NAME);
     let size = match std::fs::metadata(&path) {
         Ok(meta) => meta.len(),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Saved::default()),
         Err(err) => return Err(DcError::from_io(err, &path)),
     };
     let file = if size > MAX_FILE_BYTES {
@@ -225,9 +256,8 @@ fn read(config_dir: &Path) -> DcResult<Vec<UserTheme>> {
         serde_json::from_slice::<ThemesFile>(&raw).ok()
     };
     let Some(file) = file else {
-        let bad = config_dir.join(format!("{USER_THEMES_FILE_NAME}.bad"));
-        std::fs::rename(&path, &bad).map_err(|err| DcError::from_io(err, &path))?;
-        return Ok(Vec::new());
+        std::fs::rename(&path, bad_path(config_dir)).map_err(|err| DcError::from_io(err, &path))?;
+        return Ok(Saved::default());
     };
     if file.version > SCHEMA_VERSION {
         return Err(DcError::with_path(
@@ -236,49 +266,63 @@ fn read(config_dir: &Path) -> DcResult<Vec<UserTheme>> {
             &path,
         ));
     }
-    let mut themes: Vec<UserTheme> = Vec::new();
+    let mut saved = Saved::default();
     for value in file.themes {
-        if let Ok(theme) = serde_json::from_value::<UserTheme>(value)
-            && theme_ok(&theme)
-            && !themes.iter().any(|known| known.id == theme.id)
-            && themes.len() < MAX_USER_THEMES
-        {
-            themes.push(theme);
+        match serde_json::from_value::<UserTheme>(value.clone()) {
+            Ok(theme)
+                if theme_ok(&theme)
+                    && !saved.themes.iter().any(|known| known.id == theme.id)
+                    && saved.themes.len() < MAX_USER_THEMES =>
+            {
+                saved.themes.push(theme);
+            }
+            _ => saved.left_out.push(value),
         }
     }
-    Ok(themes)
+    Ok(saved)
 }
 
-fn write(config_dir: &Path, themes: &[UserTheme]) -> DcResult<()> {
-    let themes = themes
+fn write(config_dir: &Path, saved: Saved) -> DcResult<()> {
+    let internal = |err: serde_json::Error| DcError::new(DcErrorCode::Internal, err.to_string());
+    let path = config_dir.join(USER_THEMES_FILE_NAME);
+    let mut themes = saved
+        .themes
         .iter()
         .map(serde_json::to_value)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|err| DcError::new(DcErrorCode::Internal, err.to_string()))?;
-    atomic_write_json(
-        &config_dir.join(USER_THEMES_FILE_NAME),
-        &ThemesFile {
-            version: SCHEMA_VERSION,
-            themes,
-        },
-    )
+        .map_err(internal)?;
+    let own = themes.len();
+    themes.extend(saved.left_out);
+    let mut file = ThemesFile {
+        version: SCHEMA_VERSION,
+        themes,
+    };
+    if file.themes.len() > own
+        && serde_json::to_vec_pretty(&file).map_err(internal)?.len() as u64 > MAX_FILE_BYTES
+    {
+        // together too large to be read again: the left out entries move to a copy
+        std::fs::copy(&path, bad_path(config_dir)).map_err(|err| DcError::from_io(err, &path))?;
+        file.themes.truncate(own);
+    }
+    atomic_write_json(&path, &file)
 }
 
 /// Creates a theme (no `id`) or replaces a saved one, and returns it as it was written: the
 /// name gets a number if another theme has it.
 pub fn save_user_theme(config_dir: &Path, draft: UserThemeDraft) -> DcResult<UserTheme> {
     let _guard = lock();
-    let mut themes = read(config_dir)?;
+    let mut saved = read(config_dir)?;
     let at = match &draft.id {
         Some(id) => Some(
-            themes
+            saved
+                .themes
                 .iter()
                 .position(|theme| &theme.id == id)
                 .ok_or_else(|| not_found(id))?,
         ),
         None => None,
     };
-    if at.is_none() && themes.len() >= MAX_USER_THEMES {
+    if at.is_none() && saved.themes.len() >= MAX_USER_THEMES {
         return Err(DcError::localized(
             DcErrorCode::InvalidInput,
             "errors.tooManyThemes",
@@ -286,9 +330,9 @@ pub fn save_user_theme(config_dir: &Path, draft: UserThemeDraft) -> DcResult<Use
             format!("There are {MAX_USER_THEMES} saved themes already"),
         ));
     }
-    let name = unique_name(draft.name.trim(), &themes, draft.id.as_deref());
+    let name = unique_name(draft.name.trim(), &saved.themes, draft.id.as_deref());
     let theme = UserTheme {
-        id: draft.id.unwrap_or_else(|| new_id(&name, &themes)),
+        id: draft.id.unwrap_or_else(|| new_id(&name, &saved)),
         name,
         base_theme_id: draft.base_theme_id,
         base_scheme_id: draft.base_scheme_id,
@@ -301,22 +345,26 @@ pub fn save_user_theme(config_dir: &Path, draft: UserThemeDraft) -> DcResult<Use
         ));
     }
     match at {
-        Some(at) => themes[at] = theme.clone(),
-        None => themes.push(theme.clone()),
+        Some(at) => saved.themes[at] = theme.clone(),
+        None => saved.themes.push(theme.clone()),
     }
-    write(config_dir, &themes)?;
+    write(config_dir, saved)?;
     Ok(theme)
 }
 
 pub fn delete_user_theme(config_dir: &Path, id: &str) -> DcResult<()> {
     let _guard = lock();
-    let mut themes = read(config_dir)?;
-    let before = themes.len();
-    themes.retain(|theme| theme.id != id);
-    if themes.len() == before {
+    let mut saved = read(config_dir)?;
+    let before = saved.themes.len();
+    saved.themes.retain(|theme| theme.id != id);
+    if saved.themes.len() == before {
         return Err(not_found(id));
     }
-    write(config_dir, &themes)
+    // a second entry with this id would come back in its place
+    saved
+        .left_out
+        .retain(|entry| entry.get("id").and_then(Value::as_str) != Some(id));
+    write(config_dir, saved)
 }
 
 fn not_found(id: &str) -> DcError {
@@ -348,7 +396,7 @@ fn unique_name(wanted: &str, themes: &[UserTheme], own_id: Option<&str>) -> Stri
     }
 }
 
-fn new_id(name: &str, themes: &[UserTheme]) -> String {
+fn new_id(name: &str, saved: &Saved) -> String {
     let mut slug = String::new();
     for c in name.chars().flat_map(char::to_lowercase) {
         if c.is_ascii_alphanumeric() {
@@ -366,7 +414,7 @@ fn new_id(name: &str, themes: &[UserTheme]) -> String {
     };
     let mut id = format!("{ID_PREFIX}{slug}");
     let mut number = 2;
-    while themes.iter().any(|theme| theme.id == id) {
+    while saved.has_id(&id) {
         id = format!("{ID_PREFIX}{slug}-{number}");
         number += 1;
     }
@@ -412,6 +460,45 @@ pub fn to_portable_theme_ids(
             *slot = Value::String(id);
         }
     }
+    for scheme in named_schemes(doc) {
+        if let Some(id) = scheme.1.as_str().and_then(|id| base(id, true)) {
+            *scheme.1 = Value::String(id);
+        }
+    }
+}
+
+/// The color schemes the user named in the settings, and the scheme each stands on.
+fn named_schemes(doc: &mut Value) -> impl Iterator<Item = (&String, &mut Value)> {
+    doc.pointer_mut("/colorSchemeOverrides/customSchemes")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, scheme)| Some((name, scheme.get_mut("baseSchemeId")?)))
+}
+
+/// A named scheme that stands on a user theme here and comes back on the built-in one under it
+/// stays on the user theme.
+fn keep_local_scheme_bases(config_dir: &Path, doc: &mut Value) {
+    let Some(mut local) = std::fs::read(config_dir.join("ide_settings.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+    else {
+        return;
+    };
+    let themes = load_user_themes(config_dir).unwrap_or_default();
+    let local: BTreeMap<String, String> = named_schemes(&mut local)
+        .filter_map(|(name, id)| Some((name.clone(), id.as_str()?.to_string())))
+        .collect();
+    for (name, base) in named_schemes(doc) {
+        let mine = local
+            .get(name)
+            .and_then(|id| themes.iter().find(|theme| &theme.id == id));
+        if let Some(theme) = mine
+            && base.as_str() == Some(&theme.base_scheme_id)
+        {
+            *base = Value::String(theme.id.clone());
+        }
+    }
 }
 
 /// Where `ide_settings.json` names a theme, and whether it means its editor scheme.
@@ -426,8 +513,11 @@ const DOC_THEME_IDS: [(&str, bool); 3] = [
 pub fn keep_local_theme_ids(
     config_dir: &Path,
     appearance: &mut AppearanceSettings,
-    ide_settings: Option<&mut Value>,
+    mut ide_settings: Option<&mut Value>,
 ) -> DcResult<()> {
+    if let Some(doc) = ide_settings.as_deref_mut() {
+        keep_local_scheme_bases(config_dir, doc);
+    }
     let local = crate::settings::load_appearance_settings(config_dir)?;
     if !is_user_theme_id(&local.ide_theme_id) && !is_user_theme_id(&local.editor_scheme_id) {
         return Ok(());

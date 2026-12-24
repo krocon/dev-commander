@@ -503,6 +503,7 @@ export class StudioStore {
     if (event.type === 'host') {
       this.onMessage(event.msg);
     } else if (event.type === 'closeRequested') {
+      void this.post({ type: 'asked' });
       this.requestClose();
     }
   }

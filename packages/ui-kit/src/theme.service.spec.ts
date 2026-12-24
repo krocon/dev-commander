@@ -35,7 +35,7 @@ describe('ThemeService with saved themes', () => {
   });
 
   async function setup(
-    themes: readonly UserTheme[] = [mine],
+    themes: readonly UserTheme[] | Error = [mine],
     prefs: Partial<AppearancePreferences> = {},
   ): Promise<ThemeService> {
     TestBed.configureTestingModule({
@@ -43,7 +43,12 @@ describe('ThemeService with saved themes', () => {
         {
           provide: USER_THEMES_PERSISTENCE,
           useValue: {
-            load: async () => themes,
+            load: async () => {
+              if (themes instanceof Error) {
+                throw themes;
+              }
+              return themes;
+            },
             save: async () => mine,
             remove: async () => undefined,
           },
@@ -59,6 +64,13 @@ describe('ThemeService with saved themes', () => {
     TestBed.tick();
     return service;
   }
+
+  it('keeps the chosen theme in the settings when the saved ones cannot be read', async () => {
+    const service = await setup(new Error('disk'), { ideThemeId: 'user-mine' });
+    expect(service.preferences().ideThemeId).toBe('user-mine');
+    expect(service.activeIdeTheme().id).toBe('islands-light');
+    expect(root.getAttribute('data-dc-theme')).toBe('islands-light');
+  });
 
   it('keeps the chosen theme until the saved ones are read, then shows it over its base', async () => {
     const service = await setup([mine], { ideThemeId: 'user-mine' });

@@ -56,8 +56,12 @@ pub fn first_placement(main: Rect, screen: Rect) -> Placement {
 }
 
 /// The saved place, if its title bar is on one of the screens (without Dock and task bar);
-/// not larger than that screen, and with the buttons at the lower edge on it.
+/// not larger than that screen, and with the buttons at the lower edge on it. Without any
+/// screen (they sleep) nothing speaks against the saved place.
 pub fn restored_placement(saved: Placement, screens: &[Rect]) -> Option<Placement> {
+    if screens.is_empty() {
+        return Some(saved);
+    }
     let screen = screens.iter().find(|s| {
         let visible = (saved.x + saved.width).min(s.right) - saved.x.max(s.left);
         saved.y >= s.top - GRAB / 2.0 && saved.y + GRAB / 2.0 <= s.bottom && visible >= GRAB

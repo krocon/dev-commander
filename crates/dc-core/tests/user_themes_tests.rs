@@ -175,7 +175,68 @@ fn a_broken_file_is_set_aside_and_a_bad_entry_left_out() {
     list.push(serde_json::json!(7));
     list.push(list[1].clone());
     std::fs::write(&file, raw.to_string()).unwrap();
-    assert_eq!(load_user_themes(dir).unwrap(), [good]);
+    assert_eq!(load_user_themes(dir).unwrap(), [good.clone()]);
+
+    // the entries left out survive every change: a later version may read them again
+    let entries = || -> Vec<serde_json::Value> {
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        file["themes"].as_array().unwrap().clone()
+    };
+    let left_out = |list: &[serde_json::Value]| {
+        list.iter().any(|entry| entry["id"] == "user-evil") && list.contains(&7.into())
+    };
+    let other = saved(dir, "Evil");
+    assert_ne!(
+        other.id, "user-evil",
+        "the id of an entry left out is taken"
+    );
+    assert!(left_out(&entries()));
+    delete_user_theme(dir, &good.id).unwrap();
+    assert!(left_out(&entries()));
+    assert_eq!(load_user_themes(dir).unwrap(), [other]);
+}
+
+#[test]
+fn a_second_broken_file_does_not_replace_the_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("user_themes.json");
+    for broken in ["{ one", "{ two"] {
+        std::fs::write(&file, broken).unwrap();
+        assert!(load_user_themes(tmp.path()).unwrap().is_empty());
+    }
+    let read = |name: &str| std::fs::read_to_string(tmp.path().join(name)).unwrap();
+    assert_eq!(read("user_themes.json.bad"), "{ one");
+    assert_eq!(read("user_themes.json.bad-2"), "{ two");
+}
+
+#[test]
+fn sync_names_the_base_in_named_color_schemes_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mine = saved(dir, "Mine");
+    let schemes = serde_json::json!({
+        "colorSchemeOverrides": { "customSchemes": {
+            "Own": { "baseSchemeId": mine.id },
+            "Plain": { "baseSchemeId": "darcula" }
+        } }
+    });
+    std::fs::write(dir.join("ide_settings.json"), schemes.to_string()).unwrap();
+    let base = |doc: &serde_json::Value, name: &str| {
+        doc["colorSchemeOverrides"]["customSchemes"][name]["baseSchemeId"].clone()
+    };
+    let (bundle, _) = build_sync_profile_bundle(dir, None).unwrap();
+    let doc = bundle.ide_settings_doc.unwrap();
+    assert_eq!(base(&doc, "Own"), "nord");
+    assert_eq!(base(&doc, "Plain"), "darcula");
+
+    // back on this computer the scheme still stands on the own theme
+    let json = export_sync_profile_bundle(dir, None).unwrap().json;
+    import_sync_profile_json(dir, &json).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("ide_settings.json")).unwrap()).unwrap();
+    assert_eq!(base(&doc, "Own"), mine.id);
+    assert_eq!(base(&doc, "Plain"), "darcula");
 }
 
 #[test]

@@ -56,6 +56,8 @@ export type StudioMsg =
       readonly name: string;
       readonly asCopy: boolean;
     }
+  /** Answer to `closeRequested`: heard, the user is being asked (for Rust, never forwarded). */
+  | { readonly type: 'asked' }
   /** Answer to `closeRequested`: go on editing (for Rust, never forwarded). */
   | { readonly type: 'keepOpen' }
   /** Drop the draft, the session is over. */

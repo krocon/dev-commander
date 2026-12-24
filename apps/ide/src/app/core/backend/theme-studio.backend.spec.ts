@@ -13,6 +13,7 @@ const STUDIO: Fields<StudioMsg> = {
   editing: { token: true },
   flash: { token: true },
   save: { requestId: true, name: true, asCopy: true },
+  asked: {},
   keepOpen: {},
   end: {},
 };

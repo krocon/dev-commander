@@ -57,6 +57,7 @@ permissions = [
   "allow-write-text-file",
   "allow-set-unsaved-changes-state",
   "allow-confirm-close-window",
+  "allow-close-request-heard",
   "allow-load-ide-settings-doc",
   "allow-save-ide-settings-doc",
   "allow-editor-list-buffers",

@@ -59,6 +59,7 @@ export const IDE_IPC_COMMANDS = [
   'write_text_file',
   'set_unsaved_changes_state',
   'confirm_close_window',
+  'close_request_heard',
   'load_ide_settings_doc',
   'save_ide_settings_doc',
   'editor_list_buffers',
@@ -6945,6 +6946,7 @@ export type StudioMsg =
   | { type: 'editing'; token: string | null }
   | { type: 'flash'; token: string }
   | { type: 'save'; requestId: number; name: string; asCopy: boolean }
+  | { type: 'asked' }
   | { type: 'keepOpen' }
   | { type: 'end' };
 

@@ -47,7 +47,9 @@ export class UserThemesService {
     try {
       this.show(await this.persistence.load());
     } catch {
-      this.show([]);
+      // unknown, not "none": the chosen theme must stay in the settings
+      this.list.set([]);
+      registerUserThemes(null);
     }
   }
 

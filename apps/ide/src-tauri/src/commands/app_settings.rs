@@ -10,6 +10,13 @@ pub async fn set_unsaved_changes_state(
     Ok(())
 }
 
+/// The page of the calling window got the question whether it may close.
+#[tauri::command]
+pub async fn close_request_heard(app: AppHandle, window: tauri::WebviewWindow) -> DcResult<()> {
+    crate::quit::close_request_heard(&app, window.label());
+    Ok(())
+}
+
 /// The user has decided about the unsaved files of the calling window.
 #[tauri::command]
 pub async fn confirm_close_window(app: AppHandle, window: tauri::WebviewWindow) -> DcResult<()> {

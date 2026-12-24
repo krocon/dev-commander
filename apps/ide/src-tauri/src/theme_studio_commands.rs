@@ -12,6 +12,7 @@ use dc_core::theme_studio::placement::{
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
 use std::sync::Arc;
+use std::time::Instant;
 use tauri::ipc::Channel;
 use tauri::{
     AppHandle, CloseRequestApi, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition,
@@ -186,6 +187,10 @@ fn open_window<R: Runtime>(
         builder = builder.visible(false); // no jump from the first place to the last one
     }
     let builder = builder.parent(&main)?;
+    // Elsewhere every window gets the menu bar of the app - here all its entries are off. An own,
+    // empty one also survives a change of the language.
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.menu(tauri::menu::Menu::new(app)?);
     let window = crate::webview_windows::build_ide_window(builder, STUDIO_WINDOW_LABEL, ports)?;
     if let Some(last) = last {
         restore_place(&window, last);
@@ -301,7 +306,8 @@ pub fn destroy_studio<R: Runtime>(app: &AppHandle<R>) {
 /// The close button of the editor window.
 pub fn on_studio_close_requested<R: Runtime>(app: &AppHandle<R>, api: &CloseRequestApi) {
     let hub = &app.state::<ThemeStudioState>().hub;
-    if hub.must_ask() && hub.request_close(false) {
+    let now = Instant::now();
+    if hub.must_ask(now) && hub.request_close(false, now) {
         api.prevent_close();
     } else {
         remember_place(app);
@@ -309,10 +315,11 @@ pub fn on_studio_close_requested<R: Runtime>(app: &AppHandle<R>, api: &CloseRequ
 }
 
 /// Closing the main window or quitting with unsaved colors: the editor asks. `true` = hold the
-/// quit back; the second attempt always goes through.
+/// quit back.
 pub fn ask_before_quit<R: Runtime>(app: &AppHandle<R>) -> bool {
     let hub = &app.state::<ThemeStudioState>().hub;
-    if !(hub.must_ask() && hub.request_close(true)) {
+    let now = Instant::now();
+    if !(hub.must_ask(now) && hub.request_close(true, now)) {
         return false;
     }
     if let Some(window) = app.get_webview_window(STUDIO_WINDOW_LABEL) {

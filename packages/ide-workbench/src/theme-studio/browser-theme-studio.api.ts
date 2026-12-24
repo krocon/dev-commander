@@ -68,7 +68,7 @@ export class BrowserThemeStudioApi implements ThemeStudioApi {
   }
 
   async send(msg: StudioMsg): Promise<void> {
-    if (msg.type !== 'keepOpen') {
+    if (msg.type !== 'keepOpen' && msg.type !== 'asked') {
       this.post('main', { type: 'studio', msg });
     }
   }

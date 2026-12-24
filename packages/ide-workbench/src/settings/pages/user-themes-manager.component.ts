@@ -1,5 +1,6 @@
 import { Component, ElementRef, inject, output, signal } from '@angular/core';
 import {
+  ActionCatalogService,
   I18nService,
   UserTheme,
   UserThemesService,
@@ -16,14 +17,16 @@ import { SETTINGS_PAGE_STYLES } from './settings-page-styles';
   template: `
     <div class="head">
       <h3 class="dc-section-title">{{ i18n.t('settings.userThemes.title') }}</h3>
-      <button
-        type="button"
-        class="dc-btn-subtle"
-        data-testid="dc-settings-open-theme-studio"
-        (click)="openThemeStudio.emit()"
-      >
-        {{ i18n.t('settings.userThemes.openEditor') }}
-      </button>
+      @if (canOpenEditor()) {
+        <button
+          type="button"
+          class="dc-btn-subtle"
+          data-testid="dc-settings-open-theme-studio"
+          (click)="openThemeStudio.emit()"
+        >
+          {{ i18n.t('settings.userThemes.openEditor') }}
+        </button>
+      }
     </div>
     @if (themes().length === 0) {
       <p class="hint">{{ i18n.t('settings.userThemes.empty') }}</p>
@@ -187,9 +190,12 @@ export class UserThemesManagerComponent {
   protected readonly i18n = inject(I18nService);
   private readonly store = inject(SettingsStoreService);
   private readonly service = inject(UserThemesService);
+  private readonly actions = inject(ActionCatalogService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   protected readonly themes = this.service.themes;
+  /** Not in a detached editor window: the color editor works on the main window. */
+  protected readonly canOpenEditor = () => this.actions.isEnabled('view.themeStudio');
   protected readonly renaming = signal<string | null>(null);
   protected readonly deleting = signal<string | null>(null);
   protected readonly busy = signal(false);

@@ -7,6 +7,7 @@
     { "type": "editing", "token": null },
     { "type": "flash", "token": "--dc-bg" },
     { "type": "save", "requestId": 1, "name": "Darcula (2)", "asCopy": false },
+    { "type": "asked" },
     { "type": "keepOpen" },
     { "type": "end" }
   ],

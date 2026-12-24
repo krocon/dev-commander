@@ -2,6 +2,7 @@ import { EnvironmentInjector, Injectable, createEnvironmentInjector, inject } fr
 import { THEME_STUDIO_API } from '@dev-commander/ide-workbench/theme-studio-api';
 import type { ThemeStudioHost } from '@dev-commander/ide-workbench/theme-studio-host';
 import { ActionCatalogService } from '@dev-commander/ui-kit';
+import { desktopWindowLabel } from '../../core/backend/ipc';
 import { createThemeStudioApi } from '../../core/backend/theme-studio.backend';
 
 /** Opens the live color editor (design 042). Its end in the main window is loaded with it. */
@@ -11,6 +12,9 @@ export class WorkbenchThemeStudioService {
   private host: Promise<ThemeStudioHost> | null = null;
 
   registerActions(catalog: ActionCatalogService): void {
+    if ((desktopWindowLabel() ?? 'main') !== 'main') {
+      return; // a detached editor window: the color editor works on the main window
+    }
     catalog.registerHandler('view.themeStudio', () => this.open());
     catalog.registerHandler('view.themeStudioPick', () => this.togglePick());
   }

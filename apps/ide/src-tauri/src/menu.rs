@@ -676,6 +676,9 @@ pub fn build_native_menu_for_locale<R: Runtime>(
 /// system clipboard, so a detached editor window and the main window must not both run it.
 const FOCUSED_WINDOW_ONLY_ACTIONS: [&str; 1] = ["editor.compareWithClipboard"];
 
+/// Actions that only the main window can carry out: a detached editor may not open the color editor.
+const MAIN_WINDOW_ONLY_ACTIONS: [&str; 2] = ["view.themeStudio", "view.themeStudioPick"];
+
 /// Window that receives a focused-window-only action: the focused webview window, otherwise the
 /// main window (a menu click on macOS can arrive while no window reports focus).
 fn focused_window_label(focused: Option<String>) -> String {
@@ -704,6 +707,14 @@ pub fn emit_menu_action<R: Runtime>(app: &AppHandle<R>, action_id: &str) {
             .find(|(_, window)| window.is_focused().unwrap_or(false))
             .map(|(label, _)| label);
         let _ = app.emit_to(focused_window_label(focused), MENU_ACTION_EVENT, action_id);
+        return;
+    }
+    if MAIN_WINDOW_ONLY_ACTIONS.contains(&action_id) {
+        let _ = app.emit_to(
+            crate::webview_windows::MAIN_WINDOW_LABEL,
+            MENU_ACTION_EVENT,
+            action_id,
+        );
         return;
     }
     // The other entries keep their existing behaviour (sent to every window).

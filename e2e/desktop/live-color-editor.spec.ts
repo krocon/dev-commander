@@ -96,10 +96,11 @@ test.describe('Real Desktop E2E: live color editor (Prompt 042)', () => {
   let configDir: string;
   let awake: ChildProcess | null = null;
 
-  test.beforeAll(() => {
-    // a sleeping display is no monitor for macOS, and no saved place is on a screen then
+  test.beforeAll(async () => {
+    // a sleeping display is no monitor for macOS: the grip needs the edges of the screen
     if (process.platform === 'darwin') {
       awake = spawn('caffeinate', ['-u', '-t', '60'], { stdio: 'ignore' });
+      await new Promise((resolve) => setTimeout(resolve, 3_000)); // it takes a moment to wake up
     }
   });
 
@@ -109,8 +110,9 @@ test.describe('Real Desktop E2E: live color editor (Prompt 042)', () => {
 
   test.beforeEach(async () => {
     fixture = createTempFixtureWorkspace('dc-e2e-colors-');
+    fs.writeFileSync(path.join(fixture.rootDir, 'unsaved.ts'), 'export const one = 1;\n');
     configDir = fs.mkdtempSync(path.join(path.dirname(fixture.rootDir), 'dc-e2e-colors-cfg-'));
-    app = await launchDesktopApp({ workspaceRoot: fixture.rootDir, configDir });
+    app = await launchDesktopApp({ workspaceRoot: fixture.rootDir, configDir, trusted: true });
     test.skip(!app.windows, 'tauri-driver drives one window only');
     windows = app.windows!;
   });
@@ -191,7 +193,12 @@ test.describe('Real Desktop E2E: live color editor (Prompt 042)', () => {
       windows.evalIn<boolean>(STUDIO, `return !!document.querySelector('[data-id="discard"]');`);
     await windows.menu('app.quit');
     await until(question, 'the editor asks before the app ends');
+    // an impatient second and third attempt is no answer
+    await windows.menu('app.quit');
+    await windows.close(STUDIO);
+    await new Promise((resolve) => setTimeout(resolve, 500));
     expect(windows.exited()).toBe(false);
+    expect(await question()).toBe(true);
 
     // "Keep editing" takes the quit back
     await press(windows, '[data-id="keep"]');
@@ -206,5 +213,63 @@ test.describe('Real Desktop E2E: live color editor (Prompt 042)', () => {
     await press(windows, '[data-id="discard"]').catch(() => undefined); // the app may be faster
     await until(async () => windows.exited(), 'the app ends after the answer');
     expect(fs.existsSync(path.join(configDir, 'user_themes.json'))).toBe(false);
+  });
+
+  test('quitting asks about unsaved files, also without the color editor', async () => {
+    const file = path.join(fixture.rootDir, 'unsaved.ts');
+    await until(
+      () =>
+        app.evalAsync<boolean>(
+          `const row = [...document.querySelectorAll('dc-project-explorer [role="treeitem"], dc-project-explorer .tree-row')]
+             .find((el) => (el.textContent || '').includes('unsaved.ts'));
+           row?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+           return !!row;`,
+        ),
+      'the file is in the tree',
+    );
+    await until(
+      () =>
+        app.evalAsync<boolean>(
+          `return (document.querySelector('dc-super-editor .se-row[data-line="1"]')?.textContent || '')
+             .includes('one = 1');`,
+        ),
+      'the file is open',
+    );
+    await app.evalAsync(
+      `const field = document.querySelector('dc-super-editor textarea.se-ime-capture');
+       field.focus();
+       field.value = 'x';
+       field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'x' }));`,
+    );
+    const button = (label: string, click = false) =>
+      app.evalAsync<boolean>(
+        `const found = [...document.querySelectorAll('dialog[open] button')]
+           .find((el) => el.textContent.trim() === args.label);
+         if (args.click) found?.click();
+         return !!found;`,
+        { label, click },
+      );
+    await until(
+      () =>
+        app.evalAsync<boolean>(
+          `return (document.querySelector('dc-super-editor .se-row[data-line="1"]')?.textContent || '')
+             .includes('xexport');`,
+        ),
+      'the edit is in the file',
+    );
+    await windows.menu('app.quit');
+    await until(() => button('Discard Changes'), 'the app asks before it ends');
+    await windows.menu('app.quit');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(windows.exited()).toBe(false);
+    expect(await button('Cancel', true)).toBe(true);
+    await until(async () => !(await button('Discard Changes')), 'the question is gone');
+    expect(windows.exited()).toBe(false);
+
+    await windows.menu('app.quit');
+    await until(() => button('Discard Changes'), 'it asks again');
+    await button('Discard Changes', true).catch(() => undefined); // the app may be faster
+    await until(async () => windows.exited(), 'the app ends after the answer');
+    expect(fs.readFileSync(file, 'utf8')).toBe('export const one = 1;\n');
   });
 });

@@ -182,6 +182,7 @@ export class WorkbenchProjectService {
     const unlistenCloseReq = await listenDesktopEventForThisWindow<unknown>(
       'dc://close-requested',
       () => {
+        void this.wb.backend.closeRequestHeard();
         if (this.wb.computed.hasDirtyBuffers()) {
           this.wb.runtime.pendingUnsavedAction.set({ kind: 'closeWindow' });
           this.wb.unsavedCloseModalOpen.set(true);

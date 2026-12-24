@@ -60,6 +60,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "write_text_file",
     "set_unsaved_changes_state",
     "confirm_close_window",
+    "close_request_heard",
     "load_ide_settings_doc",
     "save_ide_settings_doc",
     "editor_list_buffers",

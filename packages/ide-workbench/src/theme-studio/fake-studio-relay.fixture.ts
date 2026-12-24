@@ -38,7 +38,7 @@ export class FakeStudioRelay {
 
   toMain(msg: StudioMsg): void {
     this.sent.toMain.push(structuredClone(msg));
-    if (msg.type !== 'keepOpen') {
+    if (msg.type !== 'keepOpen' && msg.type !== 'asked') {
       this.onMain?.({ type: 'studio', msg });
     }
   }

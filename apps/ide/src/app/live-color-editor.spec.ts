@@ -37,8 +37,24 @@ describe('live color editor in the app', () => {
     }
   });
 
+  it('belongs to the main window: a detached editor window does not offer it', () => {
+    const g = globalThis as Record<string, unknown>;
+    g['__TAURI_INTERNALS__'] = { metadata: { currentWindow: { label: 'editor-tab-1' } } };
+    try {
+      const catalog = TestBed.inject(ActionCatalogService);
+      TestBed.inject(WorkbenchThemeStudioService).registerActions(catalog);
+      expect(catalog.isEnabled('view.themeStudio')).toBe(false);
+      expect(catalog.isEnabled('view.themeStudioPick')).toBe(false);
+    } finally {
+      delete g['__TAURI_INTERNALS__'];
+    }
+  });
+
   describe('from the settings', () => {
-    const openDialog = () => {
+    const openDialog = (offered = true) => {
+      if (offered) {
+        TestBed.inject(ActionCatalogService).registerHandler('view.themeStudio', () => undefined);
+      }
       const fixture = TestBed.createComponent(SettingsDialogComponent);
       fixture.componentRef.setInput('open', true);
       fixture.componentRef.setInput('initialPage', 'appearance');
@@ -51,6 +67,10 @@ describe('live color editor in the app', () => {
       )!;
       return { events, button };
     };
+
+    it('has no button where the color editor cannot be opened', () => {
+      expect(openDialog(false).button).toBeNull();
+    });
 
     it('makes room for the colors of the main window', () => {
       const { events, button } = openDialog();

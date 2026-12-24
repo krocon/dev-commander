@@ -1,10 +1,11 @@
 //! Relay between the live color editor and the main window.
 
 use dc_core::DcErrorCode;
-use dc_core::theme_studio::hub::{Hub, Side, Sink};
+use dc_core::theme_studio::hub::{ANSWER_TIME, Hub, Side, Sink};
 use dc_core::theme_studio::messages::{StudioHostMsg, StudioMsg, StudioPickMode, StudioRelayEvent};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct Heard {
@@ -117,36 +118,59 @@ fn rejects_invalid_messages() {
 #[test]
 fn tracks_dirty_from_draft_and_patch() {
     let (hub, ..) = connected();
-    assert!(!hub.must_ask());
+    assert!(!hub.must_ask(Instant::now()));
     hub.from_studio(patch(true)).unwrap();
-    assert!(hub.must_ask());
+    assert!(hub.must_ask(Instant::now()));
     hub.from_studio(StudioMsg::Draft {
         name: "n".into(),
         tokens: BTreeMap::new(),
         dirty: false,
     })
     .unwrap();
-    assert!(!hub.must_ask());
+    assert!(!hub.must_ask(Instant::now()));
     hub.from_studio(patch(true)).unwrap();
     hub.from_studio(StudioMsg::End {}).unwrap();
-    assert!(!hub.must_ask(), "a finished session has nothing to lose");
+    assert!(
+        !hub.must_ask(Instant::now()),
+        "a finished session has nothing to lose"
+    );
 }
 
 #[test]
-fn asks_once_then_lets_through() {
-    let (hub, _, studio) = connected();
+fn every_attempt_is_held_back_until_the_user_has_answered() {
+    let (hub, main, studio) = connected();
     hub.from_studio(patch(true)).unwrap();
-    assert!(hub.must_ask());
-    assert!(hub.request_close(false));
+    main.take();
+    let start = Instant::now();
+    assert!(hub.must_ask(start));
+    assert!(hub.request_close(false, start));
     assert_eq!(
         studio.take(),
         [StudioRelayEvent::CloseRequested { quit: false }]
     );
-    assert!(!hub.must_ask(), "the second attempt goes through");
-    assert!(hub.has_changes());
-    // more edits do not re-arm the question while it is open
+    // a double click is faster than the page
+    assert!(hub.must_ask(start + Duration::from_millis(200)));
+    assert!(hub.request_close(false, start + Duration::from_millis(200)));
+    hub.from_studio(StudioMsg::Asked {}).unwrap();
+    assert!(main.take().is_empty(), "for the hub only");
+    // the question may stay open as long as the user likes, also when a save failed
+    let later = start + ANSWER_TIME * 100;
+    assert!(hub.must_ask(later));
+    assert!(hub.request_close(true, later));
+    assert!(hub.must_ask(later + Duration::from_secs(1)));
+}
+
+#[test]
+fn a_page_that_does_not_react_is_passed_over() {
+    let (hub, ..) = connected();
     hub.from_studio(patch(true)).unwrap();
-    assert!(!hub.must_ask());
+    let start = Instant::now();
+    assert!(hub.request_close(true, start));
+    // further attempts do not start the time again
+    assert!(hub.request_close(true, start + ANSWER_TIME / 2));
+    assert!(hub.must_ask(start + ANSWER_TIME / 2));
+    assert!(!hub.must_ask(start + ANSWER_TIME));
+    assert!(hub.has_changes());
 }
 
 #[test]
@@ -154,10 +178,10 @@ fn keep_open_reopens_the_question() {
     let (hub, main, _) = connected();
     hub.from_studio(patch(true)).unwrap();
     main.take();
-    assert!(hub.request_close(true));
+    assert!(hub.request_close(true, Instant::now()));
     hub.from_studio(StudioMsg::KeepOpen {}).unwrap();
     assert!(main.take().is_empty(), "for the hub only");
-    assert!(hub.must_ask());
+    assert!(hub.must_ask(Instant::now()));
     assert!(!hub.take_quit(), "the quit is off");
 }
 
@@ -166,13 +190,16 @@ fn a_draft_without_changes_ends_the_question() {
     // undone or saved while the question was open: it is settled, for the quit, too
     let (hub, ..) = connected();
     hub.from_studio(patch(true)).unwrap();
-    assert!(hub.request_close(true));
+    assert!(hub.request_close(true, Instant::now()));
     hub.from_studio(patch(false)).unwrap();
     hub.from_studio(patch(true)).unwrap();
-    assert!(hub.must_ask(), "the next edits are asked about again");
+    assert!(
+        hub.must_ask(Instant::now()),
+        "the next edits are asked about again"
+    );
     assert!(!hub.take_quit());
     // ... but "end" (discard, or saved and closing) goes on with the quit
-    assert!(hub.request_close(true));
+    assert!(hub.request_close(true, Instant::now()));
     hub.from_studio(StudioMsg::End {}).unwrap();
     assert!(hub.take_quit());
 }
@@ -182,7 +209,7 @@ fn quit_is_remembered_once() {
     let (hub, ..) = connected();
     hub.from_studio(patch(true)).unwrap();
     assert!(!hub.take_quit());
-    assert!(hub.request_close(true));
+    assert!(hub.request_close(true, Instant::now()));
     assert!(hub.take_quit());
     assert!(!hub.take_quit());
 }
@@ -190,7 +217,10 @@ fn quit_is_remembered_once() {
 #[test]
 fn failed_send_does_not_hold_back() {
     let hub = Hub::default();
-    assert!(!hub.request_close(true), "nobody there to ask");
+    assert!(
+        !hub.request_close(true, Instant::now()),
+        "nobody there to ask"
+    );
     hub.subscribe(
         Side::Studio,
         Arc::new(Heard {
@@ -199,7 +229,7 @@ fn failed_send_does_not_hold_back() {
         }),
     );
     hub.from_studio(patch(true)).unwrap();
-    assert!(!hub.request_close(true));
+    assert!(!hub.request_close(true, Instant::now()));
     assert!(!hub.take_quit());
 }
 
@@ -211,7 +241,7 @@ fn studio_closed_tells_main() {
     main.take();
     hub.studio_closed();
     assert_eq!(main.take(), [StudioRelayEvent::PeerClosed {}]);
-    assert!(!hub.must_ask() && !hub.studio_focused());
+    assert!(!hub.must_ask(Instant::now()) && !hub.studio_focused());
     let again = Arc::<Heard>::default();
     assert!(!hub.subscribe(Side::Main, again.clone()));
     assert!(again.take().is_empty());
@@ -223,7 +253,7 @@ fn a_quit_survives_the_closing_studio() {
     // command asks whether a quit was waiting
     let (hub, ..) = connected();
     hub.from_studio(patch(true)).unwrap();
-    assert!(hub.request_close(true));
+    assert!(hub.request_close(true, Instant::now()));
     hub.studio_closed();
     assert!(hub.take_quit());
 }
@@ -235,19 +265,22 @@ fn resubscribing_main_gets_peer_ready_at_the_studio() {
     let reloaded = Arc::<Heard>::default();
     assert!(hub.subscribe(Side::Main, reloaded));
     assert_eq!(studio.take(), [StudioRelayEvent::PeerReady {}]);
-    assert!(hub.must_ask(), "the draft in the studio is still unsaved");
+    assert!(
+        hub.must_ask(Instant::now()),
+        "the draft in the studio is still unsaved"
+    );
 }
 
 #[test]
 fn a_reloaded_studio_starts_clean() {
     let (hub, ..) = connected();
     hub.from_studio(patch(true)).unwrap();
-    hub.request_close(true);
+    hub.request_close(true, Instant::now());
     hub.subscribe(Side::Studio, Arc::<Heard>::default());
-    assert!(!hub.must_ask());
+    assert!(!hub.must_ask(Instant::now()));
     assert!(!hub.take_quit());
     hub.from_studio(patch(true)).unwrap();
-    assert!(hub.must_ask());
+    assert!(hub.must_ask(Instant::now()));
 }
 
 #[test]

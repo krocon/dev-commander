@@ -219,6 +219,7 @@ pub fn run() {
             commands::write_text_file,
             commands::set_unsaved_changes_state,
             commands::confirm_close_window,
+            commands::close_request_heard,
             commands::load_ide_settings_doc,
             commands::save_ide_settings_doc,
             editor_commands::editor_list_buffers,

@@ -80,7 +80,8 @@ fn comes_back_where_it_was_if_that_is_on_a_screen() {
     assert_eq!(restored_placement(saved, &[SCREEN]), Some(saved));
     let gone = place(-900.0, 100.0, 420.0, 700.0);
     assert_eq!(restored_placement(gone, &[SCREEN]), None);
-    assert_eq!(restored_placement(saved, &[]), None);
+    // no screen at all: they sleep, the place is as good as before
+    assert_eq!(restored_placement(gone, &[]), Some(gone));
     // the last screen was larger: smaller, and the buttons are on the screen
     assert_eq!(
         restored_placement(place(300.0, 500.0, 420.0, 1300.0), &[SCREEN]),

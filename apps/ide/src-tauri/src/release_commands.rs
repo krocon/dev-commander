@@ -398,6 +398,23 @@ pub(crate) fn validate_unsaved_restart_guard(
     }
 }
 
+/// The restart would drop a theme that is being edited; no snapshot saves it.
+fn refuse_unsaved_colors(app: &AppHandle) -> DcResult<()> {
+    if !app
+        .state::<crate::theme_studio_commands::ThemeStudioState>()
+        .hub
+        .has_changes()
+    {
+        return Ok(());
+    }
+    Err(DcError::localized(
+        DcErrorCode::InvalidInput,
+        "errors.themeStudioUnsaved",
+        std::collections::BTreeMap::new(),
+        "The live color editor has unsaved changes. Save or discard them first.",
+    ))
+}
+
 #[tauri::command]
 pub async fn updater_install_and_restart(
     request: UpdateInstallRequest,
@@ -431,19 +448,7 @@ pub async fn updater_install_and_restart(
         ));
     }
 
-    // the restart would drop a theme that is being edited; no snapshot saves it
-    if app
-        .state::<crate::theme_studio_commands::ThemeStudioState>()
-        .hub
-        .has_changes()
-    {
-        return Err(DcError::localized(
-            DcErrorCode::InvalidInput,
-            "errors.themeStudioUnsaved",
-            std::collections::BTreeMap::new(),
-            "The live color editor has unsaved changes. Save or discard them first.",
-        ));
-    }
+    refuse_unsaved_colors(&app)?;
 
     let has_dirty = state.has_any_unsaved_changes();
     let needs_hot_exit = validate_unsaved_restart_guard(has_dirty, request.unsaved_mode)?;
@@ -533,15 +538,19 @@ pub async fn updater_install_and_restart(
         ));
     }
 
-    update
-        .download_and_install(|_, _| {}, || {})
+    let install_error = |err: tauri_plugin_updater::Error| {
+        DcError::new(
+            DcErrorCode::IoError,
+            format!("Failed to install signed update: {err}"),
+        )
+    };
+    let package = update
+        .download(|_, _| {}, || {})
         .await
-        .map_err(|err| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("Failed to install signed update: {err}"),
-            )
-        })?;
+        .map_err(install_error)?;
+    // the download takes a while: colors may have been changed meanwhile
+    refuse_unsaved_colors(&app)?;
+    update.install(package).map_err(install_error)?;
 
     state.allow_close.store(true, Ordering::SeqCst);
     app.restart();

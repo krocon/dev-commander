@@ -109,6 +109,8 @@ pub enum StudioMsg {
         name: String,
         as_copy: bool,
     },
+    /// Answer to `CloseRequested`: heard, the user is being asked. For the hub only.
+    Asked {},
     /// Answer to `CloseRequested`: go on editing. For the hub only, never forwarded.
     KeepOpen {},
     /// Drop the draft, the session is over.
@@ -214,7 +216,7 @@ pub fn check_studio(msg: &StudioMsg) -> DcResult<()> {
         StudioMsg::Editing { token } => check(token_or_none(token), "token name"),
         StudioMsg::Flash { token } => check(theme_token_name_ok(token), "token name"),
         StudioMsg::Save { name, .. } => check(theme_name_ok(name), "name"),
-        StudioMsg::KeepOpen {} | StudioMsg::End {} => Ok(()),
+        StudioMsg::Asked {} | StudioMsg::KeepOpen {} | StudioMsg::End {} => Ok(()),
     }
 }
 

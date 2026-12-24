@@ -22,11 +22,11 @@ abgeloesten Editor-Fenstern (sie lesen das gespeicherte Theme beim Oeffnen), Abl
 
 ## 2. Wege (Approaches)
 
-| Weg | Vorteil | Nachteil |
-|---|---|---|
-| **A Zweites Tauri-Fenster, Rust leitet weiter (gewaehlt)** | App bleibt ganz sichtbar; Rechte je Fenster ueber Tauri-ACL; erprobt in der Vorlage | zwei WebViews, Nachrichtenvertrag |
-| B Schwebendes Panel im Hauptfenster | kein IPC | verdeckt die App, liegt in den Farben, die es aendert, und im Weg des Zeigers |
-| C Ausbau der Seite Settings > Color Scheme | wenig Neues | modaler Dialog verdeckt die App, kennt nur 34 Tokens |
+| Weg                                                        | Vorteil                                                                             | Nachteil                                                                      |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| **A Zweites Tauri-Fenster, Rust leitet weiter (gewaehlt)** | App bleibt ganz sichtbar; Rechte je Fenster ueber Tauri-ACL; erprobt in der Vorlage | zwei WebViews, Nachrichtenvertrag                                             |
+| B Schwebendes Panel im Hauptfenster                        | kein IPC                                                                            | verdeckt die App, liegt in den Farben, die es aendert, und im Weg des Zeigers |
+| C Ausbau der Seite Settings > Color Scheme                 | wenig Neues                                                                         | modaler Dialog verdeckt die App, kennt nur 34 Tokens                          |
 
 ## 3. Entscheidungen
 
@@ -63,6 +63,8 @@ abgeloesten Editor-Fenstern (sie lesen das gespeicherte Theme beim Oeffnen), Abl
   ans Studio darf nur `main`.
 - **E13 Beenden:** `Cmd+Q` ist ein eigener Menuepunkt (`app.quit`) statt `terminate:` und fragt nacheinander Studio und
   ungespeicherte Dateien. Beenden ueber Dock oder Abmelden geht weiter am Dialog vorbei (Grenze von tao).
+  Eine offene Frage haelt jeden weiteren Versuch zurueck. Seiten melden, dass sie die Frage gehoert haben (`asked`,
+  `close_request_heard`); nur wer 5 s lang nicht reagiert (abgestuerzt, haengt), wird beim naechsten Versuch uebergangen.
 - **E14 Fokus:** Hat das Studio den Fokus, verwirft Rust alle Menue-Aktionen ausser `app.quit`.
 - **E15 Zeiger:** Marker-Stylesheet wird per `disabled` geschaltet, nie ueber Klasse oder Style an `<html>` (dort haengen
   MutationObserver). Er liest nur berechnete Stile. Gemalte Flaechen nennen ihre Tokens in `data-theme-tokens`.
@@ -93,7 +95,7 @@ Hauptknopf rechts und Vorgabe, "Cancel" solange etwas verworfen wuerde. Beim Zie
 ## 5. Vertraege
 
 Rust `dc_core::theme_studio::messages` (ts-rs-Export nach `packages/tauri-adapters/src/generated`):
-`StudioMsg` = draft | patch | pick | editing | flash | save | keepOpen | end;
+`StudioMsg` = draft | patch | pick | editing | flash | save | asked | keepOpen | end;
 `HostMsg` = init | pickState | picked | saved | saveFailed | language;
 `RelayEvent` = peerReady | peerClosed | closeRequested | studioFocus | studio | host.
 Grenzen: 200 Tokens, Wert 120 Zeichen, Name 80, 16 Treffer, Verzoegerung 10 s.
