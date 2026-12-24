@@ -175,7 +175,7 @@ fn a_broken_file_is_set_aside_and_a_bad_entry_left_out() {
     list.push(serde_json::json!(7));
     list.push(list[1].clone());
     std::fs::write(&file, raw.to_string()).unwrap();
-    assert_eq!(load_user_themes(dir).unwrap(), [good.clone()]);
+    assert_eq!(load_user_themes(dir).unwrap(), std::slice::from_ref(&good));
 
     // the entries left out survive every change: a later version may read them again
     let entries = || -> Vec<serde_json::Value> {
