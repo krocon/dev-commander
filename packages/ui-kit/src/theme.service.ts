@@ -13,11 +13,16 @@ import {
   DEFAULT_LIGHT_THEME_ID,
   IdeThemeDefinition,
   findThemeById,
+  resolveThemeId,
+  userThemeDefinitions,
 } from './themes';
+import { ThemeLook, themeCss, tokensOfLayer } from './theme/user-theme';
+import { UserThemesService } from './theme/user-themes.service';
 import { DcIconThemeId, DcToolWindowStripeStyle } from './icons/icon-registry';
 import { LocalePreference } from './i18n/i18n.models';
 
 const STORAGE_KEY = 'dev-commander.appearance.v2';
+const USER_THEME_STYLE_ID = 'dc-user-theme';
 
 export interface AppearancePreferences {
   ideThemeId: string;
@@ -75,7 +80,31 @@ export class ThemeService {
   private readonly document = inject(DOCUMENT);
   private readonly persistence = inject(APPEARANCE_PERSISTENCE, { optional: true });
 
-  readonly themes = signal<readonly IdeThemeDefinition[]>(BUILTIN_THEMES);
+  private readonly userThemes = inject(UserThemesService);
+
+  /** Built-in themes, then the ones the user saved. */
+  readonly themes = computed<readonly IdeThemeDefinition[]>(() => [
+    ...BUILTIN_THEMES,
+    ...userThemeDefinitions(),
+  ]);
+
+  private readonly previewLook = signal<ThemeLook | null>(null);
+  /** The colors that lie over the built-in themes, and the built-in themes under them. */
+  private readonly look = computed(() => {
+    const preview = this.previewLook();
+    const ide = this.activeIdeTheme();
+    const scheme = this.activeEditorScheme();
+    const base = {
+      ide: findThemeById(preview?.baseThemeId ?? ide.user?.baseThemeId ?? ide.id),
+      scheme: findThemeById(preview?.baseSchemeId ?? scheme.user?.baseSchemeId ?? scheme.id),
+    };
+    const tokens = preview?.tokens ?? {
+      ...tokensOfLayer(ide.user?.tokens ?? {}, 'ide'),
+      ...tokensOfLayer(scheme.user?.tokens ?? {}, 'scheme'),
+    };
+    return { base, css: themeCss(tokens, preview !== null) };
+  });
+  private lookCount = 0;
 
   private readonly prefs = signal<AppearancePreferences>(this.loadLocalPreferences());
   private readonly osPrefersDark = signal<boolean>(this.detectOsDark());
@@ -93,12 +122,14 @@ export class ThemeService {
     if (current.syncWithOs) {
       return this.osPrefersDark() ? DEFAULT_DARK_THEME_ID : DEFAULT_LIGHT_THEME_ID;
     }
-    return current.ideThemeId;
+    return findThemeById(current.ideThemeId).id;
   });
 
   readonly editorSchemeId = computed(() => {
     const current = this.prefs();
-    return current.linkEditorToIdeTheme ? this.ideThemeId() : current.editorSchemeId;
+    return current.linkEditorToIdeTheme
+      ? this.ideThemeId()
+      : findThemeById(current.editorSchemeId).id;
   });
 
   readonly activeIdeTheme = computed(() => findThemeById(this.ideThemeId()));
@@ -128,11 +159,11 @@ export class ThemeService {
     this.listenToOsColorScheme();
     this.hydrationComplete = this.hydrateFromPersistence();
 
+    effect(() => this.showColors(this.look().css));
     effect(() => {
       const root = this.document.documentElement;
       const current = this.prefs();
-      const ideTheme = this.activeIdeTheme();
-      const editorScheme = this.activeEditorScheme();
+      const { ide: ideTheme, scheme: editorScheme } = this.look().base;
 
       root.setAttribute('data-dc-theme', ideTheme.id);
       root.setAttribute('data-dc-theme-mode', ideTheme.mode);
@@ -167,6 +198,28 @@ export class ThemeService {
     });
   }
 
+  /** Shows other colors without saving anything (live color editor); `null` ends it. */
+  preview(look: ThemeLook | null): void {
+    this.previewLook.set(look);
+  }
+
+  private showColors(css: string): void {
+    const root = this.document.documentElement;
+    let style = this.document.getElementById(USER_THEME_STYLE_ID);
+    if ((style?.textContent ?? '') === css) {
+      return;
+    }
+    if (!style) {
+      style = this.document.createElement('style');
+      style.id = USER_THEME_STYLE_ID;
+      this.document.head.appendChild(style);
+    }
+    style.textContent = css;
+    root.toggleAttribute('data-dc-user-theme', css !== '');
+    // painted areas (terminal, minimap, graphs) watch this attribute
+    root.setAttribute('data-dc-look', String(++this.lookCount));
+  }
+
   onUserMutation(listener: (prefs: AppearancePreferences) => void): () => void {
     this.userMutationListeners.add(listener);
     return () => {
@@ -198,7 +251,7 @@ export class ThemeService {
   }
 
   setIdeTheme(themeId: string, options?: { readonly linkEditor?: boolean }): void {
-    const resolved = findThemeById(themeId).id;
+    const resolved = resolveThemeId(themeId);
     this.commitUserUpdate((prev) => {
       const nextLinked = options?.linkEditor ?? prev.linkEditorToIdeTheme;
       return {
@@ -212,7 +265,7 @@ export class ThemeService {
   }
 
   setEditorScheme(schemeId: string): void {
-    const resolved = findThemeById(schemeId).id;
+    const resolved = resolveThemeId(schemeId);
     this.commitUserUpdate((prev) => ({
       ...prev,
       linkEditorToIdeTheme: false,
@@ -302,11 +355,11 @@ export class ThemeService {
     }
     let nextPrefs: AppearancePreferences | null = null;
     this.prefs.update((prev) => {
-      const mergedIdeTheme = findThemeById(snapshot.ideThemeId ?? prev.ideThemeId).id;
+      const mergedIdeTheme = resolveThemeId(snapshot.ideThemeId ?? prev.ideThemeId);
       const mergedLinked = snapshot.linkEditorToIdeTheme ?? prev.linkEditorToIdeTheme;
       const mergedEditorScheme = mergedLinked
         ? mergedIdeTheme
-        : findThemeById(snapshot.editorSchemeId ?? prev.editorSchemeId).id;
+        : resolveThemeId(snapshot.editorSchemeId ?? prev.editorSchemeId);
       nextPrefs = {
         ...prev,
         ...snapshot,
@@ -360,6 +413,7 @@ export class ThemeService {
   }
 
   private async hydrateFromPersistence(): Promise<void> {
+    await this.userThemes.ready;
     if (!this.persistence) {
       return;
     }

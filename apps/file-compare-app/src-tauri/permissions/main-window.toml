@@ -10,6 +10,7 @@ permissions = [
   "allow-save-merge-output",
   "allow-list-themes",
   "allow-load-appearance-settings",
+  "allow-load-user-themes",
   "allow-save-appearance-settings",
   "allow-set-unsaved-changes-state",
   "allow-confirm-close-window",

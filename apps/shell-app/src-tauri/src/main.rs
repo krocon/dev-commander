@@ -78,6 +78,7 @@ fn main() {
             get_cli_launch_context,
             dc_tauri_bridge::common::list_themes,
             dc_tauri_bridge::common::load_appearance_settings,
+            dc_tauri_bridge::common::load_user_themes,
             dc_tauri_bridge::common::save_appearance_settings,
             dc_tauri_bridge::common::set_unsaved_changes_state,
             dc_tauri_bridge::common::confirm_close_window,

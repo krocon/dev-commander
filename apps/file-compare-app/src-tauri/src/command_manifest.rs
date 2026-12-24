@@ -8,6 +8,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "save_merge_output",
     "list_themes",
     "load_appearance_settings",
+    "load_user_themes",
     "save_appearance_settings",
     "set_unsaved_changes_state",
     "confirm_close_window",

@@ -311,6 +311,7 @@ import { SettingsHostingAccountsPageComponent } from './pages/settings-hosting-a
                 <dc-settings-appearance-page
                   [searchQuery]="searchQuery()"
                   (openOnboardingRequested)="openOnboardingRequested.emit()"
+                  (openThemeStudioRequested)="openThemeStudioRequested.emit()"
                 />
               }
               @case ('settings-sync') {
@@ -640,6 +641,7 @@ export class SettingsDialogComponent {
   readonly closed = output<void>();
   readonly applied = output<IdeSettingsDocument>();
   readonly openOnboardingRequested = output<void>();
+  readonly openThemeStudioRequested = output<void>();
   readonly openExternalUrlRequested = output<string>();
   readonly openSyncConflictDiffRequested = output<SyncConflictPayloadDto>();
   readonly syncPickFolderRequested = output<void>();

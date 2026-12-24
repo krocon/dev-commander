@@ -31,11 +31,11 @@ use dc_core::{
     AppInfo, AppearanceSettings, BookmarkEntry, BookmarkStore, DcError, DcErrorCode, DcResult,
     DeleteResult, DirectoryMark, FrameworkGeneratorKind, GeneratedFile, HistoryAction,
     HistorySnapshot, KeyBindingEntry, KeymapConfig, KeymapConflict, LocalHistoryStore,
-    ProjectTreeNode, ReplaceSummary, RunConfiguration, ThemeDescriptor, WorkspaceFileEntry,
-    WorkspaceLayout, WorkspacePackagesReport, WorkspaceSearchHit, WorkspaceSearchOptions,
-    WorkspaceState, WorkspaceWatcher, atomic_write_bytes, builtin_themes, current_app_info,
-    find_linked_files, generate_framework_files, load_run_configurations, save_run_configurations,
-    scan_workspace_packages, write_generated_files,
+    ProjectTreeNode, ReplaceSummary, RunConfiguration, ThemeDescriptor, UserTheme, UserThemeDraft,
+    WorkspaceFileEntry, WorkspaceLayout, WorkspacePackagesReport, WorkspaceSearchHit,
+    WorkspaceSearchOptions, WorkspaceState, WorkspaceWatcher, atomic_write_bytes, builtin_themes,
+    current_app_info, find_linked_files, generate_framework_files, load_run_configurations,
+    save_run_configurations, scan_workspace_packages, write_generated_files,
 };
 use dc_diff::{DiffOptions, FullDiffResult, MergeResult, compute_diff, merge_three_way};
 use dc_docker::{

@@ -7,6 +7,9 @@ export const IDE_IPC_COMMANDS = [
   'list_themes',
   'load_appearance_settings',
   'save_appearance_settings',
+  'load_user_themes',
+  'save_user_theme',
+  'delete_user_theme',
   'load_workspace_layout',
   'save_workspace_layout',
   'load_keymap_config',
@@ -7357,6 +7360,28 @@ export interface UserRuleEntry {
   content: string;
   globs: string[];
   enabled: boolean;
+}
+
+export interface UserTheme {
+  id: string;
+  name: string;
+  /**
+   * Built-in IDE theme that provides radii, spacing, shadows, and the mode.
+   */
+  baseThemeId: string;
+  /**
+   * Built-in editor scheme that provides the editor's mode.
+   */
+  baseSchemeId: string;
+  tokens: Record<string, string>;
+}
+
+export interface UserThemeDraft {
+  id: string | null;
+  name: string;
+  baseThemeId: string;
+  baseSchemeId: string;
+  tokens: Record<string, string>;
 }
 
 export type ValidationSeverity = 'error' | 'warning';

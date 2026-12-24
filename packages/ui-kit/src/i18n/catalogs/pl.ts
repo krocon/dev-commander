@@ -8,6 +8,7 @@ import { PL_GIT_CATALOG } from './pl-git';
 import { PL_HOSTING_CATALOG } from './pl-hosting';
 import { PL_NOTEBOOK_CATALOG } from './pl-notebook';
 import { PL_SETTINGS_CATALOG } from './pl-settings';
+import { PL_THEME_STUDIO_CATALOG } from './pl-theme-studio';
 import { PL_WORKBENCH_CATALOG } from './pl-workbench';
 
 export const PL_CATALOG: I18nCatalog = {
@@ -21,4 +22,5 @@ export const PL_CATALOG: I18nCatalog = {
   ...PL_COMPARE_CATALOG,
   ...PL_NOTEBOOK_CATALOG,
   ...PL_SETTINGS_CATALOG,
+  ...PL_THEME_STUDIO_CATALOG,
 };

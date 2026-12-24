@@ -59,7 +59,7 @@ struct ThemesFile {
 // --- Checks (same rules as `packages/ui-kit/src/theme/theme-values.ts`) ---
 
 /// Tokens in the color prefixes that are no colors, or belong to the project.
-const NOT_A_COLOR: [&str; 10] = [
+const NOT_A_COLOR: [&str; 17] = [
     "--dc-shadow",
     "--dc-font",
     "--dc-radius",
@@ -67,6 +67,13 @@ const NOT_A_COLOR: [&str; 10] = [
     "--dc-island-border",
     "--dc-chrome-border",
     "--dc-project-accent",
+    "--dc-icon-",
+    "--dc-gap-",
+    "--dc-sash-",
+    "--dc-toolbar-h",
+    "--dc-statusbar-h",
+    "--dc-stripe-w",
+    "--dc-ui-zoom",
     "--ed-font",
     "--ed-line-height",
     "--ed-letter-spacing",

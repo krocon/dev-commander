@@ -51,7 +51,7 @@ fn saves_loads_replaces_and_deletes() {
     assert!(load_user_themes(dir).unwrap().is_empty());
     let mine = saved(dir, "My Theme");
     assert_eq!(mine.id, "user-my-theme");
-    assert_eq!(load_user_themes(dir).unwrap(), [mine.clone()]);
+    assert_eq!(load_user_themes(dir).unwrap(), std::slice::from_ref(&mine));
 
     let renamed = save_user_theme(
         dir,

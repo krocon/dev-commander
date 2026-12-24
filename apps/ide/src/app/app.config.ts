@@ -60,6 +60,7 @@ import {
   LAYOUT_PERSISTENCE,
   LayoutPersistenceAdapter,
   ThemeService,
+  USER_THEMES_PERSISTENCE,
   createLazyBackendProxy,
 } from '@dev-commander/ui-kit';
 import {
@@ -68,6 +69,7 @@ import {
   createWorkspaceSearchBackend,
 } from './core/backend/domains/workspace-backend';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
+import { createUserThemesPersistence } from './core/backend/user-themes.persistence';
 import { LspEditorIntelligenceProvider } from './core/backend/lsp-intelligence.provider';
 
 function lazyDesktopBackend<T extends object>(
@@ -145,6 +147,7 @@ export const appConfig: ApplicationConfig = {
         };
       },
     },
+    { provide: USER_THEMES_PERSISTENCE, useFactory: createUserThemesPersistence },
     {
       provide: LAYOUT_PERSISTENCE,
       useFactory: (): LayoutPersistenceAdapter => {
