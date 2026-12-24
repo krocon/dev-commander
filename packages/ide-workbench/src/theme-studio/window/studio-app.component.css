@@ -40,7 +40,7 @@ dc-theme-studio {
     border-radius: var(--dc-radius-sm);
     cursor: pointer;
 
-    &:hover:not(:disabled) {
+    &:hover:not(:disabled, .primary, [aria-pressed='true']) {
       background: var(--dc-bg-hover);
     }
 

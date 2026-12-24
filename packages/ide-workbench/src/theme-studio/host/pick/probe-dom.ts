@@ -50,32 +50,32 @@ export function realProbeDom(doc: Document, tokens: readonly string[]): ProbeDom
     style: (el, prop, pseudo) => view.getComputedStyle(el, pseudo ?? null).getPropertyValue(prop),
     rect: (el) => el.getBoundingClientRect(),
     hasTextAt: (el, x, y) =>
-      isField(el)
-        ? fieldText(el) !== ''
-        : textBoxes(el).some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom),
+      isField(el) ? fieldText(el) !== '' : textBoxes(el).some((r) => within(r, x, y)),
     hasText: (el) => (isField(el) ? fieldText(el) !== '' : [...el.childNodes].some(isText)),
     attr: (el, name) => el.getAttribute(name),
     signature: (el) => `${look(el)}|${look(el.parentElement)}`,
     isSvg: (el) => el instanceof SVGElement && !(el instanceof SVGSVGElement),
-    iconOf: (el) => {
+    iconOf: (el, x, y) => {
       if (el instanceof SVGElement) {
         const drawing = el instanceof SVGSVGElement ? el : el.ownerSVGElement;
         return drawing?.closest('dc-icon') ? drawing : null;
       }
       const alone = el.childElementCount === 1 && ![...el.childNodes].some(isText);
-      return alone ? el.querySelector('dc-icon svg') : null;
+      const drawings = [...el.querySelectorAll(':scope > dc-icon svg')];
+      return alone
+        ? el.querySelector('dc-icon svg')
+        : (drawings.find((d) => within(d.getBoundingClientRect(), x, y)) ?? null);
     },
     inScrollbar: (el, x, y) => {
       const r = el.getBoundingClientRect();
       const right = r.left + el.clientLeft + el.clientWidth;
       const bottom = r.top + el.clientTop + el.clientHeight;
-      const over = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
       const scrolls = (axis: 'x' | 'y'): boolean =>
         ['auto', 'scroll'].includes(view.getComputedStyle(el).getPropertyValue(`overflow-${axis}`));
       const borderRight = r.width - el.clientWidth - el.clientLeft;
       const borderBottom = r.height - el.clientHeight - el.clientTop;
       return (
-        over &&
+        within(r, x, y) &&
         // wider than a border: there is a bar
         ((x > right && borderRight > 6 && scrolls('y')) ||
           (y > bottom && borderBottom > 6 && scrolls('x')))
@@ -96,6 +96,9 @@ export function realProbeDom(doc: Document, tokens: readonly string[]): ProbeDom
     },
   };
 }
+
+const within = (r: DOMRect, x: number, y: number): boolean =>
+  x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 
 /** Removes the style sheets of the markers. */
 export function removeProbe(doc: Document): void {

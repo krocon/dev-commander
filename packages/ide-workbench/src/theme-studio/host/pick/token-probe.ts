@@ -22,8 +22,8 @@ export interface ProbeDom {
   /** Changes whenever the element may take its colors from other tokens (its classes). */
   signature(el: Element): string;
   isSvg(el: Element): boolean;
-  /** The drawing of an icon that this element is a part of, or shows as its only content. */
-  iconOf(el: Element): Element | null;
+  /** The drawing of an icon that this element is a part of, shows as its only content, or has there. */
+  iconOf(el: Element, x: number, y: number): Element | null;
   /** The point is on a scroll bar of the element. */
   inScrollbar(el: Element, x: number, y: number): boolean;
   /** Runs `read` while every token has its marker. */
@@ -163,7 +163,7 @@ export function probeAt(
 
   const front: Read[] = [];
   const shapes: Read[] = [];
-  const icon = dom.iconOf(target);
+  const icon = dom.iconOf(target, x, y);
   if (icon) {
     front.push({ role: 'icon', el: icon, prop: 'color' });
   }
@@ -214,7 +214,9 @@ export function probeAt(
   }));
 
   const hit =
-    dom.hasTextAt(target, x, y) || (!dom.hasText(target) && front.some((r) => r.role === 'icon'));
+    icon !== null ||
+    dom.hasTextAt(target, x, y) ||
+    (!dom.hasText(target) && front.some((r) => r.role === 'icon'));
   const reads = [
     ...onEdge,
     ...(icon ? [] : shapes),

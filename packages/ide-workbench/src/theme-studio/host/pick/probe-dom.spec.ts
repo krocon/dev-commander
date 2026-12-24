@@ -78,11 +78,16 @@ describe('realProbeDom', () => {
     const dom = realProbeDom(document, TOKENS);
     const drawing = document.querySelector('dc-icon svg');
     for (const selector of ['path', 'dc-icon svg', 'dc-icon', 'button']) {
-      expect(dom.iconOf(document.querySelector(selector)!), selector).toBe(drawing);
+      expect(dom.iconOf(document.querySelector(selector)!, 0, 0), selector).toBe(drawing);
     }
-    expect(dom.iconOf(document.querySelector('circle')!)).toBeNull();
-    document.querySelector('button')!.append('Save');
-    expect(dom.iconOf(document.querySelector('button')!)).toBeNull();
+    expect(dom.iconOf(document.querySelector('circle')!, 0, 0)).toBeNull();
+
+    // next to a label only where the icon is, as icons are no target of the mouse here
+    const button = document.querySelector('button')!;
+    button.append('Save');
+    drawing!.getBoundingClientRect = () => new DOMRect(10, 10, 16, 16);
+    expect(dom.iconOf(button, 40, 18)).toBeNull();
+    expect(dom.iconOf(button, 18, 18)).toBe(drawing);
   });
 
   it('knows the own text of an element, not that of its children', () => {

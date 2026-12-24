@@ -126,9 +126,12 @@ test.describe('Live color editor', () => {
     await shot(page, info, 'pointer-text');
     await expectAt(page.locator('.mm-container').first(), ['--ed-text', '--syn-keyword']);
 
+    // icons take no mouse events, their button has a hidden label as well
+    const gear = page.getByRole('button', { name: /settings/i }).first();
+    await expectAt(gear.locator('dc-icon'), ['--dc-text-muted']);
+
     // a click keeps the spot, opens its color in the editor, and presses no button
     const settings = page.locator('dc-settings-dialog dialog[open]');
-    const gear = page.getByRole('button', { name: /settings/i }).first();
     const box = (await gear.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -137,6 +140,11 @@ test.describe('Live color editor', () => {
     await expect(settings).toHaveCount(0);
     await shot(page, info, 'pointer-kept');
     await shot(studio, info, 'studio-spot');
+
+    // the button that is on stays readable under the mouse
+    const pointer = studio.locator('[data-id=pointer]');
+    await pointer.hover();
+    await expect(pointer).toHaveCSS('background-color', await colorOf(studio, '--dc-accent'));
 
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
