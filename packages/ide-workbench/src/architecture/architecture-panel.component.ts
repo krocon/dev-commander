@@ -10,7 +10,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { DataGridComponent, DcIconComponent } from '@dev-commander/ui-kit';
+import { DataGridComponent, DcIconComponent, injectThemeRevision } from '@dev-commander/ui-kit';
 import {
   ColumnDef,
   SelectionModel,
@@ -225,6 +225,7 @@ function isJsdomEnvironment(): boolean {
           <canvas
             #graphCanvas
             class="dc-graph-canvas"
+            data-theme-tokens="--ed-bg --dc-bg-surface --dc-bg-selected --dc-text --dc-border --dc-accent --dc-warning --dc-danger"
             tabindex="0"
             role="img"
             aria-label="Interactive dependency graph canvas. Use plus, minus, and arrow keys to zoom and pan."
@@ -472,7 +473,9 @@ export class ArchitecturePanelComponent implements AfterViewInit {
   });
 
   constructor() {
+    const themeRevision = injectThemeRevision();
     effect(() => {
+      themeRevision();
       this.arch.visibleNodes();
       this.arch.visibleEdges();
       this.arch.selectedNodeId();

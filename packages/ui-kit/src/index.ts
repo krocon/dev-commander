@@ -3,6 +3,7 @@ export * from './theme.service';
 export * from './theme/color';
 export * from './theme/theme-values';
 export * from './theme/read-tokens';
+export * from './theme/theme-revision';
 export * from './theme/tokens';
 export * from './theme/user-theme';
 export * from './theme/user-themes.service';

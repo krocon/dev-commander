@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test';
 
 /**
  * Live color editor (design 042) with two real pages: the app and the window of the editor, that is
@@ -50,8 +50,15 @@ const colorOf = (page: Page, token: string): Promise<string> =>
     return color;
   }, token);
 
+const hexOf = async (page: Page, token: string): Promise<string> => {
+  const parts = (await colorOf(page, token)).match(/\d+/g) ?? [];
+  return `#${parts.map((part) => Number(part).toString(16).padStart(2, '0')).join('')}`;
+};
+
 async function setColor(studio: Page, token: string, value: string): Promise<void> {
-  await studio.locator(`dc-token-list [data-key="${token}"]`).click();
+  const row = studio.locator(`dc-token-list [data-key="${token}"]`);
+  await row.click();
+  await expect(row).toHaveAttribute('aria-current', 'true');
   const field = studio.locator('dc-color-editor input.hex');
   await field.fill(value);
   await field.press('Enter');
@@ -88,6 +95,101 @@ test.describe('Live color editor', () => {
     await shot(studio, info, 'studio-question');
     await studio.locator('dc-studio-footer [data-id=discard]').click();
     await expect.poll(() => colorOf(page, SURFACE)).toBe('rgb(255, 224, 224)');
+  });
+
+  test('the pointer names the colors of a spot and never triggers anything', async ({
+    page,
+  }, info) => {
+    await openApp(page);
+    const studio = await openStudio(page);
+    await studio.locator('[data-id=pointer]').click();
+    const overlay = page.locator('dc-pick-overlay');
+    await expect(overlay).toBeAttached();
+
+    /** Moves the mouse there and compares the tokens the callout offers. */
+    let step = 0;
+    const expectAt = async (target: Locator, wanted: readonly string[]) => {
+      const box = (await target.boundingBox())!;
+      await expect
+        .poll(async () => {
+          await page.mouse.move(box.x + 12 + (step++ % 2), box.y + box.height / 2);
+          return overlay
+            .locator('[data-token]')
+            .evaluateAll((rows) => rows.map((row) => row.getAttribute('data-token')));
+        })
+        .toEqual(expect.arrayContaining([...wanted]));
+    };
+    await expectAt(page.getByText('README.md', { exact: true }).first(), [
+      '--dc-text',
+      '--dc-bg-toolwindow',
+    ]);
+    await shot(page, info, 'pointer-text');
+    await expectAt(page.locator('.mm-container').first(), ['--ed-text', '--syn-keyword']);
+
+    // a click keeps the spot, opens its color in the editor, and presses no button
+    const settings = page.locator('dc-settings-dialog dialog[open]');
+    const gear = page.getByRole('button', { name: /settings/i }).first();
+    const box = (await gear.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(studio.locator('dc-picked-list button').first()).toBeVisible();
+    await expect(studio.locator('dc-color-editor h2')).not.toBeEmpty();
+    await expect(settings).toHaveCount(0);
+    await shot(page, info, 'pointer-kept');
+    await shot(studio, info, 'studio-spot');
+
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(overlay).toHaveCount(0);
+  });
+
+  test('the eyedropper takes a color, equal colors change together, one step back', async ({
+    page,
+  }, info) => {
+    await openApp(page);
+    const studio = await openStudio(page);
+    await setColor(studio, '--dc-bg-control', '#123456');
+    await setColor(studio, '--dc-bg-tabwell', '#123456');
+    await studio.locator('dc-same-color .find').click();
+    await expect(studio.locator('dc-same-color li input:checked')).not.toHaveCount(0);
+    await shot(studio, info, 'studio-same');
+    const field = studio.locator('dc-color-editor input.hex');
+    await field.fill('#654321');
+    await field.press('Enter');
+    await expect.poll(() => colorOf(page, '--dc-bg-control')).toBe('rgb(101, 67, 33)');
+    await expect.poll(() => colorOf(page, '--dc-bg-tabwell')).toBe('rgb(101, 67, 33)');
+    await studio.locator('[data-id=undo]').click();
+    await expect.poll(() => colorOf(page, '--dc-bg-control')).toBe('rgb(18, 52, 86)');
+    await expect.poll(() => colorOf(page, '--dc-bg-tabwell')).toBe('rgb(18, 52, 86)');
+
+    await studio.locator('dc-token-list [data-key="--dc-accent"]').click();
+    await studio.getByRole('button', { name: 'From main window' }).click();
+    const status = page.locator('[data-dc-editor-surface="true"]').first();
+    const box = (await status.boundingBox())!;
+    await page.mouse.move(box.x + box.width - 160, box.y + box.height - 40);
+    await page.mouse.click(box.x + box.width - 160, box.y + box.height - 40);
+    await expect(field).toHaveValue(await hexOf(page, '--ed-bg'));
+  });
+
+  test('painted areas follow, and the settings for color vision stay in charge', async ({
+    page,
+  }) => {
+    await openApp(page);
+    const studio = await openStudio(page);
+    const pixels = () =>
+      page
+        .locator('.mm-canvas')
+        .first()
+        .evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
+    const before = await pixels();
+    await setColor(studio, '--syn-string', '#ff00ff');
+    await expect.poll(pixels).not.toBe(before);
+
+    // the colors for color vision win over the preview, whatever is changed
+    await setColor(studio, '--dc-success', '#ff0000');
+    await expect.poll(() => colorOf(page, '--dc-success')).toBe('rgb(255, 0, 0)');
+    await page.evaluate(() => document.documentElement.setAttribute('data-dc-cvd', 'true'));
+    expect(await colorOf(page, '--dc-success')).toBe('rgb(0, 114, 178)');
   });
 
   test('is accessible in both looks', async ({ page }) => {

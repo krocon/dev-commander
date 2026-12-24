@@ -15,6 +15,7 @@ import {
   DcIconComponent,
   DcIconName,
   handleRovingTablistKeydown,
+  injectThemeRevision,
 } from '@dev-commander/ui-kit';
 import {
   ColumnDef,
@@ -396,7 +397,9 @@ export class ProfilerPanelComponent {
       }
     });
 
+    const themeRevision = injectThemeRevision();
     effect(() => {
+      themeRevision();
       const canvasRef = this.flameCanvas();
       const frames = this.profiler.visibleFrames();
       const matched = this.profiler.matchedFrameIds();
