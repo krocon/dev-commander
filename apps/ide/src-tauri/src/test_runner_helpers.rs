@@ -486,7 +486,7 @@ pub fn redact_ignored_test_report(
             failure.omitted_frames = failure.omitted_frames.saturating_add(dropped_frames);
             failure.stack_trace_truncated = true;
         }
-        let file_ignored = failure.file_path.as_deref().is_some_and(&is_ignored_path);
+        let file_ignored = failure.file_path.as_deref().is_some_and(is_ignored_path);
         if file_ignored || dropped_frames > 0 {
             if file_ignored {
                 failure.file_path = None;
