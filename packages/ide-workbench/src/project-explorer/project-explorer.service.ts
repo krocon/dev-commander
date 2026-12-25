@@ -840,6 +840,15 @@ export class ProjectExplorerService {
     }
   }
 
+  /** Copies the full path of an entry, as opposed to the project-relative `copyPathReference`. */
+  async copyAbsolutePath(targetPath: string): Promise<string> {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(targetPath).catch(() => undefined);
+    }
+    this.statusMessageSignal.set(`Copied ${targetPath}`);
+    return targetPath;
+  }
+
   async openLocalHistory(filePath: string): Promise<void> {
     try {
       this.errorMessageSignal.set(null);

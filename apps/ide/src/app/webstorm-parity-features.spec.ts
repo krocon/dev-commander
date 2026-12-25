@@ -122,6 +122,38 @@ describe('WebStorm parity features: Open In, TODO Panel, Create JSDoc, Colored M
       );
     });
 
+    it('offers Copy Relative Path and Copy Absolute Path as separate entries', async () => {
+      await TestBed.configureTestingModule({
+        imports: [ProjectExplorerComponent],
+      }).compileComponents();
+
+      const fixture = TestBed.createComponent(ProjectExplorerComponent);
+      fixture.detectChanges();
+
+      const payloads: (string | undefined)[] = [];
+      fixture.componentInstance.actionRequested.subscribe((ev) => {
+        if (ev.kind === 'copyPath') {
+          payloads.push(ev.payload);
+        }
+      });
+
+      const fileRow = makeTreeRow();
+      const menu = fixture.componentInstance.buildContextMenuItems(fileRow);
+      const relativeIndex = menu.findIndex((m) => m.id === 'explorer.copyPath');
+      const absoluteIndex = menu.findIndex((m) => m.id === 'explorer.copyAbsolutePath');
+      expect(menu[relativeIndex]?.label).toBe('Copy Relative Path');
+      expect(menu[absoluteIndex]?.label).toBe('Copy Absolute Path');
+      expect(absoluteIndex).toBe(relativeIndex + 1);
+
+      menu[relativeIndex]?.action?.();
+      await vi.waitFor(() => expect(payloads).toEqual(['data/garten.json']));
+
+      menu[absoluteIndex]?.action?.();
+      await vi.waitFor(() =>
+        expect(payloads).toEqual(['data/garten.json', '/workspace/mein-haus/data/garten.json']),
+      );
+    });
+
     it('dispatches all Open In actions from IdeWorkbenchController.onExplorerAction', async () => {
       await TestBed.configureTestingModule({
         imports: [App],

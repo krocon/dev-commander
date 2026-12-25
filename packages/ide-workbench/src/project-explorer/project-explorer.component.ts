@@ -542,6 +542,16 @@ export class ProjectExplorerComponent implements OnInit {
             }
           });
       },
+      copyAbsolutePath: (targetRow) => {
+        void this.explorer.copyAbsolutePath(targetRow.node.path).then((path) => {
+          this.actionRequested.emit({
+            kind: 'copyPath',
+            projectId: targetRow.projectId,
+            node: targetRow.node,
+            payload: path,
+          });
+        });
+      },
       reloadDirectory: (projectId, dir) => void this.explorer.reloadDirectory(projectId, dir),
       markDirectory: (projectId, relativePath, mark) =>
         void this.explorer.markDirectory(projectId, relativePath, mark),

@@ -32,6 +32,7 @@ export interface ExplorerRowContextMenuDeps {
   readonly openRenamePrompt: (row: FlatTreeRow) => void;
   readonly requestDelete: (row: FlatTreeRow, permanent: boolean) => void;
   readonly copyPathReference: (row: FlatTreeRow) => void;
+  readonly copyAbsolutePath: (row: FlatTreeRow) => void;
   readonly reloadDirectory: (projectId: string, parentDir: string) => void;
   readonly markDirectory: (
     projectId: string,
@@ -179,10 +180,15 @@ export function buildExplorerRowContextMenuItems(
     },
     {
       id: 'explorer.copyPath',
-      label: 'Copy Path / Reference',
+      label: 'Copy Relative Path',
       shortcut: 'Cmd+Shift+C',
       separatorBefore: true,
       action: () => deps.copyPathReference(row),
+    },
+    {
+      id: 'explorer.copyAbsolutePath',
+      label: 'Copy Absolute Path',
+      action: () => deps.copyAbsolutePath(row),
     },
     {
       id: 'explorer.findInFiles',
