@@ -345,6 +345,15 @@ export function parentDirOf(path: string): string {
   return parent;
 }
 
+/** Drops every path that lies inside another path of the list, keeping the list order. */
+export function withoutNestedPaths(paths: readonly string[]): string[] {
+  const clean = paths.map((path) => normalizePath(path));
+  return paths.filter((_, index) => {
+    const path = clean[index];
+    return !clean.some((other) => other !== path && path.startsWith(`${other}/`));
+  });
+}
+
 export function baseNameOf(path: string): string {
   const clean = normalizePath(path);
   const idx = clean.lastIndexOf('/');

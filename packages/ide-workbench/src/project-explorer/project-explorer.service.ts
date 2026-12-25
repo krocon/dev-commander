@@ -3,6 +3,7 @@ import { createLazyBackendProxy } from '@dev-commander/ui-kit';
 import { SettingsStoreService } from '../settings/settings-store.service';
 import { GitWorkingTreeStore } from './project-explorer-git-index';
 import { ExplorerFsRefresher } from './project-explorer-fs-refresh';
+import { ExplorerSelection } from './project-explorer-selection';
 import {
   DEFAULT_BROWSER_GIT_STATUSES,
   buildVisibleTreeRows,
@@ -18,6 +19,7 @@ import {
   normalizePath,
   parentDirOf,
   rankDefaultRootFiles,
+  withoutNestedPaths,
 } from './project-explorer.helpers';
 import {
   DeleteResult,
@@ -46,6 +48,7 @@ export {
   normalizePath,
   parentDirOf,
   rankDefaultRootFiles,
+  withoutNestedPaths,
 };
 
 /** A request to scroll the tree so that the row of `path` is visible. */
@@ -84,6 +87,9 @@ export class ProjectExplorerService {
   private readonly loadingSet = signal<ReadonlySet<string>>(new Set());
   private readonly childrenMap = signal<ReadonlyMap<string, readonly ProjectTreeNode[]>>(new Map());
   private readonly selectedPathSignal = signal<string | null>(null);
+  private readonly selection = new ExplorerSelection(this.selectedPathSignal, () =>
+    this.visibleRows(),
+  );
   private readonly scrollRequestSignal = signal<TreeScrollRequest | null>(null);
   private scrollRequestSeq = 0;
   private openedFileRevealSeq = 0;
@@ -127,6 +133,11 @@ export class ProjectExplorerService {
   readonly historyPreviewContent = this.historyPreviewContentSignal.asReadonly();
   readonly statusMessage = this.statusMessageSignal.asReadonly();
   readonly errorMessage = this.errorMessageSignal.asReadonly();
+
+  /** All selected paths; `selectedPath` is the lead row among them that carries the focus. */
+  readonly selectedPaths = this.selection.paths;
+  /** Selected rows in tree order; rows hidden by a collapsed folder or the filter are left out. */
+  readonly selectedRows = this.selection.rows;
 
   /** Returns the currently cached tree entries for `dirPath` (or empty array if not yet loaded). */
   getDirectoryChildren(dirPath: string): readonly ProjectTreeNode[] {
@@ -512,8 +523,19 @@ export class ProjectExplorerService {
     return this.fsRefresher.apply(events);
   }
 
+  /** Selects one row and drops any multi-selection. */
   selectPath(path: string | null): void {
-    this.selectedPathSignal.set(path);
+    this.selection.select(path);
+  }
+
+  /** Adds a row to the selection or takes it out again (Cmd/Ctrl+click). */
+  toggleSelection(path: string): void {
+    this.selection.toggle(path);
+  }
+
+  /** Selects every visible row between the anchor row and `path` (Shift+click, Shift+arrows). */
+  selectRange(path: string): void {
+    this.selection.selectRange(path);
   }
 
   setFilterQuery(query: string): void {
@@ -822,6 +844,47 @@ export class ProjectExplorerService {
     }
   }
 
+  /**
+   * Deletes several entries in one go. An entry inside a folder that is deleted as well is
+   * skipped, because it is gone with its folder. Returns how many entries were deleted.
+   */
+  async deleteEntries(paths: readonly string[], permanent: boolean): Promise<number> {
+    const targets = withoutNestedPaths(paths);
+    const parents = new Set<string>();
+    let deleted = 0;
+    let firstError: unknown = null;
+    for (const path of targets) {
+      try {
+        await this.backend.deleteEntry(path, permanent);
+        deleted += 1;
+        parents.add(parentDirOf(path));
+      } catch (err) {
+        firstError ??= err;
+      }
+    }
+    try {
+      for (const parent of parents) {
+        const project = this.findProjectForPath(parent);
+        if (project) {
+          await this.reloadDirectory(project.id, parent);
+        }
+      }
+    } catch (err) {
+      firstError ??= err;
+    }
+    if (deleted > 0) {
+      this.selectPath(null);
+      const of = deleted < targets.length ? `${deleted} of ${targets.length}` : `${deleted}`;
+      this.statusMessageSignal.set(
+        permanent ? `Deleted ${of} items` : `Moved ${of} items to trash`,
+      );
+    }
+    if (firstError !== null) {
+      this.reportError(firstError);
+    }
+    return deleted;
+  }
+
   async copyPathReference(
     projectRoot: string,
     targetPath: string,
@@ -842,11 +905,16 @@ export class ProjectExplorerService {
 
   /** Copies the full path of an entry, as opposed to the project-relative `copyPathReference`. */
   async copyAbsolutePath(targetPath: string): Promise<string> {
+    return this.copyToClipboard(targetPath);
+  }
+
+  /** Copies `text`; `summary` stands in for it in the status line when it is long or multi-line. */
+  async copyToClipboard(text: string, summary: string = text): Promise<string> {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(targetPath).catch(() => undefined);
+      await navigator.clipboard.writeText(text).catch(() => undefined);
     }
-    this.statusMessageSignal.set(`Copied ${targetPath}`);
-    return targetPath;
+    this.statusMessageSignal.set(`Copied ${summary}`);
+    return text;
   }
 
   async openLocalHistory(filePath: string): Promise<void> {

@@ -28,6 +28,7 @@ import {
 } from './project-explorer-overlays.component';
 import {
   buildExplorerHeaderOverflowItems,
+  buildExplorerMultiSelectionMenuItems,
   buildExplorerRowContextMenuItems,
 } from './project-explorer-context-menu';
 import {
@@ -198,6 +199,7 @@ export class ProjectExplorerComponent implements OnInit {
   readonly activeProject = this.explorer.activeProject;
   readonly visibleRows = this.explorer.visibleRows;
   readonly selectedPath = this.explorer.selectedPath;
+  readonly selectedPaths = this.explorer.selectedPaths;
   readonly filterQuery = this.explorer.filterQuery;
   readonly historyOpen = this.explorer.historyOpen;
   readonly historyTargetPath = this.explorer.historyTargetPath;
@@ -301,7 +303,16 @@ export class ProjectExplorerComponent implements OnInit {
     return this.virtualRows()[0]?.id === row.id;
   }
 
-  onRowClick(row: FlatTreeRow): void {
+  /** Plain click selects one row; Cmd/Ctrl+click and Shift+click build a multi-selection. */
+  onRowClick(row: FlatTreeRow, event?: MouseEvent): void {
+    if (event?.metaKey || event?.ctrlKey) {
+      this.explorer.toggleSelection(row.node.path);
+      return;
+    }
+    if (event?.shiftKey) {
+      this.explorer.selectRange(row.node.path);
+      return;
+    }
     this.explorer.selectPath(row.node.path);
     if (row.node.isDir) {
       void this.explorer.toggleDirectory(row.projectId, row.node.path);
@@ -331,7 +342,7 @@ export class ProjectExplorerComponent implements OnInit {
         const nextIdx = Math.min(rows.length - 1, index + 1);
         const next = rows[nextIdx];
         if (next) {
-          this.selectAndFocusRow(next, nextIdx);
+          this.selectAndFocusRow(next, nextIdx, event.shiftKey);
         }
         break;
       }
@@ -340,7 +351,7 @@ export class ProjectExplorerComponent implements OnInit {
         const prevIdx = Math.max(0, index - 1);
         const prev = rows[prevIdx];
         if (prev) {
-          this.selectAndFocusRow(prev, prevIdx);
+          this.selectAndFocusRow(prev, prevIdx, event.shiftKey);
         }
         break;
       }
@@ -348,7 +359,7 @@ export class ProjectExplorerComponent implements OnInit {
         event.preventDefault();
         const first = rows[0];
         if (first) {
-          this.selectAndFocusRow(first, 0);
+          this.selectAndFocusRow(first, 0, event.shiftKey);
         }
         break;
       }
@@ -357,7 +368,7 @@ export class ProjectExplorerComponent implements OnInit {
         const lastIdx = rows.length - 1;
         const last = rows[lastIdx];
         if (last) {
-          this.selectAndFocusRow(last, lastIdx);
+          this.selectAndFocusRow(last, lastIdx, event.shiftKey);
         }
         break;
       }
@@ -419,8 +430,18 @@ export class ProjectExplorerComponent implements OnInit {
       }
       case 'Delete': {
         event.preventDefault();
-        if (activeRow.depth > 0) {
+        const selection = this.explorer.selectedRows();
+        if (selection.length > 1) {
+          this.requestDeleteOfRows(selection, false);
+        } else if (activeRow.depth > 0) {
           this.requestDeleteConfirmation(activeRow, false);
+        }
+        break;
+      }
+      case 'Escape': {
+        if (this.selectedPaths().size > 1) {
+          event.preventDefault();
+          this.explorer.selectPath(activeRow.node.path);
         }
         break;
       }
@@ -429,8 +450,13 @@ export class ProjectExplorerComponent implements OnInit {
     }
   }
 
-  private selectAndFocusRow(row: FlatTreeRow, rowIndex: number): void {
-    this.explorer.selectPath(row.node.path);
+  /** Moves the lead row; with `extend` the range from the anchor row up to it gets selected. */
+  private selectAndFocusRow(row: FlatTreeRow, rowIndex: number, extend = false): void {
+    if (extend) {
+      this.explorer.selectRange(row.node.path);
+    } else {
+      this.explorer.selectPath(row.node.path);
+    }
     const viewport = this.treeViewportRef()?.nativeElement;
     if (viewport) {
       const rowTop = rowIndex * ROW_HEIGHT_PX;
@@ -505,9 +531,38 @@ export class ProjectExplorerComponent implements OnInit {
 
   onRowContextMenu(event: MouseEvent, row: FlatTreeRow): void {
     event.preventDefault();
+    const selection = this.explorer.selectedRows();
+    if (selection.length > 1 && selection.some((r) => r.id === row.id)) {
+      this.contextMenu.openAt(
+        event.clientX,
+        event.clientY,
+        this.buildMultiSelectionMenuItems(selection),
+        `Actions for ${selection.length} selected items`,
+      );
+      return;
+    }
     this.explorer.selectPath(row.node.path);
     const items = this.buildContextMenuItems(row);
     this.contextMenu.openAt(event.clientX, event.clientY, items, `Actions for ${row.node.name}`);
+  }
+
+  buildMultiSelectionMenuItems(rows: readonly FlatTreeRow[]): ContextMenuItem[] {
+    return buildExplorerMultiSelectionMenuItems(rows, {
+      copyText: (text, summary) => this.copyTextOfRow(rows[0], text, summary),
+      requestDelete: (targets, permanent) => this.requestDeleteOfRows(targets, permanent),
+    });
+  }
+
+  /** Copies `text` and reports it to the host, which shows the toast. */
+  private copyTextOfRow(row: FlatTreeRow, text: string, summary: string = text): void {
+    void this.explorer.copyToClipboard(text, summary).then(() => {
+      this.actionRequested.emit({
+        kind: 'copyPath',
+        projectId: row.projectId,
+        node: row.node,
+        payload: text,
+      });
+    });
   }
 
   buildContextMenuItems(row: FlatTreeRow): ContextMenuItem[] {
@@ -528,6 +583,7 @@ export class ProjectExplorerComponent implements OnInit {
         }),
       openRenamePrompt: (targetRow) => this.openRenamePrompt(targetRow),
       requestDelete: (targetRow, permanent) => this.requestDeleteConfirmation(targetRow, permanent),
+      copyName: (targetRow) => this.copyTextOfRow(targetRow, targetRow.node.name),
       copyPathReference: (targetRow) => {
         void this.explorer
           .copyPathReference(targetRow.projectRoot, targetRow.node.path)
@@ -542,16 +598,7 @@ export class ProjectExplorerComponent implements OnInit {
             }
           });
       },
-      copyAbsolutePath: (targetRow) => {
-        void this.explorer.copyAbsolutePath(targetRow.node.path).then((path) => {
-          this.actionRequested.emit({
-            kind: 'copyPath',
-            projectId: targetRow.projectId,
-            node: targetRow.node,
-            payload: path,
-          });
-        });
-      },
+      copyAbsolutePath: (targetRow) => this.copyTextOfRow(targetRow, targetRow.node.path),
       reloadDirectory: (projectId, dir) => void this.explorer.reloadDirectory(projectId, dir),
       markDirectory: (projectId, relativePath, mark) =>
         void this.explorer.markDirectory(projectId, relativePath, mark),
@@ -660,6 +707,21 @@ export class ProjectExplorerComponent implements OnInit {
     });
   }
 
+  /** Asks once for all rows; project roots are never deleted from here. */
+  requestDeleteOfRows(rows: readonly FlatTreeRow[], permanent: boolean): void {
+    const targets = rows
+      .filter((row) => row.depth > 0)
+      .map((row) => ({ path: row.node.path, name: row.node.name, isDir: row.node.isDir }));
+    if (targets.length === 0) {
+      return;
+    }
+    this.pendingDelete.set({
+      ...targets[0],
+      permanent,
+      targets: targets.length > 1 ? targets : undefined,
+    });
+  }
+
   cancelDeleteConfirmation(): void {
     this.pendingDelete.set(null);
   }
@@ -670,6 +732,13 @@ export class ProjectExplorerComponent implements OnInit {
       return;
     }
     this.pendingDelete.set(null);
+    if (target.targets) {
+      await this.explorer.deleteEntries(
+        target.targets.map((item) => item.path),
+        permanent,
+      );
+      return;
+    }
     await this.explorer.deleteEntry(target.path, permanent);
   }
 

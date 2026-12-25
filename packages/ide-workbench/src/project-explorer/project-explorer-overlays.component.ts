@@ -1,12 +1,17 @@
-import { Component, ElementRef, effect, input, output, viewChild } from '@angular/core';
+import { Component, ElementRef, computed, effect, input, output, viewChild } from '@angular/core';
 import { DcIconComponent, ModalDialogComponent } from '@dev-commander/ui-kit';
 import type { HistorySnapshot } from './project-explorer.models';
 
-export interface ExplorerPendingDeleteState {
+export interface ExplorerPendingDeleteTarget {
   readonly path: string;
   readonly name: string;
   readonly isDir: boolean;
+}
+
+export interface ExplorerPendingDeleteState extends ExplorerPendingDeleteTarget {
   readonly permanent: boolean;
+  /** All entries when several are deleted at once; `path` and `name` are then the first one. */
+  readonly targets?: readonly ExplorerPendingDeleteTarget[];
 }
 
 export interface ExplorerPendingMoveState {
@@ -112,26 +117,45 @@ export interface ExplorerPendingMoveState {
 
     <dc-modal-dialog
       [open]="pendingDelete() !== null"
-      [title]="pendingDelete()?.permanent ? 'Delete Permanently?' : 'Delete Item?'"
+      [title]="deleteDialogTitle()"
       width="440px"
       [lightDismiss]="false"
       (closed)="cancelDelete.emit()"
     >
       @if (pendingDelete(); as target) {
-        <div class="dc-delete-confirm-body">
-          <p class="dc-delete-confirm-text">
-            @if (target.permanent) {
-              Permanently delete
-              <strong>{{ target.name }}</strong>
-              {{ target.isDir ? 'and all files inside this folder' : '' }}? This action cannot be
-              undone.
-            } @else {
-              Move <strong>{{ target.name }}</strong> {{ target.isDir ? '(folder)' : '' }} to the
-              workspace trash?
-            }
-          </p>
-          <div class="dc-delete-confirm-path">{{ target.path }}</div>
-        </div>
+        @if (target.targets; as targets) {
+          <div class="dc-delete-confirm-body">
+            <p class="dc-delete-confirm-text">
+              @if (target.permanent) {
+                Permanently delete
+                <strong>{{ targets.length }} items</strong>, including everything inside the
+                selected folders? This action cannot be undone.
+              } @else {
+                Move <strong>{{ targets.length }} items</strong> to the workspace trash?
+              }
+            </p>
+            <div class="dc-delete-confirm-path dc-delete-confirm-list">
+              @for (item of targets; track item.path) {
+                <div>{{ item.path }}{{ item.isDir ? '/' : '' }}</div>
+              }
+            </div>
+          </div>
+        } @else {
+          <div class="dc-delete-confirm-body">
+            <p class="dc-delete-confirm-text">
+              @if (target.permanent) {
+                Permanently delete
+                <strong>{{ target.name }}</strong>
+                {{ target.isDir ? 'and all files inside this folder' : '' }}? This action cannot be
+                undone.
+              } @else {
+                Move <strong>{{ target.name }}</strong> {{ target.isDir ? '(folder)' : '' }} to the
+                workspace trash?
+              }
+            </p>
+            <div class="dc-delete-confirm-path">{{ target.path }}</div>
+          </div>
+        }
       }
       @if (pendingDelete(); as target) {
         <div dcModalFooter class="dc-delete-confirm-actions">
@@ -305,6 +329,14 @@ export interface ExplorerPendingMoveState {
       word-break: break-all;
     }
 
+    .dc-delete-confirm-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+
     .dc-delete-confirm-actions {
       display: flex;
       align-items: center;
@@ -336,6 +368,15 @@ export class ProjectExplorerOverlaysComponent {
   readonly confirmMove = output<void>();
   readonly cancelDelete = output<void>();
   readonly confirmDelete = output<boolean>();
+
+  readonly deleteDialogTitle = computed(() => {
+    const target = this.pendingDelete();
+    const count = target?.targets?.length;
+    if (count) {
+      return target.permanent ? `Delete ${count} Items Permanently?` : `Delete ${count} Items?`;
+    }
+    return target?.permanent ? 'Delete Permanently?' : 'Delete Item?';
+  });
 
   private readonly deleteCancelBtn = viewChild<ElementRef<HTMLButtonElement>>('deleteCancelBtn');
 

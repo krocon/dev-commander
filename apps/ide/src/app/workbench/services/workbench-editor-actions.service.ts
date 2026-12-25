@@ -114,15 +114,19 @@ export class WorkbenchEditorActionsService {
           void this.openFileInBrowser(event.node.path, event.node.name);
         }
         break;
-      case 'copyPath':
+      case 'copyPath': {
+        const text = event.payload ?? event.node.path;
         if (typeof navigator !== 'undefined' && navigator.clipboard) {
-          void navigator.clipboard.writeText(event.payload ?? event.node.path);
+          void navigator.clipboard.writeText(text).catch(() => undefined);
         }
-        this.wb.toastService.show('Copied path to clipboard', {
-          detail: event.payload ?? event.node.path,
+        // Several rows arrive as one line per row; the toast only names the first.
+        const lines = text.split('\n');
+        this.wb.toastService.show('Copied to clipboard', {
+          detail: lines.length > 1 ? `${lines[0]} and ${lines.length - 1} more` : text,
           severity: 'success',
         });
         break;
+      }
       case 'findInFiles': {
         const targetDir = event.node.isDir
           ? event.node.path

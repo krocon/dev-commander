@@ -85,6 +85,7 @@
     class="dc-tree-viewport"
     role="tree"
     aria-label="Project files"
+    aria-multiselectable="true"
     (scroll)="onViewportScroll($event)"
   >
     @if (totalRowCount() === 0) {
@@ -111,7 +112,7 @@
               class="dc-tree-row"
               [attr.data-row-path]="row.node.path"
               [attr.draggable]="row.depth > 0 ? 'true' : null"
-              [class.selected]="selectedPath() === row.node.path"
+              [class.selected]="selectedPaths().has(row.node.path)"
               [class.drop-target]="dropTargetPath() === row.node.path"
               [class.excluded]="row.node.isExcluded"
               [class.ignored]="row.node.isIgnored"
@@ -123,14 +124,14 @@
               [class.dc-git-deleted]="row.gitStatus === 'deleted'"
               [class.dc-git-renamed]="row.gitStatus === 'renamed'"
               [attr.aria-level]="row.depth + 1"
-              [attr.aria-selected]="selectedPath() === row.node.path"
+              [attr.aria-selected]="selectedPaths().has(row.node.path)"
               [attr.aria-expanded]="row.node.isDir ? row.expanded : null"
               [attr.tabindex]="isRowFocusable(row) ? 0 : -1"
               [style.height.px]="rowHeightPx"
               [style.padding-left]="
                 'calc(' + row.depth + ' * var(--dc-tree-indent-px, 14px) + 8px)'
               "
-              (click)="onRowClick(row)"
+              (click)="onRowClick(row, $event)"
               (dblclick)="onRowDoubleClick(row)"
               (contextmenu)="onRowContextMenu($event, row)"
               (keydown)="onRowKeydown($event, row)"

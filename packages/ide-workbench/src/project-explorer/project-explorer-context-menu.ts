@@ -31,6 +31,7 @@ export interface ExplorerRowContextMenuDeps {
   ) => void;
   readonly openRenamePrompt: (row: FlatTreeRow) => void;
   readonly requestDelete: (row: FlatTreeRow, permanent: boolean) => void;
+  readonly copyName: (row: FlatTreeRow) => void;
   readonly copyPathReference: (row: FlatTreeRow) => void;
   readonly copyAbsolutePath: (row: FlatTreeRow) => void;
   readonly reloadDirectory: (projectId: string, parentDir: string) => void;
@@ -40,6 +41,67 @@ export interface ExplorerRowContextMenuDeps {
     mark: DirectoryMark | null,
   ) => void;
   readonly emitAction: (event: ProjectExplorerActionEvent) => void;
+}
+
+export interface ExplorerMultiSelectionMenuDeps {
+  /** Copies `text`; `summary` names it in status line and toast, e.g. "3 names". */
+  readonly copyText: (text: string, summary: string) => void;
+  readonly requestDelete: (rows: readonly FlatTreeRow[], permanent: boolean) => void;
+}
+
+/** Context menu for several selected rows: only actions that make sense for all of them. */
+export function buildExplorerMultiSelectionMenuItems(
+  rows: readonly FlatTreeRow[],
+  deps: ExplorerMultiSelectionMenuDeps,
+): ContextMenuItem[] {
+  const count = rows.length;
+  const hasProjectRoot = rows.some((row) => row.depth === 0);
+  const lines = (pick: (row: FlatTreeRow) => string): string => rows.map(pick).join('\n');
+  return [
+    {
+      id: 'explorer.multi.copyNames',
+      label: 'Copy Names',
+      action: () =>
+        deps.copyText(
+          lines((row) => row.node.name),
+          `${count} names`,
+        ),
+    },
+    {
+      id: 'explorer.multi.copyRelativePaths',
+      label: 'Copy Relative Paths',
+      action: () =>
+        deps.copyText(
+          lines((row) => row.node.relativePath || '.'),
+          `${count} relative paths`,
+        ),
+    },
+    {
+      id: 'explorer.multi.copyAbsolutePaths',
+      label: 'Copy Absolute Paths',
+      action: () =>
+        deps.copyText(
+          lines((row) => row.node.path),
+          `${count} absolute paths`,
+        ),
+    },
+    {
+      id: 'explorer.multi.deleteTrash',
+      label: `Delete ${count} Items (Move to Trash)`,
+      shortcut: 'Del',
+      danger: true,
+      separatorBefore: true,
+      disabled: hasProjectRoot,
+      action: () => deps.requestDelete(rows, false),
+    },
+    {
+      id: 'explorer.multi.deletePermanent',
+      label: `Delete ${count} Items Permanently`,
+      danger: true,
+      disabled: hasProjectRoot,
+      action: () => deps.requestDelete(rows, true),
+    },
+  ];
 }
 
 export function osFileManagerLabel(): string {
@@ -179,10 +241,15 @@ export function buildExplorerRowContextMenuItems(
       action: () => deps.requestDelete(row, true),
     },
     {
+      id: 'explorer.copyName',
+      label: 'Copy Name',
+      separatorBefore: true,
+      action: () => deps.copyName(row),
+    },
+    {
       id: 'explorer.copyPath',
       label: 'Copy Relative Path',
       shortcut: 'Cmd+Shift+C',
-      separatorBefore: true,
       action: () => deps.copyPathReference(row),
     },
     {

@@ -8,6 +8,8 @@ All notable changes to **Dev Commander** are documented in this file.
 
 - **Live Color Editor (Design 042):** `View -> Live Color Editor...` (also in the Command Palette and in Settings > Appearance) opens a second window that edits a copy of the active theme while the app shows every change at once. A color pointer names the colors of any area, including terminal, minimap, and graphs; an eyedropper takes colors from the app window and, on macOS and Windows, from the whole screen. Equal colors can be changed together in one undo step, links between colors stay, and WCAG contrast is checked along the way. Built-in themes never change.
 - **Your Own Themes:** Saved copies appear in both theme lists and can be renamed and deleted in Settings > Appearance. They stay on this computer; Settings Sync transfers the theme they are based on.
+- **Multi-Selection in the Project Tree:** `Cmd/Ctrl+Click` adds or removes single entries, `Shift+Click` and `Shift+Arrow` select a range, `Esc` goes back to one entry. For several entries the context menu offers `Copy Names`, `Copy Relative Paths`, and `Copy Absolute Paths` (one per line) and deletes all of them after one confirmation that lists them; `Del` does the same.
+- **Copy Name and Copy Absolute Path:** The context menu of the project tree now has `Copy Name`, `Copy Relative Path` (formerly `Copy Path / Reference`), and `Copy Absolute Path`.
 
 ### Changed
 
