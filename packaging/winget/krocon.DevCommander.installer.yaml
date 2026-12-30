@@ -1,16 +1,18 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 
 PackageIdentifier: krocon.DevCommander
-PackageVersion: 1.8.0
+PackageVersion: 1.8.1
 InstallerType: nullsoft
 Scope: user
 UpgradeBehavior: install
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/krocon/dev-commander/releases/download/v1.8.0/Dev.Commander_1.8.0_x64-setup.exe
-    InstallerSha256: 40D245561FDAB92E3D2D7483AE6F00B6BF6E752946FAC70812DF959702108116
+    InstallerUrl: https://github.com/krocon/dev-commander/releases/download/v1.8.1/Dev.Commander_1.8.1_x64-setup.exe
+    # Update InstallerSha256 from SHA256SUMS.txt on tagged release publication
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
   - Architecture: arm64
-    InstallerUrl: https://github.com/krocon/dev-commander/releases/download/v1.8.0/Dev.Commander_1.8.0_arm64-setup.exe
-    InstallerSha256: 6FEF9FD7920C59B54E46A5935E191A3E130C2FD3C5823ABE57E3D38EE0E407C0
+    InstallerUrl: https://github.com/krocon/dev-commander/releases/download/v1.8.1/Dev.Commander_1.8.1_arm64-setup.exe
+    # Update InstallerSha256 from SHA256SUMS.txt on tagged release publication
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
 ManifestType: installer
 ManifestVersion: 1.6.0

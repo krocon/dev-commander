@@ -2,7 +2,9 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
-## [Unreleased]
+## [1.8.1] - 2026-12-30
+
+Bug fix release on top of `v1.8.0`: text typed into the 3-Way Merge output is kept.
 
 ### Fixed
 
