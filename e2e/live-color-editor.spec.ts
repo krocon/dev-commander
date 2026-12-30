@@ -93,7 +93,12 @@ test.describe('Live color editor', () => {
     await expect.poll(() => colorOf(page, SURFACE)).toBe('rgb(0, 255, 0)');
     await studio.locator('dc-studio-footer [data-id=close]').click();
     await shot(studio, info, 'studio-question');
-    await studio.locator('dc-studio-footer [data-id=discard]').click();
+    // the answer closes the window, sometimes before Playwright has finished the click
+    const discard = studio.locator('dc-studio-footer [data-id=discard]');
+    await expect(discard).toBeVisible();
+    const closed = studio.waitForEvent('close');
+    await discard.click().catch(() => undefined);
+    await closed;
     await expect.poll(() => colorOf(page, SURFACE)).toBe('rgb(255, 224, 224)');
   });
 
