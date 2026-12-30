@@ -60,7 +60,8 @@ export const EN_SETTINGS_CATALOG: I18nCatalog = {
   'settings.kw.editor-appearance':
     'line numbers sticky scroll caret cursor blink smooth whitespace',
   'settings.kw.editor-color-scheme': 'color scheme syntax tokens highlight',
-  'settings.kw.version-control': 'git vcs diff merge blame clone protocol https ssh',
+  'settings.kw.version-control':
+    'git vcs diff merge blame clone protocol https ssh update project rebase',
   'settings.kw.version-control-hosting': 'github enterprise gitlab hosting accounts token cli pat',
   'settings.kw.directories': 'directories exclude source roots',
   'settings.kw.build-deployment': 'build execution deployment docker',

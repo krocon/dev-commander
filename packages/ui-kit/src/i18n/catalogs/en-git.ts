@@ -71,6 +71,37 @@ export const EN_GIT_CATALOG: I18nCatalog = {
   'git.pull.confirm': 'Pull',
   'git.pull.running': 'Pulling...',
 
+  // Update Project (Design 043)
+  'git.update.title': 'Update Project',
+  'git.update.merge': 'Merge incoming changes into the current branch',
+  'git.update.rebase': 'Rebase the current branch on top of incoming changes',
+  'git.update.method': 'Update method',
+  'git.update.dontShowAgain': "Don't show again",
+  'git.update.reset': 'Reset to the Remote Branch',
+  'git.update.running': 'Updating...',
+  'git.update.noUpstream':
+    'This branch has no remote branch to update from. Choose the remote and the branch in the Pull dialog.',
+  'git.update.conflicts': 'The update stopped with conflicts.',
+  'git.update.preparing': 'Fetching the remote branch...',
+  'git.update.resetTitle': 'Reset to the Remote Branch',
+  'git.update.resetIntro': '{branch} will then equal {upstream}.',
+  'git.update.resetCommits':
+    '{count, plural, one {# local commit leaves the branch:} other {# local commits leave the branch:}}',
+  'git.update.resetFiles':
+    '{count, plural, one {# changed file goes to the stash first (get it back with Unstash Changes):} other {# changed files go to the stash first (get them back with Unstash Changes):}}',
+  'git.update.resetNothing': 'There are no local commits or changes that this affects.',
+  'git.update.commitsAria': 'Local commits that leave the branch',
+  'git.update.filesAria': 'Changed files that go to the stash',
+  'git.update.resetConfirm': 'Reset to {upstream}',
+  'git.update.resetRunning': 'Resetting...',
+  'git.update.headMoved':
+    'The branch has changed since this preview. Nothing was reset; go back and try again.',
+  'git.update.upstreamGone': 'The remote branch does not exist (any more). Nothing was reset.',
+  'git.update.resetRemoteSession': 'Not available in remote workspaces yet.',
+  'git.update.stashedNote': 'Your uncommitted changes are in the stash.',
+  'settings.vcs.updateMethod': 'Update Project method:',
+  'settings.vcs.updateDialog': 'Ask in a dialog on every Update Project',
+
   // Rebase
   'git.rebase.title': 'Rebase Current Branch',
   'git.rebase.current': 'Rebase {branch} onto:',
@@ -118,7 +149,8 @@ export const EN_GIT_CATALOG: I18nCatalog = {
   'git.toast.stashDropped': 'Dropped {target}',
   'git.toast.fetched': 'Fetched all remotes',
   'git.toast.fetchFailed': 'Git Fetch failed',
-  'git.toast.updated': 'Project updated (pull --rebase)',
+  'git.toast.updated': 'Project updated from {target}',
+  'git.toast.reset': 'Branch reset to {target}',
   'git.toast.updateFailed': 'Update Project failed',
   'git.toast.updateConflicts': 'Update Project stopped with conflicts',
   'git.toast.linkFailed': 'Could not build the web link',

@@ -64,6 +64,13 @@
   gap: 6px 18px;
 }
 
+.dc-gsd-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
 .dc-gsd-list {
   margin: 0;
   padding: 4px;
@@ -183,6 +190,10 @@
   gap: 8px;
 }
 
+.dc-gsd-footer {
+  flex: 1;
+}
+
 .dc-gsd-actions {
   justify-content: flex-start;
 }
@@ -212,6 +223,11 @@
   background: var(--dc-accent);
   color: var(--dc-accent-fg);
   font-weight: 600;
+}
+
+/* Set apart from the default actions at the end of the footer. */
+.dc-gsd-btn-start {
+  margin-right: auto;
 }
 
 .dc-gsd-btn-danger {

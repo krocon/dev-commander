@@ -101,6 +101,7 @@ permissions = [
   "allow-git-build-remote-web-url",
   "allow-git-stash-show-patch",
   "allow-git-abort-operation",
+  "allow-git-reset-to-upstream",
   "allow-git-apply-patch",
   "allow-git-rename-branch",
   "allow-git-diff-file-unified",

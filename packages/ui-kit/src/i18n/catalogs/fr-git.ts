@@ -74,6 +74,38 @@ export const FR_GIT_CATALOG: I18nCatalog = {
   'git.pull.confirm': 'Tirer',
   'git.pull.running': 'Récupération en cours...',
 
+  // Update Project (Design 043)
+  'git.update.title': 'Mettre à jour le projet',
+  'git.update.merge': 'Fusionner les modifications entrantes dans la branche actuelle',
+  'git.update.rebase': 'Rebaser la branche actuelle sur les modifications entrantes',
+  'git.update.method': 'Méthode de mise à jour',
+  'git.update.dontShowAgain': 'Ne plus afficher',
+  'git.update.reset': 'Réinitialiser sur la branche distante',
+  'git.update.running': 'Mise à jour en cours...',
+  'git.update.noUpstream':
+    "Cette branche n'a pas de branche distante à partir de laquelle se mettre à jour. Choisissez le dépôt distant et la branche dans la boîte de dialogue Pull.",
+  'git.update.conflicts': "La mise à jour s'est arrêtée avec des conflits.",
+  'git.update.preparing': 'Récupération de la branche distante...',
+  'git.update.resetTitle': 'Réinitialiser sur la branche distante',
+  'git.update.resetIntro': '{branch} sera ensuite identique à {upstream}.',
+  'git.update.resetCommits':
+    '{count, plural, one {# commit local quitte la branche :} other {# commits locaux quittent la branche :}}',
+  'git.update.resetFiles':
+    "{count, plural, one {# fichier modifié est d'abord placé dans le stash (à récupérer avec Unstash) :} other {# fichiers modifiés sont d'abord placés dans le stash (à récupérer avec Unstash) :}}",
+  'git.update.resetNothing': "Aucun commit local ni aucune modification locale n'est concerné.",
+  'git.update.commitsAria': 'Commits locaux qui quittent la branche',
+  'git.update.filesAria': 'Fichiers modifiés placés dans le stash',
+  'git.update.resetConfirm': 'Réinitialiser sur {upstream}',
+  'git.update.resetRunning': 'Réinitialisation en cours...',
+  'git.update.headMoved':
+    "La branche a changé depuis cet aperçu. Rien n'a été réinitialisé ; revenez en arrière et réessayez.",
+  'git.update.upstreamGone':
+    "La branche distante n'existe pas (ou plus). Rien n'a été réinitialisé.",
+  'git.update.resetRemoteSession': 'Pas encore disponible dans les espaces de travail distants.',
+  'git.update.stashedNote': 'Vos modifications non validées se trouvent dans le stash.',
+  'settings.vcs.updateMethod': 'Méthode de mise à jour du projet :',
+  'settings.vcs.updateDialog': 'Demander dans une boîte de dialogue à chaque mise à jour du projet',
+
   // Rebase
   'git.rebase.title': 'Rebaser la branche courante',
   'git.rebase.current': 'Rebaser {branch} sur :',
@@ -123,7 +155,8 @@ export const FR_GIT_CATALOG: I18nCatalog = {
   'git.toast.stashDropped': '{target} supprimé',
   'git.toast.fetched': 'Tous les dépôts distants ont été récupérés',
   'git.toast.fetchFailed': 'Échec de Git Fetch',
-  'git.toast.updated': 'Projet mis à jour (pull --rebase)',
+  'git.toast.updated': 'Projet mis à jour depuis {target}',
+  'git.toast.reset': 'Branche réinitialisée sur {target}',
   'git.toast.updateFailed': 'Échec de la mise à jour du projet',
   'git.toast.updateConflicts': "La mise à jour du projet s'est arrêtée avec des conflits",
   'git.toast.linkFailed': 'Impossible de construire le lien web',

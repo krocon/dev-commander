@@ -74,6 +74,38 @@ export const DE_GIT_CATALOG: I18nCatalog = {
   'git.pull.confirm': 'Pull',
   'git.pull.running': 'Pull läuft...',
 
+  // Update Project (Design 043)
+  'git.update.title': 'Projekt aktualisieren',
+  'git.update.merge': 'Eingehende Änderungen in den aktuellen Branch mergen',
+  'git.update.rebase': 'Aktuellen Branch auf die eingehenden Änderungen rebasen',
+  'git.update.method': 'Methode',
+  'git.update.dontShowAgain': 'Nicht mehr anzeigen',
+  'git.update.reset': 'Auf Remote-Branch zurücksetzen',
+  'git.update.running': 'Wird aktualisiert...',
+  'git.update.noUpstream':
+    'Dieser Branch hat keinen Remote-Branch, von dem er aktualisiert werden kann. Remote und Branch im Pull-Dialog wählen.',
+  'git.update.conflicts': 'Das Aktualisieren wurde mit Konflikten angehalten.',
+  'git.update.preparing': 'Remote-Branch wird abgerufen...',
+  'git.update.resetTitle': 'Auf Remote-Branch zurücksetzen',
+  'git.update.resetIntro': '{branch} entspricht danach {upstream}.',
+  'git.update.resetCommits':
+    '{count, plural, one {# lokaler Commit fällt aus dem Branch:} other {# lokale Commits fallen aus dem Branch:}}',
+  'git.update.resetFiles':
+    '{count, plural, one {# geänderte Datei kommt vorher in den Stash (zurück über „Unstash“):} other {# geänderte Dateien kommen vorher in den Stash (zurück über „Unstash“):}}',
+  'git.update.resetNothing': 'Es sind keine lokalen Commits oder Änderungen betroffen.',
+  'git.update.commitsAria': 'Lokale Commits, die aus dem Branch fallen',
+  'git.update.filesAria': 'Geänderte Dateien, die in den Stash kommen',
+  'git.update.resetConfirm': 'Auf {upstream} zurücksetzen',
+  'git.update.resetRunning': 'Wird zurückgesetzt...',
+  'git.update.headMoved':
+    'Der Branch hat sich seit dieser Vorschau geändert. Es wurde nichts zurückgesetzt; bitte zurückgehen und erneut versuchen.',
+  'git.update.upstreamGone':
+    'Der Remote-Branch existiert nicht (mehr). Es wurde nichts zurückgesetzt.',
+  'git.update.resetRemoteSession': 'In Remote-Workspaces noch nicht verfügbar.',
+  'git.update.stashedNote': 'Deine nicht committeten Änderungen liegen im Stash.',
+  'settings.vcs.updateMethod': 'Methode für „Projekt aktualisieren“:',
+  'settings.vcs.updateDialog': 'Bei jedem „Projekt aktualisieren“ im Dialog nachfragen',
+
   // Rebase
   'git.rebase.title': 'Aktuellen Branch rebasen',
   'git.rebase.current': '{branch} rebasen auf:',
@@ -123,7 +155,8 @@ export const DE_GIT_CATALOG: I18nCatalog = {
   'git.toast.stashDropped': '{target} verworfen',
   'git.toast.fetched': 'Alle Remotes abgerufen (Fetch)',
   'git.toast.fetchFailed': 'Git Fetch fehlgeschlagen',
-  'git.toast.updated': 'Projekt aktualisiert (pull --rebase)',
+  'git.toast.updated': 'Projekt von {target} aktualisiert',
+  'git.toast.reset': 'Branch auf {target} zurückgesetzt',
   'git.toast.updateFailed': 'Projekt aktualisieren fehlgeschlagen',
   'git.toast.updateConflicts': 'Projekt aktualisieren wurde mit Konflikten angehalten',
   'git.toast.linkFailed': 'Der Web-Link konnte nicht erstellt werden',

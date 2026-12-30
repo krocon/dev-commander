@@ -113,7 +113,7 @@ export class GitContextActionOps {
     return this.gitCommand(command, target, range ?? undefined);
   }
 
-  /** `Update Project` (pull with rebase) for the active project. */
+  /** `Update Project...` for the active project. */
   async updateProject(): Promise<void> {
     await (await this.sync()).updateProject(this.wb.computed.activeProjectRoot());
   }

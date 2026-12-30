@@ -174,7 +174,7 @@ export const PL_ACTIONS_CATALOG: I18nCatalog = {
   'action.tools.externalTerminal': 'Otwórz w zewnętrznym terminalu',
   'action.git.commit': 'Zatwierdź...',
   'action.git.push': 'Wypchnij...',
-  'action.git.updateProject': 'Aktualizuj projekt',
+  'action.git.updateProject': 'Aktualizuj projekt...',
   'action.git.pull': 'Pobierz zmiany (Pull)...',
   'action.git.fetch': 'Pobierz (Fetch)',
   'action.git.merge': 'Scal...',

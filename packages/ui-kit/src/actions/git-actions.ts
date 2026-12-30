@@ -23,7 +23,7 @@ export const GIT_ACTIONS: readonly ActionDefinition[] = [
   },
   {
     id: 'git.updateProject',
-    title: 'Update Project',
+    title: 'Update Project...',
     category: 'Git',
     when: 'global',
     shortcuts: { 'webstorm-macos': 'Cmd+T', 'webstorm-win-linux': 'Ctrl+T', vscode: '' },

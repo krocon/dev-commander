@@ -615,9 +615,17 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
       expect(keptBuffer?.text).toContain('unsaved-before-update-033');
       fixture.git(['branch', '-q', '-D', 'side']);
 
+      // Design 043: the dialog asks first; merge is preselected, rebase is chosen here.
       await app.evalAsync(
         `await window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'dc://menu-action', payload: 'git.updateProject' });`,
       );
+      await app.waitFor(
+        `return document.querySelector('[data-testid="git-update-merge"]')?.checked === true;`,
+        {},
+        15_000,
+      );
+      await app.evalAsync(`document.querySelector('[data-testid="git-update-rebase"]').click();`);
+      await app.evalAsync(`document.querySelector('[data-testid="git-update-confirm"]').click();`);
       await expect
         .poll(() => fs.existsSync(path.join(fixture.rootDir, 'REMOTE2.md')), { timeout: 20_000 })
         .toBe(true);
@@ -637,6 +645,53 @@ test.describe('Real Desktop E2E: Git context menu core actions (Prompt 031)', ()
         15_000,
       );
       expect(appBuffer.dirty).toBe(false);
+
+      // ===== 3e. Design 043: reset to the remote branch, open changes go to the stash ======
+      const beforeReset = fixture.git(['rev-parse', 'HEAD']).trim();
+      fixture.writeFile('LOCAL-ONLY.md', 'local\n');
+      fixture.git(['add', 'LOCAL-ONLY.md']);
+      fixture.git(['commit', '-q', '-m', 'feat: only local 043', '--', 'LOCAL-ONLY.md']);
+      fixture.writeFile('UNTRACKED-043.md', 'untracked\n');
+      await app.evalAsync(
+        `await window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'dc://menu-action', payload: 'git.updateProject' });`,
+      );
+      // The method chosen last is preselected.
+      await app.waitFor(
+        `return document.querySelector('[data-testid="git-update-rebase"]')?.checked === true;`,
+        {},
+        15_000,
+      );
+      await app.evalAsync(`document.querySelector('[data-testid="git-update-reset"]').click();`);
+      await app.waitFor(
+        `
+          const text = document.querySelector('[data-testid="git-update-dialog"]')?.textContent || '';
+          return ['feat: only local 043', 'src/app.ts', 'UNTRACKED-043.md'].every((t) => text.includes(t));
+        `,
+        {},
+        20_000,
+      );
+      expect(fixture.git(['stash', 'list'])).toBe('');
+      await app.evalAsync(
+        `document.querySelector('[data-testid="git-update-reset-confirm"]').click();`,
+      );
+      await app.waitFor(
+        `return (document.querySelector('dc-toast-host')?.textContent || '').includes('Branch reset to origin/main');`,
+        {},
+        20_000,
+      );
+      expect(fixture.git(['rev-parse', 'HEAD'])).toBe(fixture.git(['rev-parse', 'origin/main']));
+      expect(fixture.git(['status', '--porcelain'])).toBe('');
+      expect(fixture.git(['stash', 'list'])).toContain('Before resetting main to origin/main');
+      // Back to the state the following steps build on.
+      fixture.git(['reset', '-q', '--hard', beforeReset]);
+      fixture.git(['stash', 'pop', '-q']);
+      expect(fixture.readFile('src/app.ts')).toContain('unsaved-before-update-033');
+      fs.rmSync(path.join(fixture.rootDir, 'UNTRACKED-043.md'));
+      await app.waitFor(
+        `${READ_BUFFERS} const b = bufferByPath('src/app.ts'); return !!b && b.text.includes('unsaved-before-update-033');`,
+        {},
+        15_000,
+      );
       headSha = fixture.git(['rev-parse', 'HEAD']);
 
       // ===== 4. Change a file: Show Diff, Show Current Revision, Compare with Revision... ===

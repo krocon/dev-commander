@@ -61,11 +61,11 @@ export type GitCompareRequest =
       readonly refLabel: string;
     };
 
-/** The open Push, Pull, Rebase, Stash, Unstash, or In-IDE PR/MR dialog (`null` while closed). */
+/** The open Push, Pull, Update Project, Rebase, Stash, Unstash, or In-IDE PR/MR dialog (`null` while closed). */
 export interface GitSyncDialogRequest {
   /** `operation`: Git is stopped in a merge/rebase/...; shown instead of the requested action. */
   readonly kind:
-    'push' | 'pull' | 'rebase' | 'stash' | 'unstash' | 'operation' | 'createPullRequest';
+    'push' | 'pull' | 'update' | 'rebase' | 'stash' | 'unstash' | 'operation' | 'createPullRequest';
   readonly repoPath: string;
   /** For `operation`: what Git stopped in. */
   readonly operation?: GitOperationKind;

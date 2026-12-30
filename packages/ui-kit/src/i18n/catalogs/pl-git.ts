@@ -73,6 +73,37 @@ export const PL_GIT_CATALOG: I18nCatalog = {
   'git.pull.confirm': 'Pobierz (Pull)',
   'git.pull.running': 'Pobieranie...',
 
+  // Update Project (Design 043)
+  'git.update.title': 'Aktualizuj projekt',
+  'git.update.merge': 'Scal zmiany przychodzące z bieżącą gałęzią',
+  'git.update.rebase': 'Przenieś bieżącą gałąź na zmiany przychodzące (rebase)',
+  'git.update.method': 'Metoda aktualizacji',
+  'git.update.dontShowAgain': 'Nie pokazuj ponownie',
+  'git.update.reset': 'Zresetuj do gałęzi zdalnej',
+  'git.update.running': 'Aktualizowanie...',
+  'git.update.noUpstream':
+    'Ta gałąź nie ma gałęzi zdalnej, z której można ją zaktualizować. Wybierz zdalne repozytorium i gałąź w oknie Pull.',
+  'git.update.conflicts': 'Aktualizacja zatrzymała się z powodu konfliktów.',
+  'git.update.preparing': 'Pobieranie gałęzi zdalnej...',
+  'git.update.resetTitle': 'Zresetuj do gałęzi zdalnej',
+  'git.update.resetIntro': 'Gałąź {branch} będzie potem równa {upstream}.',
+  'git.update.resetCommits':
+    '{count, plural, one {# lokalny commit zniknie z gałęzi:} few {# lokalne commity znikną z gałęzi:} many {# lokalnych commitów zniknie z gałęzi:} other {# lokalnego commitu zniknie z gałęzi:}}',
+  'git.update.resetFiles':
+    '{count, plural, one {# zmieniony plik trafi najpierw do Stash (przywrócisz go przez Unstash):} few {# zmienione pliki trafią najpierw do Stash (przywrócisz je przez Unstash):} many {# zmienionych plików trafi najpierw do Stash (przywrócisz je przez Unstash):} other {# zmienionego pliku trafi najpierw do Stash (przywrócisz je przez Unstash):}}',
+  'git.update.resetNothing': 'Nie dotyczy to żadnych lokalnych commitów ani zmian.',
+  'git.update.commitsAria': 'Lokalne commity, które znikną z gałęzi',
+  'git.update.filesAria': 'Zmienione pliki, które trafią do Stash',
+  'git.update.resetConfirm': 'Zresetuj do {upstream}',
+  'git.update.resetRunning': 'Resetowanie...',
+  'git.update.headMoved':
+    'Gałąź zmieniła się od czasu tego podglądu. Niczego nie zresetowano; wróć i spróbuj ponownie.',
+  'git.update.upstreamGone': 'Gałąź zdalna (już) nie istnieje. Niczego nie zresetowano.',
+  'git.update.resetRemoteSession': 'Jeszcze niedostępne w zdalnych obszarach roboczych.',
+  'git.update.stashedNote': 'Twoje niezatwierdzone zmiany są w Stash.',
+  'settings.vcs.updateMethod': 'Metoda aktualizacji projektu:',
+  'settings.vcs.updateDialog': 'Pytaj w oknie dialogowym przy każdej aktualizacji projektu',
+
   // Rebase
   'git.rebase.title': 'Zmień bazę bieżącej gałęzi (Rebase)',
   'git.rebase.current': 'Zmień bazę {branch} na:',
@@ -122,7 +153,8 @@ export const PL_GIT_CATALOG: I18nCatalog = {
   'git.toast.stashDropped': 'Usunięto {target}',
   'git.toast.fetched': 'Pobrano wszystkie zdalne repozytoria (Fetch)',
   'git.toast.fetchFailed': 'Nie udało się wykonać Git Fetch',
-  'git.toast.updated': 'Zaktualizowano projekt (pull --rebase)',
+  'git.toast.updated': 'Zaktualizowano projekt z {target}',
+  'git.toast.reset': 'Zresetowano gałąź do {target}',
   'git.toast.updateFailed': 'Aktualizacja projektu nie powiodła się',
   'git.toast.updateConflicts': 'Aktualizacja projektu zatrzymała się z powodu konfliktów',
   'git.toast.linkFailed': 'Nie udało się utworzyć linku internetowego',

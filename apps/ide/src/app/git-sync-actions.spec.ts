@@ -1,7 +1,9 @@
+import { runInInjectionContext } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   GIT_BACKEND_API,
   GitBackendApi,
+  GitPushPreview,
   GitRemoteWebLink,
   GitRemoteWebUrlRequest,
   GitRepoContextSummary,
@@ -23,6 +25,7 @@ import { ClipboardUnavailableError } from '@dev-commander/tauri-adapters/clipboa
 import { IdeBackendApi } from './core/backend/ide-backend.api';
 import { runWithoutSaving } from '@dev-commander/git-browser';
 import { pullRequestUrl } from './workbench/services/workbench-git-sync-actions.ops';
+import { WorkbenchGitSyncDialogsComponent } from './workbench/workbench-git-sync-dialogs.component';
 import { WorkbenchGitWorkingCopy } from './workbench/services/workbench-git-working-copy';
 
 const MODIFIED_README: WorkingTreeFile = {
@@ -75,6 +78,17 @@ async function bootIde() {
     repoContextSummary: vi.fn(async () => state.summary),
     fetch: vi.fn(async () => 'From github.com:octo/hello\n * branch main -> FETCH_HEAD'),
     pull: vi.fn(async () => 'Already up to date.'),
+    pushPreview: vi.fn(async (): Promise<GitPushPreview> => ({
+      branch: 'main',
+      detached: false,
+      hasCommits: true,
+      remote: 'origin',
+      remoteBranch: 'main',
+      hasUpstream: state.upstreamBranch !== null,
+      remoteBranchExists: true,
+      commits: [],
+      truncated: false,
+    })),
     buildRemoteWebUrl: vi.fn(
       async (_repo: string, request: GitRemoteWebUrlRequest): Promise<GitRemoteWebLink> => {
         const ref = request.preferCommitSha || !state.upstreamBranch ? HEAD : state.upstreamBranch;
@@ -153,6 +167,15 @@ async function bootIde() {
     opened,
     executed,
   };
+}
+
+/** "Don't show again" with rebase, as the dialog stores it. */
+function updateWithoutDialog(ide: Awaited<ReturnType<typeof bootIde>>): void {
+  ide.app.wb.settingsStore.patchVersionControl({
+    updateProjectMethod: 'rebase',
+    showUpdateProjectDialog: false,
+  });
+  ide.app.wb.settingsStore.apply();
 }
 
 describe('Prompt 033 - IDE Git sync, stash and hosting actions', () => {
@@ -395,6 +418,7 @@ describe('Prompt 033 - IDE Git sync, stash and hosting actions', () => {
 
   it('runs Update Project with unsaved buffers: saved first, pulled with rebase, editors reloaded', async () => {
     const ide = await bootIde();
+    updateWithoutDialog(ide);
     const editor = ide.app.wb.editorRef();
     const readme = `${ide.root}/README.md`;
     await editor?.openFileAt(readme, 1, 1, 'on disk\n');
@@ -420,7 +444,7 @@ describe('Prompt 033 - IDE Git sync, stash and hosting actions', () => {
     expect(ide.git.pull).toHaveBeenCalledWith(ide.root, { rebase: true });
     expect(order.slice(0, 3)).toEqual(['save', 'pull', 'sync']);
     expect(sync).toHaveBeenCalled();
-    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Project updated (pull --rebase)');
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Project updated from origin/main');
 
     // A rebase that stops part way is shown with Abort, not only as a failure toast.
     ide.git.pull.mockRejectedValueOnce(new Error('error: could not apply 1234567... local'));
@@ -600,14 +624,50 @@ describe('Prompt 033 - IDE Git sync, stash and hosting actions', () => {
     expect(await editor.getBufferText(buffer?.id ?? '')).toBe('/* UNSAVED_ABORT */\n');
   });
 
+  it('Design 043: Update Project asks first, and remembers method and "Don\'t show again"', async () => {
+    const ide = await bootIde();
+    const update = async () => {
+      await ide.app.wb.actionCatalog.execute('git.updateProject');
+      await ide.settle();
+    };
+    await update();
+    expect(ide.app.wb.gitActions.syncRequest()).toEqual({ kind: 'update', repoPath: ide.root });
+    expect(ide.git.pull).not.toHaveBeenCalled();
+
+    runInInjectionContext(
+      ide.fixture.debugElement.injector,
+      () => new WorkbenchGitSyncDialogsComponent(),
+    ).rememberUpdate({
+      method: 'merge',
+      showDialog: false,
+    });
+    ide.app.wb.gitActions.syncRequest.set(null);
+    const stored = ide.app.wb.settingsStore.committed().versionControl;
+    expect(stored.updateProjectMethod).toBe('merge');
+    expect(stored.showUpdateProjectDialog).toBe(false);
+
+    await update();
+    expect(ide.app.wb.gitActions.syncRequest()).toBeNull();
+    expect(ide.git.pull).toHaveBeenCalledWith(ide.root, { rebase: false });
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Project updated from origin/main');
+
+    // Without an upstream the dialog explains the way out instead of a raw Git error.
+    ide.git.pull.mockClear();
+    ide.state.upstreamBranch = null;
+    await update();
+    expect(ide.git.pull).not.toHaveBeenCalled();
+    expect(ide.app.wb.gitActions.syncRequest()?.kind).toBe('update');
+  });
+
   it('runs Update Project with the working-copy protection and reports conflicts', async () => {
     const ide = await bootIde();
+    updateWithoutDialog(ide);
     const sync = vi.spyOn(ide.app.wb.projFiles, 'syncOpenFilesWithDisk');
     await ide.app.wb.actionCatalog.execute('git.updateProject');
     await ide.settle();
     expect(ide.git.pull).toHaveBeenCalledWith(ide.root, { rebase: true });
     expect(sync).toHaveBeenCalled();
-    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Project updated (pull --rebase)');
+    expect(ide.toasts.mock.calls.at(-1)?.[0]).toBe('Project updated from origin/main');
 
     ide.state.conflicts = true;
     ide.git.pull.mockRejectedValueOnce(

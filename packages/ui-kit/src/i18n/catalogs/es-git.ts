@@ -72,6 +72,38 @@ export const ES_GIT_CATALOG: I18nCatalog = {
   'git.pull.confirm': 'Recibir',
   'git.pull.running': 'Recibiendo...',
 
+  // Update Project (Design 043)
+  'git.update.title': 'Actualizar proyecto',
+  'git.update.merge': 'Fusionar los cambios entrantes en la rama actual',
+  'git.update.rebase': 'Rebasar la rama actual sobre los cambios entrantes',
+  'git.update.method': 'Método de actualización',
+  'git.update.dontShowAgain': 'No volver a mostrar',
+  'git.update.reset': 'Restablecer a la rama remota',
+  'git.update.running': 'Actualizando...',
+  'git.update.noUpstream':
+    'Esta rama no tiene una rama remota desde la que actualizarse. Elige el remoto y la rama en el diálogo Pull.',
+  'git.update.conflicts': 'La actualización se detuvo con conflictos.',
+  'git.update.preparing': 'Obteniendo la rama remota...',
+  'git.update.resetTitle': 'Restablecer a la rama remota',
+  'git.update.resetIntro': '{branch} será entonces igual a {upstream}.',
+  'git.update.resetCommits':
+    '{count, plural, one {# commit local sale de la rama:} other {# commits locales salen de la rama:}}',
+  'git.update.resetFiles':
+    '{count, plural, one {# archivo modificado pasa antes al stash (se recupera con Unstash):} other {# archivos modificados pasan antes al stash (se recuperan con Unstash):}}',
+  'git.update.resetNothing': 'No hay commits ni cambios locales afectados.',
+  'git.update.commitsAria': 'Commits locales que salen de la rama',
+  'git.update.filesAria': 'Archivos modificados que pasan al stash',
+  'git.update.resetConfirm': 'Restablecer a {upstream}',
+  'git.update.resetRunning': 'Restableciendo...',
+  'git.update.headMoved':
+    'La rama ha cambiado desde esta vista previa. No se ha restablecido nada; vuelve atrás e inténtalo de nuevo.',
+  'git.update.upstreamGone':
+    'La rama remota no existe (o ya no existe). No se ha restablecido nada.',
+  'git.update.resetRemoteSession': 'Aún no está disponible en espacios de trabajo remotos.',
+  'git.update.stashedNote': 'Tus cambios sin confirmar están en el stash.',
+  'settings.vcs.updateMethod': 'Método para actualizar el proyecto:',
+  'settings.vcs.updateDialog': 'Preguntar en un diálogo cada vez que se actualiza el proyecto',
+
   // Rebase
   'git.rebase.title': 'Rebasar rama actual',
   'git.rebase.current': 'Rebasar {branch} sobre:',
@@ -121,7 +153,8 @@ export const ES_GIT_CATALOG: I18nCatalog = {
   'git.toast.stashDropped': 'Eliminado {target}',
   'git.toast.fetched': 'Se obtuvieron todos los remotos',
   'git.toast.fetchFailed': 'Error al ejecutar Git Fetch',
-  'git.toast.updated': 'Proyecto actualizado (pull --rebase)',
+  'git.toast.updated': 'Proyecto actualizado desde {target}',
+  'git.toast.reset': 'Rama restablecida a {target}',
   'git.toast.updateFailed': 'Error al actualizar el proyecto',
   'git.toast.updateConflicts': 'La actualización del proyecto se detuvo con conflictos',
   'git.toast.linkFailed': 'No se pudo construir el enlace web',

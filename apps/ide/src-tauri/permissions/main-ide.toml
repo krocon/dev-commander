@@ -375,6 +375,7 @@ permissions = [
   "allow-clipboard-write-text",
   "allow-git-stash-show-patch",
   "allow-git-abort-operation",
+  "allow-git-reset-to-upstream",
   "allow-git-apply-patch",
   "allow-git-stash-apply",
   "allow-git-stash-drop",

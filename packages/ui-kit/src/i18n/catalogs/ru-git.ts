@@ -72,6 +72,37 @@ export const RU_GIT_CATALOG: I18nCatalog = {
   'git.pull.confirm': 'Получить',
   'git.pull.running': 'Получение...',
 
+  // Update Project (Design 043)
+  'git.update.title': 'Обновить проект',
+  'git.update.merge': 'Слить входящие изменения в текущую ветку',
+  'git.update.rebase': 'Перебазировать текущую ветку поверх входящих изменений',
+  'git.update.method': 'Способ обновления',
+  'git.update.dontShowAgain': 'Больше не показывать',
+  'git.update.reset': 'Сбросить до удалённой ветки',
+  'git.update.running': 'Обновление...',
+  'git.update.noUpstream':
+    'У этой ветки нет удалённой ветки, из которой её можно обновить. Выберите удалённый репозиторий и ветку в диалоге Pull.',
+  'git.update.conflicts': 'Обновление остановлено из-за конфликтов.',
+  'git.update.preparing': 'Загрузка удалённой ветки...',
+  'git.update.resetTitle': 'Сброс до удалённой ветки',
+  'git.update.resetIntro': 'После этого {branch} будет совпадать с {upstream}.',
+  'git.update.resetCommits':
+    '{count, plural, one {# локальный коммит исчезнет из ветки:} few {# локальных коммита исчезнут из ветки:} many {# локальных коммитов исчезнут из ветки:} other {# локального коммита исчезнет из ветки:}}',
+  'git.update.resetFiles':
+    '{count, plural, one {# изменённый файл сначала попадёт в Stash (вернуть можно через Unstash):} few {# изменённых файла сначала попадут в Stash (вернуть можно через Unstash):} many {# изменённых файлов сначала попадут в Stash (вернуть можно через Unstash):} other {# изменённого файла сначала попадёт в Stash (вернуть можно через Unstash):}}',
+  'git.update.resetNothing': 'Локальные коммиты и изменения не затрагиваются.',
+  'git.update.commitsAria': 'Локальные коммиты, которые исчезнут из ветки',
+  'git.update.filesAria': 'Изменённые файлы, которые попадут в Stash',
+  'git.update.resetConfirm': 'Сбросить до {upstream}',
+  'git.update.resetRunning': 'Сброс...',
+  'git.update.headMoved':
+    'Ветка изменилась после этого предпросмотра. Ничего не сброшено; вернитесь назад и повторите попытку.',
+  'git.update.upstreamGone': 'Удалённая ветка (больше) не существует. Ничего не сброшено.',
+  'git.update.resetRemoteSession': 'Пока недоступно в удалённых рабочих пространствах.',
+  'git.update.stashedNote': 'Ваши незафиксированные изменения находятся в Stash.',
+  'settings.vcs.updateMethod': 'Способ обновления проекта:',
+  'settings.vcs.updateDialog': 'Спрашивать в диалоге при каждом обновлении проекта',
+
   // Rebase
   'git.rebase.title': 'Перебазирование текущей ветки',
   'git.rebase.current': 'Перебазировать {branch} на:',
@@ -121,7 +152,8 @@ export const RU_GIT_CATALOG: I18nCatalog = {
   'git.toast.stashDropped': 'Удалено: {target}',
   'git.toast.fetched': 'Изменения загружены со всех удалённых репозиториев',
   'git.toast.fetchFailed': 'Ошибка Git Fetch',
-  'git.toast.updated': 'Проект обновлён (pull --rebase)',
+  'git.toast.updated': 'Проект обновлён из {target}',
+  'git.toast.reset': 'Ветка сброшена до {target}',
   'git.toast.updateFailed': 'Не удалось обновить проект',
   'git.toast.updateConflicts': 'Обновление проекта остановлено из-за конфликтов',
   'git.toast.linkFailed': 'Не удалось сформировать веб-ссылку',
