@@ -202,10 +202,10 @@ test.describe('Dev Commander Core IDE Journeys', () => {
     await expect(threeWayBtn).toBeVisible();
     await threeWayBtn.click();
     const mergeTextarea = page.locator('dc-file-compare textarea').first();
-    if (await mergeTextarea.isVisible()) {
-      await mergeTextarea.fill('// preserved manual merge edit\nexport const merged = true;\n');
-      await expect(mergeTextarea).toHaveValue(/preserved manual merge edit/);
-    }
+    await mergeTextarea.fill('// preserved manual merge edit\nexport const merged = true;\n');
+    // The conflicts appear with the answer of the merge, which must not replace the typed text.
+    await expect(page.locator('dc-file-compare .dc-fc-chunk.conflict').first()).toBeVisible();
+    await expect(mergeTextarea).toHaveValue(/preserved manual merge edit/);
 
     // 5. Git tab opens cleanly and preserves filter query across interaction
     await page.getByRole('tab', { name: /^Git$/i }).click();

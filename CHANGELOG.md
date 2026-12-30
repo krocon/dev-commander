@@ -2,6 +2,12 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **3-Way Merge:** Text typed into the merged output while a merge is still being calculated is no longer replaced by its result.
+
 ## [1.8.0] - 2026-12-30
 
 Feature and usability release on top of `v1.7.0`: a Live Color Editor with your own themes (Design 042), an Update Project dialog with merge, rebase, and reset to the remote branch (Design 043), and tool window icons grouped like in WebStorm.

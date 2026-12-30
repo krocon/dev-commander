@@ -57,6 +57,10 @@ export class FileCompareMergeController {
     Readonly<Record<number, { readonly left: boolean; readonly right: boolean }>>
   >({});
 
+  /** Counts what the user typed, so that a late answer never replaces newer text. */
+  private typedRevision = 0;
+  private latestMerge = 0;
+
   constructor(private readonly host: MergeControllerHost) {}
 
   toggleBasePane(): void {
@@ -148,7 +152,12 @@ export class FileCompareMergeController {
     this.host.pushUndoSnapshot();
     this.mergeResult.set(updated);
     this.conflictSideState.update((all) => ({ ...all, [chunkId]: nextCheckboxState }));
+    const typedBefore = this.typedRevision;
     const rendered = await this.host.backend.applyNonConflicting(updated);
+    if (this.typedRevision !== typedBefore) {
+      this.mergeOverwriteWarning.set({ chunkId, resolution });
+      return;
+    }
     this.mergeOutputText.set(rendered);
     if (forceReplaceManual) {
       this.manualMergeEdited.set(false);
@@ -213,6 +222,7 @@ export class FileCompareMergeController {
   }
 
   onMergeOutputInput(event: Event): void {
+    this.typedRevision += 1;
     this.manualMergeEdited.set(true);
     this.mergeOutputText.set((event.target as HTMLTextAreaElement).value);
   }
@@ -231,12 +241,16 @@ export class FileCompareMergeController {
   }
 
   async computeMerge(base: string, left: string, right: string): Promise<void> {
+    const run = ++this.latestMerge;
+    const typedBefore = this.typedRevision;
     const merged = await this.host.backend.mergeThreeWay(base, left, right);
+    const rendered = await this.host.backend.applyNonConflicting(merged);
+    if (run !== this.latestMerge) return;
     this.mergeResult.set(merged);
-    this.manualMergeEdited.set(false);
     this.mergeOverwriteWarning.set(null);
     this.conflictSideState.set({});
-    const rendered = await this.host.backend.applyNonConflicting(merged);
+    if (this.typedRevision !== typedBefore) return;
+    this.manualMergeEdited.set(false);
     this.mergeOutputText.set(rendered);
   }
 }
