@@ -377,6 +377,7 @@ export const IDE_IPC_COMMANDS = [
   'clipboard_read_text',
   'git_stash_show_patch',
   'git_abort_operation',
+  'git_reset_to_upstream',
   'git_apply_patch',
   'git_stash_apply',
   'git_stash_drop',
@@ -7427,6 +7428,21 @@ export interface UpdaterPolicyStatus {
   disabled: boolean;
   source?: UpdaterPolicySource | null;
   reason?: string | null;
+}
+
+export interface UpstreamResetResult {
+  /**
+   * Remote branch the local branch now equals, e.g. `origin/main`.
+   */
+  upstream: string;
+  /**
+   * Commit the branch pointed to before the reset.
+   */
+  previousHead: string;
+  /**
+   * The uncommitted changes were saved as `stash@{0}` first.
+   */
+  stashed: boolean;
 }
 
 export interface UserRuleEntry {

@@ -334,6 +334,18 @@ pub struct PushPreview {
     pub truncated: bool,
 }
 
+/// Outcome of [`crate::GitRepo::reset_to_upstream`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpstreamResetResult {
+    /// Remote branch the local branch now equals, e.g. `origin/main`.
+    pub upstream: String,
+    /// Commit the branch pointed to before the reset.
+    pub previous_head: String,
+    /// The uncommitted changes were saved as `stash@{0}` first.
+    pub stashed: bool,
+}
+
 /// Repository facts for the `Git >` context menu, see [`crate::GitRepo::context_summary`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]

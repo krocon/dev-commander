@@ -8,6 +8,7 @@ pub(super) fn register_types(c: &mut TypeCollector) {
     c.register::<dc_git::FileAtRevisionResult>();
     c.register::<dc_git::ChangedFileEntry>();
     c.register::<dc_git::PushPreview>();
+    c.register::<dc_git::UpstreamResetResult>();
     c.register::<dc_git::GitRepoContextSummary>();
     c.register::<dc_git::RemoteWebLink>();
     c.register::<dc_git::CloneOptions>();

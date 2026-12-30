@@ -378,6 +378,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "clipboard_read_text",
     "git_stash_show_patch",
     "git_abort_operation",
+    "git_reset_to_upstream",
     "git_apply_patch",
     "git_stash_apply",
     "git_stash_drop",

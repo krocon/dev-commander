@@ -11,6 +11,7 @@ mod sync_ops;
 mod sync_tests;
 #[cfg(test)]
 mod tests;
+mod upstream_reset;
 
 pub use parsers::group_branches_tree;
 use parsers::*;
