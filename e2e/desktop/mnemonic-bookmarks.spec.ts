@@ -247,11 +247,17 @@ test.describe('Real Desktop E2E: IntelliJ-Style Mnemonic Bookmarks', () => {
         10_000,
       );
 
-      // Move caret to line 1 in alpha.ts and insert 2 newlines ABOVE mnemonic '1' (line 7 -> line 9)
+      // Move caret to line 1 in alpha.ts and insert 2 newlines ABOVE mnemonic '1' (line 7 -> line 9).
+      // In a low window (hosted macOS runners: 675 px) the jump to line 7 has scrolled line 1 out.
       await app.waitFor(
         `
           const row1 = document.querySelector('.se-row[data-line="1"] .se-code-line');
-          if (!row1) return false;
+          if (!row1) {
+            document.querySelector('.se-row')?.dispatchEvent(
+              new WheelEvent('wheel', { deltaY: -240, bubbles: true, cancelable: true }),
+            );
+            return false;
+          }
           const rect = row1.getBoundingClientRect();
           row1.dispatchEvent(new PointerEvent('pointerdown', {
             bubbles: true,
