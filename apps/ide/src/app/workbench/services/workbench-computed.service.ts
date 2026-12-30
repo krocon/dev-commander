@@ -356,12 +356,30 @@ export class WorkbenchComputedService {
     this.wb.shellProfiles().filter((profile) => profile.kind === 'aiAgent'),
   );
 
+  /**
+   * Pinned tools in stripe order, like WebStorm: first the tools that dock at the top of the
+   * sidebar, then the ones that dock below. Inside a group the pin order stays.
+   */
   readonly pinnedLeftToolItems = computed<readonly LeftToolDescriptor[]>(() => {
-    const pinnedIds = this.wb.layoutService.pinnedLeftTools();
-    return pinnedIds
+    const items = this.wb.layoutService
+      .pinnedLeftTools()
       .map((id) => LEFT_STRIPE_TOOLS.find((t) => t.id === id))
       .filter((t): t is LeftToolDescriptor => t !== undefined);
+    return [
+      ...items.filter((t) => !this.docksBelow(t.id)),
+      ...items.filter((t) => this.docksBelow(t.id)),
+    ];
   });
+
+  /** First tool of the lower stripe group; `null` when there is nothing to separate. */
+  readonly leftStripeSeparatorBefore = computed<string | null>(() => {
+    const index = this.pinnedLeftToolItems().findIndex((t) => this.docksBelow(t.id));
+    return index > 0 ? this.pinnedLeftToolItems()[index].id : null;
+  });
+
+  private docksBelow(toolId: string): boolean {
+    return this.wb.layoutService.leftToolPlacement(toolId) === 'bottom';
+  }
 
   readonly overflowLeftToolItems = computed<readonly LeftToolDescriptor[]>(() => {
     const pinnedSet = new Set(this.wb.layoutService.pinnedLeftTools());

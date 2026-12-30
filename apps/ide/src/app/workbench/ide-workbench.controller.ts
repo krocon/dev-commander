@@ -360,6 +360,7 @@ export class IdeWorkbenchController {
   readonly paletteExtraItems = this.computed.paletteExtraItems;
   readonly aiAgents = this.computed.aiAgents;
   readonly pinnedLeftToolItems = this.computed.pinnedLeftToolItems;
+  readonly leftStripeSeparatorBefore = this.computed.leftStripeSeparatorBefore;
   readonly overflowLeftToolItems = this.computed.overflowLeftToolItems;
   readonly isOverflowLeftToolActive = this.computed.isOverflowLeftToolActive;
   readonly activeOverflowBottomTool = this.computed.activeOverflowBottomTool;

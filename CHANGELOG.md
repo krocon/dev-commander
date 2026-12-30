@@ -11,6 +11,7 @@ All notable changes to **Dev Commander** are documented in this file.
 
 ### Changed
 
+- **Tool Window Icons Grouped Like WebStorm:** Tools that open in the lower part of the sidebar (`Outline`, `pnpm`) now sit below a line, right above `...`. `Move to Top` and `Move to Bottom` move the icon as well.
 - **Quitting Asks First:** `Cmd+Q` now asks about unsaved files and unsaved colors instead of ending the app at once.
 
 ### Fixed

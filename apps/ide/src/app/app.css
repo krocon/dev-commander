@@ -835,6 +835,13 @@
   color: var(--dc-accent);
 }
 
+.stripe-separator {
+  flex-shrink: 0;
+  width: 70%;
+  height: 1px;
+  background: var(--dc-border-subtle);
+}
+
 .stripe-bottom-group {
   margin-top: auto;
   display: flex;
