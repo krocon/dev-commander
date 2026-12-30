@@ -2,7 +2,9 @@
 
 All notable changes to **Dev Commander** are documented in this file.
 
-## [Unreleased]
+## [1.8.0] - 2026-12-30
+
+Feature and usability release on top of `v1.7.0`: a Live Color Editor with your own themes (Design 042), an Update Project dialog with merge, rebase, and reset to the remote branch (Design 043), and tool window icons grouped like in WebStorm.
 
 ### Added
 
@@ -19,6 +21,7 @@ All notable changes to **Dev Commander** are documented in this file.
 
 - A double click in the editor keeps the word selected even when the first click is answered late.
 - Closing one window no longer makes the other windows ask about their unsaved files.
+- **Linux:** Updated the indirect dependency `field-offset` from the withdrawn version 0.3.6 to 0.3.8.
 
 ## [1.7.0] - 2026-12-23
 

@@ -1,4 +1,4 @@
-# Flatpak manifest for Dev Commander (version 1.7.0)
+# Flatpak manifest for Dev Commander (version 1.8.0)
 app-id: io.github.krocon.devcommander
 runtime: org.gnome.Platform
 runtime-version: '47'
@@ -24,10 +24,12 @@ modules:
       - type: archive
         only-arches:
           - x86_64
-        url: https://github.com/krocon/dev-commander/releases/download/v1.7.0/Dev.Commander_1.7.0_amd64.deb
-        sha256: e4a11b7601ef2bff565095d808a84b4d33fb5d725eda970b9b7c8327ba9eb8e6
+        url: https://github.com/krocon/dev-commander/releases/download/v1.8.0/Dev.Commander_1.8.0_amd64.deb
+        # Update sha256 from SHA256SUMS.txt on tagged release publication
+        sha256: 0000000000000000000000000000000000000000000000000000000000000000
       - type: archive
         only-arches:
           - aarch64
-        url: https://github.com/krocon/dev-commander/releases/download/v1.7.0/Dev.Commander_1.7.0_arm64.deb
-        sha256: 2c4efe44ad3e74c06776ba285d0760a033e1a0d2fa45482a25ab9bc133fff637
+        url: https://github.com/krocon/dev-commander/releases/download/v1.8.0/Dev.Commander_1.8.0_arm64.deb
+        # Update sha256 from SHA256SUMS.txt on tagged release publication
+        sha256: 0000000000000000000000000000000000000000000000000000000000000000
