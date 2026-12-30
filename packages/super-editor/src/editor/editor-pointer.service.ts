@@ -6,15 +6,29 @@ import { isPositionInRange } from '../snippet-session.helper';
 import { RenderedLine } from '../editor-render.helper';
 import { wrappedOffsetToColumn } from '../editor-wrap-layout';
 import { SuperEditorHost } from './editor-host.token';
+import { EditorSelectionQueue } from './editor-selection-queue';
 
 @Injectable()
 export class EditorPointerService {
   private se!: SuperEditorHost;
   /** True while a pointerdown that just focused a blurred textarea has not completed yet. */
   private focusedByPointerDown = false;
+  private readonly selectionQueue = new EditorSelectionQueue();
 
   attach(host: SuperEditorHost): void {
     this.se = host;
+  }
+
+  /** Runs `request` after the selection changes sent before it and shows the resulting frame. */
+  private requestSelection(
+    pane: EditorViewId,
+    bufferId: string,
+    request: (backend: SuperEditorHost['backend']) => Promise<ViewportFrame>,
+    mode: 'replace' | 'append' = 'replace',
+  ): void {
+    this.selectionQueue[mode](`${pane}:${bufferId}`, async () =>
+      this.setFrameForPane(pane, await request(this.se.backend)),
+    );
   }
 
   private isImeFocused(pane: EditorViewId): boolean {
@@ -234,9 +248,8 @@ export class EditorPointerService {
       const last = lines[lines.length - 1];
       if (id && last) {
         const endPos: EditorPosition = { line: last.lineNumber, column: last.rawLength + 1 };
-        void this.se.backend
-          .setCaret(id, endPos, this.viewIdForPane(pane))
-          .then((f) => this.setFrameForPane(pane, f));
+        const viewId = this.viewIdForPane(pane);
+        this.requestSelection(pane, id, (backend) => backend.setCaret(id, endPos, viewId));
       }
     }
   }
@@ -268,9 +281,10 @@ export class EditorPointerService {
     this.se.dragMode = 'line';
     this.se.dragPane = pane;
     this.se.dragAnchor = lineStart;
-    void this.se.backend
-      .setSelection(id, lineStart, lineEnd, this.viewIdForPane(pane))
-      .then((f) => this.setFrameForPane(pane, f));
+    const viewId = this.viewIdForPane(pane);
+    this.requestSelection(pane, id, (backend) =>
+      backend.setSelection(id, lineStart, lineEnd, viewId),
+    );
   }
 
   onCodeLinePointerDown(
@@ -321,9 +335,9 @@ export class EditorPointerService {
         this.se.documentLinkActivated.emit(clickedLink);
         return;
       }
-      void this.se.backend.setCaret(id, pos, viewId).then((f) => {
-        this.setFrameForPane(pane, f);
-        return this.se.intellisenseSvc.goToDefinition('definition', pos);
+      this.selectionQueue.replace(`${pane}:${id}`, async () => {
+        this.setFrameForPane(pane, await this.se.backend.setCaret(id, pos, viewId));
+        void this.se.intellisenseSvc.goToDefinition('definition', pos);
       });
       return;
     }
@@ -350,14 +364,14 @@ export class EditorPointerService {
     if (this.se.clickStreak === 3) {
       this.se.dragMode = 'line';
       this.se.dragAnchor = { line: line.lineNumber, column: 1 };
-      void this.se.backend
-        .setSelection(
+      this.requestSelection(pane, id, (backend) =>
+        backend.setSelection(
           id,
           { line: line.lineNumber, column: 1 },
           { line: line.lineNumber, column: line.rawLength + 1 },
           viewId,
-        )
-        .then((f) => this.setFrameForPane(pane, f));
+        ),
+      );
       return;
     }
     if (this.se.clickStreak === 2) {
@@ -372,9 +386,7 @@ export class EditorPointerService {
       };
       this.se.dragMode = 'word';
       this.se.dragAnchor = anchor;
-      void this.se.backend
-        .setSelection(id, anchor, head, viewId)
-        .then((f) => this.setFrameForPane(pane, f));
+      this.requestSelection(pane, id, (backend) => backend.setSelection(id, anchor, head, viewId));
       return;
     }
 
@@ -382,16 +394,14 @@ export class EditorPointerService {
     if ((event.altKey && event.shiftKey) || event.button === 1) {
       this.se.dragMode = 'block';
       this.se.dragAnchor = pos;
-      void this.se.backend
-        .setBlockSelection(id, pos, pos, viewId)
-        .then((f) => this.setFrameForPane(pane, f));
+      this.requestSelection(pane, id, (backend) => backend.setBlockSelection(id, pos, pos, viewId));
       return;
     }
 
     // Alt+Click -> Add / Toggle Multi-Caret at exact clicked column
     if (event.altKey) {
       this.se.dragMode = 'none';
-      void this.se.backend.toggleCaret(id, pos, viewId).then((f) => this.setFrameForPane(pane, f));
+      this.requestSelection(pane, id, (backend) => backend.toggleCaret(id, pos, viewId), 'append');
       return;
     }
 
@@ -400,9 +410,7 @@ export class EditorPointerService {
       const anchor = frame.carets[0]?.anchor ?? frame.caret;
       this.se.dragMode = 'char';
       this.se.dragAnchor = anchor;
-      void this.se.backend
-        .setSelection(id, anchor, pos, viewId)
-        .then((f) => this.setFrameForPane(pane, f));
+      this.requestSelection(pane, id, (backend) => backend.setSelection(id, anchor, pos, viewId));
       return;
     }
 
@@ -417,7 +425,7 @@ export class EditorPointerService {
     // Standard single click + potential drag selection
     this.se.dragMode = 'char';
     this.se.dragAnchor = pos;
-    void this.se.backend.setCaret(id, pos, viewId).then((f) => this.setFrameForPane(pane, f));
+    this.requestSelection(pane, id, (backend) => backend.setCaret(id, pos, viewId));
   }
 
   onViewportPointerMove(event: PointerEvent, pane: EditorViewId = 'primary'): void {
@@ -458,6 +466,8 @@ export class EditorPointerService {
     const latest = this.se.latestDragPointerEvent;
     if (!latest || this.se.dragMode === 'none' || !this.se.dragAnchor) return;
     const { event, pane } = latest;
+    // Read now: the request may run after `pointerup` has cleared the drag state.
+    const anchor = this.se.dragAnchor;
     const id = this.bufferIdForPane(pane);
     const frame = this.frameForPane(pane);
     if (!id || !frame) return;
@@ -469,33 +479,29 @@ export class EditorPointerService {
       pane === 'secondary' ? this.se.render.secondaryLines() : this.se.render.primaryLines();
 
     if (this.se.dragMode === 'char') {
-      void this.se.backend
-        .setSelection(id, this.se.dragAnchor, pos, viewId)
-        .then((f) => this.setFrameForPane(pane, f));
+      this.requestSelection(pane, id, (backend) => backend.setSelection(id, anchor, pos, viewId));
     } else if (this.se.dragMode === 'block') {
-      void this.se.backend
-        .setBlockSelection(id, this.se.dragAnchor, pos, viewId)
-        .then((f) => this.setFrameForPane(pane, f));
+      this.requestSelection(pane, id, (backend) =>
+        backend.setBlockSelection(id, anchor, pos, viewId),
+      );
     } else if (this.se.dragMode === 'line') {
       const lineObj = lines.find((l) => l.lineNumber === pos.line);
       const endCol = (lineObj?.rawLength ?? 0) + frame.firstCol + 1;
       const head: EditorPosition =
-        pos.line >= this.se.dragAnchor.line
+        pos.line >= anchor.line
           ? { line: pos.line, column: endCol }
           : { line: pos.line, column: 1 };
-      void this.se.backend
-        .setSelection(id, this.se.dragAnchor, head, viewId)
-        .then((f) => this.setFrameForPane(pane, f));
+      this.requestSelection(pane, id, (backend) => backend.setSelection(id, anchor, head, viewId));
     } else if (this.se.dragMode === 'word') {
       const lineObj = lines.find((l) => l.lineNumber === pos.line);
       const bounds = findWordBoundsAt(lineObj?.rawText ?? '', pos.column - frame.firstCol);
       const headCol =
-        compareEditorPos(pos, this.se.dragAnchor) >= 0
+        compareEditorPos(pos, anchor) >= 0
           ? bounds.endCol + frame.firstCol
           : bounds.startCol + frame.firstCol;
-      void this.se.backend
-        .setSelection(id, this.se.dragAnchor, { line: pos.line, column: headCol }, viewId)
-        .then((f) => this.setFrameForPane(pane, f));
+      this.requestSelection(pane, id, (backend) =>
+        backend.setSelection(id, anchor, { line: pos.line, column: headCol }, viewId),
+      );
     }
   }
 
@@ -650,9 +656,9 @@ export class EditorPointerService {
       if (id && target) {
         const viewId = this.viewIdForPane(activeDragPane);
         if (target.line === prevAnchor.line && target.column === prevAnchor.column) {
-          void this.se.backend
-            .setCaret(id, target, viewId)
-            .then((f) => this.setFrameForPane(activeDragPane, f));
+          this.requestSelection(activeDragPane, id, (backend) =>
+            backend.setCaret(id, target, viewId),
+          );
         } else if (this.se.menusTabsSvc.guardWritable()) {
           void this.se.viewportSyncSvc.enqueueEdit(async () => {
             const f = await this.se.backend.moveSelectedText(

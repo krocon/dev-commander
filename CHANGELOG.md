@@ -17,6 +17,7 @@ All notable changes to **Dev Commander** are documented in this file.
 
 ### Fixed
 
+- A double click in the editor keeps the word selected even when the first click is answered late.
 - Closing one window no longer makes the other windows ask about their unsaved files.
 
 ## [1.7.0] - 2026-12-23
