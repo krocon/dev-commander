@@ -8,13 +8,16 @@ All notable changes to **Dev Commander** are documented in this file.
 
 - **Live Color Editor (Design 042):** `View -> Live Color Editor...` (also in the Command Palette and in Settings > Appearance) opens a second window that edits a copy of the active theme while the app shows every change at once. A color pointer names the colors of any area, including terminal, minimap, and graphs; an eyedropper takes colors from the app window and, on macOS and Windows, from the whole screen. Equal colors can be changed together in one undo step, links between colors stay, and WCAG contrast is checked along the way. Built-in themes never change.
 - **Your Own Themes:** Saved copies appear in both theme lists and can be renamed and deleted in Settings > Appearance. They stay on this computer; Settings Sync transfers the theme they are based on.
+- **Update Project Dialog (Design 043):** `Cmd+T` / `Ctrl+T` now asks whether to merge or rebase the incoming changes and remembers the choice; "Don't show again" runs it directly (back in Settings > Version Control). `Reset to the Remote Branch` lists the local commits and files it affects, asks again, and puts uncommitted changes into the stash first.
 
 ### Changed
 
+- **Tool Window Icons Grouped Like WebStorm:** Tools that open in the lower part of the sidebar (`Outline`, `pnpm`) now sit below a line, right above `...`. `Move to Top` and `Move to Bottom` move the icon as well.
 - **Quitting Asks First:** `Cmd+Q` now asks about unsaved files and unsaved colors instead of ending the app at once.
 
 ### Fixed
 
+- A double click in the editor keeps the word selected even when the first click is answered late.
 - Closing one window no longer makes the other windows ask about their unsaved files.
 
 ## [1.7.0] - 2026-12-23

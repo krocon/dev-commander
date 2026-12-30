@@ -29,6 +29,7 @@ import {
   GitRemoteWebUrlRequest,
   GitRepoContextSummary,
   GitStatusSummary,
+  GitUpstreamResetResult,
   GutterDiffHunk,
   InMemoryGitBackend,
   MergeBranchResult,
@@ -300,6 +301,13 @@ export class TauriGitBackend extends TauriGitCloneBackend implements GitBackendA
 
   async abortOperation(repoPath: string): Promise<GitOperationKind | null> {
     return invokeCommand<GitOperationKind | null>('git_abort_operation', { repoPath });
+  }
+
+  async resetToUpstream(repoPath: string, expectedHead: string): Promise<GitUpstreamResetResult> {
+    return invokeCommand<GitUpstreamResetResult>('git_reset_to_upstream', {
+      repoPath,
+      expectedHead,
+    });
   }
 
   async repoContextSummary(repoPath: string): Promise<GitRepoContextSummary> {

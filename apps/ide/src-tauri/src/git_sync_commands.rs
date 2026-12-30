@@ -4,7 +4,10 @@
 use std::path::PathBuf;
 
 use dc_core::{DcError, DcErrorCode, DcResult};
-use dc_git::{GitOperationKind, GitRepo, GitRepoContextSummary, PushPreview, RemoteWebLink};
+use dc_git::{
+    GitOperationKind, GitRepo, GitRepoContextSummary, PushPreview, RemoteWebLink,
+    UpstreamResetResult,
+};
 
 use crate::trust::require_trusted_workspace;
 
@@ -142,6 +145,30 @@ pub async fn git_abort_operation(repo_path: String) -> DcResult<Option<GitOperat
         let root = PathBuf::from(repo_path);
         require_trusted_workspace(&root)?;
         GitRepo::new(root).abort_operation()
+    })
+    .await
+    .map_err(join_err)?
+}
+
+/// `Update Project > Reset to Remote Branch`: stashes uncommitted changes, then resets the
+/// checked out branch to its upstream. Local only, like the stash commands: in a remote session
+/// it is refused instead of touching a local folder with the same path.
+#[tauri::command]
+pub async fn git_reset_to_upstream(
+    repo_path: String,
+    expected_head: String,
+) -> DcResult<UpstreamResetResult> {
+    if crate::backend_connection::current_remote_connection().is_some() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Reset to the remote branch is not available in remote workspaces yet",
+        )
+        .with_i18n("git.update.resetRemoteSession", Default::default()));
+    }
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        GitRepo::new(root).reset_to_upstream(&expected_head)
     })
     .await
     .map_err(join_err)?

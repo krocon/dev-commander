@@ -13,6 +13,7 @@ export * from './git-sync-dialogs.models';
 export * from './git-sync-dialog-parts.component';
 export * from './git-push-dialog.component';
 export * from './git-pull-dialog.component';
+export * from './git-update-dialog.component';
 export * from './git-rebase-dialog.component';
 export * from './git-stash-dialogs.component';
 export * from './git-create-pr-dialog.component';

@@ -61,7 +61,7 @@ export const ES_SETTINGS_CATALOG: I18nCatalog = {
     'numeros linea desplazamiento fijo sticky scroll cursor parpadeo espacios en blanco',
   'settings.kw.editor-color-scheme': 'esquema color sintaxis tokens resaltado colores',
   'settings.kw.version-control':
-    'git vcs control versiones diff fusionar blame clonar protocolo https ssh',
+    'git vcs control versiones diff fusionar blame clonar protocolo https ssh actualizar proyecto rebase',
   'settings.kw.version-control-hosting':
     'github enterprise gitlab alojamiento cuentas token cli pat',
   'settings.kw.directories': 'directorios carpetas excluir raices codigo fuente',

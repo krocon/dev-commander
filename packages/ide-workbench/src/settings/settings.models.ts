@@ -249,6 +249,9 @@ export const VCS_FILE_STATUS_COLORS: readonly VcsFileStatusColorDescriptor[] = [
 
 export type CloneProtocolPreference = 'https' | 'ssh';
 
+/** How `Update Project` brings in the commits of the upstream branch. */
+export type UpdateProjectMethod = 'merge' | 'rebase';
+
 export interface VersionControlSettings {
   readonly autoFetchMinutes: number;
   readonly defaultDiffMode: 'sideBySide' | 'unified';
@@ -260,6 +263,10 @@ export interface VersionControlSettings {
   readonly defaultCloneDirectory: string;
   /** Preferred protocol when selecting a repository from a connected hosting account. */
   readonly defaultCloneProtocol: CloneProtocolPreference;
+  /** Last used (or here chosen) method of `Update Project`. */
+  readonly updateProjectMethod: UpdateProjectMethod;
+  /** `false`: `Update Project` runs `updateProjectMethod` without asking. */
+  readonly showUpdateProjectDialog: boolean;
 }
 
 export interface DirectoriesSettings {
@@ -509,6 +516,8 @@ export const DEFAULT_VERSION_CONTROL_SETTINGS: VersionControlSettings = {
   fileStatusColors: {},
   defaultCloneDirectory: '',
   defaultCloneProtocol: 'https',
+  updateProjectMethod: 'merge',
+  showUpdateProjectDialog: true,
 };
 
 export const DEFAULT_DIRECTORIES_SETTINGS: DirectoriesSettings = {

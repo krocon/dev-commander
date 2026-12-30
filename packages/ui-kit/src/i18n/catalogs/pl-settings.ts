@@ -60,7 +60,7 @@ export const PL_SETTINGS_CATALOG: I18nCatalog = {
   'settings.kw.editor-appearance': 'numery linii białe znaki kursor miganie płynne sticky scroll',
   'settings.kw.editor-color-scheme': 'schemat kolorów składnia tokeny podświetlanie',
   'settings.kw.version-control':
-    'git vcs różnice diff scalanie blame klonowanie protokół https ssh',
+    'git vcs różnice diff scalanie blame klonowanie protokół https ssh aktualizuj projekt rebase',
   'settings.kw.version-control-hosting': 'github enterprise gitlab hosting konta token cli pat',
   'settings.kw.directories': 'katalogi foldery wykluczenia źródła',
   'settings.kw.build-deployment': 'budowanie uruchamianie wdrażanie docker',

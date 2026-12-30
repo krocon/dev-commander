@@ -60,7 +60,8 @@ export const RU_SETTINGS_CATALOG: I18nCatalog = {
   'settings.kw.editor-appearance':
     'номера строк закреплённая прокрутка курсор мигание плавность пробелы',
   'settings.kw.editor-color-scheme': 'цветовая схема синтаксис токены подсветка',
-  'settings.kw.version-control': 'git vcs сравнение слияние blame клонирование протокол https ssh',
+  'settings.kw.version-control':
+    'git vcs сравнение слияние blame клонирование протокол https ssh обновить проект rebase',
   'settings.kw.version-control-hosting':
     'github enterprise gitlab хостинг учётные записи аккаунты токен cli pat',
   'settings.kw.directories': 'каталоги папки исключения исходные корни',

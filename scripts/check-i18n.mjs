@@ -58,6 +58,7 @@ const ENFORCED_TEMPLATES = [
   'packages/git-browser/src/git-directory-diff-dialog.component.ts',
   'packages/git-browser/src/git-push-dialog.component.ts',
   'packages/git-browser/src/git-pull-dialog.component.ts',
+  'packages/git-browser/src/git-update-dialog.component.ts',
   'packages/git-browser/src/git-rebase-dialog.component.ts',
   'packages/git-browser/src/git-stash-dialogs.component.ts',
   'packages/git-browser/src/git-sync-dialog-parts.component.ts',
@@ -72,6 +73,7 @@ const ENFORCED_TEMPLATES = [
   'packages/git-browser/src/clone/hosting-repo-browser.component.ts',
   'packages/git-browser/src/clone/hosting-accounts-manager.component.ts',
   'packages/ide-workbench/src/settings/pages/settings-clone-directory.component.ts',
+  'packages/ide-workbench/src/settings/pages/settings-update-project.component.ts',
   'packages/ide-workbench/src/settings/pages/settings-hosting-accounts-page.component.ts',
   'packages/ide-workbench/src/security/clone-destination-grants.component.ts',
   // Prompt 036: Compare with Clipboard dialog and its IDE host.

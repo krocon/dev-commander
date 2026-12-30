@@ -7,9 +7,9 @@ use crate::hosting_links::{
 use crate::models::{GitOperationKind, GitRepoContextSummary, PushPreview, RemoteWebLink};
 
 /// Upstream of the checked out branch as configured in `branch.<name>.remote` / `.merge`.
-struct Upstream {
-    remote: String,
-    branch: String,
+pub(super) struct Upstream {
+    pub(super) remote: String,
+    pub(super) branch: String,
 }
 
 /// Snapshot of checked-out branch, upstream `(remote, branch)`, and remotes ordered by preference.
@@ -29,7 +29,7 @@ impl GitRepo {
         Ok((!value.is_empty()).then_some(value))
     }
 
-    fn upstream_of(&self, branch: &str) -> DcResult<Option<Upstream>> {
+    pub(super) fn upstream_of(&self, branch: &str) -> DcResult<Option<Upstream>> {
         let remote = self.config_value(&format!("branch.{branch}.remote"))?;
         let merge = self.config_value(&format!("branch.{branch}.merge"))?;
         Ok(match (remote, merge) {
@@ -61,7 +61,7 @@ impl GitRepo {
         Ok(remotes)
     }
 
-    fn ref_exists(&self, full_ref: &str) -> DcResult<bool> {
+    pub(super) fn ref_exists(&self, full_ref: &str) -> DcResult<bool> {
         Ok(self
             .run_git_raw(&["rev-parse", "--verify", "--quiet", full_ref])?
             .success)

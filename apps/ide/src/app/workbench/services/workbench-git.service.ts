@@ -362,7 +362,7 @@ export class WorkbenchGitService {
         },
         {
           id: 'vcs.pull',
-          label: 'Pull / Update Project',
+          label: 'Update Project...',
           shortcut: 'Cmd+T',
           action: () => void this.wb.actionCatalog.execute('git.updateProject'),
         },

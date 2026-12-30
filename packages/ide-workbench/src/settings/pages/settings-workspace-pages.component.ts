@@ -7,6 +7,7 @@ import {
 } from '../settings.models';
 import { SettingsStoreService } from '../settings-store.service';
 import { SettingsCloneDirectoryComponent } from './settings-clone-directory.component';
+import { SettingsUpdateProjectComponent } from './settings-update-project.component';
 import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-styles';
 
 export { SettingsLanguagesPageComponent } from './settings-languages-page.component';
@@ -14,7 +15,7 @@ export { SettingsToolsPageComponent } from './settings-tools-page.component';
 
 @Component({
   selector: 'dc-settings-vcs-page',
-  imports: [SettingsCloneDirectoryComponent],
+  imports: [SettingsCloneDirectoryComponent, SettingsUpdateProjectComponent],
   template: `
     <div class="dc-page">
       <div class="dc-section">
@@ -58,6 +59,7 @@ export { SettingsToolsPageComponent } from './settings-tools-page.component';
           />
           <span>Sign Git commits with GPG / SSH key</span>
         </label>
+        <dc-settings-update-project [searchQuery]="searchQuery()" />
         <dc-settings-clone-directory [searchQuery]="searchQuery()" />
       </div>
 

@@ -74,7 +74,7 @@ pub use models::{
     CommitFilter, CommitGraphRow, FileAtRevisionResult, FileStatusKind, GitOperationKind,
     GitRepoContextSummary, GitStatusSummary, GraphEdge, GutterDiffHunk, GutterDiffHunkKind,
     MergeBranchResult, PrMergeStrategy, PushPreview, RemoteInfo, RemoteWebLink, ResetMode,
-    RollbackResult, StashEntry, WorkingTreeFile, WorktreeInfo,
+    RollbackResult, StashEntry, UpstreamResetResult, WorkingTreeFile, WorktreeInfo,
 };
 pub use pr::{
     CiCheckStatus, CreatePullRequestRequest, CreatePullRequestResult, PullRequestComment,

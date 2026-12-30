@@ -9,6 +9,9 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
   template: `
     <nav class="tool-stripe" [attr.aria-label]="wb.i18n.t('dock.leftStripeAria')">
       @for (tool of wb.pinnedLeftToolItems(); track tool.id) {
+        @if (tool.id === wb.leftStripeSeparatorBefore()) {
+          <div class="stripe-separator" role="separator"></div>
+        }
         <button
           type="button"
           class="stripe-btn"

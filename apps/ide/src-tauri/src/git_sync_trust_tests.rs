@@ -5,7 +5,7 @@
 use crate::commands::{BackendState, git_stash_push};
 use crate::git_sync_commands::{
     git_abort_operation, git_build_remote_web_url, git_push_preview, git_repo_context_summary,
-    git_stash_show_patch,
+    git_reset_to_upstream, git_stash_show_patch,
 };
 use crate::trust::TestTrustDirGuard;
 use dc_core::{DcErrorCode, trust_folder};
@@ -90,6 +90,11 @@ async fn sync_commands_fail_closed_in_restricted_mode() {
         .await
         .expect_err("git_abort_operation must fail in Restricted Mode");
     assert_eq!(abort.code, DcErrorCode::PermissionDenied);
+    let head = run_git(&work, &["rev-parse", "HEAD"]);
+    let reset = git_reset_to_upstream(ws.clone(), head)
+        .await
+        .expect_err("git_reset_to_upstream must fail in Restricted Mode");
+    assert_eq!(reset.code, DcErrorCode::PermissionDenied);
     let stash = git_stash_push(ws, None, None, Some(true))
         .await
         .expect_err("git_stash_push must fail in Restricted Mode");
@@ -168,6 +173,24 @@ async fn sync_commands_answer_for_a_trusted_repository() {
     assert_eq!(summary.operation_in_progress, Some(GitOperationKind::Merge));
     let aborted = git_abort_operation(ws.clone()).await.expect("abort");
     assert_eq!(aborted, Some(GitOperationKind::Merge));
-    let summary = git_repo_context_summary(ws).await.expect("summary");
+    let summary = git_repo_context_summary(ws.clone()).await.expect("summary");
     assert_eq!(summary.operation_in_progress, None);
+
+    // Reset to the remote branch: the outgoing commit leaves the branch, the open changes are
+    // in the stash (on top of the entry from above).
+    let head = run_git(&work, &["rev-parse", "HEAD"]);
+    std::fs::write(work.join("untracked.txt"), "keep me\n").expect("write");
+    let reset = git_reset_to_upstream(ws.clone(), head.clone())
+        .await
+        .expect("reset to upstream");
+    assert_eq!(reset.upstream, "origin/main");
+    assert_eq!(reset.previous_head, head);
+    assert!(reset.stashed);
+    assert_eq!(
+        run_git(&work, &["rev-parse", "HEAD"]),
+        run_git(&work, &["rev-parse", "origin/main"])
+    );
+    let summary = git_repo_context_summary(ws).await.expect("summary");
+    assert_eq!(summary.stash_count, 2);
+    assert!(!summary.has_local_changes);
 }

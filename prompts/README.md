@@ -60,6 +60,12 @@ Reihenfolge: **`036` -> `037`**. Unabhaengig von `031` - `035`, aber nicht paral
 |---|---|---|---|---|
 | 042 | `042-live-color-editor.design.md`, `042-live-color-editor.plan.md` | Eigene Themes (`user_themes.json`, in Rust geprueft; waehlen, umbenennen, loeschen) und der **Live Color Editor** in einem zweiten Fenster mit eigenem Capability: Live-Vorschau, Farbzeiger, Pipette (App-Fenster, Bildschirm), gleiche Farben gemeinsam aendern, Verknuepfungen, WCAG-Kontrast, Verlauf, Nachfrage auch bei `Cmd+Q` | P2 | Umgesetzt; offen: Abnahme im echten Fenster (Ziehgefuehl, Bildschirm-Pipette), Windows, Linux |
 
+### 0.5 Umgesetzt auf `feat/update-project-dialog`: Update-Project-Dialog (`043`)
+
+| Nr. | Prompt | Ergebnis |
+|---|---|---|
+| 043 | `043-update-project-dialog.design.md`, `043-update-project-dialog.plan.md` | `Cmd+T` fragt nach Merge, Rebase oder Reset auf den Remote-Branch (mit Vorschau und Stash) |
+
 ---
 
 ## 1. Leitlinie

@@ -278,6 +278,9 @@ export function mergeWithDefaults(
     fileStatusColors: sanitizeFileStatusColors(partial.versionControl?.fileStatusColors),
     defaultCloneDirectory: String(partial.versionControl?.defaultCloneDirectory ?? '').trim(),
     defaultCloneProtocol: partial.versionControl?.defaultCloneProtocol === 'ssh' ? 'ssh' : 'https',
+    updateProjectMethod:
+      partial.versionControl?.updateProjectMethod === 'rebase' ? 'rebase' : 'merge',
+    showUpdateProjectDialog: partial.versionControl?.showUpdateProjectDialog !== false,
   };
 
   const directories: DirectoriesSettings = {

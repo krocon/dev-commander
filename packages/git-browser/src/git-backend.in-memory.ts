@@ -45,6 +45,7 @@ import type {
   GitBackendApi,
   GitRemoteWebUrlRequest,
   GitRepoContextSummary,
+  GitUpstreamResetResult,
 } from './git-backend.api';
 import { InMemoryGitCloneBackend } from './git-backend.in-memory-clone';
 
@@ -60,6 +61,7 @@ import {
   fakeStashPatch,
   popFakeStash,
   pushFakeStash,
+  fakeMerged,
 } from './git-backend.in-memory-sync';
 export { buildBranchTree, computeGraphRows } from './git-graph.helper';
 import {
@@ -339,12 +341,7 @@ export class InMemoryGitBackend extends InMemoryGitCloneBackend implements GitBa
       throw new Error(`Branch not found: ${branch}`);
     }
     if (head.targetHash === source.targetHash) {
-      return {
-        merged: true,
-        hasConflicts: false,
-        conflictingFiles: [],
-        output: 'Already up to date.',
-      };
+      return fakeMerged('Already up to date.');
     }
 
     const hash = makeHash(++this.nextCommitSeq);
@@ -377,12 +374,7 @@ export class InMemoryGitBackend extends InMemoryGitCloneBackend implements GitBa
     this.branches = this.branches.map((b) => (b.isHead ? { ...b, targetHash: hash } : b));
     this.ahead += 1;
 
-    return {
-      merged: true,
-      hasConflicts: false,
-      conflictingFiles: [],
-      output: `Merge made by the 'ort' strategy (${hash.slice(0, 7)}).`,
-    };
+    return fakeMerged(`Merge made by the 'ort' strategy (${hash.slice(0, 7)}).`);
   }
 
   async stageFile(_repoPath: string, filePath: string): Promise<void> {
@@ -769,31 +761,28 @@ export class InMemoryGitBackend extends InMemoryGitCloneBackend implements GitBa
     return `HEAD is now at ${target} (${mode})`;
   }
 
+  async resetToUpstream(repoPath: string, expectedHead: string): Promise<GitUpstreamResetResult> {
+    const { remote, remoteBranch } = await this.pushPreview(repoPath);
+    const upstream = `${remote}/${remoteBranch}`;
+    const stashed = this.workingFiles.length > 0;
+    if (stashed) {
+      await this.stashPush(repoPath, `Before resetting to ${upstream}`, true);
+    }
+    this.commits = this.commits.slice(this.ahead);
+    this.ahead = 0;
+    return { upstream, previousHead: expectedHead, stashed };
+  }
+
   async rebase(_repoPath: string, upstream: string): Promise<MergeBranchResult> {
-    return {
-      merged: true,
-      hasConflicts: false,
-      conflictingFiles: [],
-      output: `Rebased onto ${upstream}`,
-    };
+    return fakeMerged(`Rebased onto ${upstream}`);
   }
 
   async cherryPick(_repoPath: string, commit: string): Promise<MergeBranchResult> {
-    return {
-      merged: true,
-      hasConflicts: false,
-      conflictingFiles: [],
-      output: `Cherry-picked ${commit.slice(0, 7)}`,
-    };
+    return fakeMerged(`Cherry-picked ${commit.slice(0, 7)}`);
   }
 
   async revertCommit(_repoPath: string, commit: string): Promise<MergeBranchResult> {
-    return {
-      merged: true,
-      hasConflicts: false,
-      conflictingFiles: [],
-      output: `Reverted ${commit.slice(0, 7)}`,
-    };
+    return fakeMerged(`Reverted ${commit.slice(0, 7)}`);
   }
 
   async createTag(_repoPath: string, name: string, target?: string): Promise<void> {

@@ -52,6 +52,8 @@ const DIALOG_KINDS: Partial<Record<GitContextMenuSyncCommand, GitSyncDialogReque
 const TOAST_KEYS: Readonly<Record<GitSyncCompletedEvent['kind'], string>> = {
   push: 'git.toast.pushed',
   pull: 'git.toast.pulled',
+  update: 'git.toast.updated',
+  reset: 'git.toast.reset',
   rebase: 'git.toast.rebased',
   stash: 'git.toast.stashed',
   apply: 'git.toast.stashApplied',
@@ -219,17 +221,34 @@ export class GitSyncActionOps {
     await this.workingCopy.refreshRepository(root);
   }
 
-  /** `Update Project`: `git pull --rebase` without a dialog, with the working-copy protection. */
+  /**
+   * `Update Project`: the dialog, or after "Don't show again" a pull with the stored method. A
+   * branch without upstream always gets the dialog, which explains it and leads to `Pull...`.
+   */
   async updateProject(root: string): Promise<void> {
     const pull = this.wb.gitBackend.pull?.bind(this.wb.gitBackend);
-    if (!root || !pull || (await this.showOperation(root))) {
+    if (!root || !pull) {
+      return;
+    }
+    if (!this.wb.explorerService.gitContextFor(root).isGitRepo) {
+      this.wb.toastService.show(this.i18n.t('git.toast.notARepo'), { severity: 'info' });
+      return;
+    }
+    if (await this.showOperation(root)) {
+      return;
+    }
+    const { showUpdateProjectDialog, updateProjectMethod } =
+      this.wb.settingsStore.committed().versionControl;
+    const upstream = showUpdateProjectDialog ? null : await this.upstreamLabel(root);
+    if (!upstream) {
+      this.syncRequest.set({ kind: 'update', repoPath: root });
       return;
     }
     try {
       const out = await runOnWorkingCopy(this.workingCopy, root, () =>
-        pull(root, { rebase: true }),
+        pull(root, { rebase: updateProjectMethod === 'rebase' }),
       );
-      this.wb.toastService.show(this.i18n.t('git.toast.updated'), {
+      this.wb.toastService.show(this.i18n.t('git.toast.updated', { target: upstream }), {
         detail: out || undefined,
         severity: 'success',
       });
@@ -246,6 +265,12 @@ export class GitSyncActionOps {
         this.wb.git.openGitSection('commit');
       }
     }
+  }
+
+  /** `origin/main`, or `null` when the checked out branch has no (readable) upstream. */
+  private async upstreamLabel(root: string): Promise<string | null> {
+    const preview = await this.wb.gitBackend.pushPreview(root, { limit: 0 }).catch(() => null);
+    return preview?.hasUpstream ? `${preview.remote}/${preview.remoteBranch}` : null;
   }
 
   private buildLink(target: GitSyncTarget, preferCommitSha: boolean, lines?: GitLineRange) {

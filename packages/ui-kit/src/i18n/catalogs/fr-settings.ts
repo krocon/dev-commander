@@ -60,7 +60,8 @@ export const FR_SETTINGS_CATALOG: I18nCatalog = {
   'settings.kw.editor-appearance':
     'numéros ligne défilement persistant curseur clignotement fluide espaces blancs',
   'settings.kw.editor-color-scheme': 'jeu couleurs coloration syntaxique jetons',
-  'settings.kw.version-control': 'git vcs diff fusion blame cloner protocole https ssh',
+  'settings.kw.version-control':
+    'git vcs diff fusion blame cloner protocole https ssh mettre à jour projet rebase',
   'settings.kw.version-control-hosting':
     'github enterprise gitlab hébergement comptes jeton token cli pat',
   'settings.kw.directories': 'répertoires dossiers exclure racines sources',

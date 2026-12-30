@@ -22,7 +22,8 @@ export interface GitWorkingCopyHost {
 
 /** Outcome a sync dialog reports to its host after Git finished successfully. */
 export interface GitSyncCompletedEvent {
-  readonly kind: 'push' | 'pull' | 'rebase' | 'stash' | 'apply' | 'pop' | 'drop';
+  readonly kind:
+    'push' | 'pull' | 'update' | 'reset' | 'rebase' | 'stash' | 'apply' | 'pop' | 'drop';
   /** Git's own output (may be empty). */
   readonly output: string;
   /** Short description for the toast, e.g. `main -> origin/main` or `stash@{0}`. */

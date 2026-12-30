@@ -4,6 +4,7 @@ import type {
   GitRemoteWebLink,
   GitRemoteWebUrlRequest,
   GitRepoContextSummary,
+  MergeBranchResult,
   RemoteInfo,
   StashEntry,
 } from './git-backend.api';
@@ -191,4 +192,9 @@ export function fakeRemoteWebUrl(
     refIsCommit: !useBranch,
     upstreamBranch,
   };
+}
+
+/** A merge, rebase or cherry-pick of the browser fake that went through. */
+export function fakeMerged(output: string): MergeBranchResult {
+  return { merged: true, hasConflicts: false, conflictingFiles: [], output };
 }

@@ -105,7 +105,7 @@ pub(super) fn item_label(action_id: &str) -> Option<&'static str> {
         "git.commit" => Some("Valider (Commit)..."),
         "git.add" => Some("Ajouter"),
         "git.push" => Some("Pousser (Push)..."),
-        "git.updateProject" => Some("Mettre à jour le projet"),
+        "git.updateProject" => Some("Mettre à jour le projet..."),
         "git.pull" => Some("Tirer (Pull)..."),
         "git.fetch" => Some("Récupérer (Fetch)"),
         "git.showDiff" => Some("Afficher le diff"),

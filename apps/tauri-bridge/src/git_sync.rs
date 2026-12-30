@@ -4,7 +4,10 @@
 use std::path::PathBuf;
 
 use dc_core::{DcError, DcErrorCode, DcResult};
-use dc_git::{GitOperationKind, GitRepo, GitRepoContextSummary, PushPreview, RemoteWebLink};
+use dc_git::{
+    GitOperationKind, GitRepo, GitRepoContextSummary, PushPreview, RemoteWebLink,
+    UpstreamResetResult,
+};
 
 use crate::require_trusted_workspace;
 
@@ -123,6 +126,21 @@ pub async fn git_abort_operation(repo_path: String) -> DcResult<Option<GitOperat
         let root = PathBuf::from(repo_path);
         require_trusted_workspace(&root)?;
         GitRepo::new(root).abort_operation()
+    })
+    .await
+    .map_err(join_err)?
+}
+
+/// Stashes open changes, then makes the branch equal to its remote branch (Design 043).
+#[tauri::command]
+pub async fn git_reset_to_upstream(
+    repo_path: String,
+    expected_head: String,
+) -> DcResult<UpstreamResetResult> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        GitRepo::new(root).reset_to_upstream(&expected_head)
     })
     .await
     .map_err(join_err)?

@@ -379,6 +379,16 @@ export interface GitPushPreview {
   readonly truncated: boolean;
 }
 
+/** Outcome of `resetToUpstream`. */
+export interface GitUpstreamResetResult {
+  /** Remote branch the local branch now equals, e.g. `origin/main`. */
+  readonly upstream: string;
+  /** Commit the branch pointed to before the reset. */
+  readonly previousHead: string;
+  /** The uncommitted changes were saved as `stash@{0}` first. */
+  readonly stashed: boolean;
+}
+
 export type GitHostingProvider = 'gitHub' | 'gitLab';
 
 /** A multi-step Git operation that stopped and waits for the user. */
@@ -468,6 +478,12 @@ export interface GitBackendApi extends GitCloneApi, GitHostingApi {
   ): Promise<string>;
   fetch?(repoPath: string, remote?: string, prune?: boolean): Promise<string>;
   reset?(repoPath: string, target: string, mode: ResetMode): Promise<string>;
+  /**
+   * Stashes uncommitted changes (untracked files included), then makes the checked out branch
+   * equal to its upstream. Rejects without touching anything when `HEAD` is no longer
+   * `expectedHead` (full hash). Does not fetch.
+   */
+  resetToUpstream?(repoPath: string, expectedHead: string): Promise<GitUpstreamResetResult>;
   rebase?(repoPath: string, upstream: string): Promise<MergeBranchResult>;
   cherryPick?(repoPath: string, commit: string): Promise<MergeBranchResult>;
   revertCommit?(repoPath: string, commit: string): Promise<MergeBranchResult>;

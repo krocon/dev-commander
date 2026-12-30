@@ -151,6 +151,60 @@ describe('Prompt 047: Workbench Usability, Islands Declutter, Themes & Honest UI
     expect(region?.getAttribute('aria-label')).toBe('Sample grid');
   });
 
+  it('groups the left stripe like WebStorm: tools docking below come last, right above More', async () => {
+    const layout = TestBed.inject(LayoutService);
+    layout.resetLayout();
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const stripe = () => {
+      fixture.detectChanges();
+      const nav = (fixture.nativeElement as HTMLElement).querySelector(
+        'nav[aria-label="Left Tool Windows"]',
+      );
+      return Array.from(nav?.children ?? [])
+        .filter((el) => !el.classList.contains('stripe-bottom-group'))
+        .map((el) =>
+          el.getAttribute('role') === 'separator'
+            ? '---'
+            : (el.querySelector('.stripe-label')?.textContent?.trim() ?? ''),
+        );
+    };
+    expect(stripe()).toEqual([
+      'Project',
+      'Commit',
+      'Docker',
+      'Tests',
+      'Marks',
+      '---',
+      'Outline',
+      'pnpm',
+      'More',
+    ]);
+
+    // `Move to Bottom` / `Move to Top` moves the icon along with the panel.
+    layout.setLeftToolPlacement('docker', 'bottom');
+    layout.setLeftToolPlacement('structure', 'top');
+    expect(stripe()).toEqual([
+      'Project',
+      'Commit',
+      'Outline',
+      'Tests',
+      'Marks',
+      '---',
+      'pnpm',
+      'Docker',
+      'More',
+    ]);
+
+    // No line without tools on both sides of it.
+    for (const id of ['npm', 'docker']) {
+      layout.setLeftToolPlacement(id, 'top');
+    }
+    expect(stripe()).not.toContain('---');
+    layout.resetLayout();
+  });
+
   it('declutters left stripe to 6 pinned tools + More + Panel, hides duplicate editor status bar, and supports Open in Editor Tab', async () => {
     const layout = TestBed.inject(LayoutService);
     layout.resetLayout();

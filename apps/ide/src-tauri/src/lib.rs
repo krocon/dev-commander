@@ -537,6 +537,7 @@ pub fn run() {
             clipboard_commands::clipboard_read_text,
             git_sync_commands::git_stash_show_patch,
             git_sync_commands::git_abort_operation,
+            git_sync_commands::git_reset_to_upstream,
             git_commands::git_apply_patch,
             git_commands::git_stash_apply,
             git_commands::git_stash_drop,

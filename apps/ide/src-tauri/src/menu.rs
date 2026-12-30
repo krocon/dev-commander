@@ -485,8 +485,8 @@ const APP_MENUS: &[MenuSpec] = &[
             item("git.push", "Push...", "Push...", Some("CmdOrCtrl+Shift+K")),
             item(
                 "git.updateProject",
-                "Update Project",
-                "Projekt aktualisieren",
+                "Update Project...",
+                "Projekt aktualisieren...",
                 Some("CmdOrCtrl+T"),
             ),
             item("git.pull", "Pull...", "Pull...", None),

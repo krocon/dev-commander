@@ -175,7 +175,7 @@ export const RU_ACTIONS_CATALOG: I18nCatalog = {
   'action.tools.externalTerminal': 'Открыть во внешнем терминале',
   'action.git.commit': 'Коммит...',
   'action.git.push': 'Отправить (Push)...',
-  'action.git.updateProject': 'Обновить проект',
+  'action.git.updateProject': 'Обновить проект...',
   'action.git.pull': 'Получить (Pull)...',
   'action.git.fetch': 'Загрузить (Fetch)',
   'action.git.merge': 'Слияние (Merge)...',
